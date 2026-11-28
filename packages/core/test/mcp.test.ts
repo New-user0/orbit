@@ -1541,6 +1541,46 @@ test("reconnects and retries a tool call after the MCP session expires", async (
   )
 })
 
+// Two requests meet the restarted server together: one of them reconnects, and the other, which was in flight on the connection
+// that is closed by then, gets the server's answer that it did not know the session. That one runs again on the new connection
+// (the server did not run it), where it used to fail with that answer (1 of 20 runs of the file with the machine busy).
+test("retries a tool call that was in flight on the connection another request replaced", async () => {
+  const release = Promise.withResolvers<void>()
+  let held = false
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* resourceServer({
+          respond: async (request) => {
+            const body = request.method === "POST" ? ((await request.clone().json().catch(() => undefined)) as any) : undefined
+            if (body?.method !== "tools/call" || body.params?.arguments?.n !== 2 || held) return undefined
+            held = true
+            await release.promise
+            return new Response(
+              JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Bad Request: Server not initialized" }, id: null }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            )
+          },
+        })
+        yield* Effect.gen(function* () {
+          const service = yield* Mcp.Service
+          yield* service.callTool({ server: "resources", name: "echo", args: { n: 1 } })
+          yield* Effect.promise(server.restart)
+          const inFlight = yield* service
+            .callTool({ server: "resources", name: "echo", args: { n: 2 } })
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          // The other request finds the session gone and reconnects, while the first is held at the server.
+          yield* service.callTool({ server: "resources", name: "echo", args: { n: 3 } })
+          release.resolve()
+          const result = yield* Fiber.join(inFlight)
+          expect(result.isError).toBe(false)
+          expect(server.state.toolCalls.map((call) => call.arguments?.n).sort()).toEqual([1, 2, 3])
+        }).pipe(Effect.provide(resourceMcpLayer(server.url)))
+      }),
+    ),
+  )
+})
+
 describe.each([
   ["legacy", undefined],
   ["modern", "2026-07-28"],
