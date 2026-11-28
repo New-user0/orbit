@@ -242,6 +242,16 @@ it:
   these files: 4,274 Windows rows, p50 11.35 s, p95 24.91 s, slowest 54.89 s, and twice that, rounded up to a whole
   5 s, is 110 s. `acp/approval-limit.test.ts` fails when a row keeps a limit of its own or the limit is below twice
   the slowest row.
+- core, `watch-again.test.ts` "a plugin whose package is installed later > is offered again by the plugin source, when
+  the install makes node_modules" timing out at 30 s on Linux in CI (run 46167860148, and again in run 46181600202 on
+  the M5 head after the scan began to wait for its watch). `ConfigPluginSource.changes()` was a `Stream.merge` of the
+  config's changes and the configured folders' own, and a merge subscribes to its inner streams a fiber hop after it
+  starts: a change published the moment a consumer started the stream was lost. The row starts `changes()` and installs
+  at once, so the Parcel event of the install can come before the merge has subscribed. Forced with the in-memory watches
+  (a change told right after the stream is started), it was lost on every try, for both sources. Both now publish into
+  one PubSub, which `changes()` subscribes to in the turn it starts ("the plugin source > tells a consumer of a change
+  of ... made the moment it starts listening", two rows, `watch-again.test.ts`; both fail on the merge). The agent and
+  command plugins already fed their sources into one PubSub for the same reason; no other `changes()` merges streams.
 - core, the rows at Bun's 5 s default that start real processes (`npm.test.ts`, `vcs.test.ts`, `git.test.ts`,
   `session-context-vcs.test.ts`, `session-context-usage.test.ts`, `project.test.ts`, `lsp-ignored.test.ts`,
   `session-rehydration.test.ts`, `tool-lsp.test.ts`, `tool-search.test.ts`, `formatter.test.ts`, `location-layer.test.ts`,

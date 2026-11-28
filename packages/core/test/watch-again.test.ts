@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
-import { Document, Info } from "@orbit/schema/config"
+import { Directory, Document, Info } from "@orbit/schema/config"
 import { Config } from "@orbit/core/config"
 import { ConfigPluginSource } from "@orbit/core/config/plugin/source"
 import { Location } from "@orbit/core/location"
@@ -210,6 +210,74 @@ describe("a plugin whose package is installed later", () => {
       )
     }),
   )
+})
+
+// A consumer that starts `changes()` is told of a change made the moment after, of a configured plugin folder or of a
+// plugin folder in a config folder: the change of either is told through one PubSub, which the stream subscribes to in
+// the turn it starts. A merge of two streams subscribed later, and lost such a change (the CI failure of the install row
+// above, at once on every try here).
+describe("the plugin source", () => {
+  const rows = [
+    {
+      name: "a configured plugin folder",
+      tell: (where: { plugin: string; config: string }) =>
+        Effect.gen(function* () {
+          const native = yield* Watcher.Test
+          yield* native.emit({ type: "create", path: path.join(where.plugin, "node_modules") })
+        }),
+    },
+    {
+      name: "a plugin folder in a config folder",
+      tell: (where: { plugin: string; config: string }) =>
+        Effect.gen(function* () {
+          const config = yield* Config.Service
+          yield* config.notify([path.join(where.config, "plugins", "local", "index.ts")])
+        }),
+    },
+  ]
+  for (const row of rows)
+    it.live(`tells a consumer of a change of ${row.name} made the moment it starts listening`, () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const where = { plugin: path.join(root, "external", "plugin"), config: path.join(root, ".orbit") }
+        yield* Effect.promise(() => Bun.write(path.join(where.plugin, "server.ts"), "export default 1;"))
+        const entries = [
+          new Document({
+            type: "document",
+            path: AbsolutePath.make(path.join(root, "orbit.json")),
+            info: Schema.decodeUnknownSync(Info)({ plugins: [where.plugin] }),
+          }),
+          new Directory({ type: "directory", path: AbsolutePath.make(where.config), scope: "project" }),
+        ]
+        // One of each, so that what the row tells reaches the plugin source.
+        const test = Watcher.testLayer
+        const configLayer = Config.testLayer(entries)
+        yield* Effect.gen(function* () {
+          const source = yield* ConfigPluginSource.Service
+          yield* source.operations()
+          const changed = yield* source.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+          yield* row.tell(where)
+          // A change that was lost ends in the row's time limit.
+          yield* Fiber.join(changed)
+        }).pipe(
+          Effect.provide(
+            Layer.merge(
+              AppNodeBuilder.build(LayerNode.group([ConfigPluginSource.node]), [
+                Config.node.replace(configLayer),
+                Watcher.node.replace(test),
+                Location.node.replace(
+                  Layer.succeed(
+                    Location.Service,
+                    Location.Service.of(location({ directory: AbsolutePath.make(root) })),
+                  ),
+                ),
+              ]),
+              Layer.merge(test, configLayer),
+            ),
+          ),
+        )
+      }),
+    )
 })
 
 // A file that is not there is watched for by name in the nearest folder above it that is: nothing below that folder is
