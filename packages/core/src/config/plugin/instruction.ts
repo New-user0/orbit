@@ -7,7 +7,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
 import { basename, dirname, join, relative } from "path"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Deferred, Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
@@ -100,23 +100,48 @@ export const Plugin = define({
       const places: { roots: readonly Config.CompatRoot[]; user: readonly string[] } = { roots: [], user: [] }
 
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
+      // Each watch returns once it is in place, so what the pass reads next cannot change unseen. A watch the platform
+      // cannot make ends at once, and must not leave the pass waiting.
       const subscribe = Effect.fnUntraced(function* (path: string) {
-        const updates = yield* watcher.subscribe({ path, type: "file" })
-        yield* FiberMap.run(watches, path, updates.pipe(Stream.runForEach(publish)), {
-          onlyIfMissing: true,
-          startImmediately: true,
-        })
+        if (yield* FiberMap.has(watches, path)) return
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe({ path, type: "file" }, Deferred.succeed(ready, undefined))
+        yield* FiberMap.run(
+          watches,
+          path,
+          updates.pipe(
+            Stream.runForEach(publish),
+            // A watch ends when its folder goes away. The path is forgotten, so the next pass watches it again.
+            Effect.ensuring(
+              Deferred.succeed(ready, undefined).pipe(
+                Effect.andThen(Effect.sync(() => (watched.delete(path), watchedImports.delete(path)))),
+              ),
+            ),
+          ),
+          { onlyIfMissing: true, startImmediately: true },
+        )
+        yield* Deferred.await(ready)
       })
       // A rules folder that is there and may be read is watched as a folder, once: a rule that is edited, added or removed
       // under it, at any depth, starts a new pass.
       const watchDirectory = Effect.fnUntraced(function* (path: string) {
         if (watchedDirectories.has(path)) return
         watchedDirectories.add(path)
-        const updates = yield* watcher.subscribe({ path, type: "directory" })
-        yield* FiberMap.run(watches, `directory:${path}`, updates.pipe(Stream.runForEach(publish)), {
-          onlyIfMissing: true,
-          startImmediately: true,
-        })
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe({ path, type: "directory" }, Deferred.succeed(ready, undefined))
+        yield* FiberMap.run(
+          watches,
+          `directory:${path}`,
+          updates.pipe(
+            Stream.runForEach(publish),
+            // The watch ends when the folder goes away. It is forgotten, so the next pass watches it again.
+            Effect.ensuring(
+              Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.sync(() => watchedDirectories.delete(path)))),
+            ),
+          ),
+          { onlyIfMissing: true, startImmediately: true },
+        )
+        yield* Deferred.await(ready)
       })
       // Which names to look for follows the compatibility switch, so every refresh resolves it again and watches any
       // name it has newly enabled. Names that were switched off are left watched, and ignored when loading.
@@ -318,14 +343,14 @@ export const Plugin = define({
         const scanned = yield* Effect.forEach(input.directories, (directory) =>
           Effect.gen(function* () {
             ruleRoots.add(directory)
-            const found = yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow })
-            // A folder that is there and may be read is watched, once, so that an edit or a new rule is seen.
+            // A folder that is there and may be read is watched, once, so that an edit or a new rule is seen. It is
+            // watched before it is scanned: a rule written between the scan and the watch would be heard by nothing.
             const real = yield* trust.leads(directory)
             if (!/^[\\/]{2}/.test(real) && !LinkShare.isUnresolved(real) && (yield* fs.isDir(real)) && (yield* input.allow(real))) {
               ruleRoots.add(real)
               yield* watchDirectory(real)
             }
-            return found
+            return yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow })
           }),
         )
         const wanted = scanned

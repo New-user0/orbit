@@ -5875,3 +5875,41 @@ CI's `setup-bun` installs the pinned version.
 **Affects:** people who build Orbit or run its tests from a checkout, and anyone who pushes to the repository.
 
 **What to do:** Upgrade Bun with `bun upgrade` (or install 1.4.5), then run `bun install` again.
+
+## File watching on Windows
+
+### Folders are watched with Bun's own file watcher
+
+On Windows Orbit watched folders (config folders, skill and plugin folders) with Parcel's watcher, whose Windows backend
+answered before it had started to read the folder. A file written right after a watch was ready was then lost for good
+when the machine was busy (15 of 60 and 18 of 30 tries in a script with 32 busy processes on 16 CPUs), so an edit made
+just after a start could be missed until the next one. Orbit now watches folders on Windows with Bun's recursive
+`fs.watch`, which is armed when it returns (none of 100 lost in the same script), and reports what Parcel reports for the
+cases the tests pin: a case-only rename is a delete of the old name and a create of the new one, an ignored folder and
+what is in it are not reported, and a change inside a folder is not an update of the folder. When Windows drops its changes
+because too many came at once (an install, a checkout or a build in the watched folder), the watch compares the folder with
+what it knew and reports the difference, walking the folder in batches so that the process keeps running, so a file made after
+such a burst is heard. Linux and macOS keep Parcel's watcher.
+
+A link in a watched folder (a symlink or a junction) is reported as an entry of its own, as Parcel reports it: the watch
+never lists or looks at what the link points to, so a link to a folder outside, to a network share or back to the folder
+itself is not read.
+
+**Affects:** Windows users who edit config, skills or plugins while Orbit runs.
+
+**What to do:** Nothing.
+
+### A plugin that waits for a package or a helper watches only for it
+
+A plugin whose package is not installed yet, or whose helper's folder is not there yet, is loaded again once it is: Orbit
+waits for each missing part of the path by its name, in the nearest folder that is there, and reads nothing else in that
+folder (before, it watched the whole folder, which could be a `node_modules` of thousands of packages or the home folder).
+A configured plugin folder is watched without what its `node_modules` holds, on every platform: an install that makes
+`node_modules` is a change of the plugin, and the thousands of files it writes into it are not read or reported.
+
+A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard, but Bun
+keeps what it read of that folder for the life of the process, so the plugin loads only after Orbit restarts.
+
+**Affects:** people who develop a local plugin and install its packages while Orbit runs.
+
+**What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.

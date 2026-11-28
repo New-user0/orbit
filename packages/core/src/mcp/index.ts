@@ -380,14 +380,22 @@ export const layer = (options?: Options) =>
         run: (connection: McpClient.Connection) => Effect.Effect<A, E>,
       ) =>
         run(connection).pipe(
-          Effect.catchIf(
+          Effect.catch((error) => {
             // The client module is loaded lazily, so match the tagged error by tag rather than class.
-            (error) => "_tag" in error && error._tag === "MCP.SessionExpiredError",
-            (error) =>
-              recover(name, entry, connection).pipe(
+            if ("_tag" in error && error._tag === "MCP.SessionExpiredError")
+              return recover(name, entry, connection).pipe(
                 Effect.flatMap(() => (entry.client ? run(entry.client) : Effect.fail(error))),
-              ),
-          ),
+              )
+            // A request that was in flight when another path reconnected the server (a late callback saw the session
+            // expire first) fails with the connection closed under it, and with the answer that the server did not know
+            // the session, so it did not run. The reconnect holds the lock until the replacement is up: a connection that
+            // is not the live one by then was replaced, and the request runs once more against its replacement.
+            if (!error.message.includes("Server not initialized")) return Effect.fail(error)
+            return Effect.sync(() => entry).pipe(
+              locks.withLock(name),
+              Effect.flatMap(() => (entry.client && entry.client !== connection ? run(entry.client) : Effect.fail(error))),
+            )
+          }),
         )
 
       const loadCatalog = (name: ServerName, entry: ServerEntry, connection: McpClient.Connection) =>

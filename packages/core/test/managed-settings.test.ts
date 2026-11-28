@@ -20,6 +20,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { emptyCredentialNode, emptyWellknownNode } from "./fixture/config-nodes"
 import { location } from "./fixture/location"
+import { lateNative } from "./fixture/native-watcher"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -28,7 +29,11 @@ const it = testEffect(Layer.empty)
 
 // The managed folder, the project and the global config folder live in one temp folder; the real /etc/orbit and
 // %ProgramFiles%\Orbit are never read because the directory is always given.
-const layers = (root: string, directory = path.join(root, "managed")) =>
+const layers = (
+  root: string,
+  directory = path.join(root, "managed"),
+  watcher: Layer.Layer<Watcher.Service> = Watcher.testLayer,
+) =>
   Layer.mergeAll(
     AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, ManagedPolicy.node, ManagedSettings.node]), [
       ManagedSettings.node.replace(ManagedSettings.configured({ directory })),
@@ -41,7 +46,7 @@ const layers = (root: string, directory = path.join(root, "managed")) =>
       Global.node.replace(Global.layerWith({ config: path.join(root, "global"), home: path.join(root, "home") })),
       Credential.node.replace(emptyCredentialNode),
       WellKnown.node.replace(emptyWellknownNode),
-      Watcher.node.replace(Watcher.testLayer),
+      Watcher.node.replace(watcher),
     ]),
     Watcher.testLayer,
   )
@@ -868,6 +873,32 @@ describe("ManagedSettings service", () => {
         expect(Config.latest(yield* config.entries(), "shell")).toBe("second")
       }).pipe(Effect.provide(layers(tmp.path)))
     }),
+  )
+
+  // The folder is read once at the start and watched after: an edit made in between is read once the watch is in place,
+  // though the watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine.
+  it.live(
+    "reads an edit made the moment it started, with the folder's watch armed late",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "managed/managed-settings.json": { shell: "first" }, "project/.keep": "" })
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          yield* write(tmp.path, { "managed/managed-settings.json": { shell: "second" } })
+          // The row's time limit bounds the wait: an edit that is never read is never seen.
+          while (Config.latest(yield* config.entries(), "shell") !== "second") yield* Effect.sleep("20 millis")
+        }).pipe(
+          Effect.provide(
+            layers(
+              tmp.path,
+              undefined,
+              Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300)))),
+            ),
+          ),
+        )
+      }),
+    30_000,
   )
 
   it.live("publishes config.updated for an edit that changes only restrictions", () =>

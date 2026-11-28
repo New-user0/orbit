@@ -501,8 +501,10 @@ export const layer = (options?: Options) =>
           Stream.runForEach(() => reload),
           Effect.forkScoped({ startImmediately: true }),
         )
+        // Once the watch is in place the folder is read again: what was written since the first read, before the watch
+        // was armed (Parcel's is armed some time after it is asked for), is heard by nothing else.
         yield* watcher
-          .subscribe({ path: directory, type: "directory" })
+          .subscribe({ path: directory, type: "directory" }, PubSub.publish(reloads, undefined).pipe(Effect.asVoid))
           .pipe(
             Effect.flatMap(Stream.runForEach(() => PubSub.publish(reloads, undefined))),
             Effect.forkScoped({ startImmediately: true }),

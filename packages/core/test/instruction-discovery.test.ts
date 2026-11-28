@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Logger, References, Stream } from "effect"
 import fs from "fs/promises"
+import { writeFileSync } from "fs"
 import path from "path"
 import { CompatNames } from "@orbit/compat/names"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -27,6 +28,7 @@ import { emptyCredentialNode, emptyManagedNode, emptyWellknownNode } from "./fix
 import { scriptedMarkdown } from "./fixture/front-matter"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
+import { lateNative } from "./fixture/native-watcher"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { readInitial, readUpdate, state } from "./lib/instructions"
@@ -441,6 +443,50 @@ describe("ConfigInstructionPlugin.Plugin", () => {
                     { directory: AbsolutePath.make(directory) },
                     { projectDirectory: AbsolutePath.make(project) },
                   ),
+                ),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  // A native watch ends when its folder goes away (Watcher.TestInterface.end does what the native one does), and the plugin
+  // forgets it, so the rescan that the end causes watches the file again and a later edit is heard.
+  it.live("watches an instruction file again after its watch ended", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const home = path.join(tmp.path, "home")
+        const project = path.join(home, "repo")
+        const projectFile = path.join(project, "AGENTS.md")
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.writeFile(projectFile, "project")
+          })
+          yield* start()
+          const watcher = yield* Watcher.Test
+          const watches = () =>
+            Effect.map(watcher.subscriptions(), (items) => items.filter((item) => item.path === projectFile).length)
+          expect(yield* watches()).toBe(1)
+          yield* Effect.promise(() => fs.writeFile(projectFile, "changed"))
+          yield* rescanAfter(watcher.end({ type: "update", path: projectFile }))
+          expect(yield* watches()).toBe(2)
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home,
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location({ directory: AbsolutePath.make(project) }, { projectDirectory: AbsolutePath.make(project) }),
                 ),
               ),
             }),
@@ -4070,6 +4116,80 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
         const watcher = yield* Watcher.Test
         const watched = (yield* watcher.subscriptions()).filter((item) => item.type === "directory").map((item) => item.path)
         expect(watched).toEqual([rulesOf(where.repo)])
+      }).pipe(Effect.provide(layerFor(where)))
+    }),
+  )
+
+  // A rules folder is watched before it is scanned: a rule written the moment the first pass is over is heard though the
+  // folder's watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine. The config watches no folder
+  // here, as it watches none of the person's rules folders, so the plugin's watch is the only one.
+  it.live(
+    "hears a rule written the moment the first pass is over, with the folder's watch armed late",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+        yield* Effect.gen(function* () {
+          const { discovery, text } = yield* baseline()
+          expect(text).toContain("A RULE")
+          yield* write(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          // The row's time limit bounds the wait: a rule that is never heard is never loaded.
+          while (!(yield* readBody(yield* discovery.load())).text.includes("B RULE")) yield* Effect.sleep("20 millis")
+        }).pipe(
+          // Real watches for the plugin, in place of the in-memory ones of the other rows.
+          Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300))))),
+          Effect.provide(layerFor(where)),
+        )
+      }),
+    30_000,
+  )
+
+  // What is written while the folder's watch is being made is read by the scan that follows it: a scan made before the
+  // watch would miss it, and the watch, armed after it was written, would never tell of it.
+  it.live("reads a rule written while the folder's watch is being made", () =>
+    Effect.gen(function* () {
+      const where = yield* folders
+      yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+      const late = lateNative(300)
+      let written = false
+      const writing = Watcher.Native.of({
+        subscribe: (input) => {
+          if (input.type === "directory" && input.target === rulesOf(where.repo) && !written) {
+            written = true
+            writeFileSync(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          }
+          return late.subscribe(input)
+        },
+      })
+      yield* Effect.gen(function* () {
+        const { text } = yield* baseline()
+        expect({ written, read: text.includes("B RULE") }).toEqual({ written: true, read: true })
+      }).pipe(
+        Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, writing)))),
+        Effect.provide(layerFor(where)),
+      )
+    }),
+  )
+
+  // A native watch ends when its folder goes away (Watcher.TestInterface.end does what the native one does). The plugin
+  // forgets the folder, and the pass that the last update causes watches it again.
+  it.live("watches a rules folder again after its watch ended", () =>
+    Effect.gen(function* () {
+      const where = yield* folders
+      yield* write(path.join(rulesOf(where.repo), "a.md"), "a")
+      yield* Effect.gen(function* () {
+        yield* baseline()
+        const watcher = yield* Watcher.Test
+        const rules = () =>
+          Effect.map(
+            watcher.subscriptions(),
+            (items) => items.filter((item) => item.type === "directory" && item.path === rulesOf(where.repo)).length,
+          )
+        expect(yield* rules()).toBe(1)
+        yield* watcher.end({ type: "update", path: path.join(rulesOf(where.repo), "a.md") })
+        // The time limit of the row bounds the wait.
+        while ((yield* rules()) < 2) yield* Effect.sleep("20 millis")
+        expect(yield* rules()).toBe(2)
       }).pipe(Effect.provide(layerFor(where)))
     }),
   )

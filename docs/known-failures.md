@@ -143,6 +143,76 @@ it:
   `node-build`, and the two skill folders of the checkout in `config/reload`; during rows: the four replaced roots of
   `config/reload`) and none after. FU-M5-022 keeps only the close of the native layer as a server or an SDK host
   shuts down.
+- core, `config/reload.test.ts` "loads skills when a home compatibility root appears after startup" timing out at 30 s
+  once on Linux (push run 46097880990; the pull_request run of the same commit passed). Two defects of the watch layer,
+  both found by forcing them:
+  - Bun keeps one `fs.watch` per path on Linux. While one stays open after its folder was removed and made again, a
+    new `fs.watch` of the path hears nothing (50 of 50 in a script; 100 of 100 when the stale one was closed after the
+    new one opened). The config keeps its watch of `settings.json` in a vendor root (`onlyIfMissing`) when the root is
+    removed and made again inside its 100 ms reload, and the plugin's watch of the root for its skills folder opened
+    next to it was deaf too, so a skills folder made later was never seen. A file or entries watch whose folder went
+    away now reports it, closes, and ends its stream, so its consumers watch again after it is closed. The close is what
+    lets Bun's one watch of the path go; the end is what tells the consumers. With the watch kept open after its folder
+    went away (`if (!removed) return` in `Watcher.makeNative` made `return`, so it neither closes nor ends), four rows of
+    `config/reload.test.ts` fail on Linux, 3 of 3 runs in Docker, the same with Parcel's end taken out as well
+    (`if (false) end?.()`): "loads skills when ... is removed and made again, and its skills folder comes later" and
+    "loads skills when ... is made again after its removal was read, with the two events as one", each for the two
+    vendor roots (the one beside the project, `../<vendor folder>`, and the one in the home folder). Those roots have a
+    settings watch beside the plugin's watch of the root; the four rows of the `.agents` roots pass. The close and the end each have their own rows:
+    "file: reports it and ends, and a new watch hears the new folder" and "entries: ..."
+    (`test/filesystem/watcher-overlap.test.ts`) fail on Windows when the watch closes but does not end (`input.end?.()`
+    taken out after `close()`), and "a Parcel watch ends its stream on the deletion of its folder"
+    (`test/filesystem/watcher.test.ts`) fails when Parcel's end is `if (error) end?.()`. A watch that only closes, and
+    does not end, fails none of the eight `config/reload.test.ts` rows (Linux, 3 runs in Docker, with Parcel's end taken
+    out too; Windows, 1 run): those rows need the close.
+    The `.agents` roots have no settings watch, and lost the skills folder less often (`home/.agents` 3 of 25 runs under
+    load), for another reason that the recorded watches of a lost run show: Bun's fs.watch on Linux reports a folder that
+    is removed and made again at once as one event (20 of 20 tries at 0 ms, two at 5 ms), the config's raw feed made the
+    plugin look at the folder at that event, when it was not there, and nothing reported it coming back. The plugin's
+    own watch of the folder now reports the removal too, and that report reaches its debounced look, which finds the
+    folder again. The four "made again after its removal was read" rows, which make the folder again the moment the
+    plugin's watch of it ends, also pin the plugin's watch of a root for its skills folder: all four fail without it.
+    A watch that ends is forgotten by
+    its consumers (the instruction files, the configured plugin folders, the plugin modules, the location watcher), which
+    watch again on their next pass ("a consumer watches again after the watch of its folder ended", `test/watch-again.test.ts`,
+    and one row each in `instruction-discovery.test.ts` and `filesystem/watcher.test.ts`). A child named like its folder
+    (`a/a`) is told from the folder's own removal by being there. A child that is removed gives the same event and ends the
+    watch, and there is a short gap until its consumer watches again.
+  - Parcel shares one backend among all the native watches of a process and destroys it when the last one ends. A native
+    watch of any folder that starts while the last one is being ended joins the backend that is going away and hears
+    nothing for good (97 of 100 in a script that did not wait for the end). `Watcher.makeNative` now starts a native
+    watch only once every watch that is being ended has ended, also one whose subscribe was still pending when it was
+    left ("the native watches of a process are made after the ends before them", which fails on the old code by the order of
+    the calls, and "a native watch made while the last native watch of the process is being ended").
+  An unsubscribe that never settles now blocks every later directory subscribe of the process, each until its 10 s limit.
+  The reload row now records the native watches of the config and the plugin (subscribe, update, end, failed end, with
+  the time since the row began) and prints them when the row has run for 20 s, so a recurrence names its cause.
+- core, a file written right after a directory watch was ready was lost on Windows when the machine was busy. Parcel's
+  Windows backend answers subscribe once the read of the folder is queued to its thread, not once it is armed. Written in the
+  turn the binding answered in, with four busy loops for each CPU, a file was lost 21 of 300 times through the binding (7%);
+  with two loops for each CPU, 1 or 2 of 50 on the same machine. A run of the same code through Orbit's own subscribe, which
+  adds turns before it answers, lost 0 or 1 of 50, so the loss depends on how soon the write follows the answer and on the
+  load, and no number below is a rate for every machine. Bun's recursive `fs.watch` is armed when it returns (0 of 100 and 0
+  of 300 lost under the same load), so Windows watches folders with it (`directory-watch.ts`), and Parcel's Windows backend,
+  with its parked and retired watches (FU-M5-022), is gone from the product. Pinned by "a file written in the turn a directory
+  watch answers is heard, with the machine busy" (`test/serial/directory-ready.test.ts`), which asks the primitive that the
+  platform uses for folders (`Watcher.directoryMode()`) with 300 tries and four busy loops for each CPU. Pointed at Parcel on
+  Windows it lost 16 and 21 of 300 files and failed both times; a try passes Parcel with a chance of 0.93 at the lowest
+  rate seen (7%), so 300 tries pass it with a chance of 4 in 10,000,000,000, and with a chance of 2 in 1,000 if its loss were
+  only 2 in 100. `script/test.ts` runs that file alone after the other files, once in a sharded run, and not when rows are
+  picked by name.
+  - Windows keeps a bounded buffer of changes for a watch, and past it (an install, a checkout or a build in the folder) drops
+    them all and gives the watch one event with no name. The watch then compares the folder with what it knew
+    (`directory-watch.ts`), walking it in batches that let the event loop run: a folder of 20,000 files stopped it for 0.74 s
+    when it was walked in one go, and the longest gap is 7 to 12 ms now ("lets the event loop run while it looks at the
+    folder", `test/filesystem/directory-watch.test.ts`, which fails at 400 ms with a walk that does not yield). A folder over
+    100,000 entries is not walked, and what the system drops is reported as a change of the folder as a whole. The rows
+    "a directory watch that is told the system dropped its changes" pin an event that comes while the first look or a
+    comparison is under way, a second drop during a comparison, a close during one, and the folder over the limit. The burst
+    rows ("hears the real file that follows 2000 ignored files", and 5000) lost the real file on the watch that only reads what
+    it is told: both rows failed 2 of 2 on `53d66f6b` in the review, and on the Windows machine of this branch the 2000 row
+    failed and the 5000 row passed there. The plugin source and the plugin modules watch a folder that may hold a project with
+    the same ignore list as the config (`Watcher.dependencyFolders`), so an install in a plugin folder is not looked at.
 - cli, the trust-doors control that runs a node with a model and the YAML `permissions:auto` row of `flow.test.ts`: a
   first Ollama `/api/tags` read that ran past its 1 s limit was kept as a fresh answer for 30 s and not tried again
   before the interval (FU-M3-385). A read that fails, times out or is interrupted now leaves the cache as it was, and
