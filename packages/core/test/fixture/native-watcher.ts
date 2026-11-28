@@ -27,6 +27,18 @@ export function processNative(
 }
 
 /**
+ * The file's native watches, with each folder watch armed `ms` after it is asked for, as Parcel's is on a busy machine: a
+ * consumer that reads a folder before its watch is armed loses what is written in between, for good.
+ */
+export function lateNative(ms: number) {
+  const real = processNative(Watcher.binding, Watcher.backend())
+  return Watcher.Native.of({
+    subscribe: (input) =>
+      input.type === "directory" ? Effect.sleep(ms).pipe(Effect.andThen(real.subscribe(input))) : real.subscribe(input),
+  })
+}
+
+/**
  * For `Watcher.nativeNode.replace`: the real binding, with the file's watches. A row whose runtime is built apart
  * from the row's own memo map (`Layer.fresh`, or a plain `test` that calls Effect.runPromise) replaces the node with it.
  */

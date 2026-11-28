@@ -15,7 +15,7 @@ import { PluginModule } from "@orbit/core/plugin/module"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
 import { tempGlobalLayer } from "./fixture/global"
-import { processNative } from "./fixture/native-watcher"
+import { lateNative, processNative } from "./fixture/native-watcher"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -190,13 +190,7 @@ describe("a plugin whose package is installed later", () => {
       ]
       // A native watch of a folder that is armed some time after it is asked for, as Parcel's is on a busy machine: the
       // install, which comes the moment operations() returns, is heard only when operations() waits for it.
-      const real = processNative(Watcher.binding, Watcher.backend())
-      const late = Watcher.Native.of({
-        subscribe: (input) =>
-          input.type === "directory"
-            ? Effect.sleep("300 millis").pipe(Effect.andThen(real.subscribe(input)))
-            : real.subscribe(input),
-      })
+      const late = lateNative(300)
       yield* Effect.gen(function* () {
         const source = yield* ConfigPluginSource.Service
         yield* source.operations()

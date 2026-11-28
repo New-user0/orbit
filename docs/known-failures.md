@@ -152,16 +152,21 @@ it:
     removed and made again inside its 100 ms reload, and the plugin's watch of the root for its skills folder opened
     next to it was deaf too, so a skills folder made later was never seen. A file or entries watch whose folder went
     away now reports it, closes, and ends its stream, so its consumers watch again after it is closed
-    ("a file or entries watch of a folder that is removed and made again", `test/filesystem/watcher-overlap.test.ts`;
-    "loads skills when ... is removed and made again, and its skills folder comes later", `config/reload.test.ts`, which
-    fails on the old code for both vendor roots every time. The `.agents` roots have no settings watch, and lost the
-    skills folder less often on the old code (`home/.agents` 3 of 25 runs under load), for another reason that the recorded
-    watches of a lost run show: Bun's fs.watch on Linux reports a folder that is removed and made again at once as one
-    event (20 of 20 tries at 0 ms, two at 5 ms), the config's raw feed made the plugin look at the folder at that event, when
-    it was not there, and nothing reported it coming back. The plugin's own watch of the folder now reports the removal too,
-    and that report reaches its debounced look, which finds the folder again ("loads skills when ... is made again after its
-    removal was read, with the two events as one", `config/reload.test.ts`, which fails on all four roots with the watches
-    of the old code and passes now). A watch that ends is forgotten by
+    (`test/filesystem/watcher-overlap.test.ts`: "file: reports it and ends, and a new watch hears the new folder" and
+    "entries: ..." fail when the file and entries watch of `Watcher.makeNative` is kept open after its folder went away).
+    Parcel's watch of a folder ends on the deletion of its folder too ("a Parcel watch ends its stream on the deletion of
+    its folder", `test/filesystem/watcher.test.ts`, which fails when that end is taken out). The `.agents` roots have no
+    settings watch, and lost the skills folder less often (`home/.agents` 3 of 25 runs under load), for another reason
+    that the recorded watches of a lost run show: Bun's fs.watch on Linux reports a folder that is removed and made again
+    at once as one event (20 of 20 tries at 0 ms, two at 5 ms), the config's raw feed made the plugin look at the folder at
+    that event, when it was not there, and nothing reported it coming back. The plugin's own watch of the folder now
+    reports the removal too, and that report reaches its debounced look, which finds the folder again. The rows of
+    `config/reload.test.ts` for the four roots ("loads skills when ... is removed and made again, and its skills folder
+    comes later", and "loads skills when ... is made again after its removal was read, with the two events as one", which
+    makes the folder again the moment the plugin's watch of it ends) pin the plugin's watch of a root for its skills
+    folder: all four roots of the second fail without it. They do not pin the ends above: with both ends taken out, all
+    eight rows passed on Linux (3 runs in Docker) and with the file and entries end taken out on Windows (1 run). A watch
+    that ends is forgotten by
     its consumers (the instruction files, the configured plugin folders, the plugin modules, the location watcher), which
     watch again on their next pass ("a consumer watches again after the watch of its folder ended", `test/watch-again.test.ts`,
     and one row each in `instruction-discovery.test.ts` and `filesystem/watcher.test.ts`). A child named like its folder

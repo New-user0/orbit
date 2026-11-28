@@ -36,7 +36,7 @@ import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { location } from "../fixture/location"
-import { processNative } from "../fixture/native-watcher"
+import { lateNative, processNative } from "../fixture/native-watcher"
 import { tmpdir } from "../fixture/tmpdir"
 
 const it = testEffect(
@@ -695,6 +695,46 @@ describe("config plugin reloads", () => {
         ]),
       ),
       Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+    ),
+  )
+
+  // A skills folder is watched before it is read, and again on every reload, which asks for its watches again: a skill
+  // written the moment a load is over is heard though each folder watch is armed 300 ms after it is asked for, as Parcel's
+  // is on a busy machine.
+  it.live("hears a skill written the moment a load is over, with folder watches armed late", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const folder = path.join(tmp.path, "skills")
+          yield* Effect.promise(() => fs.mkdir(folder))
+          const document = new Document({
+            type: "document",
+            path: AbsolutePath.make(path.join(tmp.path, "orbit.json")),
+            info: decode({ skills: [folder] }),
+          })
+          return yield* Effect.gen(function* () {
+            const plugins = yield* Plugin.Service
+            const skills = yield* Skill.Service
+            const has = (id: string) => skills.list().pipe(Effect.map((items) => items.some((item) => item.id === id)))
+            const skill = (id: string) => `---\nname: ${id}\ndescription: ${id}\n---\nTest skill`
+            yield* ConfigSkillPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+            // The first load, and the reload that the first skill causes.
+            yield* Effect.promise(() => Bun.write(path.join(folder, "first", "SKILL.md"), skill("first")))
+            // The row's time limit bounds the waits: a skill that is never heard is never loaded.
+            yield* waitUntil(has("first"))
+            yield* Effect.promise(() => Bun.write(path.join(folder, "second", "SKILL.md"), skill("second")))
+            yield* waitUntil(has("second"))
+          }).pipe(
+            Effect.provide(
+              Layer.merge(
+                Config.testLayer([document]),
+                Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300)))),
+              ),
+            ),
+            Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+          )
+        }),
+      ),
     ),
   )
 
