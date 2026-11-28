@@ -188,17 +188,26 @@ describe("a plugin whose package is installed later", () => {
           info: Schema.decodeUnknownSync(Info)({ plugins: [plugin] }),
         }),
       ]
+      // A native watch of a folder that is armed some time after it is asked for, as Parcel's is on a busy machine: the
+      // install, which comes the moment operations() returns, is heard only when operations() waits for it.
+      const real = processNative(Watcher.binding, Watcher.backend())
+      const late = Watcher.Native.of({
+        subscribe: (input) =>
+          input.type === "directory"
+            ? Effect.sleep("300 millis").pipe(Effect.andThen(real.subscribe(input)))
+            : real.subscribe(input),
+      })
       yield* Effect.gen(function* () {
         const source = yield* ConfigPluginSource.Service
         yield* source.operations()
         const changed = yield* source.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
-        // The watch of the folder is ready when operations() returns.
         yield* Effect.promise(() => install(plugin))
         yield* Fiber.join(changed)
       }).pipe(
         Effect.provide(
           AppNodeBuilder.build(LayerNode.group([ConfigPluginSource.node]), [
             Config.node.replace(Config.testLayer(entries)),
+            Watcher.node.replace(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, late)))),
             Location.node.replace(
               Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(root) }))),
             ),

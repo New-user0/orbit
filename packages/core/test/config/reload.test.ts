@@ -1,6 +1,6 @@
 import path from "path"
 import fs from "fs/promises"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import { CompatNames } from "@orbit/compat/names"
 import { Document, Event, Info } from "@orbit/schema/config"
@@ -43,9 +43,12 @@ const it = testEffect(
   Layer.merge(PluginTestLayer, AppNodeBuilder.build(LayerNode.group([AppProcess.node, ShellSelect.node, Job.node]))),
 )
 // The process's native watches (the config's and the plugins', file and entries watches too), with each subscribe, update,
-// end and failed end written to `seen` with the time since the row began.
-function recorded(seen: string[], began: number): Watcher.NativeInterface {
-  const note = (line: string) => seen.push(`${String(Date.now() - began).padStart(6)} ms ${line}`)
+// end and failed end written to `seen` with the time since the row began, and handed to `noted` as it happens.
+function recorded(seen: string[], began: number, noted?: (line: string) => void): Watcher.NativeInterface {
+  const note = (line: string) => {
+    seen.push(`${String(Date.now() - began).padStart(6)} ms ${line}`)
+    noted?.(line)
+  }
   const real = processNative(Watcher.binding, Watcher.backend())
   return Watcher.Native.of({
     subscribe: (input) => {
@@ -281,8 +284,10 @@ describe("config plugin reloads", () => {
   // Bun's fs.watch on Linux reports a folder that is removed and made again at once as one event (the two within 5 ms are
   // one; 20 of 20 tries). The first is read at once, when the folder is not there, and nothing reports it coming back. The
   // native watches here collapse an event on a path that follows another within 300 ms, which is what the system does to
-  // the two, and the folder is made again once the plugin has looked at its absence. A source that does not watch the folder
-  // again is lost for good (home/.agents, 3 of 25 runs with the machine busy, before).
+  // the two, and the folder is made again in the moment its watch ends, as it is at once: made later, after the plugin
+  // looked again (its look is 100 ms after the change), it is a change the system reports, which the 300 ms would drop.
+  // A source that does not watch the folder again is lost for good (home/.agents, 3 of 25 runs with the machine busy,
+  // before).
   for (const input of [
     { root: CompatNames.agents, global: false },
     { root: `../${CompatNames.vendor.directory}`, global: false },
@@ -296,7 +301,17 @@ describe("config plugin reloads", () => {
             const project = path.join(tmp.path, "project")
             const root = path.resolve(project, input.root)
             const seen: string[] = []
-            const native = collapsing(recorded(seen, Date.now()), 300)
+            const skillsFolder = path.join(root, "skills")
+            let removed = false
+            let made = false
+            const native = collapsing(
+              recorded(seen, Date.now(), (line) => {
+                if (!removed || made || line !== `unsubscribed file ${skillsFolder}`) return
+                made = true
+                mkdirSync(root)
+              }),
+              300,
+            )
             yield* Effect.promise(async () => {
               await fs.mkdir(path.join(project, "home"), { recursive: true })
               await fs.mkdir(path.join(project, "global"))
@@ -313,10 +328,10 @@ describe("config plugin reloads", () => {
                 seen.filter((line) => line.includes(name) && line.endsWith(`${path.sep}skills`)).length
               yield* waitUntil(Effect.sync(() => watches("subscribe file") > 0))
               const before = watches("subscribe file")
+              removed = true
               yield* Effect.promise(() => fs.rm(root, { recursive: true }))
-              // The plugin looked at the folder's absence: it ended the watch of the folder it had.
-              yield* waitUntil(Effect.sync(() => watches("unsubscribed file") > 0))
-              yield* Effect.promise(() => fs.mkdir(root))
+              // The plugin's watch of the folder ended with it, and the folder was made again in that moment.
+              yield* waitUntil(Effect.sync(() => made))
               // The row's time limit bounds the waits: a folder that is not watched again is never heard.
               yield* waitUntil(Effect.sync(() => watches("subscribe file") > before))
               yield* Effect.promise(() => Bun.write(path.join(root, "skills", "probe", "SKILL.md"), probeSkill("Later")))

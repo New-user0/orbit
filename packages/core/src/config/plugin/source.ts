@@ -4,7 +4,7 @@ import { Directory, Document, type Entry } from "@orbit/schema/config"
 import { ConfigPlugin } from "@orbit/schema/config/plugin"
 import { FSUtil } from "@orbit/util/fs-util"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
-import { Context, Effect, Layer, Option, PubSub, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, PubSub, Scope, Stream } from "effect"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Config } from "../../config.js"
@@ -57,21 +57,31 @@ export const layer = Layer.effect(
         // The config change feed already covers {plugin,plugins} directories.
         if (isPluginSource(entries, operation.target)) continue
         watched.add(operation.target)
-        const updates = yield* watcher.subscribe({
-          path: operation.target,
-          type: (yield* fs.isDir(operation.target)) ? "directory" : "file",
-          // An install makes the plugin's node_modules, which is heard; what it puts in it, by the thousand, is not.
-          ignore: Watcher.pluginFolders,
-        })
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe(
+          {
+            path: operation.target,
+            type: (yield* fs.isDir(operation.target)) ? "directory" : "file",
+            // An install makes the plugin's node_modules, which is heard; what it puts in it, by the thousand, is not.
+            ignore: Watcher.pluginFolders,
+          },
+          Deferred.succeed(ready, undefined),
+        )
         yield* updates.pipe(
           Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),
           Effect.catchCause((cause) =>
             Effect.logError("configured plugin watch failed", { target: operation.target, cause }),
           ),
-          // A watch ends when its folder goes away. The target is forgotten, so the next scan watches it again.
-          Effect.ensuring(Effect.sync(() => watched.delete(operation.target))),
+          // A watch ends when its folder goes away. The target is forgotten, so the next scan watches it again. A watch
+          // that could not be made ends at once, and must not leave the scan waiting.
+          Effect.ensuring(
+            Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.sync(() => watched.delete(operation.target)))),
+          ),
           Effect.forkScoped({ startImmediately: true }),
         )
+        // The scan returns once the folder is watched (Parcel's watch is armed some time after it is asked for), so a
+        // change made after it is heard.
+        yield* Deferred.await(ready)
       }
     })
 
