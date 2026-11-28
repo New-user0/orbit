@@ -1,7 +1,7 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { Config } from "@orbit/core/config"
 import { ConfigPluginSource } from "@orbit/core/config/plugin/source"
@@ -102,7 +102,7 @@ describe("a consumer watches again after the watch of its folder ended", () => {
         // A plugin folder holds its dependencies, which an install changes by the thousand: they are left out of the watch.
         const watched = (yield* native.subscriptions()).find((item) => item.path === plugin)
         expect(watched?.type === "directory" ? [...(watched.ignore ?? [])].sort() : undefined).toEqual(
-          [...Watcher.dependencyFolders].sort(),
+          [...Watcher.pluginFolders].sort(),
         )
         yield* native.end({ type: "update", path: plugin })
         // The watch is forgotten as its stream ends, so a scan after that watches the folder again. The time limit of the test bounds the wait.
@@ -116,24 +116,172 @@ describe("a consumer watches again after the watch of its folder ended", () => {
   )
 })
 
-// What a watch of a folder that may hold a project leaves out: the dependencies and the repository.
+// A plugin that misses a package is loaded again once the package is installed: the loader tracks
+// `<plugin>/node_modules/<name>`, and the watch waits for each part of that path to be made. Each change is followed by a
+// load, as the plugin host does, until one finds the package. A change that is never heard ends in the row's time limit.
+describe("a plugin whose package is installed later", () => {
+  const dependency = (plugin: string) => path.join(plugin, "node_modules", "example-dep")
+  const install = async (plugin: string) => {
+    await Bun.write(
+      path.join(dependency(plugin), "package.json"),
+      JSON.stringify({ name: "example-dep", type: "module", main: "index.js" }),
+    )
+    await Bun.write(path.join(dependency(plugin), "index.js"), 'export default { id: "installed", async setup() {} }')
+  }
+  const rows = [
+    { name: "is loaded again by the plugin modules, when the install makes node_modules", other: false, wait: 0 },
+    {
+      name: "is loaded again by the plugin modules, when the install comes a while after the load",
+      other: false,
+      wait: 300,
+    },
+    // Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already
+    // looked in is not found by a later import (docs/follow-ups.md): the row holds the watch to telling of the install.
+    { name: "is told of by the plugin modules, when node_modules holds another package", other: true, wait: 0 },
+  ]
+  for (const row of rows)
+    it.live(row.name, () =>
+      Effect.gen(function* () {
+        const plugin = path.join((yield* tmpdirScoped()).path, "plugin")
+        yield* Effect.promise(async () => {
+          await Bun.write(path.join(plugin, "package.json"), JSON.stringify({ name: "p", type: "module" }))
+          await Bun.write(path.join(plugin, "index.ts"), 'export { default } from "example-dep"')
+          if (row.other) await Bun.write(path.join(plugin, "node_modules", "other", "index.js"), "export {}")
+        })
+        const modules = yield* PluginModule.make()
+        const operation = { type: "add" as const, target: plugin, options: {} }
+        expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+        let changes = 0
+        yield* modules.changes().pipe(
+          Stream.runForEach(() => Effect.sync(() => changes++)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        // The load returns once the watch is ready, so an install at once comes after it.
+        if (row.wait) yield* Effect.sleep(row.wait)
+        yield* Effect.promise(() => install(plugin))
+        if (row.other) {
+          yield* until(() => changes > 0)
+          // The load after the change still does not find the package: Bun's resolver kept the folder's old listing.
+          return expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+        }
+        const loaded = yield* Effect.gen(function* () {
+          for (let seen = 0; ; ) {
+            yield* until(() => changes > seen)
+            seen = changes
+            const exit = yield* modules.load(operation).pipe(Effect.exit)
+            if (Exit.isSuccess(exit)) return exit.value
+          }
+        })
+        expect(loaded).toMatchObject({ id: "installed" })
+      }),
+    )
+
+  it.live("is offered again by the plugin source, when the install makes node_modules", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      const plugin = path.join(root, "external", "plugin")
+      yield* Effect.promise(() => Bun.write(path.join(plugin, "server.ts"), "export default 1;"))
+      const entries = [
+        new Document({
+          type: "document",
+          path: AbsolutePath.make(path.join(root, "orbit.json")),
+          info: Schema.decodeUnknownSync(Info)({ plugins: [plugin] }),
+        }),
+      ]
+      yield* Effect.gen(function* () {
+        const source = yield* ConfigPluginSource.Service
+        yield* source.operations()
+        const changed = yield* source.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+        // The watch of the folder is ready when operations() returns.
+        yield* Effect.promise(() => install(plugin))
+        yield* Fiber.join(changed)
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([ConfigPluginSource.node]), [
+            Config.node.replace(Config.testLayer(entries)),
+            Location.node.replace(
+              Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(root) }))),
+            ),
+          ]),
+        ),
+      )
+    }),
+  )
+})
+
+// A file that is not there is watched for by name in the nearest folder above it that is: nothing below that folder is
+// watched or read, so a node_modules of thousands of packages, or the home folder, is not walked.
 const itTest = testEffect(
   Layer.merge(AppNodeBuilder.build(Npm.node, [Global.node.replace(tempGlobalLayer)]), Watcher.testLayer),
 )
-describe("the folder that a plugin module is watched through", () => {
-  itTest.live("leaves out the dependencies and the repository", () =>
+describe("what a plugin module watches for a file that is not there", () => {
+  const rows = [
+    {
+      name: "a helper whose folder is not there either",
+      files: { "plugin/index.ts": 'export { default } from "../shared/new/helper.ts"' },
+      watched: { path: ".", names: ["shared"] },
+    },
+    {
+      name: "a package missing from a node_modules that holds others",
+      files: {
+        "plugin/package.json": JSON.stringify({ name: "p", type: "module" }),
+        "plugin/index.ts": 'export { default } from "example-dep"',
+        "plugin/node_modules/other/index.js": "export {}",
+      },
+      watched: { path: "plugin/node_modules", names: ["example-dep"] },
+    },
+  ]
+  for (const row of rows)
+    itTest.live(row.name, () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        yield* Effect.promise(() =>
+          Promise.all(
+            Object.entries(row.files).map(([file, text]) => Bun.write(path.join(directory.path, file), text)),
+          ),
+        )
+        const modules = yield* PluginModule.make()
+        yield* modules
+          .load({ type: "add" as const, target: path.join(directory.path, "plugin"), options: {} })
+          .pipe(Effect.exit)
+        const native = yield* Watcher.Test
+        const subscriptions = yield* native.subscriptions()
+        expect(subscriptions.filter((item) => item.type === "directory")).toEqual([])
+        expect(subscriptions.filter((item) => item.type === "entries")).toEqual([
+          { path: path.join(directory.path, row.watched.path), type: "entries", names: row.watched.names },
+        ])
+      }),
+    )
+})
+
+// The watch of a part of the path is made after the part is there, and what was written before it is told of by nothing:
+// the watch tells of a change once it is made, so a load reads what the install wrote by then.
+describe("a plugin module that waited for a package", () => {
+  itTest.live("tells of a change once it watches the package, though nothing in it was heard", () =>
     Effect.gen(function* () {
-      const directory = yield* tmpdirScoped()
-      const entry = path.join(directory.path, "plugin/index.ts")
-      yield* Effect.promise(() => Bun.write(entry, 'export { default } from "../shared/new/helper.ts"'))
+      const plugin = path.join((yield* tmpdirScoped()).path, "plugin")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(plugin, "package.json"), JSON.stringify({ name: "p", type: "module" }))
+        await Bun.write(path.join(plugin, "index.ts"), 'export { default } from "example-dep"')
+      })
       const modules = yield* PluginModule.make()
-      yield* modules.load({ type: "add" as const, target: path.dirname(entry), options: {} }).pipe(Effect.exit)
-      const native = yield* Watcher.Test
-      // Neither the helper nor its folder is there, so the nearest folder that is is watched, whole.
-      const watched = (yield* native.subscriptions()).find((item) => item.path === directory.path)
-      expect(watched?.type === "directory" ? [...(watched.ignore ?? [])].sort() : undefined).toEqual(
-        [...Watcher.dependencyFolders].sort(),
+      yield* modules.load({ type: "add" as const, target: plugin, options: {} }).pipe(Effect.exit)
+      let changes = 0
+      yield* modules.changes().pipe(
+        Stream.runForEach(() => Effect.sync(() => changes++)),
+        Effect.forkScoped({ startImmediately: true }),
       )
+      const dependency = path.join(plugin, "node_modules", "example-dep")
+      yield* Effect.promise(() => Bun.write(path.join(dependency, "index.js"), "export default {}"))
+      // The one event the system gives: node_modules was made. What the install wrote in it came before any watch of it.
+      const native = yield* Watcher.Test
+      yield* native.emit({ type: "create", path: path.join(plugin, "node_modules") })
+      yield* until(() => changes > 0)
+      expect((yield* native.subscriptions()).at(-1)).toEqual({
+        path: dependency,
+        type: "directory",
+        ignore: [...Watcher.dependencyFolders].toSorted(),
+      })
     }),
   )
 })

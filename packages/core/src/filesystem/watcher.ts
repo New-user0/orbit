@@ -36,6 +36,12 @@ export function backend() {
 /** What a watch of a folder that holds a project leaves out: the dependencies and the repository, which change by the thousand. */
 export const dependencyFolders = ["node_modules", ".git", "**/{node_modules,.git}/**"] as const
 
+/**
+ * What a watch of a plugin folder leaves out: the repository, every dependency folder below the top, and what the plugin's
+ * own node_modules holds. That folder itself is watched: an install that makes it is a change of the plugin.
+ */
+export const pluginFolders = [".git", "**/.git/**", "node_modules/*", "node_modules/*/**", "*/**/node_modules/**"] as const
+
 export const hasNativeBinding = () => !!binding()
 export type Update = ParcelWatcher.Event
 
