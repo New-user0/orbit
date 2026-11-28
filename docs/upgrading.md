@@ -5888,7 +5888,8 @@ just after a start could be missed until the next one. Orbit now watches folders
 cases the tests pin: a case-only rename is a delete of the old name and a create of the new one, an ignored folder and
 what is in it are not reported, and a change inside a folder is not an update of the folder. When Windows drops its changes
 because too many came at once (an install, a checkout or a build in the watched folder), the watch compares the folder with
-what it knew and reports the difference, so a file made after such a burst is heard. Linux and macOS keep Parcel's watcher.
+what it knew and reports the difference, walking the folder in batches so that the process keeps running, so a file made after
+such a burst is heard. Linux and macOS keep Parcel's watcher.
 
 **Affects:** Windows users who edit config, skills or plugins while Orbit runs.
 

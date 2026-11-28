@@ -1,68 +1,28 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
-import fs from "fs"
-import os from "os"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
-import { Effect, Fiber, Layer, Stream } from "effect"
-import { Watcher } from "@orbit/core/filesystem/watcher"
-import { processNative } from "../fixture/native-watcher"
-import { withTempDir } from "../fixture/tmpdir"
-import { testEffect } from "../lib/effect"
 
-setDefaultTimeout(120_000)
-const it = testEffect(Layer.empty)
+setDefaultTimeout(300_000)
 
-// With the machine this busy Parcel's Windows backend lost 15 of 60 and 18 of 30 such files, so 30 tries leave it a chance of
-// 2 in 100,000 to pass (0.7 to the 30th power).
-const TRIES = 30
+// With four busy loops for each CPU, Parcel's Windows backend lost 21 of 300 files written in the turn its subscribe answered
+// in (7%; 1 or 2 of 50 with two loops for each CPU, on the same machine, and more with other work running beside it). A try
+// passes it with a chance of 0.93, so 300 tries leave it a chance of 4 in 10,000,000,000 to pass, and 2 in 1,000 if it lost
+// only 2 in 100.
+const TRIES = 300
 
-const realLayer = Watcher.layer().pipe(
-  Layer.provide(Layer.succeed(Watcher.Native, processNative(Watcher.binding, Watcher.backend()))),
-)
-
-// This file runs alone, after the others (`script/test.ts`): it keeps every CPU busy, and the rows that run beside it would
-// see a machine that is not the one they are written for.
+// This file runs alone, after the others (script/test.ts): the process it starts keeps every CPU busy, and the rows that
+// run beside it would see a machine that is not the one they are written for.
 //
-// A watch is ready when its subscribe is answered, and a file written at that moment is heard. Parcel's Windows backend
-// answers before it has queued the read of the folder, and loses such a file when the machine is busy, so Windows watches
-// folders with Bun's fs.watch, which is armed when it returns. The write is made inside the readiness callback itself, with
-// the busy loops already running hot.
-describe("a file written the moment a directory watch is ready", () => {
-  it.live("is heard, with the machine busy", () =>
-    withTempDir((tmp) =>
-      Effect.gen(function* () {
-        const busy = yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            Array.from({ length: os.availableParallelism() * 2 }, () =>
-              Bun.spawn([process.execPath, "-e", "const end = Date.now() + 180000; while (Date.now() < end) {}"], {
-                stdout: "ignore",
-                stderr: "ignore",
-              }),
-            ),
-          ),
-          (children) => Effect.sync(() => children.forEach((child) => child.kill())),
-        )
-        expect(busy.length).toBeGreaterThan(0)
-        // The loops are hot before the first try.
-        yield* Effect.sleep("2 seconds")
-        const service = yield* Watcher.Service
-        yield* Effect.forEach(
-          Array.from({ length: TRIES }, (_, index) => index),
-          (index) =>
-            Effect.gen(function* () {
-              const folder = path.join(tmp.path, `ready-${index}`)
-              fs.mkdirSync(folder)
-              const heard: string[] = []
-              const written = Effect.sync(() => fs.writeFileSync(path.join(folder, "x.txt"), "x"))
-              const watch = yield* service.subscribe({ path: folder, type: "directory" }, written).pipe(
-                Effect.flatMap(Stream.runForEach((item) => Effect.sync(() => heard.push(path.basename(item.path))))),
-                Effect.forkChild({ startImmediately: true }),
-              )
-              // A file that is never heard ends in the row's time limit.
-              while (!heard.includes("x.txt")) yield* Effect.sleep("20 millis")
-              yield* Fiber.interrupt(watch)
-            }),
-        )
-      }).pipe(Effect.provide(realLayer)),
-    ),
-  )
+// A watch is ready when its subscribe is answered, and a file written in that turn is heard. The probe asks for the primitive
+// that Orbit watches folders with on this platform (Watcher.directoryMode()): Bun's fs.watch on Windows, which is armed when
+// it returns, and Parcel's binding elsewhere, which is armed when its promise resolves. Parcel's Windows backend answers
+// before it has queued the read of the folder, which is why Windows does not use it.
+describe("a file written in the turn a directory watch answers", () => {
+  test("is heard, with the machine busy", async () => {
+    const probe = Bun.spawn([process.execPath, path.join(import.meta.dir, "..", "fixture", "ready-probe.ts"), String(TRIES)], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [out, code] = await Promise.all([new Response(probe.stdout).text(), probe.exited])
+    expect({ out: out.trim().split(": ")[1], code }).toEqual({ out: `lost 0 of ${TRIES}`, code: 0 })
+  })
 })

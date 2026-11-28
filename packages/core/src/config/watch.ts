@@ -2,7 +2,7 @@ export * as ConfigWatch from "./watch.js"
 
 import path from "path"
 import { FSUtil } from "@orbit/util/fs-util"
-import type { Watcher } from "../filesystem/watcher.js"
+import { Watcher } from "../filesystem/watcher.js"
 import type { ConfigDiscovery } from "./discovery.js"
 
 // The memory folders at the top of an `.orbit` root, which the agent writes and config never reads.
@@ -30,9 +30,7 @@ export function plan(sources: ConfigDiscovery.Sources) {
         path,
         type: "directory" as const,
         ignore: [
-          "node_modules",
-          ".git",
-          "**/{node_modules,.git}/**",
+          ...Watcher.dependencyFolders,
           // Team memory (`.orbit/team-memory`) and agent memory (`.orbit/agent-memory`, `.orbit/agent-memory-local`)
           // are written by the agent, not read as config, so their writes must not reload anything. Only those folders
           // at the top of an `.orbit` root are left out: a skill, agent or command in a folder of the same name further

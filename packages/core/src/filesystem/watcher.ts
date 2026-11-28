@@ -33,6 +33,9 @@ export function backend() {
   if (process.platform === "linux") return "inotify"
 }
 
+/** What a watch of a folder that holds a project leaves out: the dependencies and the repository, which change by the thousand. */
+export const dependencyFolders = ["node_modules", ".git", "**/{node_modules,.git}/**"] as const
+
 export const hasNativeBinding = () => !!binding()
 export type Update = ParcelWatcher.Event
 

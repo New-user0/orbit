@@ -57,6 +57,8 @@ const layer = Layer.effect(
     const lock = Semaphore.makeUnsafe(1)
     let stopped = false
     let active: { path: string; scope: Scope.Closeable } | undefined
+    // The scope of a watch that ended and waits for its folder to come back: it is no longer the active one.
+    let waiting: Scope.Closeable | undefined
     const reconcile = (): Effect.Effect<void> =>
       lock.withPermit(
         Effect.gen(function* () {
@@ -83,15 +85,17 @@ const layer = Layer.effect(
             // The folder may not be back yet: the folder around it says when it is. It is looked at once the watch of the
             // folder around it is in place, so a folder that came back before is not waited for.
             const folder = path.dirname(next)
+            waiting = scope
             const ready = yield* Deferred.make<void>()
             const back = yield* watcher.subscribe(
               { path: path.dirname(folder), type: "entries", names: [path.basename(folder)] },
               Deferred.succeed(ready, undefined),
             )
-            const waiting = yield* Stream.runHead(back).pipe(Effect.forkChild({ startImmediately: true }))
+            const waited = yield* Stream.runHead(back).pipe(Effect.forkChild({ startImmediately: true }))
             yield* Deferred.await(ready)
-            if (yield* fs.isDir(folder)) yield* Fiber.interrupt(waiting)
-            else yield* Fiber.join(waiting)
+            if (yield* fs.isDir(folder)) yield* Fiber.interrupt(waited)
+            else yield* Fiber.join(waited)
+            waiting = undefined
             yield* reconcile()
             // This watch is over, and so is what holds it.
             yield* Scope.close(scope, Exit.void)
@@ -118,6 +122,8 @@ const layer = Layer.effect(
           stopped = true
           if (active) yield* Scope.close(active.scope, Exit.void)
           active = undefined
+          if (waiting) yield* Scope.close(waiting, Exit.void)
+          waiting = undefined
         }),
       ),
     )

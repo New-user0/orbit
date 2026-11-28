@@ -176,17 +176,32 @@ it:
   An unsubscribe that never settles now blocks every later directory subscribe of the process, each until its 10 s limit.
   The reload row now records the native watches of the config and the plugin (subscribe, update, end, failed end, with
   the time since the row began) and prints them when the row has run for 20 s, so a recurrence names its cause.
-- core, a file written right after a directory watch was ready was lost on Windows when the machine was busy: Parcel's
-  Windows backend answers subscribe once the read of the folder is queued to its thread, not once it is armed. A script
-  that wrote inside the readiness callback lost 15 of 60 and 18 of 30 files with 32 busy processes on 16 CPUs, and none of
-  100 with Bun's recursive `fs.watch`, which is armed when it returns. Windows now watches folders with it
-  (`directory-watch.ts`), so Parcel's Windows backend, with its parked and retired watches (FU-M5-022), is gone from the
-  product. Pinned by "a file written the moment a directory watch is ready is heard, with the machine busy"
-  (`test/serial/directory-ready.test.ts`, which `script/test.ts` runs alone after the other files, once in a sharded run,
-  and which fails on Parcel on Windows), by "hears the real file that follows 2000 ignored files" and 5000
-  (`test/filesystem/directory-watch.test.ts`: Windows drops its changes past a buffer, the 2000 row fails on a watch
-  that only reads what it is told, and the 5000 row passed on it as well), and by the rows of that file that run the same operations
-  on every backend.
+- core, a file written right after a directory watch was ready was lost on Windows when the machine was busy. Parcel's
+  Windows backend answers subscribe once the read of the folder is queued to its thread, not once it is armed. Written in the
+  turn the binding answered in, with four busy loops for each CPU, a file was lost 21 of 300 times through the binding (7%);
+  with two loops for each CPU, 1 or 2 of 50 on the same machine. A run of the same code through Orbit's own subscribe, which
+  adds turns before it answers, lost 0 or 1 of 50, so the loss depends on how soon the write follows the answer and on the
+  load, and no number below is a rate for every machine. Bun's recursive `fs.watch` is armed when it returns (0 of 100 and 0
+  of 300 lost under the same load), so Windows watches folders with it (`directory-watch.ts`), and Parcel's Windows backend,
+  with its parked and retired watches (FU-M5-022), is gone from the product. Pinned by "a file written in the turn a directory
+  watch answers is heard, with the machine busy" (`test/serial/directory-ready.test.ts`), which asks the primitive that the
+  platform uses for folders (`Watcher.directoryMode()`) with 300 tries and four busy loops for each CPU. Pointed at Parcel on
+  Windows it lost 16 and 21 of 300 files and failed both times; a try passes Parcel with a chance of 0.93 at the lowest
+  rate seen (7%), so 300 tries pass it with a chance of 4 in 10,000,000,000, and with a chance of 2 in 1,000 if its loss were
+  only 2 in 100. `script/test.ts` runs that file alone after the other files, once in a sharded run, and not when rows are
+  picked by name.
+  - Windows keeps a bounded buffer of changes for a watch, and past it (an install, a checkout or a build in the folder) drops
+    them all and gives the watch one event with no name. The watch then compares the folder with what it knew
+    (`directory-watch.ts`), walking it in batches that let the event loop run: a folder of 20,000 files stopped it for 0.74 s
+    when it was walked in one go, and the longest gap is 7 to 12 ms now ("lets the event loop run while it looks at the
+    folder", `test/filesystem/directory-watch.test.ts`, which fails at 400 ms with a walk that does not yield). A folder over
+    100,000 entries is not walked, and what the system drops is reported as a change of the folder as a whole. The rows
+    "a directory watch that is told the system dropped its changes" pin an event that comes while the first look or a
+    comparison is under way, a second drop during a comparison, a close during one, and the folder over the limit. The burst
+    rows ("hears the real file that follows 2000 ignored files", and 5000) lost the real file on the watch that only reads what
+    it is told: both rows failed 2 of 2 on `53d66f6b` in the review, and on the Windows machine of this branch the 2000 row
+    failed and the 5000 row passed there. The plugin source and the plugin modules watch a folder that may hold a project with
+    the same ignore list as the config (`Watcher.dependencyFolders`), so an install in a plugin folder is not looked at.
 - cli, the trust-doors control that runs a node with a model and the YAML `permissions:auto` row of `flow.test.ts`: a
   first Ollama `/api/tags` read that ran past its 1 s limit was kept as a fresh answer for 30 s and not tried again
   before the interval (FU-M3-385). A read that fails, times out or is interrupted now leaves the cache as it was, and

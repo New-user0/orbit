@@ -2189,7 +2189,9 @@ describe("MCP servers from .mcp.json", () => {
         // `docs` only exists in .mcp.json, and connects. `shared` is in both files, and the one in orbit.json is the one
         // that connects: the .mcp.json server would have failed to start.
         expect(servers).toEqual({ docs: { status: "connected" }, shared: { status: "connected" } })
-      }), 10_000,
+        // Each registered() call starts real stdio servers, which take seconds with the machine busy: 4.93 s of 10 s with 16
+        // busy loops and 8 workers on 16 CPUs, 2.4 s with the same load here.
+      }), 15_000,
   )
 
   testEffect(Layer.empty).live("are gone once compatibility is off, and the native server stays", () =>
@@ -2201,7 +2203,8 @@ describe("MCP servers from .mcp.json", () => {
       const servers = yield* registered(yield* projectEntries(home, project))
 
       expect(servers).toEqual({ shared: { status: "connected" } })
-    }),
+      // One real stdio server: 4.27 s of the 5 s default with 16 busy loops and 8 workers on 16 CPUs.
+    }), 10_000,
   )
 
   testEffect(Layer.empty).live("register nothing while the folder is untrusted, and start once it is trusted", () =>
@@ -2235,7 +2238,9 @@ describe("MCP servers from .mcp.json", () => {
         yield* Fiber.join(revoked)
         expect(yield* registered(yield* config.entries())).toEqual({ personal: { status: "connected" } })
       }).pipe(Effect.provide(projectConfig(home, project, { implicit: false })))
-    }), 20_000,
+      // Five real stdio servers over three calls, and no fewer shows the gate both ways: 15.7 s of 20 s with 16 busy loops
+      // and 8 workers on 16 CPUs (5.8 s with the same load here), so at least twice that, rounded up to 5 s.
+    }), 35_000,
   )
 })
 

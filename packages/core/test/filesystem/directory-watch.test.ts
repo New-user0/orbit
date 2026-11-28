@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { DirectoryWatch } from "@orbit/core/filesystem/directory-watch"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { processNative } from "../fixture/native-watcher"
 import { withTempDir } from "../fixture/tmpdir"
@@ -142,3 +143,194 @@ describe("a directory watch after a burst of changes in an ignored folder", () =
       ),
     )
 })
+
+// Windows tells a watch that it dropped its changes with one event that has no name, and the watch then walks the folder to find
+// what changed. The walk lets the event loop run, so events come while it is under way. The system is the one thing that
+// is stood in for here: the watch of Bun is replaced by one that says when to drop.
+describe("a directory watch that is told the system dropped its changes", () => {
+  type Listener = (event: string, name: string | null) => void
+  const drive = (folder: string, options: { limit?: number; beforeWalk?: () => Promise<void> } = {}) => {
+    let listener: Listener = () => {}
+    const seen: string[] = []
+    let closes = 0
+    const subscription = DirectoryWatch.make(
+      folder,
+      [],
+      (update) => seen.push(`${update.type} ${path.relative(folder, update.path) || "."}`),
+      undefined,
+      {
+        ...options,
+        watch: (_directory, _options, next) => {
+          listener = next
+          return { close: () => void closes++, on: () => {} }
+        },
+      },
+    )
+    return {
+      seen,
+      subscription,
+      closes: () => closes,
+      drop: () => listener("rename", null),
+      tell: (event: "rename" | "change", name: string) => listener(event, name),
+    }
+  }
+  // A folder with more entries than one batch of the walk.
+  const many = async (folder: string, count = 700) => {
+    await fs.mkdir(folder, { recursive: true })
+    await Promise.all(Array.from({ length: count }, (_, index) => Bun.write(path.join(folder, `f${index}.txt`), "x")))
+  }
+  const until = (condition: () => boolean) =>
+    Effect.gen(function* () {
+      while (!condition()) yield* Effect.sleep("10 millis")
+    })
+
+  it.live("reports the folder as changed when the system drops its changes before the first look is over", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => many(tmp.path))
+        const watch = drive(tmp.path)
+        // The first look has just begun: there is nothing to compare with, and the folder as a whole is reported.
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        expect(watch.seen.filter((line) => line.startsWith("create"))).toEqual([])
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+      }),
+    ),
+  )
+
+  it.live("reports what changed while the system dropped its changes, and a change that comes during the walk", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => many(tmp.path))
+        const watch = drive(tmp.path)
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        watch.seen.length = 0
+        // Made while the watch was told nothing, then the drop, and then a change that is told while the walk is under way.
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "dropped.txt"), "d"))
+        watch.drop()
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "told.txt"), "t"))
+        watch.tell("rename", "told.txt")
+        yield* until(() => watch.seen.includes("create dropped.txt") && watch.seen.includes("create told.txt"))
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+      }),
+    ),
+  )
+
+  it.live("walks again when the system drops its changes again during a walk", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => many(tmp.path, 20))
+        let walks = 0
+        let gate: (() => void) | undefined
+        const held = new Promise<void>((resolve) => (gate = resolve))
+        // The first look is not held, the walk after it is.
+        const watch = drive(tmp.path, {
+          beforeWalk: () => (++walks === 2 ? held : Promise.resolve()),
+        })
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "first.txt"), "1"))
+        watch.drop()
+        yield* until(() => walks === 2)
+        // Dropped once more while that walk is held, and a change made after the walk was told to begin.
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "second.txt"), "2"))
+        watch.drop()
+        gate?.()
+        yield* until(() => walks === 3 && watch.seen.includes("create second.txt"))
+        expect(watch.seen).toContain("create first.txt")
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+      }),
+    ),
+  )
+
+  it.live("reports nothing after it is closed, whatever the walk was doing", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => many(tmp.path, 20))
+        let walks = 0
+        let gate: (() => void) | undefined
+        const held = new Promise<void>((resolve) => (gate = resolve))
+        const watch = drive(tmp.path, { beforeWalk: () => (++walks === 2 ? held : Promise.resolve()) })
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "late.txt"), "l"))
+        watch.drop()
+        yield* until(() => walks === 2)
+        // Closed while the walk is held: what it finds is not reported, and nothing told afterwards is.
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+        const reported = watch.seen.length
+        gate?.()
+        yield* Effect.promise(() => Bun.sleep(300))
+        watch.tell("rename", "late.txt")
+        watch.drop()
+        yield* Effect.promise(() => Bun.sleep(100))
+        expect({ reported: watch.seen.length, closes: watch.closes() }).toEqual({ reported, closes: 1 })
+      }),
+    ),
+  )
+
+  it.live("reports the folder as changed as a whole, without walking it, when it is over the limit", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => many(tmp.path, 20))
+        const watch = drive(tmp.path, { limit: 5 })
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        watch.seen.length = 0
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "later.txt"), "l"))
+        watch.drop()
+        // At once, in the turn of the event: nothing is walked, so nothing has to be waited for.
+        expect(watch.seen).toEqual(["update ."])
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+      }),
+    ),
+  )
+})
+
+// A folder of tens of thousands of entries must not stop the process while it is looked at: walked in one go, 20,000 files
+// stopped the event loop for 0.74 s and 99,000 for 4 s. The longest gap between two turns of a timer is measured while the
+// watch makes its first look and then compares after the system dropped its changes.
+describe("a directory watch of a large folder", () => {
+  it.live("lets the event loop run while it looks at the folder", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const writer = Bun.spawn(
+          [process.execPath, path.join(import.meta.dir, "..", "fixture", "tree-writer.ts"), tmp.path, String(FILES)],
+          { stdout: "ignore", stderr: "ignore" },
+        )
+        yield* Effect.promise(() => writer.exited)
+        let longest = 0
+        let last = performance.now()
+        const timer = setInterval(() => {
+          const now = performance.now()
+          longest = Math.max(longest, now - last)
+          last = now
+        }, 5)
+        const seen: string[] = []
+        let listener: (event: string, name: string | null) => void = () => {}
+        const subscription = DirectoryWatch.make(tmp.path, [], (update) => seen.push(update.type), undefined, {
+          watch: (_directory, _options, next) => {
+            listener = next
+            return { close: () => {}, on: () => {} }
+          },
+        })
+        // The first look: told to compare at once, it reports the folder as changed when the look is over.
+        listener("rename", null)
+        while (!seen.includes("update")) yield* Effect.sleep("10 millis")
+        seen.length = 0
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "made.txt"), "m"))
+        listener("rename", null)
+        while (!seen.includes("create")) yield* Effect.sleep("10 millis")
+        clearInterval(timer)
+        yield* Effect.promise(() => subscription.unsubscribe())
+        console.error(`longest stall of the event loop: ${longest.toFixed(0)} ms for ${FILES} files`)
+        expect(longest).toBeLessThan(STALL_MS)
+      }),
+    ),
+  )
+})
+
+const FILES = 20_000
+// A walk that does not let the event loop run stops it for most of a second at this size; measured here: 7 to 12 ms.
+const STALL_MS = 250

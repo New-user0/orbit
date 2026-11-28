@@ -50,7 +50,7 @@ export const make = Effect.fn("PluginModule.make")(function* () {
 // ancestor recursively so creating the rest of the path can trigger recovery.
 function watchTarget(file: string): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info) => (info.isDirectory() ? { path: file, type: "directory", ignore: Watcher.dependencyFolders } : { path: file, type: "file" }),
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))

@@ -60,6 +60,8 @@ export const layer = Layer.effect(
         const updates = yield* watcher.subscribe({
           path: operation.target,
           type: (yield* fs.isDir(operation.target)) ? "directory" : "file",
+          // A plugin folder holds its dependencies, which an install changes by the thousand.
+          ignore: Watcher.dependencyFolders,
         })
         yield* updates.pipe(
           Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),

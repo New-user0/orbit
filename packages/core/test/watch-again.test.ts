@@ -99,6 +99,11 @@ describe("a consumer watches again after the watch of its folder ended", () => {
           Effect.map(native.subscriptions(), (items) => items.filter((item) => item.path === plugin).length)
         yield* source.operations()
         expect(yield* watches()).toBe(1)
+        // A plugin folder holds its dependencies, which an install changes by the thousand: they are left out of the watch.
+        const watched = (yield* native.subscriptions()).find((item) => item.path === plugin)
+        expect(watched?.type === "directory" ? [...(watched.ignore ?? [])].sort() : undefined).toEqual(
+          [...Watcher.dependencyFolders].sort(),
+        )
         yield* native.end({ type: "update", path: plugin })
         // The watch is forgotten as its stream ends, so a scan after that watches the folder again. The time limit of the test bounds the wait.
         while ((yield* watches()) < 2) {
@@ -107,6 +112,28 @@ describe("a consumer watches again after the watch of its folder ended", () => {
         }
         expect(yield* watches()).toBe(2)
       }).pipe(Effect.provide(layer))
+    }),
+  )
+})
+
+// What a watch of a folder that may hold a project leaves out: the dependencies and the repository.
+const itTest = testEffect(
+  Layer.merge(AppNodeBuilder.build(Npm.node, [Global.node.replace(tempGlobalLayer)]), Watcher.testLayer),
+)
+describe("the folder that a plugin module is watched through", () => {
+  itTest.live("leaves out the dependencies and the repository", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const entry = path.join(directory.path, "plugin/index.ts")
+      yield* Effect.promise(() => Bun.write(entry, 'export { default } from "../shared/new/helper.ts"'))
+      const modules = yield* PluginModule.make()
+      yield* modules.load({ type: "add" as const, target: path.dirname(entry), options: {} }).pipe(Effect.exit)
+      const native = yield* Watcher.Test
+      // Neither the helper nor its folder is there, so the nearest folder that is is watched, whole.
+      const watched = (yield* native.subscriptions()).find((item) => item.path === directory.path)
+      expect(watched?.type === "directory" ? [...(watched.ignore ?? [])].sort() : undefined).toEqual(
+        [...Watcher.dependencyFolders].sort(),
+      )
     }),
   )
 })

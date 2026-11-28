@@ -46,7 +46,9 @@ const serial = "test/serial"
 const named = extra.filter((arg) => !arg.startsWith("-") && /\.test\.[cm]?[jt]sx?$|^test\//.test(arg))
 const only = named.length > 0 && named.every((arg) => arg.replaceAll("\\", "/").startsWith(serial))
 const shard = extra.find((arg) => arg.startsWith("--shard="))
-const everyone = named.length === 0 && (shard === undefined || shard.startsWith("--shard=1/"))
+// A run that picks rows by name asked for those rows, and not for the load of the file that runs alone.
+const picked = extra.some((arg) => arg === "-t" || arg.startsWith("--test-name-pattern"))
+const everyone = named.length === 0 && !picked && (shard === undefined || shard.startsWith("--shard=1/"))
 const main = only ? 0 : await runTests(testArgs(["--only-failures", `--path-ignore-patterns=${serial}/**`, ...extra]), environment)
 const alone =
   only || everyone

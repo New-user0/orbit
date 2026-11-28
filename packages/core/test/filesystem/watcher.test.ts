@@ -301,6 +301,39 @@ describe("Watcher native directory watches", () => {
     )
   })
 
+  // The backend failing is the end of the watch, as the deletion of its folder is: the stream of each consumer ends, so a
+  // consumer that keeps a record of what it watches forgets it.
+  for (const row of [
+    { name: "an error", events: [] as ParcelWatcher.Event[], error: new Error("overflow") },
+    { name: "the deletion of its folder", events: "deleted" as const, error: null },
+  ])
+    it.live(`a Parcel watch ends its stream on ${row.name}`, () => {
+      const parcel = fakeParcel()
+      return rooted((root) =>
+        Effect.gen(function* () {
+          const service = yield* Watcher.Service
+          const ready = yield* Deferred.make<void>()
+          const consumer = yield* service
+            .subscribe({ type: "directory", path: root.path }, Deferred.succeed(ready, undefined))
+            .pipe(Effect.flatMap(Stream.runDrain), Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(ready)
+          parcel.emit(
+            root.path,
+            row.events === "deleted" ? [{ type: "delete", path: root.path }] : row.events,
+            row.error,
+          )
+          // The stream ends: the row's time limit bounds the wait.
+          yield* Fiber.join(consumer)
+        }).pipe(
+          Effect.provide(
+            Watcher.layer().pipe(
+              Layer.provide(Layer.effect(Watcher.Native, Watcher.makeNative(() => parcel.binding, "inotify"))),
+            ),
+          ),
+        ),
+      )
+    })
+
   // The reach of that set: every runtime a row builds, through the app graph or its own Effect.provide, gets the same
   // native watches, which no runtime's close ends (test/lib/effect.ts runs each row with the fixture's memo map).
   it.effect("every runtime a row builds takes the native watches of the process", () =>
@@ -408,6 +441,48 @@ describe("LocationWatcher subscriptions", () => {
         }),
       { vcs: "git", watcher },
     )
+  })
+
+  // The location watcher waits for the git folder to come back through a watch of the folder around it. That wait ends with
+  // the Location, and does not leave a fiber and a watch of the project folder behind.
+  it.live("closes what it waits with for the git folder when the Location closes", () => {
+    const state = { opened: 0, closed: 0 }
+    const gone = Promise.withResolvers<void>()
+    const watcher = Layer.succeed(
+      Watcher.Service,
+      Watcher.Service.of({
+        subscribe: (input, onReady = Effect.void) =>
+          Effect.sync(() => {
+            // The watch of HEAD ends after an update, as it does when the git folder goes away.
+            if (input.type === "file")
+              return Stream.fromEffect(Effect.promise(() => gone.promise)).pipe(
+                Stream.map((): Watcher.Update => ({ type: "update", path: input.path })),
+              )
+            state.opened++
+            return Stream.unwrap(onReady.pipe(Effect.as(Stream.never))).pipe(
+              Stream.ensuring(Effect.sync(() => void state.closed++)),
+            )
+          }),
+      }),
+    )
+    return Effect.gen(function* () {
+      yield* withTmp(
+        (directory) =>
+          Effect.gen(function* () {
+            yield* LocationWatcher.Service
+            yield* Effect.promise(() => fs.rm(path.join(directory, ".git"), { recursive: true }))
+            gone.resolve()
+            // Waiting for the folder: the watch of the folder around it is open.
+            yield* Effect.sync(() => state.opened).pipe(
+              Effect.filterOrFail((count) => count > 0),
+              Effect.retry(Schedule.spaced("10 millis")),
+            )
+            expect(state).toEqual({ opened: 1, closed: 0 })
+          }),
+        { vcs: "git", watcher },
+      )
+      expect(state).toEqual({ opened: 1, closed: 1 })
+    })
   })
 
   it.live("watches only exact Hg branch metadata", () => {
