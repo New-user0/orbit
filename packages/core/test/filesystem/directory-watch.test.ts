@@ -59,8 +59,9 @@ const watching = (folder: string, ignore: readonly string[] = IGNORE) =>
       yield* Effect.promise(operation)
       const mark = `mark-${marks++}.txt`
       yield* Effect.promise(() => Bun.write(path.join(folder, mark), "m"))
-      // The row's time limit bounds the wait.
-      while (!seen.includes(`create ${mark}`)) yield* Effect.sleep("20 millis")
+      // Any report of the mark: Parcel's inotify backend reports a file made just after its watch was made again as an
+      // update (1 of 25 loaded runs). The row's time limit bounds the wait.
+      while (!seen.includes(`create ${mark}`) && !seen.includes(`update ${mark}`)) yield* Effect.sleep("20 millis")
       // A mark of an earlier operation may still be told of (Windows tells of its data after its name).
       return [...new Set(seen)].filter((line) => !/ mark-\d+\.txt$/.test(line))
     })

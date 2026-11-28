@@ -260,7 +260,8 @@ it:
   project's `.orbit`; `instruction-discovery.test.ts` for a rules folder; `watch-again.test.ts` for a configured plugin
   folder and a package), each failing without its consumer's part. The CI row now waits for the new watch before it
   changes the folder's file, and no longer holds the backends to a create of a file written the moment its folder was
-  made. With a 2000-folder checkout written into a watched tree of 20,000 files in Docker (4 CPUs), the watch ended 5
+  made. The rows' own helper takes any report of the file it marks an operation's end with: a file made just after a
+  watch was made again was reported as an update (1 of 25 runs under load). With a 2000-folder checkout written into a watched tree of 20,000 files in Docker (4 CPUs), the watch ended 5
   times idle and once with eight busy loops, and each new watch was ready in 169 to 296 ms idle and 820 to 888 ms loaded.
 - core, `watch-again.test.ts` "a plugin whose package is installed later > is offered again by the plugin source, when
   the install makes node_modules" timing out at 30 s on Linux in CI (run 46167860148, and again in run 46181600202 on
