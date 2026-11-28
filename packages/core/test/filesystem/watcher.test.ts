@@ -446,7 +446,7 @@ describe("LocationWatcher subscriptions", () => {
   // The location watcher waits for the git folder to come back through a watch of the folder around it. That wait ends with
   // the Location, and does not leave a fiber and a watch of the project folder behind.
   it.live("closes what it waits with for the git folder when the Location closes", () => {
-    const state = { opened: 0, closed: 0 }
+    const state = { heads: 0, opened: 0, closed: 0 }
     const gone = Promise.withResolvers<void>()
     const watcher = Layer.succeed(
       Watcher.Service,
@@ -454,10 +454,12 @@ describe("LocationWatcher subscriptions", () => {
         subscribe: (input, onReady = Effect.void) =>
           Effect.sync(() => {
             // The watch of HEAD ends after an update, as it does when the git folder goes away.
-            if (input.type === "file")
+            if (input.type === "file") {
+              state.heads++
               return Stream.fromEffect(Effect.promise(() => gone.promise)).pipe(
                 Stream.map((): Watcher.Update => ({ type: "update", path: input.path })),
               )
+            }
             state.opened++
             return Stream.unwrap(onReady.pipe(Effect.as(Stream.never))).pipe(
               Stream.ensuring(Effect.sync(() => void state.closed++)),
@@ -470,6 +472,11 @@ describe("LocationWatcher subscriptions", () => {
         (directory) =>
           Effect.gen(function* () {
             yield* LocationWatcher.Service
+            // The watch of HEAD is made first: the git folder is looked for once, when the watcher starts.
+            yield* Effect.sync(() => state.heads).pipe(
+              Effect.filterOrFail((count) => count > 0),
+              Effect.retry(Schedule.spaced("10 millis")),
+            )
             yield* Effect.promise(() => fs.rm(path.join(directory, ".git"), { recursive: true }))
             gone.resolve()
             // Waiting for the folder: the watch of the folder around it is open.
@@ -477,11 +484,11 @@ describe("LocationWatcher subscriptions", () => {
               Effect.filterOrFail((count) => count > 0),
               Effect.retry(Schedule.spaced("10 millis")),
             )
-            expect(state).toEqual({ opened: 1, closed: 0 })
+            expect(state).toEqual({ heads: 1, opened: 1, closed: 0 })
           }),
         { vcs: "git", watcher },
       )
-      expect(state).toEqual({ opened: 1, closed: 1 })
+      expect(state).toEqual({ heads: 1, opened: 1, closed: 1 })
     })
   })
 
