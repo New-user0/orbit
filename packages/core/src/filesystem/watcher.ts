@@ -10,10 +10,13 @@ import { Cause, Context, Effect, Layer, PubSub, RcMap, Schema, Stream } from "ef
 import { lazy } from "../util/lazy.js"
 import { DirectoryWatch } from "./directory-watch.js"
 import { existsSync, statSync, watch } from "node:fs"
+import { lstat } from "node:fs/promises"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
+// How long no folder must come into an inotify watch before it ends for them, so that a burst ends it once.
+const FOLDERS_SETTLE_MS = 200
 const ended = Symbol("orbit.watcher.ended")
 export const Event = { Updated: FileSystem.Event.Changed }
 
@@ -86,6 +89,24 @@ export interface Interface {
   readonly subscribe: (input: WatchInput, onReady?: Effect.Effect<void>) => Effect.Effect<Stream.Stream<Update>>
 }
 
+/**
+ * Runs `each` for every update of a watch, then `ended` once the watch ended after it told of something: its folder went
+ * away, or (inotify) folders came into it. There its consumer watches again, and reads again once that watch is in place.
+ * A watch that could not be made ends having told nothing, and runs nothing more, so it is not asked for again and again.
+ */
+export const follow = <E, R, E2, R2>(
+  updates: Stream.Stream<Update>,
+  each: (update: Update) => Effect.Effect<unknown, E, R>,
+  ended: Effect.Effect<unknown, E2, R2>,
+) =>
+  Effect.suspend(() => {
+    let heard = false
+    return Stream.runForEach(updates, (update) => {
+      heard = true
+      return each(update)
+    }).pipe(Effect.andThen(Effect.suspend(() => (heard ? Effect.asVoid(ended) : Effect.void))))
+  })
+
 export const Options = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
 })
@@ -98,6 +119,8 @@ export interface TestInterface extends Interface {
   readonly emit: (update: Update) => Effect.Effect<void>
   /** Delivers one update like `emit`, then ends every watch that got it, as a native watch does when its folder goes away. */
   readonly end: (update: Update) => Effect.Effect<void>
+  /** Ends every watch whose target covers `path` without an update, as an inotify watch does after folders came into it. */
+  readonly close: (path: string) => Effect.Effect<void>
   /** Returns every subscribe call observed so far, in order. */
   readonly subscriptions: () => Effect.Effect<readonly WatchInput[]>
 }
@@ -238,6 +261,13 @@ export const testLayer = Layer.effectContext(
             ends.get(publish)?.()
           })
         }),
+      close: (file) =>
+        Effect.sync(() => {
+          const target = path.resolve(file)
+          active.forEach((matches, publish) => {
+            if (matches(target)) ends.get(publish)?.()
+          })
+        }),
       subscriptions: () => Effect.sync(() => [...subscriptions]),
     })
     return Context.empty().pipe(Context.add(Service, test), Context.add(Test, test))
@@ -350,15 +380,44 @@ function subscribeDirectory(
       Effect.as(undefined),
     )
   }
+  // Once: a watch ends when its folder is deleted, when the backend failed, or (inotify) after folders came into it.
+  let over = false
+  let settle: ReturnType<typeof setTimeout> | undefined
+  const finish = () => {
+    if (over) return
+    over = true
+    clearTimeout(settle)
+    end?.()
+  }
   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
     if (error) Effect.runFork(Effect.logError("watcher callback failed", { error }))
     for (const update of updates) publish(update)
     // The watch is over when its folder is deleted or the backend failed: its consumers watch again, after it is ended.
-    if (error || updates.some((update) => update.type === "delete" && update.path === directory)) end?.()
+    if (error || updates.some((update) => update.type === "delete" && update.path === directory)) return finish()
+    // Parcel's inotify backend watches a folder made in the watch, or moved into it, only once it reads its create, and
+    // never the folders inside it: what is written in them is not reported, for good. A new watch reads the whole tree,
+    // so the watch ends once the folders stop coming (one end for an install or a checkout), and its consumers watch
+    // again and read again once the new watch is in place. Parcel leaves out what the ignore list names.
+    if (backend !== "inotify" || over) return
+    for (const update of updates) {
+      if (update.type !== "create") continue
+      void lstat(update.path).then(
+        (info) => {
+          if (!info.isDirectory() || over) return
+          clearTimeout(settle)
+          settle = setTimeout(finish, FOLDERS_SETTLE_MS)
+        },
+        () => {},
+      )
+    }
   }
   const subscribe = () => native.subscribe(directory, callback, { ignore: [...ignore], backend })
   const pending = pool.ending ? pool.ending.then(subscribe) : subscribe()
-  const release = (subscription: ParcelWatcher.AsyncSubscription) => ending(pool, subscription.unsubscribe())
+  const release = (subscription: ParcelWatcher.AsyncSubscription) => {
+    over = true
+    clearTimeout(settle)
+    return ending(pool, subscription.unsubscribe())
+  }
   return Effect.promise(() => pending).pipe(
     Effect.map((subscription) => ({ unsubscribe: () => release(subscription), backend })),
     // Interruption (including the timeout below) abandons the pending native subscription, so release it once it

@@ -75,8 +75,13 @@ export const layer = Layer.effect(
           },
           Deferred.succeed(ready, undefined),
         )
-        yield* updates.pipe(
-          Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),
+        // A watch that ended (its folder went away, or on inotify folders came into it) is made again by the scan that
+        // this change asks for, and the folder is read again after it.
+        yield* Watcher.follow(
+          updates,
+          () => PubSub.publish(configuredChanges, undefined),
+          PubSub.publish(configuredChanges, undefined),
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError("configured plugin watch failed", { target: operation.target, cause }),
           ),

@@ -132,9 +132,9 @@ export const Plugin = define({
         yield* FiberMap.run(
           watches,
           `directory:${path}`,
-          updates.pipe(
-            Stream.runForEach(publish),
-            // The watch ends when the folder goes away. It is forgotten, so the next pass watches it again.
+          // The watch ends when the folder goes away, or (inotify) when folders came into it. It is forgotten, and the
+          // pass this asks for watches it again and reads it again.
+          Watcher.follow(updates, publish, PubSub.publish(changes, path)).pipe(
             Effect.ensuring(
               Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.sync(() => watchedDirectories.delete(path)))),
             ),

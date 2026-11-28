@@ -242,6 +242,26 @@ it:
   these files: 4,274 Windows rows, p50 11.35 s, p95 24.91 s, slowest 54.89 s, and twice that, rounded up to a whole
   5 s, is 110 s. `acp/approval-limit.test.ts` fails when a row keeps a limit of its own or the limit is below twice
   the slowest row.
+- core, `filesystem/directory-watch.test.ts` "a directory watch reports the same on every backend > a change inside a
+  folder is not an update of the folder" failing on Linux in CI (run 46186296025): it made `sub` and wrote `sub/x.txt`
+  at once, and heard only `create sub`. Parcel's inotify backend watches a folder that is made in a watch, or moved into
+  it, only once it reads the folder's create, and never the folders inside it: a file written in the new folder before
+  that is never reported (11 of 30 such files in a script with the raw binding, idle; 22 of 30 with an ignore list), and
+  a tree moved in with one rename has none of its inner folders watched, so a later edit there is never reported. A
+  folder watch on inotify now ends once folders stop coming into it (200 ms after the last, so a burst ends it once), and
+  each consumer watches again and reads again once the new watch, which reads the whole tree, is in place: the config,
+  the rules folders, the managed settings folder, the configured plugin folders and the plugin modules' package watches.
+  A file, a link, or a folder the ignore list leaves out does not end it. Rows: "an inotify folder watch that folders
+  come into > ends once for a burst of folders, and not for a file, a link or an ignored folder" and "a tree moved in is
+  reported, and an edit in a folder inside it is reported after" (`directory-watch.test.ts`), "hears an edit in a folder
+  that came inside a folder moved into .orbit" (`config/reload.test.ts`), all three failing on Linux without the end; and
+  for each consumer, a row that ends its watch with nothing to tell (`Watcher.TestInterface.close`) and needs it watched
+  and read again ("watches ... again and reads it again ...", `managed-settings.test.ts` for the managed folder and a
+  project's `.orbit`; `instruction-discovery.test.ts` for a rules folder; `watch-again.test.ts` for a configured plugin
+  folder and a package), each failing without its consumer's part. The CI row now waits for the new watch before it
+  changes the folder's file, and no longer holds the backends to a create of a file written the moment its folder was
+  made. With a 2000-folder checkout written into a watched tree of 20,000 files in Docker (4 CPUs), the watch ended 5
+  times idle and once with eight busy loops, and each new watch was ready in 169 to 296 ms idle and 820 to 888 ms loaded.
 - core, `watch-again.test.ts` "a plugin whose package is installed later > is offered again by the plugin source, when
   the install makes node_modules" timing out at 30 s on Linux in CI (run 46167860148, and again in run 46181600202 on
   the M5 head after the scan began to wait for its watch). `ConfigPluginSource.changes()` was a `Stream.merge` of the

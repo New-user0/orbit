@@ -355,4 +355,102 @@ describe("a plugin module that waited for a package", () => {
       })
     }),
   )
+
+  // A folder watch on inotify ends, with no update, once folders came into it: the end is a change, the load it causes
+  // watches the package again, and that watch is a change once it is in place, so what was written meanwhile is loaded.
+  itTest.live(
+    "tells of a change when the watch of the package ended with nothing to tell, and once it watches it again",
+    () =>
+      Effect.gen(function* () {
+        const plugin = path.join((yield* tmpdirScoped()).path, "plugin")
+        const dependency = path.join(plugin, "node_modules", "example-dep")
+        yield* Effect.promise(async () => {
+          await Bun.write(path.join(plugin, "package.json"), JSON.stringify({ name: "p", type: "module" }))
+          await Bun.write(path.join(plugin, "index.ts"), 'export { default } from "example-dep"')
+        })
+        const modules = yield* PluginModule.make()
+        const operation = { type: "add" as const, target: plugin, options: {} }
+        yield* modules.load(operation).pipe(Effect.exit)
+        let changes = 0
+        yield* modules.changes().pipe(
+          Stream.runForEach(() => Effect.sync(() => changes++)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const native = yield* Watcher.Test
+        const watches = () =>
+          Effect.map(native.subscriptions(), (items) => items.filter((item) => item.path === dependency).length)
+        // Still not loadable (its entry is not there yet), so each load waits for it again.
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dependency, "package.json"),
+            JSON.stringify({ name: "example-dep", main: "lib/index.js" }),
+          ),
+        )
+        yield* native.emit({ type: "create", path: path.join(plugin, "node_modules") })
+        yield* until(() => changes > 0)
+        expect(yield* watches()).toBe(1)
+        // Told of a folder that came into it, as a watch is, then ended a while after.
+        const told = changes
+        yield* native.emit({ type: "create", path: path.join(dependency, "lib") })
+        yield* until(() => changes > told)
+        const before = changes
+        yield* native.close(dependency)
+        // The row's time limit bounds the waits.
+        yield* until(() => changes > before)
+        const ended = changes
+        yield* modules.load(operation).pipe(Effect.exit)
+        yield* until(() => changes > ended)
+        expect(yield* watches()).toBe(2)
+      }),
+  )
+})
+
+// A folder watch on inotify ends, with no update, once folders came into it: the plugin source tells of a change, and the
+// scan it causes watches the configured folder again.
+describe("the plugin source after the watch of a configured folder ended with nothing to tell", () => {
+  it.live("tells of a change, and the next scan watches the folder again", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      const plugin = path.join(root, "external", "plugin")
+      yield* Effect.promise(() => Bun.write(path.join(plugin, "server.ts"), "export default 1;"))
+      const entries = [
+        new Document({
+          type: "document",
+          path: AbsolutePath.make(path.join(root, "orbit.json")),
+          info: Schema.decodeUnknownSync(Info)({ plugins: [plugin] }),
+        }),
+      ]
+      const test = Watcher.testLayer
+      yield* Effect.gen(function* () {
+        const source = yield* ConfigPluginSource.Service
+        const native = yield* Watcher.Test
+        const watches = () =>
+          Effect.map(native.subscriptions(), (items) => items.filter((item) => item.path === plugin).length)
+        yield* source.operations()
+        expect(yield* watches()).toBe(1)
+        const changed = yield* source.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+        yield* native.emit({ type: "create", path: path.join(plugin, "lib") })
+        yield* Fiber.join(changed)
+        const ended = yield* source.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+        yield* native.close(plugin)
+        // The row's time limit bounds the wait: an end that is not a change is never heard.
+        yield* Fiber.join(ended)
+        yield* source.operations()
+        expect(yield* watches()).toBe(2)
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            AppNodeBuilder.build(LayerNode.group([ConfigPluginSource.node]), [
+              Config.node.replace(Config.testLayer(entries)),
+              Watcher.node.replace(test),
+              Location.node.replace(
+                Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(root) }))),
+              ),
+            ]),
+            test,
+          ),
+        ),
+      )
+    }),
+  )
 })
