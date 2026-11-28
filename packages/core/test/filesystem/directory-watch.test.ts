@@ -525,6 +525,64 @@ describe("a directory watch that is told the system dropped its changes", () => 
       }),
     ),
   )
+
+  // What a folder held goes with it when it becomes a file: the comparison after that has nothing of it to report.
+  it.live("forgets what a folder held when it is replaced by a file of the same name", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await many(tmp.path, 20)
+          await Bun.write(path.join(tmp.path, "sub", "x.txt"), "x")
+        })
+        const watch = drive(tmp.path)
+        watch.drop()
+        yield* until(() => watch.seen.includes("update ."))
+        yield* Effect.promise(async () => {
+          await fs.rm(path.join(tmp.path, "sub"), { recursive: true })
+          await Bun.write(path.join(tmp.path, "sub"), "now a file")
+        })
+        // The one event that is told: the name `sub` changed. That of its file is among those the system dropped.
+        watch.tell("rename", "sub")
+        expect(watch.seen.at(-1)).toBe("create sub")
+        watch.seen.length = 0
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "mark.txt"), "m"))
+        watch.drop()
+        yield* until(() => watch.seen.includes("create mark.txt"))
+        expect(watch.seen).toEqual(["create mark.txt"])
+        yield* Effect.promise(() => watch.subscription.unsubscribe())
+      }),
+    ),
+  )
+
+  // A link to a share: a stat of it opens a connection to the host, which for an address that answers nothing takes tens
+  // of seconds, and signs in to one that does. The watch never looks past the link's own entry. Windows only, where the
+  // spelling names a share, and only for an account that may make a symlink.
+  ;(process.platform !== "win32" || !canLinkFile ? it.live.skip : it.live)(
+    "never reads through a link to a share, and looks at the folder and at the link's event at once",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const folder = path.join(tmp.path, "watched")
+          const link = path.join(folder, "share")
+          yield* Effect.promise(async () => {
+            await many(folder, 20)
+            await fs.symlink("\\\\192.0.2.1\\x", link, "dir")
+          })
+          const started = performance.now()
+          const watch = drive(folder)
+          watch.drop()
+          yield* until(() => watch.seen.includes("update ."))
+          const looked = performance.now() - started
+          const told = performance.now()
+          watch.tell("change", "share")
+          const heard = performance.now() - told
+          expect(watch.seen).toContain("update share")
+          expect(watch.read.filter((file) => file.startsWith(link + path.sep))).toEqual([])
+          expect({ looked: looked < LOOK_MS, heard: heard < LOOK_MS }).toEqual({ looked: true, heard: true })
+          yield* Effect.promise(() => watch.subscription.unsubscribe())
+        }),
+      ),
+  )
 })
 
 // A link loop held the first look for more than 120 s when the walk followed links; a folder of 20 entries is looked at in
