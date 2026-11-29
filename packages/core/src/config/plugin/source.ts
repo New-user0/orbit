@@ -38,8 +38,16 @@ export const layer = Layer.effect(
     const watcher = yield* Watcher.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
+    // Every change a consumer is told of: the config's of a plugin folder, and the configured folders' own. One PubSub,
+    // so that a consumer that starts `changes()` is subscribed in that turn, and a change made right after is not lost
+    // to a merge whose inner streams subscribe later.
     const configuredChanges = yield* PubSub.unbounded<void>()
     const watched = new Set<string>()
+    yield* config.changes().pipe(
+      Stream.filterEffect((update) => Effect.map(config.entries(), (entries) => isPluginSource(entries, update.path))),
+      Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     // Configured local plugins can live outside config roots, where the
     // config change feed cannot see them; watch those targets directly.
@@ -67,8 +75,13 @@ export const layer = Layer.effect(
           },
           Deferred.succeed(ready, undefined),
         )
-        yield* updates.pipe(
-          Stream.runForEach(() => PubSub.publish(configuredChanges, undefined)),
+        // A watch that ended (its folder went away, or on inotify folders came into it) is made again by the scan that
+        // this change asks for, and the folder is read again after it.
+        yield* Watcher.follow(
+          updates,
+          () => PubSub.publish(configuredChanges, undefined),
+          PubSub.publish(configuredChanges, undefined),
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError("configured plugin watch failed", { target: operation.target, cause }),
           ),
@@ -92,16 +105,7 @@ export const layer = Layer.effect(
         yield* watchConfiguredSources(entries, operations)
         return operations
       }),
-      changes: () =>
-        Stream.merge(
-          config.changes().pipe(
-            Stream.filterEffect((update) =>
-              Effect.map(config.entries(), (entries) => isPluginSource(entries, update.path)),
-            ),
-            Stream.map(() => undefined),
-          ),
-          Stream.fromPubSub(configuredChanges),
-        ),
+      changes: () => Stream.fromPubSub(configuredChanges),
     })
   }),
 )

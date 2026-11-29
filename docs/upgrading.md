@@ -5899,6 +5899,21 @@ itself is not read.
 
 **What to do:** Nothing.
 
+### On Linux, a folder tree moved into a watched folder is watched whole
+
+On Linux, Orbit watched a folder with Parcel's inotify backend, which watches a folder made in the watched folder, or
+moved into it, only once it reads that folder's creation, and never the folders inside it. A tree moved in with one
+rename (an agents or rules folder moved into `.orbit`, an unpacked archive) had none of its inner folders watched, so
+an edit there was never seen until Orbit restarted. Now such a watch ends once the folders stop coming, and Orbit
+watches the folder again, which watches the whole tree, and reads it again. During a large install or checkout in a
+watched folder this happens a few times (5 times for 2000 new folders in a test, each taking up to about 0.3 s, and up
+to about 0.9 s on a busy machine). Folders that are left out of a watch, such as `node_modules` and `.git`, do not
+cause it. Windows and macOS are unchanged.
+
+**Affects:** Linux users who move folders into config, rules or plugin folders while Orbit runs.
+
+**What to do:** Nothing.
+
 ### A plugin that waits for a package or a helper watches only for it
 
 A plugin whose package is not installed yet, or whose helper's folder is not there yet, is loaded again once it is: Orbit

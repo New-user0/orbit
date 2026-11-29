@@ -29,7 +29,7 @@ import { Credential } from "@orbit/core/credential"
 import { WellKnown } from "@orbit/core/wellknown"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { AppProcess } from "@orbit/util/process"
-import { Deferred, Effect, Layer, Schema } from "effect"
+import { Deferred, Effect, Layer, Schema, Stream } from "effect"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
@@ -350,6 +350,42 @@ describe("config plugin reloads", () => {
       ),
     )
   }
+
+  // A tree moved into `.orbit` with one rename: on Linux Parcel watched only its top folder, so an edit in a folder inside
+  // it was never heard (3 of 3). The watch ends once the folders stop coming, and the config watches again, which reads
+  // the whole tree. An edit is heard only by a watch that is ready, some time after the move, so an edit that is not
+  // heard is made again; one that is never heard ends in the row's time limit.
+  it.live("hears an edit in a folder that came inside a folder moved into .orbit", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = path.join(tmp.path, ".orbit")
+          const staging = path.join(tmp.path, "staging", "agents")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(root)
+            await Bun.write(path.join(root, "orbit.json"), JSON.stringify({ shell: "a" }))
+            await Bun.write(path.join(staging, "team", "helper.md"), "one")
+          })
+          return yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const heard: string[] = []
+            yield* config.changes().pipe(
+              Stream.runForEach((update) => Effect.sync(() => heard.push(update.path))),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* waitUntil(config.entries().pipe(Effect.map((entries) => Config.latest(entries, "shell") === "a")))
+            yield* Effect.promise(() => fs.rename(staging, path.join(root, "agents")))
+            const edit = path.join(root, "agents", "team", "helper.md")
+            for (let index = 0; ; index++) {
+              yield* Effect.promise(() => Bun.write(edit, `edit ${index}`))
+              const done = yield* waitUntil(Effect.sync(() => heard.includes(edit))).pipe(Effect.timeoutOption("500 millis"))
+              if (done._tag === "Some") break
+            }
+          }).pipe(Effect.provide(liveConfig(tmp.path)))
+        }),
+      ),
+    ),
+  )
 
   // The config watches the folder of a project's .orbit as a folder. The watch ends when the folder is removed, and the
   // config watches the new one: a folder that is removed and made again before the config reads the change keeps its old

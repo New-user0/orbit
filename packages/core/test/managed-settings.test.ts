@@ -875,6 +875,66 @@ describe("ManagedSettings service", () => {
     }),
   )
 
+  // A folder watch on inotify ends, with no update, once folders came into it (Parcel never watches the folders inside
+  // them): its consumer watches again and reads again once the new watch is in place, so an edit made while nothing
+  // watched the folder is read. One row for the managed folder and one for a project's `.orbit` folder, each through the
+  // config.
+  for (const row of [
+    { name: "the managed folder", file: "managed/managed-settings.json", watched: "managed" },
+    { name: "a project's .orbit folder", file: "project/.orbit/orbit.json", watched: "project/.orbit" },
+  ])
+    it.live(`watches ${row.name} again and reads it again after its watch ended with nothing to tell`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { [row.file]: { shell: "first" }, "project/.keep": "" })
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          const watcher = yield* Watcher.Test
+          const folder = path.join(tmp.path, row.watched)
+          const watches = () =>
+            Effect.map(watcher.subscriptions(), (items) => items.filter((item) => item.path === folder).length)
+          const before = yield* watches()
+          expect(before).toBeGreaterThan(0)
+          // Told of something first, as a watch is of the folders that came into it, then ended a while after.
+          yield* watcher.emit({ type: "create", path: path.join(folder, "agents") })
+          yield* Effect.sleep("300 millis")
+          yield* write(tmp.path, { [row.file]: { shell: "second" } })
+          yield* watcher.close(folder)
+          // The row's time limit bounds the waits: a folder that is not watched again, or not read again, is never seen.
+          while ((yield* watches()) === before) yield* Effect.sleep("20 millis")
+          while (Config.latest(yield* config.entries(), "shell") !== "second") yield* Effect.sleep("20 millis")
+        }).pipe(Effect.provide(layers(tmp.path)))
+      }),
+      30_000,
+    )
+
+  // A watch the platform cannot make ends at once, having told nothing: it is not asked for again, or the managed folder
+  // and the config would ask for it, and read again, without end.
+  it.live("asks once for a watch that could not be made", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed/managed-settings.json": { shell: "first" },
+        "project/.orbit/orbit.json": { shell: "project" },
+      })
+      const asked: string[] = []
+      const none = Watcher.Native.of({
+        subscribe: (input) => Effect.sync(() => void asked.push(input.target)),
+      })
+      yield* Effect.gen(function* () {
+        yield* Config.Service
+        // Ten times the config's wait before it reads again.
+        yield* Effect.sleep("1 second")
+        const count = (folder: string) => asked.filter((target) => target === path.join(tmp.path, folder)).length
+        expect({ managed: count("managed"), orbit: count("project/.orbit") }).toEqual({ managed: 1, orbit: 1 })
+      }).pipe(
+        Effect.provide(
+          layers(tmp.path, undefined, Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, none)))),
+        ),
+      )
+    }),
+  )
+
   // The folder is read once at the start and watched after: an edit made in between is read once the watch is in place,
   // though the watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine.
   it.live(

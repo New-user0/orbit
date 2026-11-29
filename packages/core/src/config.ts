@@ -608,8 +608,14 @@ export const layer = (options?: Options) =>
           yield* watcher
             .subscribe(target, requestReload)
             .pipe(
-              Effect.flatMap(
-                Stream.runForEach((update) => PubSub.publish(updates, update).pipe(Effect.andThen(requestReload))),
+              // A watch that ended (its folder went away, or on inotify folders came into it) is made again by the
+              // reload this asks for, which its readiness then asks for again.
+              Effect.flatMap((stream) =>
+                Watcher.follow(
+                  stream,
+                  (update) => PubSub.publish(updates, update).pipe(Effect.andThen(requestReload)),
+                  requestReload,
+                ),
               ),
               FiberMap.run(watched, key, { onlyIfMissing: true, startImmediately: true }),
             )

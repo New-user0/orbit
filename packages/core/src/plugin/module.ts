@@ -19,18 +19,27 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
+  // The files whose watch ended after it told of something: their next watch is a change once it is in place, so what was
+  // written while nothing watched them is read by a load.
+  const ended = new Set<string>()
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
     if (watched.has(file)) return
     watched.add(file)
     const ready = yield* Deferred.make<void>()
     const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid)
+    const again = ended.delete(file)
     yield* Effect.gen(function* () {
       // A file that is not there yet (a package before its install, a helper before its folder) is waited for one part of
       // its path at a time. Each part is a change once it is watched, so what was written before that is read by a load.
       for (let first = true; ; first = false) {
         const target = yield* Effect.promise(() => watchTarget(file))
-        const updates = yield* watcher.subscribe(target, first ? Deferred.succeed(ready, undefined) : changed)
-        if (target.path === file) return yield* Stream.runForEach(updates, () => changed)
+        const armed = first ? Deferred.succeed(ready, undefined).pipe(Effect.andThen(again ? changed : Effect.void)) : changed
+        const updates = yield* watcher.subscribe(target, armed)
+        if (target.path === file) {
+          // A watch that ended after it told of something (its folder went away, or on inotify folders came into it) is
+          // a change: the load it causes watches the file again.
+          return yield* Watcher.follow(updates, () => changed, Effect.sync(() => ended.add(file)).pipe(Effect.andThen(changed)))
+        }
         // A watch that ends with nothing to tell could not be made.
         if (Option.isNone(yield* Stream.runHead(updates))) return
       }

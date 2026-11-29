@@ -47,8 +47,12 @@ export const Plugin = define({
       yield* FiberMap.run(
         watches,
         key,
-        updates.pipe(
-          Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)),
+        Watcher.follow(
+          updates,
+          (update) => PubSub.publish(changes, update.path),
+          // A watch that ended is made again by the refresh this asks for.
+          PubSub.publish(changes, target),
+        ).pipe(
           // A watch the platform cannot make ends at once, and must not leave the scan waiting.
           Effect.ensuring(Deferred.succeed(ready, undefined)),
         ),

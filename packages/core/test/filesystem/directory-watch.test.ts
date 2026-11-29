@@ -21,34 +21,51 @@ const realLayer = Watcher.layer().pipe(
 // each row runs the same operations on the one that the platform uses and holds it to what both do.
 const IGNORE = ["node_modules", ".git", "**/{node_modules,.git}/**"]
 
+// Parcel's inotify backend: a folder watch there ends once folders came into it, and its consumers watch again.
+const inotify = Watcher.directoryMode() === "parcel" && Watcher.backend() === "inotify"
+
 // Watches the folder, and returns what it reports as `type relative-path`, with a way to wait for what an operation did: a
 // file made after the operation is heard after everything the operation caused, so the events before it are the operation's.
+// A watch that ends is watched again, as a consumer does; `ends` counts the ends and `armed` the watches that were ready.
 const watching = (folder: string, ignore: readonly string[] = IGNORE) =>
   Effect.gen(function* () {
     const service = yield* Watcher.Service
     const seen: string[] = []
-    const ready = yield* Deferred.make<void>()
-    const watch = yield* service
-      .subscribe({ path: folder, type: "directory", ignore }, Deferred.succeed(ready, undefined))
+    const counts = { ends: 0, armed: 0 }
+    const first = yield* Deferred.make<void>()
+    const once: Effect.Effect<void> = service
+      .subscribe(
+        { path: folder, type: "directory", ignore },
+        Effect.sync(() => counts.armed++).pipe(Effect.andThen(Deferred.succeed(first, undefined))),
+      )
       .pipe(
         Effect.flatMap(
           Stream.runForEach((item) => Effect.sync(() => seen.push(`${item.type} ${path.relative(folder, item.path)}`))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.andThen(Effect.sync(() => counts.ends++)),
+        Effect.andThen(Effect.suspend(() => once)),
       )
-    yield* Deferred.await(ready)
+    const watch = yield* once.pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(first)
+    // On inotify, waits for the end that folders made or moved in cause, and for the watch that follows it to be ready.
+    // The row's time limit bounds the wait: a watch that never ends there fails the row.
+    const settled = Effect.fnUntraced(function* (ends: number) {
+      if (!inotify) return
+      while (counts.ends <= ends || counts.armed <= counts.ends) yield* Effect.sleep("20 millis")
+    })
     let marks = 0
     const after = Effect.fnUntraced(function* (operation: () => Promise<unknown>) {
       seen.length = 0
       yield* Effect.promise(operation)
       const mark = `mark-${marks++}.txt`
       yield* Effect.promise(() => Bun.write(path.join(folder, mark), "m"))
-      // The row's time limit bounds the wait.
-      while (!seen.includes(`create ${mark}`)) yield* Effect.sleep("20 millis")
+      // Any report of the mark: Parcel's inotify backend reports a file made just after its watch was made again as an
+      // update (1 of 25 loaded runs). The row's time limit bounds the wait.
+      while (!seen.includes(`create ${mark}`) && !seen.includes(`update ${mark}`)) yield* Effect.sleep("20 millis")
       // A mark of an earlier operation may still be told of (Windows tells of its data after its name).
       return [...new Set(seen)].filter((line) => !/ mark-\d+\.txt$/.test(line))
     })
-    return { after, stop: Fiber.interrupt(watch) }
+    return { after, settled, counts, stop: Fiber.interrupt(watch) }
   })
 
 describe("a directory watch reports the same on every backend", () => {
@@ -87,13 +104,16 @@ describe("a directory watch reports the same on every backend", () => {
     withTempDir((tmp) =>
       Effect.gen(function* () {
         const watch = yield* watching(tmp.path)
+        const ends = watch.counts.ends
         const made = yield* watch.after(async () => {
           await fs.mkdir(path.join(tmp.path, "sub"))
           await Bun.write(path.join(tmp.path, "sub", "x.txt"), "x")
         })
+        // The folder is reported; what was written in it at once may not be on inotify, whose watch then ends, and its
+        // consumer reads the folder again once it watches again. A change after that is reported on every backend.
         expect(made).toContain("create sub")
-        expect(made).toContain("create sub/x.txt".split("/").join(path.sep))
         expect(made).not.toContain("update sub")
+        yield* watch.settled(ends)
         const changed = yield* watch.after(() => Bun.write(path.join(tmp.path, "sub", "x.txt"), "xx"))
         expect(changed).toContain(`update ${path.join("sub", "x.txt")}`)
         expect(changed).not.toContain("update sub")
@@ -101,6 +121,32 @@ describe("a directory watch reports the same on every backend", () => {
         expect(renamed).toContain("delete sub")
         expect(renamed).toContain("create moved")
         expect(renamed).not.toContain("update moved")
+        yield* watch.stop
+      }).pipe(Effect.provide(realLayer)),
+    ),
+  )
+
+  // A tree moved in with one rename: on inotify Parcel watched only its top folder, and an edit in a folder inside it was
+  // never reported (the moved tree's inner folders were never watched). The watch ends, and the one that follows reads
+  // the whole tree.
+  it.live("a tree moved in is reported, and an edit in a folder inside it is reported after", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const folder = path.join(tmp.path, "watched")
+        const staging = path.join(tmp.path, "staging", "agents")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(folder)
+          await Bun.write(path.join(staging, "team", "helper.md"), "one")
+        })
+        const watch = yield* watching(folder)
+        const ends = watch.counts.ends
+        const moved = yield* watch.after(() => fs.rename(staging, path.join(folder, "agents")))
+        expect(moved).toContain("create agents")
+        yield* watch.settled(ends)
+        const edited = yield* watch.after(() => Bun.write(path.join(folder, "agents", "team", "helper.md"), "two"))
+        expect(edited.filter((line) => line.endsWith(path.join("agents", "team", "helper.md"))).length).toBeGreaterThan(
+          0,
+        )
         yield* watch.stop
       }).pipe(Effect.provide(realLayer)),
     ),
@@ -147,6 +193,108 @@ describe("a directory watch reports the same on every backend", () => {
         yield* watch.stop
       }).pipe(Effect.provide(realLayer)),
     ),
+  )
+})
+
+// Parcel's inotify backend never watches the folders inside a folder made or moved into a watch. The watch ends once the
+// folders stop coming, once for a burst of them (an install, a checkout), and not for a file, a link or a folder that the
+// ignore list leaves out, which Parcel does not report.
+describe("an inotify folder watch that folders come into", () => {
+  ;(inotify ? it.live : it.live.skip)(
+    "ends once for a burst of folders, and not for a file, a link or an ignored folder",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const watch = yield* watching(tmp.path)
+          yield* watch.after(async () => {
+            await Bun.write(path.join(tmp.path, "file.txt"), "f")
+            await fs.symlink(tmp.path, path.join(tmp.path, "link"), "dir")
+            await fs.mkdir(path.join(tmp.path, "node_modules", "pkg", "lib"), { recursive: true })
+          })
+          // Three times the time the watch waits for the folders to stop coming.
+          yield* Effect.sleep("600 millis")
+          expect(watch.counts.ends).toBe(0)
+          yield* Effect.promise(async () => {
+            for (let index = 0; index < 50; index++)
+              await fs.mkdir(path.join(tmp.path, `burst-${index}`, "inner"), { recursive: true })
+          })
+          yield* watch.settled(0)
+          yield* Effect.sleep("600 millis")
+          expect(watch.counts).toEqual({ ends: 1, armed: 2 })
+          yield* watch.stop
+        }).pipe(Effect.provide(realLayer)),
+      ),
+  )
+})
+
+// Parcel keeps what it read of a folder by its path, whatever the ignore list: a watch made while another of the path is
+// open takes what that one read. Two consumers watch one folder with different lists (a configured plugin folder and a
+// plugin module's watch of it, or two plugins' watch of one skills folder); a tree moves in and both watches end. The
+// first watches again at once, the second lets go of its old watch a second later: the first's new watch waits for it,
+// and reads the tree itself. Before, it took the old one's tree, without the moved tree's folders, and never heard an
+// edit in them (0 of 10 in a script).
+describe("two inotify watches of one folder", () => {
+  ;(inotify ? it.live : it.live.skip)("a watch made again while the other is let go of late reads the whole tree", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const folder = path.join(tmp.path, "watched")
+        const staging = path.join(tmp.path, "staging", "agents")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(folder)
+          await Bun.write(path.join(staging, "team", "helper.md"), "one")
+        })
+        const service = yield* Watcher.Service
+        // The second consumer, which takes a second for each update it is told of.
+        const ready = yield* Deferred.make<void>()
+        yield* service
+          .subscribe({ path: folder, type: "directory", ignore: [".git"] }, Deferred.succeed(ready, undefined))
+          .pipe(
+            Effect.flatMap(Stream.runForEach(() => Effect.sleep("1 second"))),
+            Effect.forkChild({ startImmediately: true }),
+          )
+        yield* Deferred.await(ready)
+        const watch = yield* watching(folder)
+        const ends = watch.counts.ends
+        yield* watch.after(() => fs.rename(staging, path.join(folder, "agents")))
+        yield* watch.settled(ends)
+        // An edit that is not heard is made again; one that is never heard ends in the row's time limit.
+        const edit = path.join("agents", "team", "helper.md")
+        for (let index = 0; ; index++) {
+          const seen = yield* watch.after(() => Bun.write(path.join(folder, edit), `edit ${index}`))
+          if (seen.some((line) => line.endsWith(edit))) break
+        }
+        yield* watch.stop
+      }).pipe(Effect.provide(realLayer)),
+    ),
+  )
+
+  // The second watch is made the moment after the tree moved in, before the first ends: it takes the first's tree, which
+  // has the moved folder but none inside it, and is told of nothing that would end it. The first's end ends it too.
+  ;(inotify ? it.live : it.live.skip)(
+    "a watch made while the other is about to end for a tree moved in ends with it",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const folder = path.join(tmp.path, "watched")
+          const staging = path.join(tmp.path, "staging", "agents")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(folder)
+            await Bun.write(path.join(staging, "team", "helper.md"), "one")
+          })
+          const first = yield* watching(folder, [".git"])
+          yield* Effect.promise(() => fs.rename(staging, path.join(folder, "agents")))
+          const second = yield* watching(folder)
+          yield* second.settled(0)
+          // An edit that is not heard is made again; one that is never heard ends in the row's time limit.
+          const edit = path.join("agents", "team", "helper.md")
+          for (let index = 0; ; index++) {
+            const seen = yield* second.after(() => Bun.write(path.join(folder, edit), `edit ${index}`))
+            if (seen.some((line) => line.endsWith(edit))) break
+          }
+          yield* first.stop
+          yield* second.stop
+        }).pipe(Effect.provide(realLayer)),
+      ),
   )
 })
 

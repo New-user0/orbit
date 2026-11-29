@@ -10,10 +10,15 @@ import { Cause, Context, Effect, Layer, PubSub, RcMap, Schema, Stream } from "ef
 import { lazy } from "../util/lazy.js"
 import { DirectoryWatch } from "./directory-watch.js"
 import { existsSync, statSync, watch } from "node:fs"
+import { lstat } from "node:fs/promises"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
+// How long no folder must come into an inotify watch before it ends for them, so that a burst ends it once.
+const FOLDERS_SETTLE_MS = 200
+// How long a new folder watch waits for the ended watches of its path to close, within SUBSCRIBE_TIMEOUT_MS.
+const SIBLINGS_WAIT_MS = 5_000
 const ended = Symbol("orbit.watcher.ended")
 export const Event = { Updated: FileSystem.Event.Changed }
 
@@ -86,6 +91,24 @@ export interface Interface {
   readonly subscribe: (input: WatchInput, onReady?: Effect.Effect<void>) => Effect.Effect<Stream.Stream<Update>>
 }
 
+/**
+ * Runs `each` for every update of a watch, then `ended` once the watch ended after it told of something: its folder went
+ * away, or (inotify) folders came into it. There its consumer watches again, and reads again once that watch is in place.
+ * A watch that could not be made ends having told nothing, and runs nothing more, so it is not asked for again and again.
+ */
+export const follow = <E, R, E2, R2>(
+  updates: Stream.Stream<Update>,
+  each: (update: Update) => Effect.Effect<unknown, E, R>,
+  ended: Effect.Effect<unknown, E2, R2>,
+) =>
+  Effect.suspend(() => {
+    let heard = false
+    return Stream.runForEach(updates, (update) => {
+      heard = true
+      return each(update)
+    }).pipe(Effect.andThen(Effect.suspend(() => (heard ? Effect.asVoid(ended) : Effect.void))))
+  })
+
 export const Options = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
 })
@@ -98,6 +121,8 @@ export interface TestInterface extends Interface {
   readonly emit: (update: Update) => Effect.Effect<void>
   /** Delivers one update like `emit`, then ends every watch that got it, as a native watch does when its folder goes away. */
   readonly end: (update: Update) => Effect.Effect<void>
+  /** Ends every watch whose target covers `path` without an update, as an inotify watch does after folders came into it. */
+  readonly close: (path: string) => Effect.Effect<void>
   /** Returns every subscribe call observed so far, in order. */
   readonly subscriptions: () => Effect.Effect<readonly WatchInput[]>
 }
@@ -120,6 +145,9 @@ export const layer = (options?: Options) =>
             const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update | typeof ended>(), (pubsub) =>
               PubSub.shutdown(pubsub),
             )
+            // The end can come before a consumer listens (while the native watch is being made, or before the consumer
+            // has subscribed): it is kept here, and told to each consumer that comes after it (`subscribe`).
+            const state = { ended: false }
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
                 ...key,
@@ -127,6 +155,7 @@ export const layer = (options?: Options) =>
                 // The update that told of the end is already queued, so every consumer reads it before its stream ends. The
                 // entry leaves the map at once, so a consumer that watches again gets a native watch of its own.
                 end: () => {
+                  state.ended = true
                   PubSub.publishUnsafe(pubsub, ended)
                   Effect.runSync(RcMap.invalidate(watchers, key))
                 },
@@ -145,7 +174,7 @@ export const layer = (options?: Options) =>
             if (!subscription) {
               // Unsupported backend: end subscriber streams instead of hanging them.
               yield* PubSub.shutdown(pubsub)
-              return pubsub
+              return { pubsub, state }
             }
             yield* Effect.logInfo("watcher started", {
               path: key.target,
@@ -153,7 +182,7 @@ export const layer = (options?: Options) =>
               backend: subscription.backend,
               ignores: key.ignore.length,
             })
-            return pubsub
+            return { pubsub, state }
           }),
       })
 
@@ -168,10 +197,16 @@ export const layer = (options?: Options) =>
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
-            const subscription = yield* PubSub.subscribe(pubsub)
-            if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
+            const entry = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
+            const subscription = yield* PubSub.subscribe(entry.pubsub)
+            if (yield* PubSub.isShutdown(entry.pubsub)) return Stream.empty
             yield* onReady
+            // The watch ended before this consumer listened: the end is told as a change of the target, so the consumer
+            // reads it again and watches again, as it does after any end it is told of.
+            if (entry.state.ended) {
+              const told: Update = { type: "update", path: target }
+              return Stream.succeed(told)
+            }
             return Stream.fromSubscription(subscription).pipe(Stream.takeWhile((item): item is Update => item !== ended))
           }),
         )
@@ -238,6 +273,13 @@ export const testLayer = Layer.effectContext(
             ends.get(publish)?.()
           })
         }),
+      close: (file) =>
+        Effect.sync(() => {
+          const target = path.resolve(file)
+          active.forEach((matches, publish) => {
+            if (matches(target)) ends.get(publish)?.()
+          })
+        }),
       subscriptions: () => Effect.sync(() => [...subscriptions]),
     })
     return Context.empty().pipe(Context.add(Service, test), Context.add(Test, test))
@@ -253,7 +295,7 @@ export const makeNative = Effect.fnUntraced(function* (
   backend: ParcelWatcher.BackendType | undefined,
   directories: DirectoryMode = "parcel",
 ) {
-  const pool: Pool = { ending: undefined }
+  const pool: Pool = { ending: undefined, paths: new Map() }
   return Native.of({
     subscribe: (input) => {
       if (input.type === "file" || input.type === "entries") {
@@ -334,7 +376,13 @@ export const node = configured()
 // it when the last one ends, so a watch of any folder that is made while the last one is being ended joins the backend
 // that is going away and hears nothing for good. A subscribe waits for this, so an unsubscribe that never settles blocks
 // every later directory subscribe of the process, each until its 10 s limit.
-type Pool = { ending: Promise<unknown> | undefined }
+//
+// Parcel also keeps what it read of a folder by its path, for every watch of the path whatever its ignore list: a watch made
+// while another of the path is open reads nothing, and takes what that one read. `paths` holds the native watches of each
+// path that are open: one that ended for folders that came into it ends the others of its path with it, and a new watch of
+// the path waits until every one that ended is closed, so it reads the tree itself.
+type Pool = { ending: Promise<unknown> | undefined; paths: Map<string, Set<Live>> }
+type Live = { ended: boolean; readonly end: () => void; readonly closed: Promise<void>; readonly close: () => void }
 
 function subscribeDirectory(
   native: Pick<typeof ParcelWatcher, "subscribe"> | undefined,
@@ -350,22 +398,94 @@ function subscribeDirectory(
       Effect.as(undefined),
     )
   }
+  // Once: a watch ends when its folder is deleted, when the backend failed, or (inotify) after folders came into it.
+  let over = false
+  let settle: ReturnType<typeof setTimeout> | undefined
+  const finish = () => {
+    if (over) return
+    over = true
+    live.ended = true
+    clearTimeout(settle)
+    end?.()
+  }
+  let close = () => {}
+  const closed = new Promise<void>((resolve) => (close = resolve))
+  // An end that comes while the native subscribe is being made reaches the layer before any consumer listens; the layer
+  // keeps it for them.
+  const live: Live = { ended: false, end: finish, closed, close: () => close() }
+  const siblings = () => pool.paths.get(directory) ?? new Set<Live>()
+  // Folders came into the watch: every watch of the path ends, since they share what Parcel read of it.
+  const folders = () => {
+    finish()
+    for (const other of siblings()) other.end()
+  }
   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
     if (error) Effect.runFork(Effect.logError("watcher callback failed", { error }))
     for (const update of updates) publish(update)
     // The watch is over when its folder is deleted or the backend failed: its consumers watch again, after it is ended.
-    if (error || updates.some((update) => update.type === "delete" && update.path === directory)) end?.()
+    if (error || updates.some((update) => update.type === "delete" && update.path === directory)) return finish()
+    // Parcel's inotify backend watches a folder made in the watch, or moved into it, only once it reads its create, and
+    // never the folders inside it: what is written in them is not reported, for good. A new watch reads the whole tree,
+    // so the watch ends once the folders stop coming (one end for an install or a checkout), and its consumers watch
+    // again and read again once the new watch is in place. Parcel leaves out what the ignore list names.
+    if (backend !== "inotify" || over) return
+    for (const update of updates) {
+      if (update.type !== "create") continue
+      void lstat(update.path).then(
+        (info) => {
+          if (!info.isDirectory() || over) return
+          clearTimeout(settle)
+          settle = setTimeout(folders, FOLDERS_SETTLE_MS)
+        },
+        () => {},
+      )
+    }
   }
-  const subscribe = () => native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  const pending = pool.ending ? pool.ending.then(subscribe) : subscribe()
-  const release = (subscription: ParcelWatcher.AsyncSubscription) => ending(pool, subscription.unsubscribe())
+  const forget = () => {
+    const set = siblings()
+    set.delete(live)
+    if (set.size === 0) pool.paths.delete(directory)
+    live.close()
+  }
+  // The native subscribe, once it is asked for: what an interruption releases. One that is abandoned before it is asked for
+  // is never asked for.
+  let started: Promise<ParcelWatcher.AsyncSubscription> | undefined
+  let abandoned = false
+  const subscribe = () => {
+    if (abandoned) return undefined
+    pool.paths.set(directory, siblings().add(live))
+    started = native.subscribe(directory, callback, { ignore: [...ignore], backend })
+    // A subscribe that failed leaves nothing open.
+    started.catch(forget)
+    return started
+  }
+  // Every watch of the path that ended is closed first, so the new one reads the tree itself. That wait has a bound of its
+  // own, inside the subscribe's limit, and is never part of `pool.ending`, which every later subscribe of the process waits
+  // for: a watch that is never closed costs only the watches of its path, and only that long.
+  const others = [...siblings()].filter((other) => other.ended).map((other) => other.closed)
+  const siblingsClosed =
+    others.length > 0
+      ? Promise.race([Promise.all(others), new Promise((resolve) => setTimeout(resolve, SIBLINGS_WAIT_MS))])
+      : undefined
+  const waited = siblingsClosed || pool.ending ? Promise.all([pool.ending, siblingsClosed]) : undefined
+  const pending = waited ? waited.then(subscribe) : Promise.resolve(subscribe())
+  const release = (subscription: ParcelWatcher.AsyncSubscription) => {
+    over = true
+    live.ended = true
+    clearTimeout(settle)
+    return ending(pool, subscription.unsubscribe().finally(forget))
+  }
   return Effect.promise(() => pending).pipe(
-    Effect.map((subscription) => ({ unsubscribe: () => release(subscription), backend })),
-    // Interruption (including the timeout below) abandons the pending native subscription, so release it once it
-    // eventually resolves. It is counted at once, so a watch made before the native one resolves waits for its end too.
+    // Not abandoned here: interruption is the only way to abandon it, and it does not reach this.
+    Effect.map((subscription) => ({ unsubscribe: () => release(subscription!), backend })),
+    // Interruption (including the timeout below) abandons the subscribe. A native subscribe that was asked for is released
+    // once it resolves, and counted at once, so a watch made before it resolves waits for its end too; one that was not
+    // asked for yet never is.
     Effect.onInterrupt(() =>
       Effect.sync(() => {
-        ending(pool, pending.then(release)).catch(() => {})
+        abandoned = true
+        if (started) ending(pool, started.then(release)).catch(() => {})
+        else forget()
       }),
     ),
     Effect.timeout(SUBSCRIBE_TIMEOUT_MS),

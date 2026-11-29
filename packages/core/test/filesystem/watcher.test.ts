@@ -287,7 +287,6 @@ describe("Watcher native directory watches", () => {
       }),
     )
 
-
   it.effect("on other platforms a released watch is unsubscribed", () => {
     const parcel = fakeParcel()
     return rooted((root) =>
@@ -327,7 +326,12 @@ describe("Watcher native directory watches", () => {
         }).pipe(
           Effect.provide(
             Watcher.layer().pipe(
-              Layer.provide(Layer.effect(Watcher.Native, Watcher.makeNative(() => parcel.binding, "inotify"))),
+              Layer.provide(
+                Layer.effect(
+                  Watcher.Native,
+                  Watcher.makeNative(() => parcel.binding, "inotify"),
+                ),
+              ),
             ),
           ),
         ),
@@ -699,8 +703,12 @@ describe("LocationWatcher watches again", () => {
           // Writes that are heard after the folder is back. The removal reported too, so one heard write could be its own,
           // and a write that follows another at once is not told apart from it, so each is made until it is heard.
           for (const branch of ["one", "two", "three"])
-            yield* ready(head, head, `ref: refs/heads/${branch}
-`)
+            yield* ready(
+              head,
+              head,
+              `ref: refs/heads/${branch}
+`,
+            )
         }),
       { vcs: "git" },
     ),
@@ -1005,3 +1013,178 @@ describeNative("LocationWatcher", () => {
     }),
   )
 })
+
+// Folders that end one inotify watch of a path end every watch of it, and a new watch of the path waits until each one that
+// ended is closed. An end can reach a watch before anyone listens to it: while its native subscribe is being made, or
+// before its consumer has subscribed. Each such end is kept and told, and no wait of a watch that was given up on stays in
+// what every later subscribe of the process waits for. A stand-in binding holds the native subscribes the rows say.
+describe("an end that reaches a folder watch before anyone listens to it", () => {
+  // The binding: each native watch of a folder, whether it is open, and how many watches of its folder were open when it
+  // was asked for (none: it read the tree itself).
+  const binding = () => {
+    const watches: { dir: string; fn: ParcelWatcher.SubscribeCallback; open: boolean; others: number }[] = []
+    const held = new Map<number, Promise<void>>()
+    const holds: Array<() => void> = []
+    let calls = 0
+    const subscribe: Pick<typeof ParcelWatcher, "subscribe">["subscribe"] = async (dir, fn) => {
+      const call = ++calls
+      const watch = { dir, fn, open: true, others: watches.filter((item) => item.dir === dir && item.open).length }
+      watches.push(watch)
+      await held.get(call)
+      return {
+        unsubscribe: async () => {
+          watch.open = false
+        },
+      }
+    }
+    return {
+      binding: { subscribe },
+      watches,
+      // Holds the native subscribe of the given call until the returned function is called.
+      hold: (call: number) => {
+        held.set(call, new Promise<void>((resolve) => holds.push(resolve)))
+        return () => holds.splice(0).forEach((resolve) => resolve())
+      },
+      // Tells the first open watch of the folder that a folder came into it.
+      folder: (dir: string, made: string) =>
+        watches.find((item) => item.dir === dir && item.open)!.fn(null, [{ type: "create", path: made }]),
+    }
+  }
+  const layerOf = (native: ReturnType<typeof binding>) =>
+    Watcher.layer().pipe(
+      Layer.provide(
+        Layer.effect(
+          Watcher.Native,
+          Watcher.makeNative(() => native.binding, "inotify"),
+        ),
+      ),
+    )
+  // A consumer of a folder watch; `slow` holds its first update until it is let go.
+  const consumer = Effect.fnUntraced(function* (folder: string, ignore: string[], slow?: Promise<void>) {
+    const service = yield* Watcher.Service
+    const ready = yield* Deferred.make<void>()
+    const fiber = yield* service
+      .subscribe({ path: folder, type: "directory", ignore }, Deferred.succeed(ready, undefined))
+      .pipe(
+        Effect.flatMap(Stream.runForEach(() => (slow ? Effect.promise(() => slow) : Effect.void))),
+        Effect.forkChild({ startImmediately: true }),
+      )
+    return { fiber, ready }
+  })
+  // A new watch of the folder and one of another folder are made in a moment, and the one of the folder reads it itself.
+  const after = Effect.fnUntraced(function* (native: ReturnType<typeof binding>, folder: string, other: string) {
+    for (const target of [folder, other]) {
+      const made = yield* consumer(target, [])
+      expect((yield* Deferred.await(made.ready).pipe(Effect.timeoutOption("3 seconds")))._tag).toBe("Some")
+      expect(native.watches.filter((item) => item.dir === target).at(-1)?.others).toBe(0)
+      yield* Fiber.interrupt(made.fiber)
+    }
+  })
+  const rows = [
+    {
+      name: "the sibling is still being made when another watch of its path ends",
+      run: Effect.fnUntraced(function* (native: ReturnType<typeof binding>, folder: string, other: string) {
+        const first = yield* consumer(folder, [])
+        yield* Deferred.await(first.ready)
+        const release = native.hold(2)
+        const second = yield* consumer(folder, ["node_modules"])
+        yield* Effect.sleep("50 millis")
+        yield* Effect.promise(() => fs.mkdir(path.join(folder, "lib")))
+        native.folder(folder, path.join(folder, "lib"))
+        yield* Fiber.join(first.fiber)
+        release()
+        // An end that never reaches the second consumer ends in the row's time limit.
+        yield* Fiber.join(second.fiber)
+        yield* after(native, folder, other)
+      }),
+    },
+    {
+      name: "a subscribe is given up on while it waits for a sibling to close",
+      run: Effect.fnUntraced(function* (native: ReturnType<typeof binding>, folder: string, other: string) {
+        // The first consumer does not let go of its watch: it takes its first update and holds it.
+        let letGo = () => {}
+        const slow = new Promise<void>((resolve) => (letGo = resolve))
+        const first = yield* consumer(folder, [], slow)
+        yield* Deferred.await(first.ready)
+        yield* Effect.promise(() => fs.mkdir(path.join(folder, "lib")))
+        native.folder(folder, path.join(folder, "lib"))
+        // Ended, and not closed: a new watch of the path waits for it, and is given up on.
+        yield* Effect.sleep(`${FOLDERS_SETTLE_MS * 2} millis`)
+        const waiting = yield* consumer(folder, ["node_modules"])
+        yield* Effect.sleep("100 millis")
+        yield* Fiber.interrupt(waiting.fiber)
+        // A watch of another folder is made in a moment, though the first watch is still not closed.
+        const elsewhere = yield* consumer(other, [])
+        expect((yield* Deferred.await(elsewhere.ready).pipe(Effect.timeoutOption("3 seconds")))._tag).toBe("Some")
+        yield* Fiber.interrupt(elsewhere.fiber)
+        // A watch of the folder itself is made too, once its wait for the first watch (5 s) is over.
+        const late = yield* consumer(folder, [])
+        expect((yield* Deferred.await(late.ready).pipe(Effect.timeoutOption("9 seconds")))._tag).toBe("Some")
+        yield* Fiber.interrupt(late.fiber)
+        letGo()
+        yield* Fiber.join(first.fiber)
+        yield* after(native, folder, other)
+      }),
+    },
+  ]
+  for (const row of rows)
+    it.live(
+      row.name,
+      () =>
+        withTempDir((tmp) => {
+          const native = binding()
+          const folder = path.join(tmp.path, "plugin")
+          const other = path.join(tmp.path, "other")
+          return Effect.promise(() => Promise.all([fs.mkdir(folder), fs.mkdir(other)])).pipe(
+            Effect.andThen(row.run(native, folder, other)),
+            Effect.provide(layerOf(native)),
+          )
+        }),
+      // A row waits up to 5 s for a watch that is never closed, and 3 s for each watch it makes after.
+      30_000,
+    )
+})
+
+// A native watch that ends once it is made, before the layer hands it to its consumer, as a sibling's end can reach it:
+// the consumer is told of it as a change of the folder, and its stream ends, so it reads again and watches again. Before,
+// the end was told to no one, and the consumer waited for good.
+describe("a folder watch that ends before its consumer listens", () => {
+  it.live(
+    "is told to the consumer, which then watches again",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          let made = 0
+          const native = Watcher.Native.of({
+            subscribe: (input) =>
+              Effect.sync(() => {
+                // The first watch ends at once, the next one stays.
+                if (++made === 1) input.end?.()
+                return { unsubscribe: () => Promise.resolve() }
+              }),
+          })
+          const seen: Watcher.Update[] = []
+          yield* Effect.gen(function* () {
+            const service = yield* Watcher.Service
+            // An end that is never told ends in the row's time limit.
+            yield* service
+              .subscribe({ path: tmp.path, type: "directory" })
+              .pipe(Effect.flatMap(Stream.runForEach((update) => Effect.sync(() => seen.push(update)))))
+            expect(seen).toEqual([{ type: "update", path: tmp.path }])
+            const ready = yield* Deferred.make<void>()
+            const again = yield* service
+              .subscribe({ path: tmp.path, type: "directory" }, Deferred.succeed(ready, undefined))
+              .pipe(Effect.flatMap(Stream.runDrain), Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.await(ready)
+            expect((yield* Fiber.join(again).pipe(Effect.timeoutOption("300 millis")))._tag).toBe("None")
+            expect(made).toBe(2)
+            yield* Fiber.interrupt(again)
+          }).pipe(Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native)))))
+        }),
+      ),
+    30_000,
+  )
+})
+
+// The time an inotify watch waits for folders to stop coming before it ends (src/filesystem/watcher.ts).
+const FOLDERS_SETTLE_MS = 200

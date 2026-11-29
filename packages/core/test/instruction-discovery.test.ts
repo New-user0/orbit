@@ -4194,6 +4194,35 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
     }),
   )
 
+  // A folder watch on inotify ends, with no update, once folders came into it: the plugin watches the folder again and
+  // reads it again, so a rule written while nothing watched it is loaded.
+  it.live(
+    "watches a rules folder again, and reads it again, after its watch ended with nothing to tell",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+        yield* Effect.gen(function* () {
+          const { discovery } = yield* baseline()
+          const watcher = yield* Watcher.Test
+          const rules = () =>
+            Effect.map(
+              watcher.subscriptions(),
+              (items) => items.filter((item) => item.type === "directory" && item.path === rulesOf(where.repo)).length,
+            )
+          expect(yield* rules()).toBe(1)
+          yield* watcher.emit({ type: "create", path: path.join(rulesOf(where.repo), "team") })
+          yield* Effect.sleep("300 millis")
+          yield* write(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          yield* watcher.close(rulesOf(where.repo))
+          // The row's time limit bounds the waits.
+          while ((yield* rules()) < 2) yield* Effect.sleep("20 millis")
+          while (!(yield* readBody(yield* discovery.load())).text.includes("B RULE")) yield* Effect.sleep("20 millis")
+        }).pipe(Effect.provide(layerFor(where)))
+      }),
+    30_000,
+  )
+
   // Class 6: a rules folder of the project, Orbit's own or the other product's, that is a link to a network share is never
   // statted, listed, read or watched, trusted or not: each would connect to a host the repository named. The file system
   // below answers a network path itself, so a regression fails here and contacts no host. Only Windows has shares, and the
