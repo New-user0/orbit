@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk"
+import type { NewSessionResponse, SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { currentValue, requireSelectOption, selectValues } from "./select-options"
+import { createAcpFixture, expectOk, initialize } from "./subprocess"
 import {
   buildAgent,
   ephemeralEvent,
@@ -290,6 +293,68 @@ describe("acp catalog and config options over the wire", () => {
     expect(compacted.stopReason).toBe("end_turn")
     expect(acp.server.submissions.map((item) => item.kind)).toEqual(["compact"])
   })
+})
+
+// Class 13: a folder that has no enabled model, or no primary agent, cannot start a session, and `session/new` says so at
+// once with a typed invalid-params error instead of an internal error after a wait (FU-M5-021). A real `orb acp` with its
+// own server, in folders it trusts: the global config names no provider, and each folder brings its own. The control
+// folder configures the fixture's provider and creates a session.
+describe("orb acp refuses a folder it cannot start a session in", () => {
+  test("a folder with no model is refused at once with a typed error", async () => {
+    await using fixture = await createAcpFixture()
+    const global = path.join(fixture.root, "config", "orbit.json")
+    const verifier = await Bun.file(global).json()
+    // Ollama is asked at the fixture's model server, which has no Ollama routes, so a local Ollama adds no models.
+    await Bun.write(
+      global,
+      JSON.stringify({
+        update: "disable",
+        providers: { ollama: { settings: { baseURL: verifier.providers.test.settings.baseURL } } },
+      }),
+    )
+    const folder = async (name: string, config?: Record<string, unknown>) => {
+      const directory = path.join(fixture.home, name)
+      await fs.mkdir(directory, { recursive: true })
+      if (config) await Bun.write(path.join(directory, "orbit.json"), JSON.stringify(config))
+      return directory
+    }
+    const provider = { model: verifier.model, providers: verifier.providers }
+    const control = await folder("control", provider)
+    const rows = [
+      {
+        name: "no enabled model",
+        cwd: await folder("no-model"),
+        message: "No enabled model is configured for this folder",
+      },
+      {
+        name: "no primary agent",
+        cwd: await folder("no-agent", { ...provider, agents: { build: { disabled: true }, plan: { disabled: true } } }),
+        message: "No primary agent is available",
+      },
+    ]
+    const acp = fixture.spawn({ TACHYON_API_KEY: undefined, TACHYON_CHAT_COMPLETION_BASE_URL: undefined })
+    await initialize(acp)
+
+    const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd: control, mcpServers: [] }))
+    expect(created.sessionId).toBeString()
+
+    const answers = []
+    for (const row of rows) {
+      const started = performance.now()
+      const response = await acp.request<NewSessionResponse>("session/new", { cwd: row.cwd, mcpServers: [] })
+      answers.push({ row, response, elapsed: performance.now() - started })
+    }
+    for (const answer of answers) {
+      expect({ name: answer.row.name, result: answer.response.result, code: answer.response.error?.code }).toEqual({
+        name: answer.row.name,
+        result: undefined,
+        code: -32602,
+      })
+      expect(answer.response.error?.message).toContain(answer.row.message)
+      expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
+      expect(answer.elapsed).toBeLessThan(2_000)
+    }
+  }, 120_000)
 })
 
 // Each change waits on a catalog reload over HTTP, so a stray update for an earlier change lands before the next one.
