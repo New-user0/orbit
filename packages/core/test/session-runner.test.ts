@@ -6561,13 +6561,13 @@ describe("SessionRunnerLLM", () => {
         expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([{ status: "failed" }])
       })
 
-    // FU-M2-110 (D2): both spellings of no price run under a cost limit and record the fixed tier, $0.00003 for one
-    // token each way.
-    for (const [name, cost] of [
-      ["no entry at all", []],
-      ["a catalog price of zero", [{ ...price, input: Money.USDPerMillionTokens.zero, output: Money.USDPerMillionTokens.zero }]],
+    // FU-M2-110 (D2): a model with no price runs under a cost limit and records the fixed tier, $0.00003 for one token
+    // each way. Control: a free model (a catalog price of zero) runs too and records zero.
+    for (const [name, cost, each] of [
+      ["no entry at all", [], 0.00003],
+      ["a catalog price of zero", [{ ...price, input: Money.USDPerMillionTokens.zero, output: Money.USDPerMillionTokens.zero }], 0],
     ] as const)
-      scenario(`runs a model with ${name} under a cost limit at the fixed tier`, function* (s) {
+      scenario(`runs a model with ${name} under a cost limit at ${each === 0 ? "zero" : "the fixed tier"}`, function* (s) {
         s.modelCost = cost
         yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(2) }, resume: false })
         yield* s.llm.push(toolStep(spend), TestLLM.complete({ reason: { normalized: "stop" }, usage: spend }, ...lengthText("fixed")))
@@ -6577,7 +6577,7 @@ describe("SessionRunnerLLM", () => {
         expect(s.requests).toHaveLength(2)
         const responses = (yield* s.context).flatMap((message) => (message.type === "assistant" ? [message.cost] : []))
         expect(responses).toHaveLength(2)
-        for (const recorded of responses) expect(recorded).toBeCloseTo(0.00003, 12)
+        for (const recorded of responses) expect(recorded).toBeCloseTo(each, 12)
       })
 
     // D3: a response that reported no usage counts the estimate for its request, so a cost limit stops on it.
