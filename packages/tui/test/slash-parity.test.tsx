@@ -77,18 +77,19 @@ async function reachable() {
 
 /** Every `slash: { name, aliases }` in the source, including the ones written over several lines. */
 async function declared() {
-  const found: { name: string; aliases: string[] }[] = []
-  const pattern = /slash:\s*\{\s*name:\s*"([^"]+)"(?:\s*,\s*aliases:\s*\[([^\]]*)\])?/g
-  for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(path.join(import.meta.dir, "../src"))) {
-    if (file.includes("storybook")) continue
-    const text = await Bun.file(path.join(import.meta.dir, "../src", file)).text()
-    for (const match of text.matchAll(pattern))
-      found.push({
-        name: match[1]!,
-        aliases: [...(match[2] ?? "").matchAll(/"([^"]+)"/g)].map((alias) => alias[1]!),
-      })
-  }
-  return found
+  const root = path.join(import.meta.dir, "../src")
+  const files = (await Array.fromAsync(new Bun.Glob("**/*.{ts,tsx}").scan(root))).filter(
+    (file) => !file.includes("storybook"),
+  )
+  // The files are read together: reading them one after another waits a turn of the event loop for each, and on a busy
+  // machine that made one scan of the few hundred files take most of a test's time limit.
+  const texts = await Promise.all(files.map((file) => Bun.file(path.join(root, file)).text()))
+  return texts.flatMap((text) =>
+    [...text.matchAll(/slash:\s*\{\s*name:\s*"([^"]+)"(?:\s*,\s*aliases:\s*\[([^\]]*)\])?/g)].map((match) => ({
+      name: match[1]!,
+      aliases: [...(match[2] ?? "").matchAll(/"([^"]+)"/g)].map((alias) => alias[1]!),
+    })),
+  )
 }
 
 const registered = (commands: readonly { name: string; aliases: string[] }[]): Registered => ({
@@ -117,12 +118,13 @@ test("the commands the running app reaches, and the ones the source declares, ag
 }, 30_000)
 
 test("the aliases this task adds open the same commands as the longer names", async () => {
-  const commands = registered(await declared())
+  // One scan of the source serves every lookup.
+  const sources = await declared()
+  const commands = registered(sources)
   for (const alias of ["model", "mcp", "config", "plugin", "ide", "vim", "terminal-setup", "todos", "reload-plugins"])
     expect(commands.names.has(alias)).toBe(true)
-  const named = (await declared()).find((command) => command.name === "models")
-  expect(named?.aliases).toContain("model")
-  expect((await declared()).find((command) => command.name === "reload")?.aliases).toContain("reload-plugins")
+  expect(sources.find((command) => command.name === "models")?.aliases).toContain("model")
+  expect(sources.find((command) => command.name === "reload")?.aliases).toContain("reload-plugins")
 
   // `/reload-plugins` typed into the prompt of the real app runs the command `/reload` runs: it asks the server to
   // reload the configuration and draws the same answer.
