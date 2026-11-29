@@ -3973,6 +3973,41 @@ sends synthetic messages to while they run: such a turn now ends at the limit. S
 **What to do:** Nothing for most setups. If an agent now stops at its limit while it waits on background work, raise
 its `steps`, or send a prompt of your own to give it a fresh allowance.
 
+### A 429 or a throttle code is a rate limit, never a full context
+
+Bedrock throttles with "Too many tokens, please wait before trying again.", and Orbit read those words as a context
+that no longer fits: the step was compacted instead of retried, and then failed. Now an HTTP 429, or a throttle code
+(`ThrottlingException`, a `rate_limit` code or `too_many_requests`), is a rate limit whatever its text says, so the step
+waits and is retried as for any other rate limit, with the provider's retry hints kept. This holds on any provider, so
+a 429 that says "Request too large ... tokens per min" is no longer refused as too large either. A message that says
+"please wait" is never read as an overflow, even with no status or code (`provider-error.test.ts`, "classifies a 429
+or a throttle code as a rate limit whatever the text says" and "does not read a throttle's 'please wait' as context
+overflow"; `bedrock-converse.test.ts`, "classifies a throttlingException that says ... as a rate limit"). A 400 or 413
+that says the prompt is too long is still an overflow.
+
+**Affects:** Bedrock users under load, and anyone whose provider answers a 429 with words about tokens.
+
+**What to do:** Nothing.
+
+### A tool call whose arguments are not valid JSON is never run
+
+When a model wrote tool arguments that were not valid JSON (cut off, or malformed), Orbit rebuilt what it could from
+them and ran the call if the response finished cleanly, so a tool could act on, and ask approval for, arguments the
+model never finished. Now such a call fails as `tool.input-json`, is never run or asked about, and the model is told
+so it can try again. If the response did not finish cleanly (an output limit, no finish, or a failed stream), the
+input is settled as cut off (`tool.input-truncated`), as before. A call with no argument text still runs with `{}` on
+a clean finish. This applies to every native route that streams tool calls through Orbit's shared tool-stream helper,
+and to the routes built on them (`cut-off-calls.test.ts`, "... fails a call whose
+arguments are not valid JSON as an input error when the response finishes" and "... keeps provider order when a
+malformed call sits between complete ones"; `session-runner-tool-events.test.ts`, "a malformed native tool call is
+recorded as tool.input-json and never executed or asked").
+
+**Affects:** sessions whose model sometimes writes broken tool arguments, and code built on `@orbit/ai` that reads
+`tool-call` events: such a call now arrives as a `tool-input-error` event with the raw text, and `partialInput` on a
+`tool-call` now means only that the call had no argument text.
+
+**What to do:** Nothing. Code that read a repaired `tool-call` with `partialInput` should handle `tool-input-error`.
+
 ## Prompts and instructions
 
 What the model is told about itself and the place it works in.
