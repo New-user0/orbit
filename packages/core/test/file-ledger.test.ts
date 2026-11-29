@@ -137,7 +137,12 @@ describe("FileLedger", () => {
   // it asked leaves no mark behind; only `markRead`, the read's last step, stores one.
   it.live("repeat answers without storing; markRead stores", () =>
     Effect.gen(function* () {
-      const ledger = yield* FileLedger.Service
+      // `repeat` arrives with the fix (sweep-m6-b-file-tools); the base ledger has none, so this fails there. The builder
+      // drops this widening once `FileLedger.Interface` declares it.
+      const service = yield* FileLedger.Service
+      const ledger = service as FileLedger.Interface & {
+        readonly repeat: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<boolean>
+      }
       const file = path.join("some", "asked.ts")
       expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
       expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
