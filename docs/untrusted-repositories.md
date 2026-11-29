@@ -844,7 +844,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
   ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` with the `bin` folder after
   `PATH`, then the copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
-  program that Orbit would not start. Proof: `packages/util/src/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
+  program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
   ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
   Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows
   a `git.exe`, `git.bat` or `git.cmd` in the repository never runs even without `ProgramLookup.install()`. Proof:
@@ -3115,7 +3115,7 @@ kind in turn.
 - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
   only at Debug (`ORBIT_LOG_LEVEL=DEBUG`): an argument can be the text of a command that was declined or never runs,
   such as the PowerShell parse script, and the log can reach a configured OTLP endpoint (class 8). Proof:
-  `packages/util/src/cross-spawn-spawner.test.ts` ("logs no arguments at INFO", with "logs arguments only at Debug" as
+  `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments at INFO", with "logs arguments only at Debug" as
   the control).
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give

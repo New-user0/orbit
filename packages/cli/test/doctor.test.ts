@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { ripgrep } from "../src/commands/handlers/doctor"
 import { sandboxCheck, sandboxState, type SandboxProbe, type SandboxState } from "../src/util/doctor-sandbox"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -189,6 +190,20 @@ describe("orb doctor finds programs as the runner does", () => {
       expect(fold(line(control.stdout, "git"))).toEndWith(fold(real))
     },
   )
+
+  // The same check in this process, so a host with no ripgrep is red and names the bin folder it looked in.
+  test("ripgrep: a host with no rg is red and names the bin folder it looked in", async () => {
+    const dirs = await folders("rg-none")
+    const before = process.env.PATH
+    process.env.PATH = dirs.empty
+    const missing = ripgrep(dirs.bin)
+    process.env.PATH = before
+    expect(missing).toEqual({
+      ok: false,
+      label: "ripgrep",
+      detail: `rg is not on PATH or in ${dirs.bin}; search tools need it`,
+    })
+  })
 
   // Windows allows quotes around a PATH entry, and the runner's `which` takes them off; Bun.which finds nothing there.
   test.skipIf(process.platform !== "win32")("windows: a quoted PATH entry finds rg and git", async () => {

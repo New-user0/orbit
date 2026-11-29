@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Logger, References, type LogLevel } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { CrossSpawnSpawner } from "./cross-spawn-spawner.js"
-import { LayerNode } from "./effect/layer-node.js"
+import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
 

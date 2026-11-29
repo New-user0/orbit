@@ -48,7 +48,7 @@ export default Runtime.handler(
         label: "proxy",
         detail: names(proxyVariables) || "none (direct connections)",
       },
-      ripgrep(),
+      ripgrep(Global.Path.bin),
       git(),
       sandboxCheck(probed, sandboxState(managed.info.sandbox)),
       tachyon(),
@@ -133,11 +133,11 @@ function managedChecks(managed: {
 
 // The ripgrep and git lines are found with the runner's own lookups, so they name the program Orbit starts and never one
 // that only a relative or working-folder PATH entry offers (class 3, class 10).
-function ripgrep(): Check {
-  const found = findRipgrep(Global.Path.bin)
+export function ripgrep(bin: string): Check {
+  const found = findRipgrep(bin)
   return found
     ? { ok: true, label: "ripgrep", detail: found }
-    : { ok: false, label: "ripgrep", detail: `rg is not on PATH or in ${Global.Path.bin}; search tools need it` }
+    : { ok: false, label: "ripgrep", detail: `rg is not on PATH or in ${bin}; search tools need it` }
 }
 
 // orb flow needs git for its worktrees and merges; everything else works without it.
