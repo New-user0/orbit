@@ -17,6 +17,8 @@ import loadBinding from "./watcher-binding.js"
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 // How long no folder must come into an inotify watch before it ends for them, so that a burst ends it once.
 const FOLDERS_SETTLE_MS = 200
+// How far the change time of a folder may lag the clock it is compared with.
+const CLOCK_MARGIN_MS = 50
 const ended = Symbol("orbit.watcher.ended")
 export const Event = { Updated: FileSystem.Event.Changed }
 
@@ -382,6 +384,8 @@ function subscribeDirectory(
   }
   // Once: a watch ends when its folder is deleted, when the backend failed, or (inotify) after folders came into it.
   let over = false
+  // When Parcel was asked for the watch, and began to read the tree: a folder made before that is in what it read.
+  let asked = Number.POSITIVE_INFINITY
   let settle: ReturnType<typeof setTimeout> | undefined
   const finish = () => {
     if (over) return
@@ -403,7 +407,9 @@ function subscribeDirectory(
       if (update.type !== "create") continue
       void lstat(update.path).then(
         (info) => {
-          if (!info.isDirectory() || over) return
+          // A folder that was there when the tree was read is watched whole, however late its create is told. The margin
+          // covers the coarse clock that stamps a folder's change time.
+          if (!info.isDirectory() || over || info.ctimeMs < asked - CLOCK_MARGIN_MS) return
           clearTimeout(settle)
           settle = setTimeout(finish, FOLDERS_SETTLE_MS)
         },
@@ -411,7 +417,10 @@ function subscribeDirectory(
       )
     }
   }
-  const subscribe = () => native.subscribe(directory, callback, { ignore: [...ignore], backend })
+  const subscribe = () => {
+    asked = Date.now()
+    return native.subscribe(directory, callback, { ignore: [...ignore], backend })
+  }
   const pending = pool.ending ? pool.ending.then(subscribe) : subscribe()
   const release = (subscription: ParcelWatcher.AsyncSubscription) => {
     over = true

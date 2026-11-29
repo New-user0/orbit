@@ -251,7 +251,10 @@ it:
   folder watch on inotify now ends once folders stop coming into it (200 ms after the last, so a burst ends it once), and
   each consumer watches again and reads again once the new watch, which reads the whole tree, is in place: the config,
   the rules folders, the managed settings folder, the configured plugin folders and the plugin modules' package watches.
-  A file, a link, or a folder the ignore list leaves out does not end it. Rows: "an inotify folder watch that folders
+  A file, a link, or a folder the ignore list leaves out does not end it, and neither does a folder that was there when
+  the watch read the tree (its change time is before the watch was asked for, less a 50 ms margin for the clock), so a
+  create that is told late or twice does not end the new watch again ("an inotify watch ends / does not end when it is
+  told of ...", three rows with a stand-in binding, `filesystem/watcher.test.ts`). Rows: "an inotify folder watch that folders
   come into > ends once for a burst of folders, and not for a file, a link or an ignored folder" and "a tree moved in is
   reported, and an edit in a folder inside it is reported after" (`directory-watch.test.ts`), "hears an edit in a folder
   that came inside a folder moved into .orbit" (`config/reload.test.ts`), all three failing on Linux without the end; and
