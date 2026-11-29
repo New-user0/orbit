@@ -156,7 +156,7 @@ const tools = Layer.mock(Tool.Service, {
   transform: () => Effect.die(new Error("unused")),
 })
 
-const nodes = [
+const nodes = LayerNode.group([
   Database.node,
   Bus.node,
   Project.node,
@@ -169,8 +169,8 @@ const nodes = [
   PluginHooks.node,
   ToolOutput.node,
   llmClient,
-]
-const replacements = [
+])
+const replacements: LayerNode.Replacements = [
   // The production node reads the Location for its language-server reminder; these tests have none.
   SessionReminders.node.replace(SessionReminders.configured(SessionReminders.production)),
   Bus.node.replace(Bus.configured({ persist: true })),
@@ -190,7 +190,7 @@ const replacements = [
   Tool.node.replace(tools),
   Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
 ]
-const it = testEffect(AppNodeBuilder.build(LayerNode.group(nodes), replacements))
+const it = testEffect(AppNodeBuilder.build(nodes, replacements))
 
 // FU-M4-182: the stateless generate.text, with a model that has a price, so what it spends can trip a cost limit.
 const priced = SessionRunnerModel.resolved(
@@ -208,7 +208,7 @@ const priced = SessionRunnerModel.resolved(
   },
 )
 const generateIt = testEffect(
-  AppNodeBuilder.build(LayerNode.group([...nodes, Generate.node]), [
+  AppNodeBuilder.build(LayerNode.group([nodes, Generate.node]), [
     ...replacements,
     ModelResolver.node.replace(
       Layer.mock(ModelResolver.Service, {
@@ -635,7 +635,8 @@ generateIt.effect(
       const limit = { maxCost: Money.USD.make(0.025) }
       expect(SessionTurn.exceeded(limit, yield* SessionTurn.usage(db, sessionID, window), true)).toBeUndefined()
 
-      expect(yield* generate.text({ prompt: "Summarize privately", sessionID })).toBe("Transient answer")
+      const input = { prompt: "Summarize privately", sessionID }
+      expect(yield* generate.text(input)).toBe("Transient answer")
 
       expect(requests).toHaveLength(1)
       const spent = yield* usageRows(db)

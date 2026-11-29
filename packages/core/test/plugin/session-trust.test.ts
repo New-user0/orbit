@@ -56,7 +56,7 @@ it.live("a plugin's generate.text that names a session refuses an untrusted fold
     const context = yield* PluginHost.make(plugins)
     const directory = AbsolutePath.make((yield* tmpdirScoped("orbit-plugin-generate-trust-")).path)
     const session = yield* sessions.create({ title: "Elsewhere", location: Location.Ref.make({ directory }) })
-    const outcome = (input: Parameters<typeof context.generate.text>[0]) =>
+    const outcome = (input: { readonly prompt: string; readonly sessionID?: Session.ID }) =>
       context.generate.text(input).pipe(Effect.match({ onFailure: (error) => error, onSuccess: (ran) => ({ ran }) }))
 
     expect(yield* outcome({ prompt: "hi", sessionID: session.id })).toMatchObject({
