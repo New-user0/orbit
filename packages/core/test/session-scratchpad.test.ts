@@ -544,17 +544,18 @@ describe("removing the folder with its session", () => {
   )
 
   // FU-M4-070 (class 4): the folder of sessions is under the temporary folder, which other users share where the system
-  // has users. A remove follows no link: neither one that stands at the folder of sessions, which would put every
-  // session's folder somewhere else, nor one that stands at a session's folder. Each is left alone with one warning, and
-  // the folder of a victim's session survives. The control is a real session's folder, which goes as before.
+  // has users. A remove follows no link: not one that stands at the temporary folder or at the folder of sessions, which
+  // would put every session's folder somewhere else, nor one that stands at a session's folder. Each is left alone with
+  // one warning, and the folder of a victim's session survives. The control is a real session's folder, which goes as
+  // before.
   it.live(
     "a scratchpad remove does not follow a link at the sessions folder or at a session folder",
     () =>
       Effect.gen(function* () {
-        for (const at of ["sessions", "session"] as const) {
+        for (const at of ["tmp", "sessions", "session"] as const) {
           const l = yield* layout
           const victim = path.join(l.root, "victim")
-          const marker = path.join(victim, "ses_x", "marker")
+          const marker = path.join(victim, ...(at === "tmp" ? ["sessions"] : []), "ses_x", "marker")
           const logged: Array<{ level: string; message: unknown[] }> = []
           const logger = Logger.make((entry) => logged.push({ level: entry.logLevel, message: [entry.message].flat() }))
           const warned = () => logged.filter((entry) => entry.level === "Warn")
@@ -563,6 +564,9 @@ describe("removing the folder with its session", () => {
             const scratchpad = yield* SessionScratchpad.Service
             yield* Effect.promise(async () => {
               await Bun.write(marker, "keep")
+              // The layer made the temporary folder; a link takes its place.
+              if (at === "tmp") await fs.rm(l.tmp, { recursive: true, force: true })
+              if (at === "tmp") return fs.symlink(victim, l.tmp, linkType)
               await fs.mkdir(l.tmp, { recursive: true })
               if (at === "sessions") return fs.symlink(victim, l.sessions, linkType)
               await fs.mkdir(l.sessions, { recursive: true })
@@ -580,7 +584,7 @@ describe("removing the folder with its session", () => {
           expect(yield* exists(marker)).toBe(true)
           expect(told).toBe(true)
           expect(warned()).toHaveLength(1)
-          const named = at === "sessions" ? l.sessions : l.folder("ses_x")
+          const named = at === "tmp" ? l.tmp : at === "sessions" ? l.sessions : l.folder("ses_x")
           expect(warned()[0]!.message.some((part) => typeof part === "object" && part !== null && Object.values(part).includes(named))).toBe(true)
           // What stands there is left as it is.
           expect((yield* Effect.promise(() => fs.lstat(named))).isSymbolicLink()).toBe(true)
