@@ -3989,13 +3989,14 @@ describe them no longer apply. A model with no price is now priced at the rate o
 `model`, or the first available one), or, when that has no price either, at $5 input, $25 output, $0.50 cache read and
 $6.25 cache write per million tokens. The price applies wherever the model is used: the turn's responses, the fallback
 model, subagents, titles, compaction, side queries and generations. A model has a price when its catalog entry gives
-one, a price of zero included: a free model counts zero. models.dev, Modal and GitHub Copilot used to list a model they
-give no price as free, with every rate at zero; they now list no price for it (`session-turn.test.ts`, "a model with zero rates (a free model) keeps its own rate" and "an open step
-with tokens from an unpriced model is counted"; `models-dev.test.ts`, "lists the catalog's price of acme-unpriced" and
-"... of acme-free"; `modal/models.test.ts`, "maps live Modal models onto catalog templates";
-`github-copilot/models.test.ts`, "defensively syncs advertised Copilot models"; `session-runner.test.ts`, "runs a model with a catalog price of zero under a cost limit at zero").
-A response or usage record that reported no tokens
-records an estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
+one, a price of zero included: a free model counts zero. models.dev and the two live provider catalogs (Modal, and the
+one that prices by billing batch) used to list a model they give no price as free, with every rate at zero; they now
+list no price for it (`session-turn.test.ts`, "a model with zero rates (a free model) keeps its own rate" and "an open
+step with tokens from an unpriced model is counted"; `models-dev.test.ts`, "lists the catalog's price of acme-unpriced"
+and "... of acme-free"; `modal/models.test.ts`, "maps live Modal models onto catalog templates"; the billing-batch
+catalog's `models.test.ts`, "defensively syncs advertised ... models"; `session-runner.test.ts`, "runs a model with a
+catalog price of zero under a cost limit at zero"). A response or usage record that reported no tokens records an
+estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
 what they recorded. So a run with a cost limit goes on, through a fallback switch to an unpriced model too, and stops
 with `limit.cost` when the counted spend reaches the limit; the fallback notice is published only once the limit check
 before it has passed (`session-turn.test.ts`, "an unpriced model is priced at the default model's rate" and "falls
