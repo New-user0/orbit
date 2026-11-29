@@ -176,12 +176,13 @@ function build(schema: Readonly<Record<string, unknown>>): Compiled {
   const checked = check(schema, { root: schema, draft, seen: new Set() })
   if (checked) return refuse(checked)
   const patterns = new Map<string, RegExp>()
+  const ends = new Map<string, unknown>()
   return {
     ok: true,
     validator: {
       schema,
       validate: (value) => {
-        const run: Run = { draft, root: schema, patterns, failures: [], stack: [], depth: 0, refs: 0 }
+        const run: Run = { draft, root: schema, patterns, ends, failures: [], stack: new Map(), depth: 0, refs: 0 }
         walk(schema, value, "", run)
         return run.failures
       },
@@ -415,9 +416,14 @@ interface Run {
   readonly draft: Draft
   readonly root: Readonly<Record<string, unknown>>
   readonly patterns: Map<string, RegExp>
+  /** Where each `$ref` ends past the nodes that hold only a reference, or `CYCLE`. None of it reads the answer. */
+  readonly ends: Map<string, unknown>
   readonly failures: Array<Failure>
-  /** The `$ref` targets being followed, each with the value it reads, to stop a reference that never reads anything. */
-  readonly stack: Array<{ readonly target: unknown; readonly value: unknown }>
+  /**
+   * The `$ref` targets being followed, each with the values it is reading, to stop a reference that never reads anything.
+   * Keyed by target so that the check costs the same however many references the path has followed.
+   */
+  readonly stack: Map<unknown, Set<unknown>>
   depth: number
   /** References being followed on this path, which do not count toward `depth`. */
   refs: number
@@ -461,23 +467,17 @@ function apply(node: Readonly<Record<string, unknown>>, value: unknown, pointer:
   const has = (key: string) => Object.hasOwn(node, key)
 
   if (typeof node.$ref === "string") {
-    // A node that holds nothing but a reference and annotations checks nothing itself, so a chain of them is followed
-    // here in a loop. Reaching one of them twice means the chain never leaves it.
-    const chain = new Set<unknown>()
-    let target = resolve(node.$ref, run.root)
-    while (onlyRef(target) && !chain.has(target)) {
-      chain.add(target)
-      target = resolve(target.$ref, run.root)
-    }
-    if (chain.has(target) || run.stack.some((entry) => entry.target === target && Object.is(entry.value, value)))
+    const target = end(node.$ref, run)
+    const reading = run.stack.get(target) ?? new Set()
+    if (target === CYCLE || reading.has(value))
       bad("is checked by a schema that refers to itself without reading any of the answer")
     else if (run.refs >= MAX_REF_HOPS) bad("is checked through too many references")
     else {
-      run.stack.push({ target, value })
+      run.stack.set(target, reading.add(value))
       run.refs++
       if (!holds(target, value, pointer, run)) valid = false
       run.refs--
-      run.stack.pop()
+      reading.delete(value)
     }
   }
 
@@ -616,6 +616,26 @@ function apply(node: Readonly<Record<string, unknown>>, value: unknown, pointer:
     if (branch !== undefined && !walk(branch, value, pointer, run)) valid = false
   }
   return valid
+}
+
+const CYCLE = Symbol("cycle")
+
+/**
+ * Where `ref` ends. A node that holds nothing but a reference and annotations checks nothing itself, so a chain of them
+ * is followed here in a loop, and reaching one of them twice means the chain never leaves it. The end depends only on
+ * the schema, so each reference is followed once per compiled schema rather than once for every value it checks.
+ */
+function end(ref: string, run: Run) {
+  if (run.ends.has(ref)) return run.ends.get(ref)
+  const chain = new Set<unknown>()
+  let target = resolve(ref, run.root)
+  while (onlyRef(target) && !chain.has(target)) {
+    chain.add(target)
+    target = resolve(target.$ref, run.root)
+  }
+  const found = chain.has(target) ? CYCLE : target
+  run.ends.set(ref, found)
+  return found
 }
 
 function onlyRef(node: unknown): node is { readonly $ref: string } {
