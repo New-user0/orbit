@@ -276,6 +276,11 @@ describe("SessionOutput.compile", () => {
     clearTimeout(timer)
     return { code, out: await new Response(child.stdout).text() }
   }
+  // Limits for the chain test below, each twice the worst value measured with Bun 1.4.5 for 60 runs of its child, two at a
+  // time beside two busy loops: on Windows with the machine already busy (ratio 1.87, 10.5 s) and in Docker on Linux
+  // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number.
+  const CHAIN_DEADLINE = 25_000
+  const CHAIN_RATIO = 5
   const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))
 
   test(
@@ -398,6 +403,60 @@ describe("SessionOutput.compile", () => {
       })
     },
     30_000,
+  )
+
+  // The answer is checked on the server's event loop, so a hop must cost the same however far along its chain it is, and
+  // a chain must not be walked again for every item that goes through it. Both chains are as long as the caps allow.
+  // A chain of 2,047 references that also check the type is timed against one of 64 over 32 times as many items, the
+  // same number of hops, so the bound does not depend on the machine's speed: the ratio is about 1.2 when a hop costs
+  // the same at any depth, and 7.8 to 15 when each hop scans the references on its path. The plain chain fills the size
+  // cap; it takes milliseconds when each reference is followed once, and more than 50 s, past the deadline, when each
+  // one walks its chain again for every item.
+  test(
+    "checks a long list through the longest reference chains in time that grows with the answer",
+    async () => {
+      const result = await inChild(
+        `
+        import { SessionOutput } from ${outputModule}
+        const chain = (length, link) => ({
+          type: "object",
+          properties: { list: { type: "array", items: { $ref: "#/$defs/d0" } } },
+          $defs: Object.fromEntries(
+            Array.from({ length }, (_, index) => [
+              "d" + index,
+              index === length - 1 ? { type: "number" } : link("#/$defs/d" + (index + 1)),
+            ]),
+          ),
+        })
+        const keyword = (ref) => ({ $ref: ref, type: "number" })
+        const check = (schema, items) => {
+          const compiled = SessionOutput.compile(schema)
+          if (!compiled.ok) throw new Error(compiled.message)
+          const answer = { list: Array.from({ length: items }, () => 0) }
+          const start = performance.now()
+          const failures = compiled.validator.validate(answer).length
+          return { size: JSON.stringify(schema).length, failures, time: performance.now() - start }
+        }
+        // Alternated and the fastest of each kept, so a pause of the machine does not land on one side only.
+        const runs = Array.from({ length: 5 }, () => [check(chain(2047, keyword), 200), check(chain(64, keyword), 6400)])
+        const plain = check(chain(8000, (ref) => ({ $ref: ref })), 5000)
+        console.log(JSON.stringify({
+          failures: [...runs.flat().map((run) => run.failures), plain.failures],
+          ratio: Math.min(...runs.map(([long]) => long.time)) / Math.min(...runs.map(([, short]) => short.time)),
+          size: plain.size,
+        }))
+      `,
+        CHAIN_DEADLINE,
+      )
+
+      expect(result.code).toBe(0)
+      const measured = JSON.parse(result.out)
+      expect(measured.failures).toEqual(Array.from({ length: 11 }, () => 0))
+      expect(measured.ratio).toBeLessThan(CHAIN_RATIO)
+      // The plain chain is as long as the schema cap lets it be.
+      expect(measured.size).toBeGreaterThan(SessionOutput.MAX_SCHEMA_BYTES - 1_024)
+    },
+    CHAIN_DEADLINE + 15_000,
   )
 
   test("counts only the references on the path being checked against the reference cap", () => {
