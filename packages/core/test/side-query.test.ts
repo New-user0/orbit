@@ -434,7 +434,7 @@ it.effect("a side query that times out after the request was sent records an est
     expect(rows[0]!.tokens_output).toBe(32_000)
     expect(rows[0]!.cost).toBeGreaterThan(0)
     const spent = yield* SessionTurn.usage(db, sessionID, { seq: -1, time: DateTime.makeUnsafe(0) })
-    expect(spent).toMatchObject({ unknown: 0, unknownTokens: 0 })
+    expect(spent.tokens).toBe(rows[0]!.tokens_input + 32_000)
     expect(spent.cost).toBeCloseTo(rows[0]!.cost)
   }),
 )
@@ -731,5 +731,41 @@ for (const [name, price, expected] of [
         SessionUsage.calculateCost(expected, { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }),
         12,
       )
+    }),
+  )
+
+// D3 (clients-ux-26): a side query whose response reported no usage records the estimate for its prompt and its reply,
+// so its spend counts instead of reading as free. Control: a response that reports usage records what it reported.
+for (const reported of [false, true])
+  it.effect(`a side query that reported ${reported ? "usage records it" : "no usage records its estimate"}`, () =>
+    Effect.gen(function* () {
+      const { db, sideQuery } = yield* setup()
+      const test = yield* TestLLM.Test
+      const reply = "pear ".repeat(40)
+      yield* test.push(
+        reported
+          ? answer("pear")
+          : TestLLM.complete(
+              { reason: { normalized: "stop" } },
+              LLMEvent.textStart({ id: "t" }),
+              LLMEvent.textDelta({ id: "t", text: reply }),
+              LLMEvent.textEnd({ id: "t" }),
+            ),
+      )
+
+      yield* sideQuery.text(base)
+
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toHaveLength(1)
+      if (reported) return expect(rows[0]).toMatchObject({ tokens_input: 1_000, tokens_output: 100 })
+      expect(rows[0]!.tokens_input).toBeGreaterThan(0)
+      // The reply it gave, not the model's whole output limit.
+      expect(rows[0]!.tokens_output).toBe(Math.round(reply.length / 4))
+      expect(rows[0]!.cost).toBeGreaterThan(0)
     }),
   )

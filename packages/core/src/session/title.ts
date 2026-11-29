@@ -92,7 +92,11 @@ export const layer = Layer.effect(
             streamedLength += event.text.length
           }
           if (LLMEvent.is.stepFinish(event)) {
-            const step = SessionUsage.record(event.usage, input.model.cost)
+            // A step that reported no tokens records the estimate for the request and what it streamed.
+            const step = SessionUsage.reported(SessionUsage.tokens(event.usage), input.model.cost, () => ({
+              input: SessionCompaction.estimateRequest(prepared.request),
+              output: Token.estimateLength(streamedLength),
+            }))
             usage = usage ? SessionUsage.add(usage, step) : step
           }
           return Effect.void

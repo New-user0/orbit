@@ -7,6 +7,7 @@ import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
+import { SessionCompaction } from "./compaction.js"
 import { SessionContext } from "./context.js"
 import type { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -20,6 +21,7 @@ import type { SessionSchema } from "./schema.js"
 import { SessionToolText } from "./tool-text.js"
 import { SessionUsage } from "./usage.js"
 import { ToolOutput } from "../tool-output.js"
+import { Token } from "../util/token.js"
 
 export type Error = AgentNotFoundError | Instructions.InitializationBlocked | SessionRunnerModel.Error | AIError
 
@@ -126,7 +128,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
         sessionID: selection.session.id,
         purpose: "session.generate",
         model: model.ref,
-        ...SessionUsage.record(response.usage, model.cost),
+        // A response that reported no tokens records the estimate for the prompt and the reply it gave.
+        ...SessionUsage.reported(SessionUsage.tokens(response.usage), model.cost, () => ({
+          input: SessionCompaction.estimateRequest(prepared.request),
+          output: Token.estimate(response.text),
+        })),
       })
       .pipe(Effect.uninterruptible)
     return response.text

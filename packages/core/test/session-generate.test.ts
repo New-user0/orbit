@@ -73,6 +73,8 @@ const options: Array<StreamOptions | undefined> = []
 let instruction: string | Instructions.Unavailable = "Initial context"
 // When set, the provider rejects every request with it.
 let rejection: AIError | undefined
+// Set to answer without a usage report, as a provider that omits usage does.
+let unreported = false
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
 const model = LanguageModel.make({ id: "generate-model", provider: "test", route: OpenAIChat.route })
@@ -91,7 +93,7 @@ const client = Layer.mock(LLMClient.Service)({
         LLMEvent.stepFinish({
           index: 0,
           reason: { normalized: "stop" },
-          usage: { inputTokens: 100, outputTokens: 10 },
+          ...(unreported ? {} : { usage: { inputTokens: 100, outputTokens: 10 } }),
         }),
         LLMEvent.finish({ reason: { normalized: "stop" } }),
       ])
@@ -436,6 +438,33 @@ it.effect("a generation lowers a prompt's hint and editor note like the main req
       Effect.provideService(SessionReminders.Service, SessionReminders.Service.of({ ...reminders, minimal: true })),
     )
     expect(lean).toEqual(["Original prompt", "Side question"])
+  }),
+)
+
+// D3 (clients-ux-26): a generation whose response reported no usage records the estimate for its request and its reply,
+// so a turn limit counts it instead of reading it as free.
+it.effect("a generation that reported no usage records its estimate", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    unreported = true
+    yield* SessionGenerate.generate({ session, prompt: "Side question" }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.ensuring(Effect.sync(() => (unreported = false))),
+    )
+
+    const spent = yield* db
+      .select()
+      .from(SessionUsageTable)
+      .where(eq(SessionUsageTable.session_id, sessionID))
+      .all()
+      .pipe(Effect.orDie)
+    expect(spent).toHaveLength(1)
+    expect(spent[0]!.tokens_input).toBeGreaterThan(0)
+    // "Transient answer" is 16 characters, four tokens by estimate.
+    expect(spent[0]!.tokens_output).toBe(4)
+    expect(spent[0]!.cost).toBeGreaterThan(0)
   }),
 )
 

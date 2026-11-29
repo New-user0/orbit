@@ -16,6 +16,7 @@ import type { SessionSchema } from "./session/schema.js"
 import { SessionCompaction } from "./session/compaction.js"
 import { SessionStore } from "./session/store.js"
 import { SessionUsage } from "./session/usage.js"
+import { Token } from "./util/token.js"
 import { llmClient } from "./effect/app-node-platform.js"
 
 /**
@@ -190,8 +191,12 @@ export const layer = Layer.effect(
           }),
         }
         const response = yield* llm.generate(request, prepared.options)
-        // Recorded before the output is decoded: the provider billed the call whether or not it is usable.
-        const usage = SessionUsage.record(response.usage, model.cost)
+        // Recorded before the output is decoded: the provider billed the call whether or not it is usable. A response
+        // that reported no tokens records the estimate for the prompt and the reply it gave.
+        const usage = SessionUsage.reported(SessionUsage.tokens(response.usage), model.cost, () => ({
+          input: SessionCompaction.estimateRequest(request),
+          output: Token.estimate(response.text),
+        }))
         sent = undefined
         yield* bus
           .publish(SessionEvent.SideQueryRecorded, {

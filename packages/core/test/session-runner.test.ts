@@ -3479,6 +3479,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(TestLLM.text("Earlier answer", "text-manual-failure-history"))
     yield* s.runPrompt("Earlier question")
     s.requests.length = 0
+    // The earlier answer reported no usage, so it counted an estimate; the compaction's own attempts come on top.
+    const before = (yield* s.session.get(sessionID))?.tokens.input ?? 0
     const hooks = yield* PluginHooks.Service
     const retries: PluginHooks.Domains["session"]["retry"][] = []
     yield* hooks.register("session", "retry", (event) =>
@@ -3498,8 +3500,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(streamDisconnected(), ...draft.slice(0, -1)),
       draft,
+      // It reports its usage: one that reported none would record an estimate of the whole request instead.
       TestLLM.complete(
-        { reason: { normalized: "error" } },
+        { reason: { normalized: "error" }, usage: { nonCachedInputTokens: 5 } },
         LLMEvent.textDelta({ id: "failed", text: "## Objective\n- Failed draft" }),
       ),
       Stream.fail(rateLimited(60_000)),
@@ -3518,7 +3521,7 @@ describe("SessionRunnerLLM", () => {
       summary: "## Objective\n- Accepted summary",
     })
     expect(JSON.stringify(yield* s.messages)).not.toContain("discarded-draft")
-    expect((yield* s.session.get(sessionID))?.tokens.input).toBe(50)
+    expect((yield* s.session.get(sessionID))?.tokens.input).toBe(before + 55)
   })
 
   scenario("bounds compaction network retries across the fallback request", function* (s) {
@@ -4462,7 +4465,9 @@ describe("SessionRunnerLLM", () => {
       {
         type: "assistant",
         finish: "tool-calls",
-        cost: 0,
+        // The model has no price and no default model has one, so the fixed tier prices it ($5 in, $25 out, $0.50
+        // cache read per million tokens).
+        cost: 0.000141,
         tokens: { input: 8, output: 3, reasoning: 1, cache: { read: 2, write: 0 } },
         content: [
           Expected.reasoning("Think"),
@@ -6265,18 +6270,20 @@ describe("SessionRunnerLLM", () => {
 
       expect(s.requests).toHaveLength(2)
       const spent = yield* turnSpend(s)
-      expect(spent.unknown).toBe(0)
       // The cut-off reply's estimate comes on top of the continuation's one token in and one out.
       expect(spent.tokens).toBeGreaterThan(2)
       expect(spent.cost).toBeGreaterThan(0.000002)
     })
 
-    scenario("still refuses a cost limit up front when the model has no price", function* (s) {
-      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(5) }, resume: false })
-      yield* s.llm.push(TestLLM.text("Never sent", "no-price"))
+    // FU-M2-110 (D2): a model with no price, and no default model with one, spends at the fixed tier: $5 in and $25
+    // out per million tokens, so one token each way is $0.00003, which reaches a limit of exactly that.
+    scenario("counts a model with no price at the fixed tier under a cost limit", function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(0.00003) }, resume: false })
+      yield* s.llm.push(toolStep(spend), TestLLM.text("Never sent", "no-price"))
 
-      expect(yield* limited(s)).toMatchObject({ type: "limit.cost-unknown" })
-      expect(s.requests).toHaveLength(0)
+      expect(yield* limited(s)).toMatchObject({ type: "limit.cost" })
+      expect(s.requests).toHaveLength(1)
+      expect((yield* turnSpend(s)).cost).toBeCloseTo(0.00003, 12)
     })
 
     // FU-M2-014: an attempt that reported usage before it failed and was repeated billed that usage.
@@ -6299,7 +6306,7 @@ describe("SessionRunnerLLM", () => {
 
       expect(s.requests).toHaveLength(2)
       // Both attempts: $1 each, and the retry is no second step.
-      expect(yield* turnSpend(s)).toMatchObject({ cost: 2, tokens: 4, steps: 1, unknown: 0 })
+      expect(yield* turnSpend(s)).toMatchObject({ cost: 2, tokens: 4, steps: 1 })
       // The discarded attempt is a record that names the model it was sent to (clients-ux-23 part 2).
       const discarded = yield* s.db.select().from(SessionUsageTable).where(eq(SessionUsageTable.session_id, sessionID)).all().pipe(Effect.orDie)
       expect(discarded).toHaveLength(1)
@@ -6319,7 +6326,7 @@ describe("SessionRunnerLLM", () => {
       yield* TestClock.adjust(RETRY_GAPS_MAX[0]!)
       yield* Fiber.join(run)
 
-      expect(yield* turnSpend(s)).toMatchObject({ cost: 1, tokens: 2, steps: 1, unknown: 0 })
+      expect(yield* turnSpend(s)).toMatchObject({ cost: 1, tokens: 2, steps: 1 })
     })
 
     // FU-M2-113: a subagent a response starts is limited by that response's own spend, before its step has ended.
@@ -6334,7 +6341,7 @@ describe("SessionRunnerLLM", () => {
         .run()
         .pipe(Effect.orDie)
       const probed: Array<{ readonly type: string } | undefined> = []
-      s.echoProbe = SessionTurn.ancestorLimit(s.db, otherSessionID, true).pipe(
+      s.echoProbe = SessionTurn.ancestorLimit(s.db, otherSessionID).pipe(
         Effect.tap((limit) => Effect.sync(() => probed.push(limit))),
         Effect.orDie,
         Effect.asVoid,
@@ -6346,7 +6353,7 @@ describe("SessionRunnerLLM", () => {
       expect(probed.map((limit) => limit?.type)).toEqual(["limit.cost"])
       // Once the step has ended the response is counted from its row alone, not twice.
       expect(yield* turnSpend(s)).toMatchObject({ cost: 1, tokens: 2 })
-      expect(yield* SessionTurn.ancestorLimit(s.db, otherSessionID, true)).toMatchObject({ type: "limit.cost" })
+      expect(yield* SessionTurn.ancestorLimit(s.db, otherSessionID)).toMatchObject({ type: "limit.cost" })
     })
 
     // A background subagent outlives the turn that started it: the parent's terminal writes the idle marker that closes
@@ -6551,21 +6558,32 @@ describe("SessionRunnerLLM", () => {
         expect((yield* s.messages).filter((message) => message.type === "compaction")).toMatchObject([{ status: "failed" }])
       })
 
-    scenario("refuses a cost limit up front when the model has no price", function* (s) {
-      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(5) }, resume: false })
-      yield* s.llm.push(toolStep(spend))
+    // FU-M2-110 (D2): both spellings of no price run under a cost limit and record the fixed tier, $0.00003 for one
+    // token each way.
+    for (const [name, cost] of [
+      ["no entry at all", []],
+      ["a catalog price of zero", [{ ...price, input: Money.USDPerMillionTokens.zero, output: Money.USDPerMillionTokens.zero }]],
+    ] as const)
+      scenario(`runs a model with ${name} under a cost limit at the fixed tier`, function* (s) {
+        s.modelCost = cost
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(2) }, resume: false })
+        yield* s.llm.push(toolStep(spend), TestLLM.complete({ reason: { normalized: "stop" }, usage: spend }, ...lengthText("fixed")))
 
-      expect(yield* limited(s)).toMatchObject({ type: "limit.cost-unknown", message: expect.stringContaining("no price") })
+        yield* s.resume
 
-      expect(s.requests).toHaveLength(0)
-    })
+        expect(s.requests).toHaveLength(2)
+        const responses = (yield* s.context).flatMap((message) => (message.type === "assistant" ? [message.cost] : []))
+        expect(responses).toHaveLength(2)
+        for (const recorded of responses) expect(recorded).toBeCloseTo(0.00003, 12)
+      })
 
-    scenario("stops a cost limit when a response reported no usage instead of reading it as free", function* (s) {
+    // D3: a response that reported no usage counts the estimate for its request, so a cost limit stops on it.
+    scenario("stops a cost limit on the estimate for a response that reported no usage", function* (s) {
       s.modelCost = [price]
       yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(5) }, resume: false })
       yield* s.llm.push(toolStep(), toolStep())
 
-      expect(yield* limited(s)).toMatchObject({ type: "limit.cost-unknown", message: expect.stringContaining("cannot be counted") })
+      expect(yield* limited(s)).toMatchObject({ type: "limit.cost" })
 
       expect(s.requests).toHaveLength(1)
     })
@@ -6581,17 +6599,6 @@ describe("SessionRunnerLLM", () => {
 
       expect(s.requests).toHaveLength(1)
       expect((yield* s.context).filter((message) => message.type === "compaction")).toEqual([])
-    })
-
-    scenario("treats a catalog price of zero as no price", function* (s) {
-      // The catalog lists a model with no price as a tier-less entry of zero.
-      s.modelCost = [{ ...price, input: Money.USDPerMillionTokens.zero, output: Money.USDPerMillionTokens.zero }]
-      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(2) }, resume: false })
-      yield* s.llm.push(toolStep(spend), toolStep(spend))
-
-      expect(yield* limited(s)).toMatchObject({ type: "limit.cost-unknown", message: expect.stringContaining("no price") })
-
-      expect(s.requests).toHaveLength(0)
     })
 
     scenario("leaves no resume note behind when the turn limit is spent at an output-limit stop", function* (s) {
@@ -8080,13 +8087,14 @@ describe("SessionRunnerLLM", () => {
           refusal: { category: "safety", explanation: "Prompt blocked" },
         },
         error: { type: "provider.content-filter" },
-        cost: 0,
+        // At the fixed tier: the model has no price and no default model has one.
+        cost: 0.000115,
         tokens: { input: 8, output: 2, reasoning: 1, cache: { read: 0, write: 0 } },
         content: [Expected.text("Partial")],
       },
     ])
     expect(yield* s.session.get(sessionID)).toMatchObject({
-      cost: 0,
+      cost: 0.000115,
       tokens: { input: 8, output: 2, reasoning: 1, cache: { read: 0, write: 0 } },
     })
     expect(yield* recordedEventTypes(sessionID)).not.toContain("session.step.ended.1")
@@ -12643,4 +12651,129 @@ describe("clients-ux-26 part 1", () => {
     expect(spent.cost).toBe(2)
     expect(spent.cost).toBeLessThanOrEqual(maxCost + 1 + 1)
   })
+})
+
+// D3: what a response that reported no usage records, and what it reports while its tools run.
+describe("clients-ux-26 part 1 estimates", () => {
+  // A reply of text alone, with no usage: its output is estimated from what streamed.
+  scenario("a reply with no usage counts what it streamed as its output", function* (s) {
+    s.modelCost = [price]
+    yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "stop" } },
+        LLMEvent.textStart({ id: "streamed" }),
+        LLMEvent.textDelta({ id: "streamed", text: "x".repeat(400) }),
+        LLMEvent.textEnd({ id: "streamed" }),
+      ),
+    )
+    yield* s.resume
+
+    const responses = (yield* s.context).flatMap((message) => (message.type === "assistant" ? [message] : []))
+    // 400 characters, four to a token.
+    expect(responses.map((response) => response.tokens?.output)).toEqual([100])
+    expect(responses[0]!.tokens!.input).toBeGreaterThan(0)
+  })
+
+  // The parent's response reported no usage, and the subagent its tool starts checks the parent's limit before that
+  // response has ended: the estimate reported for it counts, so the check stops the subagent.
+  scenario("a subagent's check counts the estimate of a parent's response that reported no usage", function* (s) {
+    s.modelCost = [price]
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(1) }, resume: false })
+    yield* insertSession(otherSessionID)
+    yield* s.db
+      .update(SessionTable)
+      .set({ parent_id: sessionID, time_created: 1 })
+      .where(eq(SessionTable.id, otherSessionID))
+      .run()
+      .pipe(Effect.orDie)
+    const probed: Array<{ readonly type: string } | undefined> = []
+    s.echoProbe = SessionTurn.ancestorLimit(s.db, otherSessionID).pipe(
+      Effect.tap((limit) => Effect.sync(() => probed.push(limit))),
+      Effect.orDie,
+      Effect.asVoid,
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "tool-calls" } },
+        LLMEvent.toolCall({ id: "unreported-call", name: "echo", input: { text: "x" } }),
+      ),
+      TestLLM.text("Never sent", "after-unreported"),
+    )
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(probed.map((limit) => limit?.type)).toEqual(["limit.cost"])
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+  })
+
+  // FU-M4-293: the next drain settles only a row that a process death cut off. A row with nothing in flight keeps its
+  // state and adds no spend: one in front of an idle marker, one a later response closed, one waiting for a retry.
+  for (const row of [
+    { name: "cut off by a process death", after: undefined, settled: true },
+    {
+      name: "in front of an idle marker",
+      after: (s: Scenario) => s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" }),
+      settled: false,
+    },
+    {
+      name: "closed by a later response",
+      after: (s: Scenario) =>
+        Effect.gen(function* () {
+          const later = SessionMessage.ID.create()
+          yield* s.bus.publish(SessionEvent.Step.Started, {
+            sessionID,
+            assistantMessageID: later,
+            agent: Agent.ID.make("build"),
+            model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+            started: 1,
+          })
+          yield* s.bus.publish(SessionEvent.Step.Ended, {
+            sessionID,
+            assistantMessageID: later,
+            finish: "stop",
+            cost: Money.USD.make(0),
+            tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+        }),
+      settled: false,
+    },
+    {
+      name: "waiting for a retry",
+      after: (s: Scenario, id: SessionMessage.ID) =>
+        s.bus.publish(SessionEvent.RetryScheduled, {
+          sessionID,
+          assistantMessageID: id,
+          attempt: 1,
+          at: 60_000,
+          error: { type: "provider.overloaded", message: "Overloaded" },
+        }),
+      settled: false,
+    },
+  ] as const)
+    scenario(`the next drain settles an unfinished row only when it was ${row.name}: ${row.settled}`, function* (s) {
+      s.modelCost = [price]
+      yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const unfinished = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: unfinished,
+        agent: Agent.ID.make("build"),
+        model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+        started: 0,
+      })
+      if (row.after) yield* row.after(s, unfinished)
+      yield* s.session.prompt({ sessionID, text: "Next", delivery: "queue", resume: false })
+      yield* s.llm.push(TestLLM.text("Answered", "after-unfinished"))
+      yield* s.resume
+
+      const settled = (yield* s.context).find((message) => message.id === unfinished)
+      expect(settled?.type).toBe("assistant")
+      if (settled?.type !== "assistant") return
+      if (!row.settled) return expect({ finish: settled.finish, cost: settled.cost }).toEqual({ finish: undefined, cost: undefined })
+      expect(settled.finish).toBe("error")
+      expect(settled.error?.type).toBe("aborted")
+      expect(settled.cost).toBeGreaterThan(0)
+    })
 })

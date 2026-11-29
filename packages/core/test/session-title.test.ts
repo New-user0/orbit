@@ -643,6 +643,45 @@ for (const [name, stream, records] of [
     }),
   )
 
+// D3 (clients-ux-26): a title whose response reported no usage records the estimate for its request and what it
+// streamed. Control: a response that reports usage records what it reported.
+for (const reported of [false, true])
+  it.effect(`a title that reported ${reported ? "usage records it" : "no usage records its estimate"}`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_unreported_${reported}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Title this session")
+      titleStream = () =>
+        Stream.make(
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textDelta({ id: "title", text: "A title with no usage report" }),
+          LLMEvent.stepFinish({
+            index: 0,
+            reason: { normalized: "stop" },
+            ...(reported ? { usage: { nonCachedInputTokens: 7, outputTokens: 3 } } : {}),
+          }),
+          LLMEvent.finish({ reason: { normalized: "stop" } }),
+        )
+
+      yield* (yield* SessionTitle.Service).generate(sessionID)
+
+      const { db } = yield* Database.Service
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows.map((row) => row.source)).toEqual(["title"])
+      if (reported) return expect(rows[0]).toMatchObject({ tokens_input: 7, tokens_output: 3 })
+      expect(rows[0]!.tokens_input).toBeGreaterThan(0)
+      // "A title with no usage report" is 28 characters, seven tokens by estimate.
+      expect(rows[0]!.tokens_output).toBe(7)
+      expect(rows[0]!.cost).toBeGreaterThan(0)
+    }),
+  )
+
 // A title is background work: nobody waits on it, so an overloaded provider is asked once and the title waits for the
 // next attempt, where foreground work would back off and send the request again.
 it.effect("makes one request when the provider is overloaded", () =>

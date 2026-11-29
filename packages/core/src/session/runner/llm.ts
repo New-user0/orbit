@@ -31,6 +31,7 @@ import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
 import { SessionTurn } from "../turn.js"
 import { SessionTurnEnd } from "../turn-end.js"
+import { SessionUsage } from "../usage.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, Service, type Interface } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
@@ -145,6 +146,7 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
+      yield* settleStaleSteps(sessionID)
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -394,14 +396,12 @@ const layer = Layer.effect(
       turn: SessionTurn.Current["options"],
       continuing?: SessionMessage.ID,
     ) {
-      // A catalog entry with no price is a tier-less $0, which would let the turn spend without bound.
-      const priced = loaded.model.cost.some((cost) => cost.tier === undefined && (cost.input > 0 || cost.output > 0))
       const own =
         !turn || (turn.maxSteps === undefined && turn.maxCost === undefined && turn.maxTokens === undefined)
           ? undefined
-          : SessionTurn.exceeded(turn, yield* SessionTurn.usage(db, loaded.session.id, turn, continuing), priced)
+          : SessionTurn.exceeded(turn, yield* SessionTurn.usage(db, loaded.session.id, turn, continuing))
       // A subagent carries no turn options of its own, so the turn it works for limits it too.
-      return own ?? (yield* SessionTurn.ancestorLimit(db, loaded.session.id, priced))
+      return own ?? (yield* SessionTurn.ancestorLimit(db, loaded.session.id))
     })
 
     // The turn's fallback model, once a notice has named one, replaces the Session's model for every load.
@@ -793,6 +793,35 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
+      }
+    })
+
+    // A process death between a response's start and its end leaves a row with no finish (an error always comes with
+    // one) and no completion time. Its request was sent, so it was probably billed: the row fails with an estimate, and
+    // the recovered turn counts it before its next request. The estimate is the context the next step would send,
+    // prepared as that step prepares it and priced at the Session's own model, which holds the cut-off request and what
+    // streamed of its reply. One drain runs a Session at a time, so no row of this Session is streaming as its drain
+    // starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front of an idle
+    // marker (an interruption ends its busy period with one), one that a later response closed (the draft a fallback
+    // switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
+    const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (sessionID: SessionSchema.ID) {
+      const messages = yield* store.context(sessionID)
+      for (const message of messages
+        .slice(messages.findLastIndex((row) => row.type === "idle") + 1)
+        .filter(
+          (row) =>
+            row.type === "assistant" &&
+            row.finish === undefined &&
+            row.time.completed === undefined &&
+            row.retry === undefined,
+        )) {
+        const loaded = yield* context.load(yield* prepareContext(sessionID))
+        yield* bus.publish(SessionEvent.Step.Failed, {
+          sessionID,
+          assistantMessageID: message.id,
+          error: { type: "aborted", message: "The response was cut off when the process stopped" },
+          ...SessionUsage.estimate(loaded.model.cost, { input: estimate(loaded), output: 0 }),
+        })
       }
     })
 

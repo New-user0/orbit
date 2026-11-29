@@ -842,6 +842,52 @@ for (const [name, stream, records] of [
     }),
   )
 
+// D3 (clients-ux-26): a summary that completed without reporting usage records the estimate for its request and its
+// reply, so it never reads as free. Control: a reply that reports usage records what it reported.
+for (const [name, reported] of [
+  ["no usage", false],
+  ["usage", true],
+] as const)
+  it.effect(`compaction records the estimate for a summary that reported ${name}: ${!reported}`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const db = (yield* Database.Service).db
+      const sessionID = Session.ID.make(`ses_unreported_compaction_${reported}`)
+      const session = yield* insertSession(sessionID)
+      override = () =>
+        Stream.make(
+          LLMEvent.textDelta({ id: "summary", text: "## Objective\n- a summary with no usage" }),
+          LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, ...(reported ? { usage } : {}) }),
+          LLMEvent.finish({ reason: { normalized: "stop" } }),
+        )
+      const result = yield* compactManually(
+        session,
+        [
+          {
+            id: SessionMessage.ID.create(),
+            type: "user" as const,
+            text: "Summarize this conversation, whose reply reports no usage.",
+            time: { created: DateTime.makeUnsafe(0) },
+          },
+        ],
+        SessionMessage.ID.make(`msg_unreported_compaction_${reported}`),
+      ).pipe(Effect.ensuring(Effect.sync(() => (override = undefined))))
+
+      expect(result.status).toBe("completed")
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toHaveLength(1)
+      if (reported) return expect(rows[0]).toMatchObject({ tokens_input: 10, tokens_output: 4 })
+      expect(rows[0]!.tokens_input).toBeGreaterThan(0)
+      expect(rows[0]!.tokens_output).toBeGreaterThan(0)
+      expect(rows[0]!.cost).toBeGreaterThan(0)
+    }),
+  )
+
 // A hook that supplies the summary ran no model: tokens it does not report are no spend, and are not recorded as one.
 for (const [name, tokens, records] of [
   ["no tokens", { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, 0],
