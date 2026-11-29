@@ -9,10 +9,11 @@ import { fileLogger } from "../src/observability/logging.js"
 
 // A path that a clone chose, with a sequence that sets the window title in it, and a key with a right-to-left override:
 // what a log line can carry when it names a repository's files (class 9). The plain path is the control, which a log
-// line keeps bare.
+// line keeps bare. A value is bare only when it is printable ASCII with no space, `=`, `"`, `\` or backtick, so a name
+// with a backtick in it is quoted too.
 const hostile = "/x/\u001b]0;pwn\u0007/AGENTS.md"
 const control = "/x/plain"
-const fields = { path: hostile, "k\u202e": 1 }
+const fields = { path: hostile, "k\u202e": 1, tick: "a`b" }
 
 // What a terminal or a reader would act on, once the line breaks between the log lines are taken out.
 const acting = (text: string) => text.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))
@@ -31,6 +32,7 @@ const check = (text: string) => {
   expect(written).toBeDefined()
   expect(pathValue(written!)).toBe(hostile)
   expect(written).toContain('"k\\u202e"=1')
+  expect(written).toContain(' tick="a`b"')
   expect(plain).toContain(` path=${control}`)
 }
 
