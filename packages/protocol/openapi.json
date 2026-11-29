@@ -16051,6 +16051,9 @@
           "permissions": {
             "$ref": "#/components/schemas/Permission.Ruleset"
           },
+          "permission_mode": {
+            "type": "string"
+          },
           "agents": {
             "type": "object",
             "additionalProperties": {
@@ -21600,6 +21603,12 @@
           },
           "permissions": {
             "$ref": "#/components/schemas/Permission.Ruleset"
+          },
+          "permissionMode": {
+            "$ref": "#/components/schemas/Permission.Mode"
+          },
+          "allowBypass": {
+            "type": "boolean"
           },
           "revert": {
             "$ref": "#/components/schemas/Session.Revert"

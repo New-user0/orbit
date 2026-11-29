@@ -17,6 +17,7 @@ import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionExecution } from "@orbit/core/session/execution"
@@ -31,7 +32,6 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { create, loadPermissionMode, moded } from "../lib/permission-mode"
 import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
 
 // permissions-5b: the durable permission mode of a root session. Each test runs the real Session, the real Location
@@ -119,7 +119,6 @@ const logged = <A, E, R>(lines: string[], body: Effect.Effect<A, E, R>) =>
 const modes = Effect.fn("modes")(function* (sessionID: Session.ID) {
   const sessions = yield* Session.Service
   const instances = yield* Instance.Service
-  const PermissionMode = yield* loadPermissionMode
   return yield* instances.provide(yield* sessions.get(sessionID))(PermissionMode.Service.use(Effect.succeed))
 })
 
@@ -213,9 +212,9 @@ describe("PermissionMode: the starting mode of a root session", () => {
         )
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
-          const created = yield* create(sessions, { location: setup.location, permissionMode: row.requested })
+          const created = yield* sessions.create({ location: setup.location, permissionMode: row.requested })
           expect(created.permissionMode).toBe(row.stored)
-          expect(moded(yield* sessions.get(created.id)).permissionMode).toBe(row.stored)
+          expect((yield* sessions.get(created.id)).permissionMode).toBe(row.stored)
           expect(yield* rootMode(created.id)).toBe(row.effective)
           if (row.agent) expect(created.agent).toBe(row.agent)
           if (!row.agent) expect(created.agent).not.toBe(plan)
@@ -235,10 +234,10 @@ describe("PermissionMode: the starting mode of a root session", () => {
         const store = yield* SessionStore.Service
         const { db } = yield* Database.Service
         const id = Session.ID.create()
-        const error = yield* create(sessions, { id, location: requested.location, permissionMode: "bypass" }).pipe(
-          Effect.flip,
-        )
-        expect(error).toBeInstanceOf((yield* loadPermissionMode).UnavailableError)
+        const error = yield* sessions
+          .create({ id, location: requested.location, permissionMode: "bypass" })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
         expect(error).toMatchObject({ mode: "bypass" })
         // Nothing was written: no session, and no `session.created`.
         expect(yield* store.get(id)).toBeUndefined()
@@ -253,7 +252,7 @@ describe("PermissionMode: the starting mode of a root session", () => {
         lines,
         Effect.gen(function* () {
           const sessions = yield* Session.Service
-          const created = moded(yield* sessions.create({ location: configured.location }))
+          const created = yield* sessions.create({ location: configured.location })
           expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
           expect(yield* rootMode(created.id)).toBe("default")
           expect(yield* modeEvents(created.id)).toEqual([])
@@ -273,7 +272,7 @@ describe("PermissionMode: the starting mode of a root session", () => {
       const requested = yield* project()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const created = yield* create(sessions, { location: requested.location, permissionMode: "bypass" })
+        const created = yield* sessions.create({ location: requested.location, permissionMode: "bypass" })
         expect([created.permissionMode, created.allowBypass]).toEqual(["bypass", true])
         expect(yield* rootMode(created.id)).toBe("bypass")
         expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "bypass", allow_bypass: true, source: "create" }])
@@ -282,7 +281,7 @@ describe("PermissionMode: the starting mode of a root session", () => {
       const configured = yield* project({ config: { permission_mode: "bypass" } })
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const created = moded(yield* sessions.create({ location: configured.location }))
+        const created = yield* sessions.create({ location: configured.location })
         expect([created.permissionMode, created.allowBypass]).toEqual(["bypass", true])
         expect(yield* rootMode(created.id)).toBe("bypass")
         expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "bypass", allow_bypass: true }])
@@ -295,7 +294,7 @@ describe("PermissionMode: the starting mode of a root session", () => {
       const setup = yield* project()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const created = yield* create(sessions, { location: setup.location, allowBypass: true })
+        const created = yield* sessions.create({ location: setup.location, allowBypass: true })
         expect([created.permissionMode, created.allowBypass]).toEqual(["default", true])
         expect(yield* rootMode(created.id)).toBe("default")
         expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "default", allow_bypass: true, source: "create" }])
@@ -314,8 +313,8 @@ describe("PermissionMode: the starting mode of a root session", () => {
         Effect.gen(function* () {
           const sessions = yield* Session.Service
           const instances = yield* Instance.Service
-          const first = moded(yield* sessions.create({ location: setup.location }))
-          const second = moded(yield* sessions.create({ location: setup.location }))
+          const first = yield* sessions.create({ location: setup.location })
+          const second = yield* sessions.create({ location: setup.location })
           for (const created of [first, second]) {
             expect(created.permissionMode).toBe("default")
             expect(yield* rootMode(created.id)).toBe("default")
@@ -343,7 +342,7 @@ describe("PermissionMode: the starting mode of a root session", () => {
           const bus = yield* Bus.Service
           const { db } = yield* Database.Service
           const newer = yield* sessions.create({ location: setup.location })
-          const other = yield* create(sessions, { location: setup.location, permissionMode: "accept-edits" })
+          const other = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
           // A newer build wrote 100 selections of a mode this build does not know, and the log is replayed here.
           const last = yield* db
             .select({ seq: EventSequenceTable.seq })
@@ -401,7 +400,7 @@ describe("PermissionMode: children and the root", () => {
 
         // A child cannot select a mode of its own.
         const refused = yield* select(child.id, "accept-edits").pipe(Effect.flip)
-        expect(refused).toBeInstanceOf((yield* loadPermissionMode).ChildError)
+        expect(refused).toBeInstanceOf(PermissionMode.ChildError)
         expect(yield* modeEvents(child.id)).toEqual([])
         expect(yield* rootMode(grandchild.id)).toBe("default")
       }).pipe(Effect.provide(setup.stack))
@@ -414,8 +413,8 @@ describe("PermissionMode: children and the root", () => {
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
         const { db } = yield* Database.Service
-        const first = yield* create(sessions, { location: setup.location, permissionMode: "accept-edits" })
-        const second = yield* create(sessions, { location: setup.location, permissionMode: "accept-edits" })
+        const first = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        const second = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
         const service = yield* modes(first.id)
         // A forged cycle in the database: each is the other's parent.
         yield* db
@@ -436,7 +435,7 @@ describe("PermissionMode: children and the root", () => {
         // One line, naming the chain it gave up on.
         expect(lines.filter((line) => line.includes(first.id) || line.includes(second.id))).toHaveLength(1)
         // Control: an unforged root of the same mode resolves to it.
-        const intact = yield* create(sessions, { location: setup.location, permissionMode: "accept-edits" })
+        const intact = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
         expect(yield* rootMode(intact.id)).toBe("accept-edits")
       }).pipe(Effect.provide(setup.stack))
     }),
@@ -483,15 +482,15 @@ describe("PermissionMode: fork and plan", () => {
       const setup = yield* project()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const bypass = yield* create(sessions, { location: setup.location, permissionMode: "bypass" })
+        const bypass = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
         expect([bypass.permissionMode, bypass.allowBypass]).toEqual(["bypass", true])
         yield* settle(bypass.id)
-        const fromBypass = moded(yield* sessions.fork({ sessionID: bypass.id }))
+        const fromBypass = yield* sessions.fork({ sessionID: bypass.id })
         expect([fromBypass.permissionMode, fromBypass.allowBypass]).toEqual(["default", false])
         expect(yield* rootMode(fromBypass.id)).toBe("default")
         expect(yield* rootMode(bypass.id)).toBe("bypass")
 
-        const planning = yield* create(sessions, { location: setup.location, permissionMode: "plan" })
+        const planning = yield* sessions.create({ location: setup.location, permissionMode: "plan" })
         expect(planning.agent).toBe(plan)
         yield* settle(planning.id)
         const fromPlan = yield* sessions.fork({ sessionID: planning.id })

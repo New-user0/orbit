@@ -115,6 +115,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   permissions: Permission.Ruleset.pipe(optional).annotate({
     description: "Ordered tool permission rules applied to agent tool use",
   }),
+  permission_mode: Schema.String.pipe(optional).annotate({
+    description:
+      'The permission mode a new top-level session starts in when its client asks for none: "default", "accept-edits", "plan", "bypass", "dont-ask" or "auto". A value Orbit does not know reads as "default", and a mode that organization policy turns off starts the session in "default". Not read from a folder that is not trusted. Default "default"',
+  }),
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
   }),
