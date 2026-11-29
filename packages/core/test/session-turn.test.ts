@@ -179,7 +179,7 @@ for (const { persist, it } of modes) {
         })
 
         const queued = yield* s.admit("B", { delivery: "queue" })
-        expect(yield* s.promote("input")).toBe(1)
+        expect(yield* s.promote("input")).toEqual({ delivered: 1, user: true })
 
         expect(yield* s.current).toEqual({
           boundary: yield* s.seq(queued.id),
@@ -370,7 +370,7 @@ for (const { persist, it } of modes) {
             yield* s.admit("A")
             yield* s.promote("input")
             yield* s.admitSynthetic("From a client", delivery, { notice: kind, ...extra })
-            expect(yield* s.promote("input")).toBe(1)
+            expect(yield* s.promote("input")).toEqual({ delivered: 1, user: false })
 
             expect(yield* s.current).toMatchObject({ fallback: undefined, notices: {} })
 

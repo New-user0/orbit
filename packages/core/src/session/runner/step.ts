@@ -83,7 +83,7 @@ interface Input {
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
 const STEP_INTERRUPTED = { type: "aborted", message: "Step interrupted" } as const
 const INPUT_TRUNCATED = {
-  type: "tool.input-truncated",
+  type: Tool.ErrorCode.InputTruncated,
   message: "The response hit its output limit before this tool call was complete, so the call did not run",
 } as const
 // A call the user's decline keeps from starting settles as aborted, like the declined call; one that a rejection with
@@ -113,7 +113,7 @@ const STEERED = {
   type: Tool.ErrorCode.Cancelled,
   message: "Cancelled because the user sent a new message",
 } as const
-const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not return a tool result" } as const
+const RESULT_MISSING = { type: Tool.ErrorCode.ResultMissing, message: "Provider did not return a tool result" } as const
 
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {

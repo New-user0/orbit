@@ -19,10 +19,11 @@ import { SessionStep } from "@orbit/core/session/runner/step"
 import { SessionMessageTable, SessionTable } from "@orbit/core/session/sql"
 import { Snapshot } from "@orbit/core/snapshot"
 import { ToolOutput } from "@orbit/core/tool-output"
+import { Tool } from "@orbit/core/tool"
 import { ToolTraits } from "@orbit/core/tool/traits"
 import { Money } from "@orbit/schema/money"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { asc, eq } from "drizzle-orm"
+import { and, asc, eq } from "drizzle-orm"
 import { Effect, Exit, Layer } from "effect"
 import { testEffect } from "./lib/effect"
 
@@ -274,3 +275,115 @@ it.effect("drops a call rebuilt from partial input when the response finishes wi
     expect(Exit.isFailure(run.result)).toBe(true)
   }),
 )
+
+// Each row drives one way the runner fails a tool call. The stored type is a name clients match on, so it must be
+// listed in `Tool.ErrorCode` under its name and keep the value that rows already stored carry (class 13).
+for (const row of [
+  {
+    name: "an output-limit cut-off call",
+    code: "InputTruncated",
+    value: "tool.input-truncated",
+    response: TestLLM.complete(
+      { reason: { normalized: "length", raw: "max_tokens" } },
+      LLMEvent.toolInputStart({ id: "call-row", name: "test" }),
+      LLMEvent.toolInputDelta({ id: "call-row", name: "test", text: '{"a":' }),
+    ),
+    failure: undefined,
+  },
+  {
+    name: "a provider-executed call with no result",
+    code: "ResultMissing",
+    value: "tool.result-missing",
+    response: TestLLM.stop(
+      LLMEvent.toolCall({ id: "call-row", name: "web_search", input: { query: "q" }, providerExecuted: true }),
+    ),
+    failure: undefined,
+  },
+  {
+    name: "a malformed-JSON input",
+    code: "InputJson",
+    value: "tool.input-json",
+    response: TestLLM.toolCalls(
+      LLMEvent.toolInputStart({ id: "call-row", name: "test" }),
+      LLMEvent.toolInputDelta({ id: "call-row", name: "test", text: '{"a":' }),
+      LLMEvent.toolInputEnd({ id: "call-row", name: "test" }),
+      LLMEvent.toolInputError({ id: "call-row", name: "test", raw: '{"a":' }),
+    ),
+    failure: undefined,
+  },
+  {
+    name: "a tool that fails without a code",
+    code: "Execution",
+    value: "tool.execution",
+    response: TestLLM.tool("call-row", "test", {}),
+    failure: new Tool.Error({ message: "Tool broke" }),
+  },
+  {
+    // Control: a code the catalog already lists.
+    name: "an edit whose text is not in the file",
+    code: "EditNoMatch",
+    value: "edit.no-match",
+    response: TestLLM.tool("call-row", "test", {}),
+    failure: new Tool.Error({ message: "No match", code: Tool.ErrorCode.EditNoMatch }),
+  },
+]) {
+  it.effect(`gives every runner-made tool failure a code listed in Tool.ErrorCode (${row.name})`, () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const llm = yield* TestLLM.Test
+      const sessionID = Session.ID.create()
+      const steps = yield* SessionStep.make.pipe(
+        Effect.provide(
+          Layer.mock(Snapshot.Service)({ capture: () => Effect.succeed(undefined), files: () => Effect.succeed([]) }),
+        ),
+      )
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values({ id: sessionID, project_id: Project.ID.global, slug: "codes", directory: "/project", version: "test" })
+        .run()
+      const model = SessionRunnerModel.resolved(
+        LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+        {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          limit: { context: 100_000, output: 1_000 },
+          cost: [],
+        },
+      )
+      yield* llm.push(row.response)
+      yield* steps
+        .attempt({
+          isLocationClosed: () => false,
+          sessionID,
+          assistantMessageID: SessionMessage.ID.create(),
+          agent: Agent.defaultID,
+          model,
+          prepared: {
+            retry: () => Effect.void,
+            escalation: false,
+            request: LLM.request({ model: model.model, prompt: "Run one tool" }),
+            options: {},
+            executeTool: () =>
+              row.failure ? Effect.fail(row.failure) : Effect.succeed({ content: [{ type: "text", text: "ran" }] }),
+            toolTraits: () => Effect.succeed(ToolTraits.defaults),
+            describeTool: () => undefined,
+          },
+          retry: () => Effect.succeed({ retry: false }),
+          recoverContinuation: true,
+          recoverOverflow: Effect.succeed(false),
+        })
+        .pipe(Effect.exit)
+      const failed = yield* db
+        .select({ data: EventTable.data })
+        .from(EventTable)
+        .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, "session.tool.failed.2")))
+        .all()
+      expect(failed).toHaveLength(1)
+      expect(failed[0]?.data).toMatchObject({ error: { type: row.value } })
+      expect(Object.entries<string>(Tool.ErrorCode)).toContainEqual([row.code, row.value])
+    }),
+  )
+}

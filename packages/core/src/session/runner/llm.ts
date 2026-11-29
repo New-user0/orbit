@@ -262,11 +262,15 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
+                  if (promoted.delivered > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
-                  if (promoted > 0) step = 1
+                  // Only the person's new input refills the allowance. A notice steered into the turn (a finished
+                  // subagent or background job, a client's synthetic message) keeps the running count, so background
+                  // work cannot give an agent more steps than it was configured with. A notice that waited while the
+                  // turn ended, on its own or at the limit, starts the next turn, so that turn begins at step one.
+                  if (promoted.user || !continuing) step = 1
                   return {
                     _tag: "Ready" as const,
                     selection: selected,

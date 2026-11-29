@@ -55,6 +55,7 @@ import { SessionRunnerLLM } from "@orbit/core/session/runner/llm"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionTurn } from "@orbit/core/session/turn"
 import { ShellResult } from "@orbit/core/shell/result"
+import { SubagentCompletion } from "@orbit/core/session/subagent-completion"
 import { SessionOutput } from "@orbit/core/session/output"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
@@ -1393,6 +1394,54 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[2]?.messages).toContainEqual(Message.user("First prompt"))
     expect(s.requests[4]?.messages).toContainEqual(Message.user("First prompt"))
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  // A notice refills no step allowance, but it is still delivered input, so an untitled session retries its title.
+  scenario("retries title generation from the first prompt when only a notice is delivered", function* (s) {
+    yield* prepareTitleGeneration
+
+    yield* s.admit("First prompt")
+    yield* s.llm.push(Stream.fail(invalidRequest()), Stream.fail(invalidRequest()))
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    expect((yield* s.session.get(sessionID)).title).toBeUndefined()
+
+    const renamed = yield* watchRename(sessionID)
+    yield* s.session.synthetic({ sessionID, text: "Background job finished", resume: false })
+    yield* s.llm.push(TestLLM.text("Generated title", "text-title"), TestLLM.text("Noted", "text-noted"))
+    yield* s.resume
+    yield* Fiber.join(renamed)
+
+    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  // Only a boundary that delivers input retries the title; a step that continues the turn with nothing new does not.
+  scenario("does not retry title generation at a step that delivers no input", function* (s) {
+    yield* prepareTitleGeneration
+
+    yield* s.admit("First prompt")
+    const titleFailed = yield* Deferred.make<void>()
+    yield* s.llm.push(
+      Stream.make(LLMEvent.providerError({ message: "Title provider unavailable" })).pipe(
+        Stream.ensuring(Deferred.succeed(titleFailed, undefined)),
+      ),
+      TestLLM.tool("call-untitled", "echo", { text: "x" }),
+      TestLLM.stop(),
+    )
+    const tools = yield* s.blockTools()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    // The first attempt has failed and ended before the second step's boundary, so nothing there holds a retry back.
+    yield* Deferred.await(titleFailed)
+    yield* Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))
+    yield* tools.release
+    yield* Fiber.join(run)
+
+    const titles = s.requests.filter((request) =>
+      request.system.some((part) => part.text.includes("Generate a title.")),
+    )
+    expect(titles).toHaveLength(1)
+    expect(s.requests).toHaveLength(3)
+    expect((yield* s.session.get(sessionID)).title).toBeUndefined()
   })
 
   scenario("advertises and executes a location registered tool", function* (s) {
@@ -7742,6 +7791,211 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
     expect(s.executions).toEqual(["before", "after"])
   })
+
+  // Each source admits its notice the way its producer does: same text, metadata, delivery and resume shape.
+  const steeredNotices = [
+    [
+      "subagent completion",
+      "NOTICE-subagent",
+      (s: Scenario) =>
+        SubagentCompletion.deliver(
+          s.session,
+          { completeBackground: () => Effect.void },
+          {
+            status: "completed",
+            output: "NOTICE-subagent",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: sessionID,
+              childSessionID: Session.ID.create(),
+              agent: "explore",
+              description: "Look around",
+            },
+          },
+        ),
+    ],
+    [
+      "shell background job",
+      "NOTICE-shell",
+      (s: Scenario) =>
+        s.session.synthetic({
+          sessionID,
+          description: "make",
+          ...ShellResult.notification({
+            jobID: "job-shell",
+            shellID: "shell-1",
+            command: "make",
+            state: "completed",
+            text: "NOTICE-shell",
+          }),
+        }),
+    ],
+    [
+      "plugin host",
+      "NOTICE-plugin",
+      (s: Scenario) => s.session.synthetic({ sessionID, text: "NOTICE-plugin", delivery: "steer" }),
+    ],
+    [
+      "restart recovery",
+      "NOTICE-restart",
+      (s: Scenario) =>
+        s.session.synthetic({
+          sessionID,
+          description: "make",
+          ...ShellResult.notification({
+            jobID: "job-restart",
+            shellID: "shell-2",
+            command: "make",
+            state: "cancelled",
+            text: "NOTICE-restart",
+          }),
+          resume: false,
+        }),
+    ],
+  ] as const
+
+  for (const [source, marker, admit] of steeredNotices)
+    scenario(`keeps the step allowance when a synthetic notice is steered into the turn (${source})`, function* (s) {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.steps = 2
+        }),
+      )
+      yield* s.admit("Start work")
+      yield* s.llm.push(
+        TestLLM.tool("call-before-notice", "echo", { text: "before" }),
+        TestLLM.tool("call-after-notice", "echo", { text: "after" }),
+        TestLLM.stop(),
+      )
+      const tools = yield* s.blockTools()
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      // The notice lands while the first step's tool runs, so the next step boundary promotes it.
+      yield* tools.started
+      yield* admit(s)
+      yield* tools.release
+      yield* Fiber.join(run)
+
+      // The notice does not refill the allowance, so the second step is the last one and offers no tools.
+      expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.requests).toHaveLength(2)
+      expect(s.executions).toEqual(["before"])
+      expect(userTexts(s.requests[1]).join("\n")).toContain(marker)
+    })
+
+  for (const order of ["prompt first", "notice first"] as const)
+    scenario(
+      `resets the allowance once for a steer batch that holds a user prompt and a notice (${order})`,
+      function* (s) {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(Agent.ID.make("build"), (agent) => {
+            agent.steps = 2
+          }),
+        )
+        yield* s.admit("Start work")
+        yield* s.llm.push(
+          TestLLM.tool("call-before-batch", "echo", { text: "before" }),
+          TestLLM.tool("call-after-batch", "echo", { text: "after" }),
+          TestLLM.stop(),
+        )
+        const tools = yield* s.blockTools()
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        yield* tools.started
+        const prompt = s.session.prompt({ sessionID, text: "Change direction" })
+        const notice = s.session.synthetic({ sessionID, text: "NOTICE-batch" })
+        yield* order === "prompt first" ? prompt : notice
+        yield* order === "prompt first" ? notice : prompt
+        yield* tools.release
+        yield* Fiber.join(run)
+
+        // Both rows reach the model in one batch, in the order they were admitted.
+        const batch = userTexts(s.requests[1]).join("\n")
+        expect(batch.indexOf("Change direction") < batch.indexOf("NOTICE-batch")).toBe(order === "prompt first")
+        expect(batch).toContain("Change direction")
+        expect(batch).toContain("NOTICE-batch")
+        expect(s.requests).toHaveLength(3)
+        expect(s.requests[1]?.toolChoice).toBeUndefined()
+        expect(s.requests[1]?.tools).not.toEqual([])
+        expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
+        expect(s.executions).toEqual(["before", "after"])
+      },
+    )
+
+  // The same notice must get the same allowance whether it lands while the turn's last step streams, after the drain
+  // went idle, or while a turn that is out of steps streams its last answer: in each case it starts the next turn.
+  const admitNotice = (s: Scenario) =>
+    s.session.synthetic({ sessionID, text: "NOTICE-turn-end", delivery: "steer", resume: false })
+  // What the notice's turn is answered with: a tool call, then a stop.
+  const noticeTurn = [TestLLM.tool("call-notice", "echo", { text: "x" }), TestLLM.stop()]
+  const turnEnds = [
+    [
+      "during the last step",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(TestLLM.text("Done", "text-done"), ...noticeTurn)
+          const gate = yield* s.llm.gate
+          const run = yield* s.resume.pipe(Effect.forkChild)
+          yield* gate.started
+          yield* admitNotice(s)
+          yield* gate.release
+          yield* Fiber.join(run)
+        }),
+      { requests: 1, executions: [] },
+    ],
+    [
+      "after the drain",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(TestLLM.text("Done", "text-done"), ...noticeTurn)
+          yield* s.resume
+          yield* admitNotice(s)
+          yield* s.resume
+        }),
+      { requests: 1, executions: [] },
+    ],
+    [
+      "after the step limit",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(
+            TestLLM.tool("call-first", "echo", { text: "first" }),
+            TestLLM.text("Done", "text-done"),
+            ...noticeTurn,
+          )
+          const tools = yield* s.blockTools()
+          const run = yield* s.resume.pipe(Effect.forkChild)
+          yield* tools.started
+          // Holds the second step, the turn's last one, while the notice is admitted.
+          const gate = yield* s.llm.gate
+          yield* tools.release
+          yield* gate.started
+          yield* admitNotice(s)
+          yield* gate.release
+          yield* Fiber.join(run)
+        }),
+      { requests: 2, executions: ["first"] },
+    ],
+  ] as const
+
+  for (const [timing, endTurn, prelude] of turnEnds)
+    scenario(`starts a fresh allowance for a notice steered in as the turn ends (${timing})`, function* (s) {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.steps = 2
+        }),
+      )
+      yield* s.admit("Start work")
+      yield* endTurn(s)
+
+      expect(s.requests).toHaveLength(prelude.requests + 2)
+      const first = s.requests[prelude.requests]
+      expect(userTexts(first).join("\n")).toContain("NOTICE-turn-end")
+      expect(first?.toolChoice).toBeUndefined()
+      expect(s.requests[prelude.requests + 1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.executions).toEqual([...prelude.executions, "x"])
+    })
 
   scenario("projects provider errors as terminal assistant step failures", function* (s) {
     yield* s.llm.push([LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "Provider unavailable" })])
