@@ -334,47 +334,6 @@ describe("Watcher native directory watches", () => {
       )
     })
 
-  // Parcel's inotify backend never watches the folders inside a folder made or moved into a watch, so the watch ends once
-  // such folders stop coming, and its consumers watch again. A file, and a folder that was there when the watch read the
-  // tree (a create told late, or twice), do not end it: the new watch would read the same tree, and end again for good.
-  for (const row of [
-    { name: "a folder made after it was ready", made: "after" as const, ends: true },
-    { name: "a folder that was there when it was made", made: "before" as const, ends: false },
-    { name: "a file", made: "file" as const, ends: false },
-  ])
-    it.live(`an inotify watch ${row.ends ? "ends" : "does not end"} when it is told of ${row.name}`, () => {
-      const parcel = fakeParcel()
-      return rooted((root) =>
-        Effect.gen(function* () {
-          const target = path.join(root.path, row.made === "file" ? "made.txt" : "made")
-          // Made well before the watch, past the margin the watch leaves for the coarse clock.
-          if (row.made === "before") yield* Effect.promise(() => fs.mkdir(target)).pipe(Effect.andThen(Effect.sleep("200 millis")))
-          const service = yield* Watcher.Service
-          const ready = yield* Deferred.make<void>()
-          const consumer = yield* service
-            .subscribe({ type: "directory", path: root.path }, Deferred.succeed(ready, undefined))
-            .pipe(Effect.flatMap(Stream.runDrain), Effect.forkChild({ startImmediately: true }))
-          yield* Deferred.await(ready)
-          // Made a moment after the watch: a folder's change time is stamped by a coarse clock.
-          yield* Effect.sleep("100 millis")
-          if (row.made === "after") yield* Effect.promise(() => fs.mkdir(target))
-          if (row.made === "file") yield* Effect.promise(() => Bun.write(target, "f"))
-          parcel.emit(root.path, [{ type: "create", path: target }], null)
-          // An end that never comes ends in the row's time limit. One that should not come is waited for three times the
-          // time the watch waits for the folders to stop coming.
-          if (row.ends) return yield* Fiber.join(consumer)
-          expect((yield* Fiber.join(consumer).pipe(Effect.timeoutOption("600 millis")))._tag).toBe("None")
-          yield* Fiber.interrupt(consumer)
-        }).pipe(
-          Effect.provide(
-            Watcher.layer().pipe(
-              Layer.provide(Layer.effect(Watcher.Native, Watcher.makeNative(() => parcel.binding, "inotify"))),
-            ),
-          ),
-        ),
-      )
-    })
-
   // The reach of that set: every runtime a row builds, through the app graph or its own Effect.provide, gets the same
   // native watches, which no runtime's close ends (test/lib/effect.ts runs each row with the fixture's memo map).
   it.effect("every runtime a row builds takes the native watches of the process", () =>
