@@ -54,6 +54,15 @@ test("fails a dynamic import of a missing package", async () => {
   expect(() => verifyExternals(meta)).toThrow(/dynamic\.ts/)
 })
 
+// Only an output of the build passes by its path: a guarded require of a relative file that is not there is also left
+// to the runtime, with a `./` path but no `entryPoint`.
+test("fails a guarded require of a relative file the bundle does not hold", async () => {
+  const meta = await metafile({ "relative.ts": `try { require("./missing.js") } catch {}\nconsole.log(1)\n` }, [
+    "relative.ts",
+  ])
+  expect(() => verifyExternals(meta)).toThrow(/\.\/missing\.js \(from .*relative\.ts\)/)
+})
+
 // Two entries share a module, so the bundler puts it in a chunk of its own, and the lookup of `#x` is in that chunk: the
 // text scan of verifyArtifact sees a chunk that calls an alias bound in another one, and this check sees the input.
 const split = (imports: Record<string, string>) => ({

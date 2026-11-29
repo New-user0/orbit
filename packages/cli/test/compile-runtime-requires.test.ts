@@ -126,6 +126,6 @@ test("the same folder runs esprima, the package that browserslist extends and a 
 
 test("the build fails when a module that runtime-requires replaces is not in its graph", () => {
   expect(() => verifyRuntimeRequires(new Set(["js-yaml js/function"]))).toThrow(
-    "Build graph never loaded what runtime-requires replaces: Babel resolve-targets, fff-bun download",
+    "Build graph never loaded what runtime-requires replaces: Babel resolve-targets, fff-bun download, debug supports-color",
   )
 })

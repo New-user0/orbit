@@ -1,5 +1,7 @@
 import { stat } from "node:fs/promises"
+import { isBuiltin } from "node:module"
 import path from "node:path"
+import type { BuildMetafile } from "bun"
 import { collectFiles } from "./files"
 
 const forbidden = [
@@ -44,6 +46,53 @@ export async function verifyArtifact(target: string) {
   const files = await artifactFiles(target)
   if (files.length === 0) throw new Error(`Artifact contains no published files: ${target}`)
   for (const file of files) await scan(file)
+}
+
+/**
+ * The bare names that the CLI build may leave to the runtime of the compiled binary, which resolves a name it does not
+ * hold from the folder it starts in. Each entry says why that loads no code from the folder. `bufferutil` (asked for by
+ * the npm `ws`) and `supports-color` (asked for by `debug`) are left out on purpose: a build that leaves either one to
+ * the runtime fails until runtime-requires.ts replaces the lookup.
+ */
+export const leftToRuntime = [
+  {
+    name: "node-gyp",
+    reason:
+      "npm only asks for the path of node-gyp/bin/node-gyp.js with require.resolve and does not load it, and Orbit installs with scripts off",
+  },
+  {
+    name: "node-fetch",
+    reason:
+      "gaxios imports it with a caught import(), and Bun carries node-fetch itself, so a package of that name in the folder never runs",
+  },
+]
+
+/**
+ * Fails when the bundler left a name to the runtime that is not another output of the build, a module of the runtime
+ * (`ws` among them) or a name in `leftToRuntime`. Bun leaves a name it cannot bundle to the runtime only through a
+ * guarded `require`, a caught `import()` or the build's `external` option, and records each in the metafile as an
+ * import with `external: true`. The metafile marks a static import that the bundler dropped (one used only as a type,
+ * or never used) the same way, and Bun fails the build on any other static import it cannot resolve, so a static
+ * import fails here only when it names one of `external`. A relative file that is not there fails like a bare name.
+ */
+export function verifyExternals(metafile: BuildMetafile, external: string[] = []) {
+  const stray = Object.entries(metafile.inputs).flatMap(([input, item]) =>
+    item.imports
+      .filter((record) => record.external && leftToRuntimeByBuild(record, external))
+      .map((record) => `${record.path} (from ${input})`),
+  )
+  if (stray.length > 0)
+    throw new Error(
+      `Build leaves names to the runtime, which would resolve them from the folder the binary starts in: ${stray.join(", ")}`,
+    )
+}
+
+function leftToRuntimeByBuild(record: BuildMetafile["inputs"][string]["imports"][number], external: string[]) {
+  const listed = (name: string) => record.path === name || record.path.startsWith(`${name}/`)
+  if (leftToRuntime.some((entry) => listed(entry.name))) return false
+  if (record.kind === "import-statement") return external.some(listed)
+  // An import of another output of a split build names the input that output was built from.
+  return record.entryPoint === undefined && !isBuiltin(record.path)
 }
 
 export function verifySimulationGraph(inputs: Iterable<string>) {

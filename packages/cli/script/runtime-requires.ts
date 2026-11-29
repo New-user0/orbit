@@ -4,8 +4,8 @@ import type { BunPlugin } from "bun"
  * A name that a bundled dependency looks up while it runs, in a way that the bundler cannot follow, is left to the
  * runtime of the compiled binary, and Bun resolves it from the folder the binary starts in. That folder can be a
  * repository that is not trusted yet, and the binary starts there before any trust check, `orb trust` and the server it
- * starts included, so a file that the repository commits to its `node_modules` ran. Three dependencies did it, and each
- * is replaced here by a module that looks nothing up:
+ * starts included, so a file that the repository commits to its `node_modules` ran. Each lookup below is replaced here by
+ * a module that looks nothing up:
  *
  * - js-yaml loads `esprima` for its `!!js/function` type when it loads, through `var _require = require`. Front matter is
  *   only read with the safe schema, which has no such type, so the type becomes one that matches nothing and esprima is
@@ -19,12 +19,15 @@ import type { BunPlugin } from "bun"
  *   the lookup starts at the virtual root of the binary and ends in the folder: the `node_modules/@ff-labs/fff-bin-win32-x64`
  *   of a repository supplied a library that was loaded as native code, when fff is on, which on Windows takes
  *   `ORBIT_DISABLE_FFF=0`. The library is always embedded, so the lookup finds nothing.
+ * - debug asks for `supports-color` inside a `try`, to pick more colors when it is there. Nothing installs it, so the
+ *   bundle left the name to the runtime, and the build fails on every name left that way that `leftToRuntime` does not
+ *   hold. The lookup becomes `undefined`, which debug reads as the package being absent.
  *
- * The other names that the bundle leaves to the runtime are not looked up in the folder. `ws` and `utf-8-validate` are
- * modules that Bun carries itself, and nothing asks for `bufferutil`. `node-gyp/bin/node-gyp.js` is only a path that npm
- * reads, and Orbit installs with scripts off. A workflow, suite, plugin or provider that Orbit loads is imported on
- * purpose. Look for `__require(`, a `require` that is assigned, `createRequire` and `import.meta.resolve` in the
- * unminified bundle when a dependency changes.
+ * The names the bundle may still leave to the runtime, and why each loads nothing from the folder, are `leftToRuntime`
+ * in verify-artifact.ts, and the build fails on any other one (`verifyExternals`). The bundler cannot list a lookup
+ * whose name is computed, so look for `__require(`, a `require` that is assigned, `createRequire` and
+ * `import.meta.resolve` in the unminified bundle when a dependency changes. A workflow, suite, plugin or provider that
+ * Orbit loads is imported on purpose.
  */
 const replacements = [
   {
@@ -44,7 +47,13 @@ const replacements = [
   {
     name: "fff-bun download",
     filter: /@ff-labs[\\/]fff-bun[\\/]src[\\/]download\.ts$/,
-    contents: async () => [`export const findBinary = () => null`, `export const binaryExists = () => false`].join("\n"),
+    contents: async () =>
+      [`export const findBinary = () => null`, `export const binaryExists = () => false`].join("\n"),
+  },
+  {
+    name: "debug supports-color",
+    filter: /[\\/]debug[\\/]src[\\/]node\.js$/,
+    contents: async (file: string) => (await Bun.file(file).text()).replace("require('supports-color')", "undefined"),
   },
 ]
 
