@@ -40,9 +40,10 @@ import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
 
 const it = testEffect(Layer.empty)
 
-// Each row starts one or two servers over a new git repository. The slowest row took 1.6 s in Linux Docker (4 CPUs, two
-// workers, coverage, 5 runs) and 3.7 s on Windows with four busy loops beside two workers, against bun's 5 s default.
-setDefaultTimeout(15_000)
+// Each row starts one or two servers over a new git repository, and the same-tick row creates twenty sessions. The
+// slowest row, that one, took 1.4 s in 100 runs in Linux Docker (4 CPUs, two workers, CI's coverage command) and 11.9 s
+// in 100 runs on a Windows machine whose CPUs other work kept busy, against bun's 5 s default.
+setDefaultTimeout(25_000)
 
 const plan = Agent.ID.make("plan")
 const build = Agent.ID.make("build")

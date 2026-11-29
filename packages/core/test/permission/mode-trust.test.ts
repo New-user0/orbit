@@ -33,7 +33,7 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.empty)
 
 // Each row clones a repository and starts a server over it. The slowest row took 1.3 s in Linux Docker (4 CPUs, two
-// workers, coverage, 5 runs) and 3.3 s on Windows with four busy loops beside two workers, against bun's 5 s default.
+// workers, coverage) and 3.3 s on Windows with four busy loops beside two workers, against bun's 5 s default.
 setDefaultTimeout(15_000)
 
 /** A clone of a repository whose last commit adds `file` with `contents`. */
