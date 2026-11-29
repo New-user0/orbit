@@ -17,6 +17,8 @@ import loadBinding from "./watcher-binding.js"
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 // How long no folder must come into an inotify watch before it ends for them, so that a burst ends it once.
 const FOLDERS_SETTLE_MS = 200
+// How long a new folder watch waits for the ended watches of its path to close, within SUBSCRIBE_TIMEOUT_MS.
+const SIBLINGS_WAIT_MS = 5_000
 const ended = Symbol("orbit.watcher.ended")
 export const Event = { Updated: FileSystem.Event.Changed }
 
@@ -143,6 +145,9 @@ export const layer = (options?: Options) =>
             const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update | typeof ended>(), (pubsub) =>
               PubSub.shutdown(pubsub),
             )
+            // The end can come before a consumer listens (while the native watch is being made, or before the consumer
+            // has subscribed): it is kept here, and told to each consumer that comes after it (`subscribe`).
+            const state = { ended: false }
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
                 ...key,
@@ -150,6 +155,7 @@ export const layer = (options?: Options) =>
                 // The update that told of the end is already queued, so every consumer reads it before its stream ends. The
                 // entry leaves the map at once, so a consumer that watches again gets a native watch of its own.
                 end: () => {
+                  state.ended = true
                   PubSub.publishUnsafe(pubsub, ended)
                   Effect.runSync(RcMap.invalidate(watchers, key))
                 },
@@ -168,7 +174,7 @@ export const layer = (options?: Options) =>
             if (!subscription) {
               // Unsupported backend: end subscriber streams instead of hanging them.
               yield* PubSub.shutdown(pubsub)
-              return pubsub
+              return { pubsub, state }
             }
             yield* Effect.logInfo("watcher started", {
               path: key.target,
@@ -176,7 +182,7 @@ export const layer = (options?: Options) =>
               backend: subscription.backend,
               ignores: key.ignore.length,
             })
-            return pubsub
+            return { pubsub, state }
           }),
       })
 
@@ -191,10 +197,16 @@ export const layer = (options?: Options) =>
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
-            const subscription = yield* PubSub.subscribe(pubsub)
-            if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
+            const entry = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
+            const subscription = yield* PubSub.subscribe(entry.pubsub)
+            if (yield* PubSub.isShutdown(entry.pubsub)) return Stream.empty
             yield* onReady
+            // The watch ended before this consumer listened: the end is told as a change of the target, so the consumer
+            // reads it again and watches again, as it does after any end it is told of.
+            if (entry.state.ended) {
+              const told: Update = { type: "update", path: target }
+              return Stream.succeed(told)
+            }
             return Stream.fromSubscription(subscription).pipe(Stream.takeWhile((item): item is Update => item !== ended))
           }),
         )
@@ -398,6 +410,8 @@ function subscribeDirectory(
   }
   let close = () => {}
   const closed = new Promise<void>((resolve) => (close = resolve))
+  // An end that comes while the native subscribe is being made reaches the layer before any consumer listens; the layer
+  // keeps it for them.
   const live: Live = { ended: false, end: finish, closed, close: () => close() }
   const siblings = () => pool.paths.get(directory) ?? new Set<Live>()
   // Folders came into the watch: every watch of the path ends, since they share what Parcel read of it.
@@ -427,22 +441,34 @@ function subscribeDirectory(
       )
     }
   }
-  const subscribe = () => {
-    pool.paths.set(directory, siblings().add(live))
-    return native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  }
-  // Every watch of the path that ended is closed first. The subscribe's own limit, below, bounds the wait.
-  const others = [...siblings()].filter((other) => other.ended).map((other) => other.closed)
-  const waited = others.length > 0 ? Promise.all([pool.ending, ...others]) : pool.ending
-  const pending = waited ? waited.then(subscribe) : subscribe()
   const forget = () => {
     const set = siblings()
     set.delete(live)
     if (set.size === 0) pool.paths.delete(directory)
     live.close()
   }
-  // A subscribe that failed leaves nothing open.
-  pending.catch(forget)
+  // The native subscribe, once it is asked for: what an interruption releases. One that is abandoned before it is asked for
+  // is never asked for.
+  let started: Promise<ParcelWatcher.AsyncSubscription> | undefined
+  let abandoned = false
+  const subscribe = () => {
+    if (abandoned) return undefined
+    pool.paths.set(directory, siblings().add(live))
+    started = native.subscribe(directory, callback, { ignore: [...ignore], backend })
+    // A subscribe that failed leaves nothing open.
+    started.catch(forget)
+    return started
+  }
+  // Every watch of the path that ended is closed first, so the new one reads the tree itself. That wait has a bound of its
+  // own, inside the subscribe's limit, and is never part of `pool.ending`, which every later subscribe of the process waits
+  // for: a watch that is never closed costs only the watches of its path, and only that long.
+  const others = [...siblings()].filter((other) => other.ended).map((other) => other.closed)
+  const siblingsClosed =
+    others.length > 0
+      ? Promise.race([Promise.all(others), new Promise((resolve) => setTimeout(resolve, SIBLINGS_WAIT_MS))])
+      : undefined
+  const waited = siblingsClosed || pool.ending ? Promise.all([pool.ending, siblingsClosed]) : undefined
+  const pending = waited ? waited.then(subscribe) : Promise.resolve(subscribe())
   const release = (subscription: ParcelWatcher.AsyncSubscription) => {
     over = true
     live.ended = true
@@ -450,12 +476,16 @@ function subscribeDirectory(
     return ending(pool, subscription.unsubscribe().finally(forget))
   }
   return Effect.promise(() => pending).pipe(
-    Effect.map((subscription) => ({ unsubscribe: () => release(subscription), backend })),
-    // Interruption (including the timeout below) abandons the pending native subscription, so release it once it
-    // eventually resolves. It is counted at once, so a watch made before the native one resolves waits for its end too.
+    // Not abandoned here: interruption is the only way to abandon it, and it does not reach this.
+    Effect.map((subscription) => ({ unsubscribe: () => release(subscription!), backend })),
+    // Interruption (including the timeout below) abandons the subscribe. A native subscribe that was asked for is released
+    // once it resolves, and counted at once, so a watch made before it resolves waits for its end too; one that was not
+    // asked for yet never is.
     Effect.onInterrupt(() =>
       Effect.sync(() => {
-        ending(pool, pending.then(release)).catch(() => {})
+        abandoned = true
+        if (started) ending(pool, started.then(release)).catch(() => {})
+        else forget()
       }),
     ),
     Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
