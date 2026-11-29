@@ -544,7 +544,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           id: event.id,
           error:
             event.message === `Unknown tool: ${event.name}`
-              ? { type: "tool.unknown", message: event.message }
+              ? { type: Tool.ErrorCode.Unknown, message: event.message }
               : { type: Tool.ErrorCode.Execution, message: event.message },
           ...failureSnapshot(tool),
           executed: tool.providerExecuted,

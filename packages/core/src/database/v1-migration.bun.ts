@@ -14,6 +14,7 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import type { Database as SQLiteDatabase } from "bun:sqlite"
 import { Project } from "@orbit/schema/project"
+import { Tool } from "@orbit/schema/tool"
 
 export type SourceMessage = {
   readonly id: string
@@ -992,7 +993,7 @@ function migrateTool(part: typeof SessionV1.ToolPart.Type, fallback: number) {
       state: {
         status: "error",
         input: part.state.input,
-        error: { type: "tool.execution", message: part.state.error },
+        error: { type: Tool.ErrorCode.Execution, message: part.state.error },
         ...(typeof part.state.metadata?.output === "string"
           ? { content: [{ type: "text", text: part.state.metadata.output }] }
           : {}),
