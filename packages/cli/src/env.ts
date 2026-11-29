@@ -1,5 +1,4 @@
 import path from "node:path"
-import { FSUtil } from "@orbit/util/fs-util"
 import { Config } from "effect"
 
 // Every environment variable the CLI reads, in one place. Consumers yield
@@ -42,7 +41,7 @@ export function session() {
  */
 export function resolveConfigFile(env: NodeJS.ProcessEnv, cwd: string, serves: boolean) {
   const value = env.ORBIT_CONFIG
-  if (!value || serves || FSUtil.fullyAbsolute(value)) return
+  if (!value || serves) return
   env.ORBIT_CONFIG = path.resolve(cwd, value)
 }
 

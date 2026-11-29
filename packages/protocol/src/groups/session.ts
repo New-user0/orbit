@@ -238,7 +238,7 @@ export const makeSessionGroup = <
           permissions: Permission.Ruleset.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
+        error: [SessionNotFoundError, UntrustedFolderError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",
@@ -255,7 +255,7 @@ export const makeSessionGroup = <
           location: Location.PublicRef.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [ConflictError, InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
+        error: [ConflictError, SessionNotFoundError, UntrustedFolderError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.import",
