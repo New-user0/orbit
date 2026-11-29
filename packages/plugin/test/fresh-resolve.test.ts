@@ -1,0 +1,332 @@
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { realpathSync } from "node:fs"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+
+setDefaultTimeout(60_000)
+
+// Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already looked
+// in is not found by a later import (FU-M5-024). The fallback resolver of a local plugin finds it, and only for an
+// importer whose real path is inside a folder the loader registered once the plugin passed its trust and restriction
+// gates (classes 1, 4 and 10). The resolver's cache and its registry are process-wide, so each row runs in a child
+// `bun` of its own, with a deadline: the child registers the folder, looks the package up once while it is missing,
+// installs it, and asks the fallback.
+const module = path.join(import.meta.dir, "..", "src", "fresh-resolve.bun.ts")
+const child = `
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { register, resolve } from ${JSON.stringify(module)}
+const row = JSON.parse(process.argv[2])
+register(row.folder)
+// The first look, from the folder the import will look from.
+try {
+  Bun.resolveSync(row.specifier, path.dirname(realpathSync.native(row.importer)))
+  console.log(JSON.stringify({ error: "found before the install" }))
+  process.exit(1)
+} catch {}
+for (const [file, text] of Object.entries(row.install)) {
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, text)
+}
+const resolved = resolve(row.specifier, row.importer)
+const imported = row.load
+  ? await import(row.importer).then((module) => module.default, (error) => String(error))
+  : undefined
+console.log(JSON.stringify({ resolved: resolved === undefined ? null : realpathSync.native(resolved), imported }))
+`
+
+type Layout = {
+  root: string
+  plugin: string
+}
+
+type Row = {
+  name: string
+  // The folder handed to `register`, the importer handed to `resolve` (and imported), the specifier, and the files the
+  // install writes, all from the layout.
+  folder: (layout: Layout) => string
+  importer: (layout: Layout) => string
+  specifier: string
+  install: (layout: Layout) => Record<string, string>
+  load?: boolean
+  // The real path `resolve` returns, or null when the fallback leaves the native error as it was.
+  resolved: (layout: Layout) => string | null
+  imported?: string | RegExp
+  platform?: NodeJS.Platform
+}
+
+// Every layout holds a plugin folder whose node_modules already holds another package, an importer of the package in
+// it, a folder outside it laid out the same way, a link in the plugin folder that leads to that outside folder, and a
+// link beside the plugin folder that leads to it.
+async function layout(): Promise<Layout & AsyncDisposable> {
+  const root = await mkdtemp(path.join(tmpdir(), "orbit-fresh-resolve-"))
+  const plugin = path.join(root, "plugin")
+  const files = {
+    [path.join(plugin, "package.json")]: JSON.stringify({ name: "p", type: "module", main: "main.js" }),
+    [path.join(plugin, "main.js")]: 'export default "plugin main"',
+    [path.join(plugin, "node_modules", "other", "index.js")]: "export {}",
+    [path.join(root, "outside", "package.json")]: JSON.stringify({ name: "o", type: "module" }),
+    [path.join(root, "outside", "node_modules", "other", "index.js")]: "export {}",
+  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, text]) => {
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, text)
+    }),
+  )
+  const type = process.platform === "win32" ? "junction" : "dir"
+  await symlink(path.join(root, "outside"), path.join(plugin, "escape"), type)
+  await symlink(plugin, path.join(root, "link"), type)
+  return { root, plugin, [Symbol.asyncDispose]: () => rm(root, { recursive: true, force: true }) }
+}
+
+const dep = (folder: string, files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(files).map(([file, text]) => [path.join(folder, "node_modules", file), text]))
+
+// A package beside the plugin folder, which a name holding `..` or a backslash reaches when it is joined into the
+// plugin's node_modules. Bun's own lookup joins it too, but it kept the old listing from the first look.
+const evil = (where: Layout) => ({
+  [path.join(where.root, "evil", "package.json")]: JSON.stringify({ name: "evil", type: "module", main: "evil.js" }),
+  [path.join(where.root, "evil", "evil.js")]: 'export default "evil"',
+})
+
+const main = (folder: string) =>
+  dep(folder, {
+    "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+    "dep/main.js": 'export default "installed"',
+  })
+
+const run = async (row: Row) => {
+  await using where = await layout()
+  const importerFile = row.importer(where)
+  await mkdir(path.dirname(importerFile), { recursive: true })
+  await writeFile(importerFile, `export { default } from ${JSON.stringify(row.specifier)}`)
+  const script = path.join(where.root, "child.ts")
+  await writeFile(script, child)
+  const input = JSON.stringify({
+    folder: row.folder(where),
+    importer: importerFile,
+    specifier: row.specifier,
+    install: row.install(where),
+    load: row.load ?? false,
+  })
+  const proc = Bun.spawn([process.execPath, script, input], {
+    cwd: where.root,
+    stdout: "pipe",
+    stderr: "pipe",
+    // The deadline of the row: a resolver that loops is killed, and the row fails on its exit.
+    timeout: 30_000,
+  })
+  const [stdout, stderr, exit] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  expect({ exit, stderr: exit === 0 ? "" : stderr }).toEqual({ exit: 0, stderr: "" })
+  const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}")
+  const expected = row.resolved(where)
+  expect(result.resolved).toBe(expected === null ? null : realpathSync.native(expected))
+  if (row.imported instanceof RegExp) expect(String(result.imported)).toMatch(row.imported)
+  else if (row.imported !== undefined) expect(result.imported).toBe(row.imported)
+}
+
+const rows = (items: Row[]) => items.filter((row) => !row.platform || row.platform === process.platform)
+
+describe("the fresh resolver of a local plugin", () => {
+  test.each(
+    rows([
+      {
+        name: "an importer inside the registered folder is rescued",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) => main(where.plugin),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
+        imported: "installed",
+      },
+      {
+        // The control: the same install beside a folder nothing registered stays unfound, as Bun leaves it.
+        name: "an importer outside the registered folder is not rescued",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.root, "outside", "index.ts"),
+        specifier: "dep",
+        install: (where) => main(path.join(where.root, "outside")),
+        load: true,
+        resolved: () => null,
+        imported: /Cannot find package 'dep'/,
+      },
+      {
+        name: "a folder registered through a link or junction rescues the importers of its real folder",
+        folder: (where) => path.join(where.root, "link"),
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) => main(where.plugin),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
+        imported: "installed",
+      },
+      {
+        name: "an importer whose real path leaves the registered folder through a link is not rescued",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "escape", "index.ts"),
+        specifier: "dep",
+        install: (where) => main(path.join(where.root, "outside")),
+        load: true,
+        resolved: () => null,
+        imported: /Cannot find package 'dep'/,
+      },
+      {
+        name: "a folder registered in another case rescues the importers of its real folder",
+        platform: "win32",
+        folder: (where) => where.plugin.toUpperCase(),
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) => main(where.plugin),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
+        imported: "installed",
+      },
+    ]),
+  )("rescues only importers inside a registered folder: $name", run)
+
+  test.each(
+    rows([
+      {
+        name: "a scoped package by its main",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "@scope/dep",
+        install: (where) =>
+          dep(where.plugin, {
+            "@scope/dep/package.json": JSON.stringify({ name: "@scope/dep", type: "module", main: "lib/main.js" }),
+            "@scope/dep/lib/main.js": 'export default "scoped"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "@scope", "dep", "lib", "main.js"),
+        imported: "scoped",
+      },
+      {
+        name: "a subpath of the exports",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep/sub",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({
+              name: "dep",
+              type: "module",
+              exports: { ".": "./main.js", "./sub": "./lib/sub.js" },
+            }),
+            "dep/main.js": 'export default "main"',
+            "dep/lib/sub.js": 'export default "sub"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "lib", "sub.js"),
+        imported: "sub",
+      },
+      {
+        name: "the bun condition of the exports before import and default",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({
+              name: "dep",
+              type: "module",
+              exports: { ".": { bun: "./bun.js", import: "./import.js", default: "./default.js" } },
+              main: "main.js",
+            }),
+            "dep/bun.js": 'export default "bun"',
+            "dep/import.js": 'export default "import"',
+            "dep/default.js": 'export default "default"',
+            "dep/main.js": 'export default "main"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "bun.js"),
+        imported: "bun",
+      },
+      {
+        name: "the index when there is no main and no exports",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({ name: "dep", type: "module" }),
+            "dep/index.js": 'export default "index"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "index.js"),
+        imported: "index",
+      },
+      {
+        name: "a package with no main, no exports and no index keeps the native error",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({ name: "dep", type: "module" }),
+            "dep/lib.js": 'export default "unreachable"',
+          }),
+        load: true,
+        resolved: () => null,
+        imported: /Cannot find (package|module) 'dep'/,
+      },
+      {
+        name: "a package whose exports is not an object keeps the native error",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({ name: "dep", type: "module", exports: 42 }),
+            "dep/lib.js": 'export default "unreachable"',
+          }),
+        load: true,
+        resolved: () => null,
+        imported: /Cannot find (package|module) 'dep'/,
+      },
+      {
+        name: "a package.json that is not JSON keeps the native error",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep",
+        install: (where) =>
+          dep(where.plugin, { "dep/package.json": "{", "dep/lib.js": 'export default "unreachable"' }),
+        load: true,
+        resolved: () => null,
+        imported: /dep/,
+      },
+      {
+        // Joined into node_modules, `..` names the plugin's own package.json, whose main is there.
+        name: "the name .. is refused before any join",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "..",
+        install: () => ({}),
+        resolved: () => null,
+      },
+      {
+        // Joined into node_modules on Windows, the name leads to the package beside the plugin folder.
+        name: "a name holding a backslash is refused before any join",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "dep\\..\\..\\..\\evil",
+        install: evil,
+        resolved: () => null,
+      },
+      {
+        name: "a scoped name holding .. is refused before any join",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "@scope/../../../evil",
+        install: evil,
+        resolved: () => null,
+      },
+    ]),
+  )("chooses the entry from exports, main and index, and refuses a name that is not a package name: $name", run)
+})

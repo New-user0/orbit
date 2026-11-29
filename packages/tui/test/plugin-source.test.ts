@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { mkdir, rename, symlink } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Host } from "@orbit/plugin/host"
@@ -103,6 +104,36 @@ test("a missing package dependency reloads when it is installed", async () => {
   const count = changes
   await Bun.write(new URL("node_modules/example/package.json", sources.url), '{"type":"module","main":"index.js"}')
   await Bun.write(new URL("node_modules/example/index.js", sources.url), 'export default "installed"')
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    if (changes > count) break
+    await Bun.sleep(10)
+  }
+
+  expect(changes).toBeGreaterThan(count)
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
+})
+
+// Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already looked
+// in is found only by the plugin's fallback resolver (FU-M5-024). The read that fails runs first, and the install is
+// written in full before anything else runs, so the watch notice finds it complete.
+test("a missing package dependency reloads when it is installed into a node_modules that held another package", async () => {
+  let changes = 0
+  const watcher = createSourceWatcher(() => {
+    changes++
+  })
+  using _watcher = { [Symbol.dispose]: watcher.dispose }
+  await using sources = await fixture(watcher.wait)
+  const entry = new URL("tui.ts", sources.url)
+  await Bun.write(new URL("node_modules/other/index.js", sources.url), "export {}")
+  await Bun.write(entry, 'export { default } from "example"')
+  await expect(sources.read(entry.href)).rejects.toThrow("example")
+
+  const count = changes
+  const example = fileURLToPath(new URL("node_modules/example", sources.url))
+  mkdirSync(example, { recursive: true })
+  writeFileSync(path.join(example, "package.json"), '{"type":"module","main":"index.js"}')
+  writeFileSync(path.join(example, "index.js"), 'export default "installed"')
   const deadline = Date.now() + 3000
   while (Date.now() < deadline) {
     if (changes > count) break
