@@ -136,14 +136,15 @@ export const Plugin = {
                     typeof content === "string" &&
                     (result.output.type === "text-page" ||
                       (result.output.type === "file" && result.output.encoding === "utf8"))
+                  const mark = repeatable
+                    ? {
+                        key: `${input.offset ?? 1}:${input.limit ?? "default"}`,
+                        digest: createHash("sha256").update(content).digest("hex"),
+                      }
+                    : undefined
                   const unchanged =
-                    repeatable &&
-                    (yield* ledger.markRead(
-                      context.sessionID,
-                      result.absolute,
-                      `${input.offset ?? 1}:${input.limit ?? "default"}`,
-                      createHash("sha256").update(content).digest("hex"),
-                    ))
+                    mark !== undefined &&
+                    (yield* ledger.repeat(context.sessionID, result.absolute, mark.key, mark.digest))
                   if (!unchanged) {
                     const note =
                       typeof content === "string" && result.output.type !== "list-page"
@@ -157,6 +158,9 @@ export const Plugin = {
                         sessionID: context.sessionID,
                         targets: [{ path: result.absolute, listing: result.output.type === "list-page" }],
                       })
+                    // The mark goes last, with nothing after it that can wait: a read cancelled before here (a steer
+                    // while the instruction files load) showed the model nothing, so its repeat must show the text.
+                    if (mark) yield* ledger.markRead(context.sessionID, result.absolute, mark.key, mark.digest)
                     return { output: result.output, content: note === "" ? content : `${note}${content}`, metadata }
                   }
                   return {

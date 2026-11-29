@@ -197,7 +197,10 @@ describe("Read repeat stubs", () => {
         yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: "boundary", description: "boundary" })
         const store = yield* SessionStore.Service
         const boundary = (yield* store.context(sessionID)).filter((message) => message.type === "synthetic")[0]!.id
-        const mark = () => ledger.markRead(sessionID, file, "1:default", "digest")
+        const mark = () =>
+          ledger
+            .repeat(sessionID, file, "1:default", "digest")
+            .pipe(Effect.tap(() => ledger.markRead(sessionID, file, "1:default", "digest")))
 
         yield* ledger.recordRead(sessionID, file, { mtimeMs: 1 })
         yield* mark()
@@ -237,7 +240,10 @@ describe("Read repeat stubs", () => {
       const other = (yield* (yield* Session.Service).create({
         location: Location.Ref.make({ directory: location.directory }),
       })).id
-      const mark = (id: Session.ID) => ledger.markRead(id, file, "1:default", "digest")
+      const mark = (id: Session.ID) =>
+        ledger
+          .repeat(id, file, "1:default", "digest")
+          .pipe(Effect.tap(() => ledger.markRead(id, file, "1:default", "digest")))
 
       yield* ledger.recordRead(sessionID, file, { mtimeMs: 1 })
       yield* mark(sessionID)

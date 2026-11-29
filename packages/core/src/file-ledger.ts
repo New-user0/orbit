@@ -92,8 +92,13 @@ export interface Interface {
     display: string,
     current?: Seen & { readonly digest: string },
   ) => Effect.Effect<void, ToolFailure>
-  /** True when the Session's last read of `path` under `key` showed the same digest; either way the digest is kept. */
-  readonly markRead: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<boolean>
+  /** True when the Session's last read of `path` under `key` showed the same digest. It stores nothing. */
+  readonly repeat: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<boolean>
+  /**
+   * Remember that the Session's read of `path` under `key` showed this digest, replacing the file's last mark. A read
+   * calls it as its last step, so a read whose result is dropped before then leaves no mark.
+   */
+  readonly markRead: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<void>
   /** Forget what reads showed, keeping freshness. */
   readonly forgetReads: (sessionID: Session.ID) => Effect.Effect<void>
   /** The records that hold text, least recently used first. Listing them is not a use. */
@@ -280,12 +285,14 @@ export const layer = Layer.effect(
           code: Tool.ErrorCode.FileStale,
         })
       }),
+      repeat: Effect.fn("FileLedger.repeat")(function* (sessionID, path, key, digest) {
+        const last = marks.get(sessionID)?.get(path)
+        return last?.key === key && last.digest === digest
+      }),
       markRead: Effect.fn("FileLedger.markRead")(function* (sessionID, path, key, digest) {
         const files = marks.get(sessionID) ?? new Map<string, { readonly key: string; readonly digest: string }>()
-        const last = files.get(path)
         files.set(path, { key, digest })
         marks.set(sessionID, files)
-        return last?.key === key && last.digest === digest
       }),
       forgetReads: Effect.fn("FileLedger.forgetReads")(function* (sessionID) {
         marks.delete(sessionID)
@@ -355,7 +362,8 @@ export const permissiveLayer = Layer.succeed(
     recordWrite: () => Effect.void,
     assertRead: () => Effect.void,
     assertFresh: () => Effect.void,
-    markRead: () => Effect.succeed(false),
+    repeat: () => Effect.succeed(false),
+    markRead: () => Effect.void,
     forgetReads: () => Effect.void,
     watched: () => Effect.succeed([]),
     toCheck: () => Effect.succeed([]),
