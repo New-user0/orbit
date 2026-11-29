@@ -76,17 +76,20 @@ describe("ManagedPath.directory", () => {
       ["managed", false],
       ["", false],
     ] as const
-    // `ManagedPath.absolute(platform, value)` is the export this unit adds; it is read by name so the file type-checks
-    // before the export exists. The builder replaces this with `ManagedPath.absolute`.
-    const absolute: (platform: NodeJS.Platform, value: string) => boolean = Reflect.get(ManagedPath, "absolute")
+    // `ManagedPath.absolute(platform, value)` is the export this unit adds; it is typed as optional here so the file
+    // type-checks before the export exists. The builder replaces this with `ManagedPath.absolute`.
+    const managed: {
+      readonly directory: typeof ManagedPath.directory
+      readonly absolute?: (platform: NodeJS.Platform, value: string) => boolean
+    } = ManagedPath
 
     test.each(win32)("absolute on win32: %j is %p", (value, expected) => {
-      expect(absolute("win32", value)).toBe(expected)
+      expect(managed.absolute?.("win32", value)).toBe(expected)
     })
 
     test.each(posix)("absolute on posix: %j is %p", (value, expected) => {
-      expect(absolute("linux", value)).toBe(expected)
-      expect(absolute("darwin", value)).toBe(expected)
+      expect(managed.absolute?.("linux", value)).toBe(expected)
+      expect(managed.absolute?.("darwin", value)).toBe(expected)
     })
 
     test.each(win32)("directory on win32 with ORBIT_MANAGED_DIR %j (accepted: %p)", (value, accepted) => {
