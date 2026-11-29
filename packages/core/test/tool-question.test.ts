@@ -162,7 +162,7 @@ describe("QuestionTool", () => {
             { label: "Dev", description: "Development" },
             { label: "Prod", description: "Production" },
           ],
-          multiple: true,
+          multiSelect: true,
         },
         {
           question: "Anything else?",
@@ -320,7 +320,7 @@ describe("QuestionTool", () => {
       expect(find(schema, "questions")).toMatchObject({ minItems: 1, maxItems: 4, description: "Questions to ask (1-4)" })
       expect(find(schema, "options")).toMatchObject({ minItems: 2, maxItems: 4, description: "Available choices (2-4)" })
       expect(find(schema, "preview")).toMatchObject({ type: "string", description: expect.stringContaining("markdown") })
-      expect(find(schema, "multiple")).toMatchObject({ description: "Allow selecting multiple choices" })
+      expect(find(schema, "multiSelect")).toMatchObject({ description: "Allow selecting multiple choices" })
       expect(JSON.stringify(schema)).not.toMatch(/"required":\[[^\]]*"preview"/)
     }),
   )
@@ -397,7 +397,7 @@ describe("QuestionTool", () => {
         {
           question: "Extras?",
           header: "Extras",
-          multiple: true,
+          multiSelect: true,
           options: [pair("Dev", { preview: "dev preview" }), pair("Prod")],
         },
       ])
@@ -431,7 +431,7 @@ describe("QuestionTool", () => {
       expect(QuestionTool.toModelContent([previewed], [["Narrow"]])).toBe(
         'The user\'s answers: "Layout?"="Narrow". Carry on with the work using them.',
       )
-      expect(QuestionTool.toModelContent([{ ...previewed, multiple: true }], [["Wide"]])).not.toContain("WIDE-SKETCH")
+      expect(QuestionTool.toModelContent([{ ...previewed, multiSelect: true }], [["Wide"]])).not.toContain("WIDE-SKETCH")
       expect(QuestionTool.toModelContent([previewed], [["Wide", "Narrow"]])).not.toContain("WIDE-SKETCH")
     }),
   )
@@ -440,7 +440,7 @@ describe("QuestionTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       expect(yield* toolTraits(registry, "AskUserQuestion")).toMatchObject({ maxResultChars: 100000 })
-      for (const needle of ["one to four", "Two to four", "multiple", "Type your own answer", "ExitPlanMode"])
+      for (const needle of ["one to four", "Two to four", "multiSelect", "Type your own answer", "ExitPlanMode"])
         expect(QuestionTool.description).toContain(needle)
       expect(QuestionTool.description).not.toMatch(/claude|anthropic/i)
       // No Orbit client draws previews yet, so the model must not be told the user sees them.
@@ -481,6 +481,8 @@ describe("QuestionTool multiSelect", () => {
     ["the old multiple: true", { multiple: true }, "multiselect"],
     ["multiSelect: false beside multiple: true", { multiSelect: false, multiple: true }, "string"],
     ["neither (control)", {}, "string"],
+    // Only a boolean is the old field: any other value is a key the schema does not name, and is dropped.
+    ["a multiple that is not a boolean", { multiple: "true" }, "string"],
   ]
 
   for (const [name, fields, type] of rows)
