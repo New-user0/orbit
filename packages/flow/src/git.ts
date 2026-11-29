@@ -4,6 +4,7 @@ import { existsSync, realpathSync, statSync } from "node:fs"
 import { appendFile, lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { GitSubmodules } from "@orbit/util/git-submodules"
+import { which } from "@orbit/util/which"
 
 // Worktrees give each agent its own checkout and branch, so agents running in parallel never touch the same files.
 // They live under .orbit/worktrees/<run>/<node> and branch from the commit the run started at.
@@ -21,15 +22,18 @@ export async function git(directory: string, args: ReadonlyArray<string>, top = 
 
 // `git`, with the output as git wrote it.
 async function spawn(directory: string, args: ReadonlyArray<string>, top: string) {
-  // Without git, every directory is simply not a repository: runs still work, without worktrees or merges.
-  if (!Bun.which("git")) return { code: 127, stdout: "", stderr: "git is not installed or not on PATH" }
+  // Without git, every directory is simply not a repository: runs still work, without worktrees or merges. Git starts in
+  // the repository, and Windows looks for a bare program name in the working folder first, so it is found with the
+  // runner's `which` and started by that full path (class 10).
+  const program = which("git")
+  if (!program) return { code: 127, stdout: "", stderr: "git is not installed or not on PATH" }
   const bound = path.resolve(top)
   const above = path.dirname(bound)
   if (above.includes(path.delimiter))
     return { code: 1, stdout: "", stderr: "git was not started: the folder above the repository cannot be its ceiling" }
   // Worktrees nest deep under .orbit/worktrees; on Windows that passes the 260-character path limit without this.
   const options = process.platform === "win32" ? ["-c", "core.longpaths=true"] : []
-  const child = Bun.spawn(["git", ...GitSubmodules.skip([...options, ...args])], {
+  const child = Bun.spawn([program, ...GitSubmodules.skip([...options, ...args])], {
     cwd: directory,
     env: {
       ...process.env,

@@ -188,18 +188,24 @@ describe("acp catalog and config options over the wire", () => {
     ])
   })
 
+  // The model routes answer once the Location's plugins are applied, so one read decides (FU-M5-021): a list with no
+  // usable default refuses the session with a typed error, and the failure is not kept, so the next session reads again.
   test.each(["empty", "missing the default"])(
-    "retries when the model list is %s but the default is ready",
+    "refuses a model list that is %s, and reads again for the next session",
     async (initial) => {
       await using acp = await startWire()
       acp.server.catalog.models = initial === "empty" ? [] : [secondModel]
       acp.server.catalog.defaultModel = testModel
       await acp.initialize()
 
-      const created = acp.newSession()
-      await acp.until(() => modelReads(acp) === 1, "first model read")
+      expect(await rpcError(acp.newSession())).toMatchObject({
+        code: -32602,
+        message: "Invalid params: No enabled model is configured for this folder",
+        data: { reason: "models" },
+      })
+      expect(modelReads(acp)).toBe(1)
       acp.server.catalog.models = [testModel, secondModel]
-      const session = await created
+      const session = await acp.newSession()
 
       const choices = selectValues(session.configOptions, "model")
       expect(choices).toContain("test/second-model")
@@ -338,21 +344,28 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
     const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd: control, mcpServers: [] }))
     expect(created.sessionId).toBeString()
 
+    // The first request in a folder also waits while the server builds that folder's Location (config, plugins), which
+    // took up to 4.7 s on a loaded machine, as long as the control's; the repeat finds the Location built, so its time is
+    // the catalog's own. The old catalog spent 5 s retrying on every request, so the repeat's 2 s bound is what tells
+    // "at once" apart from a wait.
     const answers = []
     for (const row of rows) {
-      const started = performance.now()
-      const response = await acp.request<NewSessionResponse>("session/new", { cwd: row.cwd, mcpServers: [] })
-      answers.push({ row, response, elapsed: performance.now() - started })
+      for (const attempt of ["first", "repeat"] as const) {
+        const started = performance.now()
+        const response = await acp.request<NewSessionResponse>("session/new", { cwd: row.cwd, mcpServers: [] })
+        answers.push({ row, attempt, response, elapsed: performance.now() - started })
+      }
     }
     for (const answer of answers) {
-      expect({ name: answer.row.name, result: answer.response.result, code: answer.response.error?.code }).toEqual({
+      expect({
         name: answer.row.name,
-        result: undefined,
-        code: -32602,
-      })
+        attempt: answer.attempt,
+        result: answer.response.result,
+        code: answer.response.error?.code,
+      }).toEqual({ name: answer.row.name, attempt: answer.attempt, result: undefined, code: -32602 })
       expect(answer.response.error?.message).toContain(answer.row.message)
       expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
-      expect(answer.elapsed).toBeLessThan(2_000)
+      expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 10_000 : 2_000)
     }
   }, 120_000)
 })

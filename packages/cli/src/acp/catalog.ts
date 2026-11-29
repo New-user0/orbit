@@ -1,6 +1,6 @@
 import type { CommandInfo, ModelInfo, ModelRef, OrbitClient, OrbitEvent } from "@orbit/client/promise"
 import { FSUtil } from "@orbit/util/fs-util"
-import { Context, Deferred, Effect, Exit, Schedule, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Context, Deferred, Effect, Exit, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
 import type { ConfigOptionProvider } from "./config-option"
 
 // ACP runs these itself; they take precedence over server commands with the same name.
@@ -18,11 +18,17 @@ export type Catalog = {
   readonly commands: CommandInfo[]
 }
 
-export class NotReadyError extends Schema.TaggedError<NotReadyError>()("ACPCatalogNotReadyError", {
+/**
+ * The folder has no enabled model, or no primary agent, so no session can start there. The model and agent routes answer
+ * once the plugins already on the machine are applied, so this is the folder's answer at the time of the read and it is
+ * not retried. A failed load is not kept, so the next request after a change (a model configured, or a provider package
+ * whose install finished) reads again.
+ */
+export class UnavailableError extends Schema.TaggedError<UnavailableError>()("ACPCatalogUnavailableError", {
   reason: Schema.Literals(["models", "agents"]),
 }) {
   override get message() {
-    return this.reason === "models" ? "No models are available" : "No primary agents are available"
+    return this.reason === "models" ? "No enabled model is configured for this folder" : "No primary agent is available"
   }
 }
 
@@ -30,7 +36,7 @@ export class LoadError extends Schema.TaggedError<LoadError>()("ACPCatalogLoadEr
   cause: Schema.Defect(),
 }) {}
 
-export type Error = NotReadyError | LoadError
+export type Error = UnavailableError | LoadError
 
 export interface Interface {
   /** Loads a directory's catalog once. Concurrent callers share the load, and a failed load is not cached. */
@@ -139,15 +145,9 @@ export const make = Effect.fnUntraced(function* (client: OrbitClient) {
   })
 })
 
-const load = (client: OrbitClient, cwd: string) =>
-  read(client, cwd).pipe(
-    // Some providers discover models in the background after plugin startup begins.
-    Effect.retry({
-      while: (error) => error._tag === "ACPCatalogNotReadyError",
-      schedule: Schedule.spaced("25 millis").pipe(Schedule.upTo({ duration: "5 seconds" })),
-    }),
-    Effect.withSpan("cli.acp.catalog.load"),
-  )
+// One read decides: the server holds the model and agent routes until the Location's plugins are applied, however long
+// that takes, so there is no timer here and no cap on the wait (FU-M5-021).
+const load = (client: OrbitClient, cwd: string) => read(client, cwd).pipe(Effect.withSpan("cli.acp.catalog.load"))
 
 const read = Effect.fnUntraced(function* (client: OrbitClient, cwd: string) {
   const location = { directory: cwd }
@@ -167,11 +167,11 @@ const read = Effect.fnUntraced(function* (client: OrbitClient, cwd: string) {
   const defaultModel = preferred
     ? models.find((model) => model.providerID === preferred.providerID && model.id === preferred.id)
     : models[0]
-  if (!defaultModel) return yield* new NotReadyError({ reason: "models" })
+  if (!defaultModel) return yield* new UnavailableError({ reason: "models" })
   const agents = agentResult.data.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
   // Core lists its resolved default agent first, the same one a new session runs.
   const defaultAgent = agents[0]
-  if (!defaultAgent) return yield* new NotReadyError({ reason: "agents" })
+  if (!defaultAgent) return yield* new UnavailableError({ reason: "agents" })
   return {
     providers: providers(models),
     models,
