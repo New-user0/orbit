@@ -3355,10 +3355,11 @@ prompt was admitted, not when it was delivered, even after that turn ends: a con
 created it, and a background subagent that is still running when the turn ends, whether it succeeded, failed or hit the
 limit, stops at the same cost or token limit, counting what the turn had spent. The completion notice of a background
 subagent or a background shell job, like any other synthetic message that no prompt of the user began, wakes the Session
-into a new turn that continues the limits of the turn before it, counted from the prompt that set them. A turn that holds a
-prompt of the person's is never such a wake-up, whatever synthetic input (a plan reminder, editor context) was parked in front of it: the
-prompt's own options, or none, apply. A response is priced after it arrives, so a
-turn can also overshoot a cost or token limit by one response.
+into a new turn that continues the limits of the turn before it: its cost and tokens count from the prompt that set
+them, and its steps from its own start (see "A wake-up gets a fresh step allowance and keeps the turn's spend" below). A
+turn that holds a prompt of the person's is never such a wake-up, whatever synthetic input (a plan reminder, editor
+context) was parked in front of it: the prompt's own options, or none, apply. A response is priced after it arrives, so
+a turn can also overshoot a cost or token limit by its last response, or, while subagents run, by the bound given above.
 
 The window starts at the prompt that set the options. A queued prompt without options, or a prompt sent after the busy
 period ended, runs without limits, and a steered prompt with its own options starts a new window. A prompt sent while a
@@ -3375,7 +3376,9 @@ A cost limit never reads spend of unknown price as free, and a price of zero is 
 `limit.cost-unknown`, a refusal and not a limit that was reached, when the model has no tier-less price above zero (a
 catalog model without a price is listed as zero), and when anything in the window, the Session's own or a subagent's,
 carries tokens with a cost of zero, a finished response carries no cost or no tokens, or a response failed mid-stream
-with no cost. So a free model cannot run under a cost limit; use a step or token limit for it.
+with no cost. So a free model cannot run under a cost limit; use a step or token limit for it. This paragraph no longer
+applies: see "A model with no price is counted at the default model's rate, and a cost limit no longer refuses it"
+below.
 
 **Affects:** SDK and HTTP callers that send `turn` limits and clients that show session errors.
 
@@ -3664,7 +3667,8 @@ warning). `orb -p` has no `usage`: its result carries the flat `steps`, `cost` a
 output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted. With `--format json` and `stream-json` every `error` line of a printed run carries the same
 `subtype`. A `--max-cost` that the model's missing price cannot check fails the run with the session error type
 `limit.cost-unknown`, subtype `error`, instead of running without a bound; it is a refusal, so over ACP it fails the
-turn rather than stopping with `max_turn_requests`. Without `-p`, the interface refuses these flags like the other flags
+turn rather than stopping with `max_turn_requests` (no longer: a model with no price is now priced, see "A model with no
+price is counted at the default model's rate, and a cost limit no longer refuses it"). Without `-p`, the interface refuses these flags like the other flags
 of a printed run. If the server does not echo the limits back, because it is an older version that drops fields it does
 not know, the run first withdraws the prompt it sent from the server's inbox, then asks the server to interrupt the
 session, and fails with a version error. Withdrawing the prompt is what stops it on a session whose run has not
@@ -3980,12 +3984,17 @@ its `steps`, or send a prompt of your own to give it a fresh allowance.
 
 A cost limit (`--max-cost`, `turn.maxCost`) used to refuse a turn with `limit.cost-unknown` when the model had no price,
 and when anything in the turn carried tokens with a cost of zero or no tokens at all; a token limit refused with
-`limit.tokens-unknown` when a response or record reported no tokens. Both refusals are gone, so the notes above that
-describe them no longer apply. A model with no price, one the catalog does not list or lists with every rate at zero, is
-now priced at the rate of the default model (the configured `model`, or the first available one), or, when that has no
-price either, at $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens. The price applies
-wherever the model is used: the turn's responses, the fallback model, subagents, titles, compaction, side queries and
-generations. A model that is really free is counted the same way. A response or usage record that reported no tokens
+`limit.tokens-unknown` when a response or record reported no tokens. Both refusals are gone, so the earlier notes that
+describe them no longer apply. A model with no price is now priced at the rate of the default model (the configured
+`model`, or the first available one), or, when that has no price either, at $5 input, $25 output, $0.50 cache read and
+$6.25 cache write per million tokens. The price applies wherever the model is used: the turn's responses, the fallback
+model, subagents, titles, compaction, side queries and generations. A model has a price when its catalog entry gives
+one, a price of zero included: a free model counts zero. models.dev, Modal and GitHub Copilot used to list a model they
+give no price as free, with every rate at zero; they now list no price for it (`session-turn.test.ts`, "a model with zero rates (a free model) keeps its own rate" and "an open step
+with tokens from an unpriced model is counted"; `models-dev.test.ts`, "lists the catalog's price of acme-unpriced" and
+"... of acme-free"; `modal/models.test.ts`, "maps live Modal models onto catalog templates";
+`github-copilot/models.test.ts`, "defensively syncs advertised Copilot models"; `session-runner.test.ts`, "runs a model with a catalog price of zero under a cost limit at zero").
+A response or usage record that reported no tokens
 records an estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
 what they recorded. So a run with a cost limit goes on, through a fallback switch to an unpriced model too, and stops
 with `limit.cost` when the counted spend reaches the limit; the fallback notice is published only once the limit check
@@ -4008,12 +4017,21 @@ that a cost limit stops where you expect.
 
 When the process stopped while a response streamed (a crash, or a service stop that kills it), the response stayed in
 the history with no end and counted as free, so the recovered turn could send one more step than its limit allowed.
-The next run of that session now ends the response with an error before its first step and records an estimate of its
-request, which the turn's cost and token limits count. A response that nothing was waiting on keeps its state: one
-before an interruption, the draft that a fallback switch closed, and one waiting for a retry (`session-runner.test.ts`,
-"a step cut off by a restart counts its estimate" and "the next drain settles an unfinished row only when it was ...").
+The next run of that session now ends the response before its first step and records an estimate of its request,
+priced at the model the response ran on (the turn's fallback after a switch), which the turn's cost and token limits
+count. A response cut off mid-stream ends with an error. A response that had streamed to its end, when the process
+stopped while its tools ran, ends with an unknown finish and no error, so the next request still sends its reasoning
+as it came. A foreground subagent that was running when the process stopped is ended the same way by its parent's next
+run, and so is every subagent below it, so the parent's turn counts what they sent; a background subagent that restart
+recovery resumes ends its own. A response that nothing was waiting on keeps its state: one before an interruption, the
+draft that a fallback switch closed, and one waiting for a retry (`session-runner.test.ts`, "a step cut off by a
+restart counts its estimate", "the next drain settles an unfinished row only when it was ...", "a subagent cut off by a
+restart counts toward its parent's cost limit (cut off)" and its controls, "a subagent's subagent counts toward the top
+turn's limit after a restart", "a response cut off by a restart is priced at its own model" and "a response that
+streamed to its end before a restart keeps its provider state").
 
-**Affects:** clients that show a session's messages after a restart: the cut-off response shows as failed.
+**Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
+the session and in its subagents.
 
 **What to do:** Nothing.
 
@@ -5420,9 +5438,10 @@ highest-priority of those that sets a replacement decides, and an empty string c
   An attempt that reported usage and was then retried is counted too.
 - A subagent's limit check now includes the response of its parent that started it, from the moment the provider
   reported that response, instead of after the parent's tools finished.
-- A token limit refuses with the new `limit.tokens-unknown` (a plain error, like `limit.cost-unknown`, not a limit that
-  was reached) when a finished response or a usage record in the turn reported no tokens. A usage record with no tokens
-  and no cost now counts as unknown spend under a cost limit.
+- A response or usage record in the turn that reported no tokens counts an estimate of its request and of what it
+  returned, so neither a token limit nor a cost limit refuses it as unknown. (This change first refused a token limit
+  with `limit.tokens-unknown` and counted a usage record with no tokens and no cost as unknown spend; see "A model with
+  no price is counted at the default model's rate, and a cost limit no longer refuses it".)
 - A reply that was cut off at the output limit and then escalated or resumed is one step with what continues it, so
   `--max-steps 1` no longer stops a text-only capped reply from being repeated at the larger cap. `orb run` reports the
   same step count. A cut-off that holds a tool part (a completed call, an input the cap cut off, or a hosted call) is a
@@ -5435,8 +5454,7 @@ highest-priority of those that sets a replacement decides, and an empty string c
 **Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, and scripts that read the `limit.*`
 error types.
 
-**What to do:** Nothing; expect a cost or token limit to stop a little earlier than before when side queries ran, and
-treat `limit.tokens-unknown` as a refusal to count (for example, use a provider that reports usage, or drop the token limit).
+**What to do:** Nothing; expect a cost or token limit to stop a little earlier than before when side queries ran.
 
 ## Agent and skill listings are context, not tool text
 
