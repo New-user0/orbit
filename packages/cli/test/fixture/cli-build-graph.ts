@@ -3,9 +3,9 @@
 // verify-externals.test.ts runs it in a Worker with a deadline, because the bundle is large.
 import path from "node:path"
 import type { BunPlugin } from "bun"
-import { buildExternal, buildPlugins } from "../../script/build-plugins"
 import { verifyRuntimeRequires } from "../../script/runtime-requires"
-import { verifyExternals, verifySimulationGraph } from "../../script/verify-artifact"
+import { verifySimulationGraph } from "../../script/verify-artifact"
+import { buildGraph, verifyExternals } from "./externals-api"
 
 declare var self: Worker
 
@@ -24,6 +24,42 @@ const otherPlatforms: BunPlugin = {
   },
 }
 
+self.onmessage = (event: MessageEvent<{ outdir: string }>) =>
+  check(event.data.outdir).then(
+    (error) => postMessage({ error }),
+    (error) => postMessage({ error: String(error) }),
+  )
+
+async function check(outdir: string) {
+  const build = await buildGraph()
+  const graph = build.buildPlugins({ os: process.platform, arch: process.arch })
+  const result = await Bun.build({
+    entrypoints: [path.join(cli, "src/index.ts")],
+    tsconfig: path.join(cli, "tsconfig.json"),
+    plugins: [otherPlatforms, ...graph.plugins],
+    external: build.buildExternal,
+    format: "esm",
+    target: "bun",
+    splitting: true,
+    metafile: true,
+    outdir,
+  })
+  if (!result.success) return result.logs.map(String).join("\n")
+  const errors = [
+    () => verifyExternals(result.metafile!, build.buildExternal),
+    () => verifySimulationGraph(graph.simulationInputs),
+    () => verifyRuntimeRequires(graph.replacedRuntimeRequires),
+  ].flatMap((verify) => {
+    try {
+      verify()
+      return []
+    } catch (error) {
+      return [String(error)]
+    }
+  })
+  return errors.length ? errors.join("\n") : undefined
+}
+
 function installed(name: string, from: string) {
   try {
     Bun.resolveSync(name, from)
@@ -31,34 +67,4 @@ function installed(name: string, from: string) {
   } catch {
     return false
   }
-}
-
-self.onmessage = async (event: MessageEvent<{ outdir: string }>) => {
-  const graph = buildPlugins({ os: process.platform, arch: process.arch })
-  const result = await Bun.build({
-    entrypoints: [path.join(cli, "src/index.ts")],
-    tsconfig: path.join(cli, "tsconfig.json"),
-    plugins: [otherPlatforms, ...graph.plugins],
-    external: buildExternal,
-    format: "esm",
-    target: "bun",
-    splitting: true,
-    metafile: true,
-    outdir: event.data.outdir,
-  })
-  if (!result.success) return postMessage({ error: result.logs.map(String).join("\n") })
-  const checks = [
-    () => verifyExternals(result.metafile!, buildExternal),
-    () => verifySimulationGraph(graph.simulationInputs),
-    () => verifyRuntimeRequires(graph.replacedRuntimeRequires),
-  ]
-  const errors = checks.flatMap((check) => {
-    try {
-      check()
-      return []
-    } catch (error) {
-      return [String(error)]
-    }
-  })
-  postMessage({ error: errors.length ? errors.join("\n") : undefined })
 }

@@ -3,8 +3,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { autoload } from "../script/autoload"
-import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { leftToRuntime, verifyExternals } from "./fixture/externals-api"
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, and Bun resolves it from the folder
 // the binary starts in, which can be a repository that is not trusted yet (class 10). The bundler records each such name
