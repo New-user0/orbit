@@ -2,15 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { ConfigDiscovery } from "@orbit/core/config/discovery"
-import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
-import { Location } from "@orbit/core/location"
-import { AbsolutePath } from "@orbit/core/schema"
-import { LayerNode } from "@orbit/util/effect/layer-node"
-import { FSUtil } from "@orbit/util/fs-util"
-import { Global } from "@orbit/util/global"
-import { Effect, Layer, Logger } from "effect"
-import { location } from "../../core/test/fixture/location"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
@@ -20,7 +11,9 @@ import { takeStartSlot } from "./fixture/start-gate"
 // starts a server makes the name absolute against that folder, and a server never reads a relative name from its own
 // working folder: one it is given is not used, with one log line, so it still starts (owner, 2026-10-22: "one resolver,
 // an explicit base, never `process.cwd()` on the server"; class 3, class 7; FU-M4-376). `start-dir` holds the file the
-// person meant and `server-dir` holds a marker the server must never read.
+// person meant and `server-dir` holds a marker the server must never read. The core boundary's own rows, which an SDK
+// host that passes `config.file` reaches, are in packages/core/test/config/config-file-base.test.ts, as CLI tests do not
+// import Core.
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-config-file-base-")))
 const home = path.join(root, "home")
@@ -100,36 +93,6 @@ describe("ORBIT_CONFIG is read from the folder orb started in, and a server neve
     },
     120_000,
   )
-
-  // The core boundary itself, as an SDK host that passes `config.file` reaches it.
-  test.each(spellings)("the core config sources given the value: $name", async (row) => {
-    const lines: string[] = []
-    const logger = Logger.make((entry) => {
-      const message = Array.isArray(entry.message) ? entry.message.join(" ") : String(entry.message)
-      if (message.match(ignored)) lines.push(message)
-    })
-    const sources = await Effect.runPromise(
-      ConfigDiscovery.discover({ file: row.value }).pipe(
-        Effect.provide(Logger.layer([logger])),
-        Effect.provide(
-          Layer.succeed(
-            Location.Service,
-            Location.Service.of(location({ directory: AbsolutePath.make(path.join(root, "project")) })),
-          ),
-        ),
-        Effect.provide(
-          AppNodeBuilder.build(LayerNode.group([FSUtil.node, Global.node]), [
-            Global.node.replace(Global.layerWith({ home, config: path.join(home, "config") })),
-          ]),
-        ),
-      ),
-    )
-    if (row.relative === false) {
-      expect({ explicit: sources.explicit, lines }).toEqual({ explicit: AbsolutePath.make(row.value), lines: [] })
-      return
-    }
-    expect({ explicit: sources.explicit, lines: lines.length }).toEqual({ explicit: undefined, lines: 1 })
-  })
 })
 
 // `orb serve` in `server-dir` with ORBIT_CONFIG set to `value`, asked for the config of its default Location.
