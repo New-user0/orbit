@@ -491,7 +491,16 @@ describe("SessionOutput.progress", () => {
     const assistants = (yield* s.context).filter((message) => message.type === "assistant")
     // prose, the other tool, the cut-off hand-in, accepted, rejected, accepted, and the closing reply.
     expect(assistants).toHaveLength(7)
-    const rows = yield* SessionOutput.handInRows(s.db, sessionID, -1)
+    // Written before the helper exists, so the file compiles while the test fails; the build replaces this with
+    // `SessionOutput.handInRows`.
+    const output = SessionOutput as typeof SessionOutput & {
+      readonly handInRows: (
+        db: typeof s.db,
+        session: typeof sessionID,
+        since: number,
+      ) => Effect.Effect<ReadonlyArray<{ readonly id: string }>>
+    }
+    const rows = yield* output.handInRows(s.db, sessionID, -1)
     expect(rows.map((row) => row.id)).toEqual(assistants.slice(2, 6).map((message) => message.id))
     expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
   })
