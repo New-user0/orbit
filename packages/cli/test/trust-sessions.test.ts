@@ -6,6 +6,7 @@ import fs from "node:fs/promises"
 import { EOL } from "node:os"
 import path from "node:path"
 import type { TrustStatus } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { SessionID } from "@orbit/schema/session-id"
 import { holderRefusal, quoted, refusal, unanswered } from "../src/util/trust"
 import { isolatedEnv } from "./fixture/environment"
@@ -65,6 +66,54 @@ test("a session is checked and trusted in the folder it lives in, wherever the c
   )
   expect(toolAnswers.slice(answered).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
+}, 240_000)
+
+// FU-M2-089 (classes 3 and 9): the refusal of a session that lives in another folder names that folder in the command
+// it gives, because a bare `orb trust` trusts the folder the command started in, which is not the one refused. A name no
+// quoting makes safe gets no command to paste, only its written-out form. The colours the refusal is printed in are the
+// only escapes in it.
+const adviceLines = (stderr: string) =>
+  ["\x1b[91m\x1b[1m", "\x1b[93m\x1b[1m", "\x1b[0m"]
+    .reduce((text, style) => text.replaceAll(style, ""), stderr)
+    .split(/\r?\n/)
+
+const refusedElsewhere = async (name: string) => {
+  const repository = await hooked(name)
+  const away = await quiet(`${name}-away`)
+  const session = SessionID.create()
+  succeeded(await orb(repository, ["run", "--trust", "--standalone", "--model", model, "--session", session, "say ok"]))
+  const refused = await orb(away, ["run", "--standalone", "--model", model, "--session", session, "say ok"])
+  expect(refused.code).toBe(1)
+  for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
+  return { repository, stderr: refused.stderr }
+}
+
+test("the refusal for a session elsewhere names that folder in its advice", async () => {
+  const refused = await refusedElsewhere("advice-home")
+  expect(quoted(refused.repository)).toBeDefined()
+  expect(refused.stderr).toContain(`\`orb trust ${quoted(refused.repository)}\``)
+  expect(refused.stderr).not.toContain("with `orb trust`,")
+}, 240_000)
+
+test("a folder no quoting makes safe gets no command", async () => {
+  // Each platform's name is one its shells would act on: PowerShell and cmd expand `$(...)` and `%...%`, and a POSIX
+  // shell takes anything in single quotes except the characters that act on a terminal.
+  const name = process.platform === "win32" ? "advice-$(whoami)-%USERNAME%" : "advice-\u001b]0;owned\u0007"
+  const refused = await refusedElsewhere(name)
+  expect(quoted(refused.repository)).toBeUndefined()
+  expect(refused.stderr).not.toContain("with `orb trust`,")
+  expect(refused.stderr).not.toMatch(/`orb trust [^`]+`/)
+  expect(refused.stderr).toContain(plain(refused.repository))
+}, 240_000)
+
+test("the refusal in the start folder keeps orb trust", async () => {
+  const repository = await hooked("advice-start")
+  const refused = await orb(repository, ["run", "--standalone", "--model", model, "say ok"])
+  expect(refused.code).toBe(1)
+  expect(refused.stderr).toContain(`${repository} is not trusted`)
+  expect(refused.stderr).toContain("with `orb trust`,")
+  expect(refused.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
+  for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
 }, 240_000)
 
 test("a session in a trusted folder is not refused for the repository the command starts in", async () => {

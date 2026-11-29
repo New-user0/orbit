@@ -98,4 +98,77 @@ describe("global", () => {
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
     fs.rmSync(root, { recursive: true, force: true })
   })
+
+  // FU-M4-070 (classes 3 and 4): on Linux and macOS every user shares the temporary folder, so Orbit's folder there is
+  // named for the user and closed to the others, and only the shared base is resolved through links. A link that another
+  // user plants where Orbit's folder goes is not taken for it. Windows keeps `orbit`, under a temporary folder that is
+  // the user's own.
+  const tmpOf = async (base: string) => {
+    const module = pathToFileURL(path.join(import.meta.dir, "../src/global.ts")).href
+    const root = path.dirname(base)
+    const result = await runProgram(
+      [
+        process.execPath,
+        "-e",
+        `
+          import { Context, Effect, Layer } from "effect"
+          const { Global } = await import(${JSON.stringify(module)})
+          const context = await Effect.runPromise(Effect.scoped(Layer.build(Global.layerWith({}))))
+          process.stdout.write(Context.get(context, Global.Service).tmp)
+        `,
+      ],
+      {
+        cwd: path.join(import.meta.dir, ".."),
+        env: {
+          ...process.env,
+          XDG_DATA_HOME: path.join(root, "data"),
+          XDG_CACHE_HOME: path.join(root, "cache"),
+          XDG_CONFIG_HOME: path.join(root, "config"),
+          XDG_STATE_HOME: path.join(root, "state"),
+          TMPDIR: base,
+          TEMP: base,
+          TMP: base,
+        },
+      },
+    )
+    expect(result.exitCode, result.stderr.toString()).toBe(0)
+    return result.stdout.toString()
+  }
+
+  test("the temp root is private to the user", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-private-")))
+    const real = path.join(root, "real-tmp")
+    fs.mkdirSync(real)
+    if (process.platform === "win32") {
+      // The control: the temporary folder on Windows is the user's own, so the name stays.
+      const tmp = await tmpOf(real)
+      expect(path.basename(tmp)).toBe("orbit")
+      expect(fs.statSync(tmp).isDirectory()).toBe(true)
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    // The base is reached through a link, as /tmp is on macOS: the base is resolved, and the folder under it is named.
+    const base = path.join(root, "tmp-link")
+    fs.symlinkSync(real, base, "dir")
+    const tmp = await tmpOf(base)
+    expect(tmp).toBe(path.join(real, `orbit-${process.getuid!()}`))
+    expect(fs.lstatSync(tmp).isDirectory()).toBe(true)
+    expect(fs.statSync(tmp).mode & 0o777).toBe(0o700)
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  test.skipIf(process.platform === "win32")("a link at the per-user root is not adopted as the root", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-planted-")))
+    const base = path.join(root, "tmp")
+    const elsewhere = path.join(root, "elsewhere")
+    fs.mkdirSync(base)
+    fs.mkdirSync(elsewhere)
+    // Another user's links, at the name Orbit used to share and at the name of this user's folder.
+    fs.symlinkSync(elsewhere, path.join(base, "orbit"), "dir")
+    fs.symlinkSync(elsewhere, path.join(base, `orbit-${process.getuid!()}`), "dir")
+    const tmp = await tmpOf(base)
+    expect(tmp).not.toBe(elsewhere)
+    expect(tmp).toBe(path.join(base, `orbit-${process.getuid!()}`))
+    fs.rmSync(root, { recursive: true, force: true })
+  })
 })

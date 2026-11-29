@@ -543,24 +543,49 @@ describe("removing the folder with its session", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4): the folder of sessions is under the temporary folder, which other users share where the system
+  // has users. A remove follows no link: neither one that stands at the folder of sessions, which would put every
+  // session's folder somewhere else, nor one that stands at a session's folder. Each is left alone with one warning, and
+  // the folder of a victim's session survives. The control is a real session's folder, which goes as before.
   it.live(
-    "removes a link that stands where the folder should be as a link, and not what it points to",
+    "a scratchpad remove does not follow a link at the sessions folder or at a session folder",
     () =>
-      scenario((l) =>
-        Effect.gen(function* () {
-          const bus = yield* Bus.Service
-          const marker = path.join(l.elsewhere, "marker.txt")
-          yield* Effect.promise(async () => {
-            await fs.mkdir(l.sessions, { recursive: true })
-            await fs.mkdir(l.elsewhere, { recursive: true })
-            await Bun.write(marker, "keep")
-            await fs.symlink(l.elsewhere, l.folder("ses_root"), linkType)
-          })
-          yield* deleted(bus, "ses_root")
-          expect(yield* eventually(exists(l.folder("ses_root")).pipe(Effect.map((there) => !there)))).toBe(true)
-          expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("keep")
-        }),
-      ),
+      Effect.gen(function* () {
+        for (const at of ["sessions", "session"] as const) {
+          const l = yield* layout
+          const victim = path.join(l.root, "victim")
+          const marker = path.join(victim, "ses_x", "marker")
+          const logged: Array<{ level: string; message: unknown[] }> = []
+          const logger = Logger.make((entry) => logged.push({ level: entry.logLevel, message: [entry.message].flat() }))
+          const warned = () => logged.filter((entry) => entry.level === "Warn")
+          const told = yield* Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const scratchpad = yield* SessionScratchpad.Service
+            yield* Effect.promise(async () => {
+              await Bun.write(marker, "keep")
+              await fs.mkdir(l.tmp, { recursive: true })
+              if (at === "sessions") return fs.symlink(victim, l.sessions, linkType)
+              await fs.mkdir(l.sessions, { recursive: true })
+              await fs.symlink(path.join(victim, "ses_x"), l.folder("ses_x"), linkType)
+            })
+            if (at === "session") {
+              // The control: a real folder of a session goes with its session, by the same handler.
+              yield* scratchpad.ensure(lineage({ id: "ses_ok" }))
+              yield* deleted(bus, "ses_ok")
+              expect(yield* eventually(exists(l.folder("ses_ok")).pipe(Effect.map((there) => !there)))).toBe(true)
+            }
+            yield* deleted(bus, "ses_x")
+            return yield* eventually(Effect.sync(() => warned().length > 0))
+          }).pipe(provide(l), Effect.provideService(Logger.CurrentLoggers, new Set([logger])))
+          expect(yield* exists(marker)).toBe(true)
+          expect(told).toBe(true)
+          expect(warned()).toHaveLength(1)
+          const named = at === "sessions" ? l.sessions : l.folder("ses_x")
+          expect(warned()[0]!.message.some((part) => typeof part === "object" && part !== null && Object.values(part).includes(named))).toBe(true)
+          // What stands there is left as it is.
+          expect((yield* Effect.promise(() => fs.lstat(named))).isSymbolicLink()).toBe(true)
+        }
+      }),
     timeout,
   )
 
