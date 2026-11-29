@@ -22,12 +22,14 @@ import { llmClient } from "@orbit/core/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Bus } from "@orbit/core/bus"
 import { EventTable } from "@orbit/core/event/sql"
+import { Generate } from "@orbit/core/generate"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { Instance } from "@orbit/core/instance/service"
 import { Instructions } from "@orbit/core/instructions/index"
 import { InstructionBuiltIns } from "@orbit/core/instructions/builtins"
 import { Location } from "@orbit/core/location"
 import { McpInstructions } from "@orbit/core/mcp/instructions"
+import { ModelResolver } from "@orbit/core/model-resolver"
 import { ID } from "@orbit/core/model"
 import { Project } from "@orbit/core/project"
 import { Provider } from "@orbit/core/provider"
@@ -154,43 +156,67 @@ const tools = Layer.mock(Tool.Service, {
   transform: () => Effect.die(new Error("unused")),
 })
 
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      Project.node,
-      SessionProjector.node,
-      SessionStore.node,
-      Agent.node,
-      InstructionBuiltIns.node,
-      SessionContext.node,
-      SessionReminders.node,
-      PluginHooks.node,
-      ToolOutput.node,
-      llmClient,
-    ]),
-    [
-      // The production node reads the Location for its language-server reminder; these tests have none.
-      SessionReminders.node.replace(SessionReminders.configured(SessionReminders.production)),
-      Bus.node.replace(Bus.configured({ persist: true })),
-      llmClient.replace(client),
-      SessionRunnerModel.node.replace(models),
-      InstructionBuiltIns.node.replace(builtins),
-      noScratchpad,
-      noMemory,
-      noVcsSnapshot,
-      // No files, jobs or plan to restore here; session-rehydration.test.ts covers them.
-      SessionRehydration.node.replace(SessionRehydration.noopLayer),
-      InstructionDiscovery.node.replace(discovery),
-      SkillInstructions.node.replace(skills),
-      ReferenceInstructions.node.replace(references),
-      McpInstructions.node.replace(mcp),
-      PluginSupervisor.node.replace(Layer.empty),
-      Tool.node.replace(tools),
-      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+const nodes = [
+  Database.node,
+  Bus.node,
+  Project.node,
+  SessionProjector.node,
+  SessionStore.node,
+  Agent.node,
+  InstructionBuiltIns.node,
+  SessionContext.node,
+  SessionReminders.node,
+  PluginHooks.node,
+  ToolOutput.node,
+  llmClient,
+]
+const replacements = [
+  // The production node reads the Location for its language-server reminder; these tests have none.
+  SessionReminders.node.replace(SessionReminders.configured(SessionReminders.production)),
+  Bus.node.replace(Bus.configured({ persist: true })),
+  llmClient.replace(client),
+  SessionRunnerModel.node.replace(models),
+  InstructionBuiltIns.node.replace(builtins),
+  noScratchpad,
+  noMemory,
+  noVcsSnapshot,
+  // No files, jobs or plan to restore here; session-rehydration.test.ts covers them.
+  SessionRehydration.node.replace(SessionRehydration.noopLayer),
+  InstructionDiscovery.node.replace(discovery),
+  SkillInstructions.node.replace(skills),
+  ReferenceInstructions.node.replace(references),
+  McpInstructions.node.replace(mcp),
+  PluginSupervisor.node.replace(Layer.empty),
+  Tool.node.replace(tools),
+  Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+]
+const it = testEffect(AppNodeBuilder.build(LayerNode.group(nodes), replacements))
+
+// FU-M4-182: the stateless generate.text, with a model that has a price, so what it spends can trip a cost limit.
+const priced = SessionRunnerModel.resolved(
+  LanguageModel.make({ id: "priced-model", provider: "test", route: OpenAIChat.route }),
+  {
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    cost: [
+      {
+        input: Money.USDPerMillionTokens.make(0),
+        output: Money.USDPerMillionTokens.make(1_000),
+        cache: { read: Money.USDPerMillionTokens.make(0), write: Money.USDPerMillionTokens.make(0) },
+      },
     ],
-  ),
+    limit: { context: 200_000, output: 32_000 },
+  },
+)
+const generateIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([...nodes, Generate.node]), [
+    ...replacements,
+    ModelResolver.node.replace(
+      Layer.mock(ModelResolver.Service, {
+        resolve: () => Effect.succeed(priced),
+        resolveModel: () => Effect.succeed(priced),
+      }),
+    ),
+  ]),
 )
 
 const durableState = (db: Database.Interface["db"], sessionID: SessionSchema.ID) =>
@@ -582,5 +608,67 @@ it.effect(
         }),
       ),
     ),
+  { timeout: 15_000 },
+)
+
+const usageRows = (db: Database.Interface["db"]) =>
+  db.select().from(SessionUsageTable).orderBy(asc(SessionUsageTable.seq)).all().pipe(Effect.orDie)
+
+// FU-M4-182 (E6): a generate.text call that names a session spends on that session, so the turn's cost limit, the
+// session cost and `orb stats` see it, as every spend counts toward the budget in the reference.
+generateIt.effect(
+  "generate.text with a sessionID records its usage and counts toward the turn's cost limit",
+  () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const { db, bus } = yield* setup
+      const generate = yield* Generate.Service
+      const window = { seq: -1, time: DateTime.makeUnsafe(0) }
+      // What the turn has spent on its own so far, just under its limit.
+      yield* bus.publish(SessionEvent.SideQueryRecorded, {
+        sessionID,
+        purpose: "webfetch.summarize",
+        model: priced.ref,
+        cost: Money.USD.make(0.02),
+        tokens: { input: 0, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      const limit = { maxCost: Money.USD.make(0.025) }
+      expect(SessionTurn.exceeded(limit, yield* SessionTurn.usage(db, sessionID, window), true)).toBeUndefined()
+
+      expect(yield* generate.text({ prompt: "Summarize privately", sessionID })).toBe("Transient answer")
+
+      expect(requests).toHaveLength(1)
+      const spent = yield* usageRows(db)
+      expect(spent.map((row) => [row.session_id, row.kind, row.source, row.tokens_output])).toEqual([
+        [sessionID, "side_query", "webfetch.summarize", 20],
+        [sessionID, "side_query", "generate.text", 10],
+      ])
+      expect(spent[1]).toMatchObject({ provider_id: "test", model_id: "priced-model" })
+      // Ten output tokens at $1,000 a million.
+      expect(spent[1]?.cost).toBeCloseTo(0.01)
+      // The extra call takes the turn past its limit, so the next step's check stops it.
+      expect(SessionTurn.exceeded(limit, yield* SessionTurn.usage(db, sessionID, window), true)?.type).toBe(
+        "limit.cost",
+      )
+    }),
+  { timeout: 15_000 },
+)
+
+// The control: a stateless call names no session, so it counts toward no session's limits.
+generateIt.effect(
+  "generate.text without a sessionID records nothing",
+  () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const { db } = yield* setup
+      const generate = yield* Generate.Service
+      const before = yield* durableState(db, sessionID)
+
+      expect(yield* generate.text({ prompt: "Summarize privately" })).toBe("Transient answer")
+
+      expect(requests).toHaveLength(1)
+      expect(yield* usageRows(db)).toEqual([])
+      expect(yield* durableState(db, sessionID)).toEqual(before)
+    }),
   { timeout: 15_000 },
 )
