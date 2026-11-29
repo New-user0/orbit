@@ -796,9 +796,9 @@ const layer = Layer.effect(
       }
     })
 
-    // A process death between a response's start and its end leaves a row with no finish (an error always comes with
-    // one) and no completion time. Its request was sent, so it was probably billed: the row fails with an estimate, and
-    // the recovered turn counts it before its next request. The estimate is the context the next step would send,
+    // A process death between a response's start and its end leaves a row with no completion time (an end or a failure
+    // always sets one, with its finish). Its request was sent, so it was probably billed: the row fails with an
+    // estimate, and the recovered turn counts it before its next request. The estimate is the context the next step would send,
     // prepared as that step prepares it and priced at the Session's own model, which holds the cut-off request and what
     // streamed of its reply. One drain runs a Session at a time, so no row of this Session is streaming as its drain
     // starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front of an idle
@@ -811,7 +811,6 @@ const layer = Layer.effect(
         .filter(
           (row) =>
             row.type === "assistant" &&
-            row.finish === undefined &&
             row.time.completed === undefined &&
             row.retry === undefined,
         )) {

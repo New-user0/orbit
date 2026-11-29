@@ -1565,4 +1565,23 @@ describe("clients-ux-26 part 1 pricing", () => {
         expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(defaultRate))
       }),
     )
+
+  // What counts as a price of the model's own: an input or an output rate on its base entry. A price that applies only
+  // past a context size leaves every smaller request at zero, so it is not one.
+  const contextTier = (size: number, cost: Model.Info["cost"][number]) => ({
+    ...cost,
+    tier: { type: "context" as const, size },
+  })
+  for (const [name, cost, keeps] of [
+    ["an input rate alone", rate(3, 0, 0, 0), true],
+    ["an output rate alone", rate(0, 15, 0, 0), true],
+    ["a price past a context size alone", [contextTier(100_000, rate(3, 15, 0, 3.75)[0]!)], false],
+  ] as const)
+    it.effect(`a model with ${name} ${keeps ? "keeps its own rate" : "is priced at the default model's rate"}`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(keeps ? cost : defaultRate))
+      }),
+    )
 })
