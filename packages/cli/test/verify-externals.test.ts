@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { autoload } from "../script/autoload"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { leftToRuntime, verifyExternals } from "./fixture/externals-api"
+import { buildGraph, leftToRuntime, verifyExternals } from "./fixture/externals-api"
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, and Bun resolves it from the folder
 // the binary starts in, which can be a repository that is not trusted yet (class 10). The bundler records each such name
@@ -61,6 +61,19 @@ test("fails a guarded require of a relative file the bundle does not hold", asyn
     "relative.ts",
   ])
   expect(() => verifyExternals(meta)).toThrow(/\.\/missing\.js \(from .*relative\.ts\)/)
+
+  // The control: the same lookup of a file that is there is bundled, and the bundle leaves nothing to the runtime.
+  const present = await metafile(
+    {
+      "relative.ts": `try { require("./present.js") } catch {}\nconsole.log(1)\n`,
+      "present.js": `module.exports = 1\n`,
+    },
+    ["relative.ts"],
+  )
+  expect(Object.values(present.inputs).flatMap((input) => input.imports.map((item) => item.kind))).toContain(
+    "require-call",
+  )
+  expect(() => verifyExternals(present)).not.toThrow()
 })
 
 // Two entries share a module, so the bundler puts it in a chunk of its own, and the lookup of `#x` is in that chunk: the
@@ -154,6 +167,63 @@ test("the cli build graph has no external outside the table", async () => {
   })
   expect(result.error).toBeUndefined()
 }, 150_000)
+
+// The Worker above bundles the graph of this platform only, and a Worker's lines are not in the coverage report, so this
+// runs the plugins of build-plugins.ts in the test's own thread on a small graph, for the target of each kind.
+test.each([
+  [{ os: "linux", arch: "x64" }, "@parcel/watcher-linux-x64-glibc"],
+  [{ os: "linux", arch: "arm64", abi: "musl" as const }, "@parcel/watcher-linux-arm64-musl"],
+  [{ os: "win32", arch: "x64" }, "@parcel/watcher-win32-x64"],
+  [{ os: "darwin", arch: "arm64" }, "@parcel/watcher-darwin-arm64"],
+])("the build plugins for %o load the watcher package %s and record the simulation inputs", async (target, name) => {
+  const build = await buildGraph()
+  const graph = build.buildPlugins(target)
+  const directory = await fs.mkdtemp(path.join(root, "plugins-"))
+  const server = path.join(directory, "packages", "simulation", "src", "control-server.ts")
+  await Promise.all([
+    Bun.write(path.join(directory, "filesystem", "watcher-binding.ts"), `export default () => undefined\n`),
+    Bun.write(server, `console.log("control server")\n`),
+    Bun.write(
+      path.join(directory, "entry.ts"),
+      `import binding from "./filesystem/watcher-binding"\nimport "./packages/simulation/src/control-server"\nconsole.log(binding)\n`,
+    ),
+  ])
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    outdir: path.join(directory, "out"),
+    plugins: graph.plugins,
+    external: ["@parcel/*"],
+    target: "bun",
+    format: "esm",
+    metafile: true,
+  })
+  expect(built.success).toBe(true)
+  const binding = Object.entries(built.metafile!.inputs).find(([input]) => input.endsWith("watcher-binding.ts"))
+  expect(binding?.[1].imports.map((item) => item.path)).toEqual([name])
+  expect(await Promise.all([...graph.simulationInputs].map((input) => fs.realpath(input)))).toEqual([
+    await fs.realpath(server),
+  ])
+})
+
+// script/build.ts runs only as the release build, so its use of the shared plugins and of the check is read from its text,
+// as managed-define.test.ts reads its define.
+test("the release build bundles with the shared plugins and fails on a name it leaves to the runtime", async () => {
+  const text = await Bun.file(path.resolve(import.meta.dir, "../script/build.ts")).text()
+  for (const line of [
+    "const graph = buildPlugins(item)",
+    "plugins: graph.plugins,",
+    "external: buildExternal,",
+    "metafile: true,",
+    "verifyExternals(result.metafile!, buildExternal)",
+    "verifySimulationGraph(graph.simulationInputs)",
+    "verifyRuntimeRequires(graph.replacedRuntimeRequires)",
+  ])
+    expect(text).toContain(line)
+  // Each name the build leaves external has its reason in the table.
+  const build = await buildGraph()
+  expect(build.buildExternal.length).toBeGreaterThan(0)
+  for (const name of build.buildExternal) expect(leftToRuntime.map((entry) => entry.name)).toContain(name)
+})
 
 // Drift from the spec, recorded at the spec check: the metafile marks a static import that the bundler dropped as
 // external, and the CLI graph holds hundreds of them (`effect`, `@orbit/schema/...`, a barrel's `./BigDecimal.js`).
