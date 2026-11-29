@@ -40,6 +40,7 @@ import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { ConfigTrust } from "@orbit/core/config/trust"
+import { ConfigInstructionRules } from "@orbit/core/config/instruction-rules"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Document, Info } from "@orbit/schema/config"
 import { scriptedMarkdown } from "./fixture/front-matter"
@@ -2232,6 +2233,54 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
     ),
   ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
   const recorded = testEffect(sessionLayer(Config.testLayer(), true, listing))
+
+  // Class 15 (FU-M4-r2-rule-scan): a read below the start folder scans two rules folders in every folder it passes through,
+  // and a clone chooses how many empty folders each holds. One read enters at most `MAX_FOLDERS` of them in all, over every
+  // folder it passes through. The rule of the outermost folder, which the read reaches first, still loads (the control).
+  const entered: string[] = []
+  const entering = Layer.effect(
+    FSUtil.Service,
+    FSUtil.Service.pipe(
+      Effect.map((fsUtil) =>
+        FSUtil.Service.of({
+          ...fsUtil,
+          readDirectoryEntries: (target) => (entered.push(target), fsUtil.readDirectoryEntries(target)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+  const counted = testEffect(sessionLayer(Config.testLayer(), true, entering))
+  counted.live(
+    "enters at most MAX_FOLDERS folders in one read, over all the folders it passes through",
+    () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        const levels = [["l1"], ["l1", "l2"], ["l1", "l2", "l3"], ["l1", "l2", "l3", "l4"]].map((parts) => path.resolve(dir, ...parts))
+        const roots = levels.flatMap((level) => [
+          path.resolve(level, CompatNames.vendor.directory, CompatNames.vendor.rules),
+          path.resolve(level, ".orbit", "rules"),
+        ])
+        yield* Effect.promise(() =>
+          Promise.all(
+            roots.flatMap((root) =>
+              Array.from({ length: 200 }, (_, n) => fs.mkdir(path.resolve(root, `d${String(n).padStart(3, "0")}`), { recursive: true })),
+            ),
+          ),
+        )
+        yield* writeAgents(path.resolve(levels[0]!, ".orbit", "rules", "a.md"), "OUTER RULE MARKER")
+        yield* writeAgents(path.resolve(levels[3]!, "x.txt"), "x")
+        const sessionID = yield* sessionIn(dir)
+        entered.length = 0
+        yield* read(sessionID, "l1/l2/l3/l4/x.txt")
+        const listed = entered.filter((target) => roots.some((root) => FSUtil.contains(root, target)))
+        // 1,600 empty folders wait under the eight rules folders; the read enters no more than the cap of them, and the
+        // folders it enters are these (the count is not vacuous).
+        expect(listed.length).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
+        expect(listed.length).toBeGreaterThan(ConfigInstructionRules.MAX_FOLDERS / 2)
+        expect((yield* texts(sessionID)).join("\n")).toContain("OUTER RULE MARKER")
+      }),
+    120_000,
+  )
   for (const mode of ["folder", "file"] as const)
     (canLinkFile ? recorded.live : recorded.live.skip)(`never lists or reads a nested rules ${mode} that is a link out of the project`, () =>
       Effect.gen(function* () {
