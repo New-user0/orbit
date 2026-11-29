@@ -1,0 +1,114 @@
+import { NodeFileSystem } from "@effect/platform-node"
+import { Global } from "@orbit/util/global"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+import { Cause, Effect, Exit, Option } from "effect"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import authExport from "../src/commands/handlers/auth/export"
+import debugConfig from "../src/commands/handlers/debug/config"
+import sessionExport from "../src/commands/handlers/session/export"
+import stats from "../src/commands/handlers/stats"
+import { ServiceConfig } from "../src/services/service-config"
+import { ORBIT_VERSION } from "../src/version"
+import { removeTree } from "../../core/test/fixture/remove-tree"
+
+// `orb debug config`, `orb session export`, `orb stats --json` and `orb auth export` print the JSON of what a server
+// holds, which a repository file or the model chose (class 9). `print-output.test.ts` and `debug-config.test.ts` run
+// each as a separate process, which no coverage run sees into; these run the same handlers in this process against a
+// server that answers with a set-title sequence, a C1 control sequence, DEL and a right-to-left override, and read the
+// bytes each one wrote. A plain value beside the hostile one is the control that shows the answer reached the output.
+const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f‮end"
+const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-dump-handlers-")))
+const answers = new Map<string, unknown>([
+  ["/api/config", [{ scope: "flag", info: { username: hostile, shell: "plain-shell" } }]],
+  [
+    "/api/experimental/session/ses_dump/export",
+    { data: { info: { id: "ses_dump", title: hostile }, messages: [{ text: "plain-text" }] } },
+  ],
+  ["/api/experimental/session/stats", { data: { sessions: 1, tools: { usage: [{ name: hostile }, { name: "plain" }] } } }],
+  ["/api/credential", { data: [{ id: "cred_dump", label: hostile }, { id: "cred_plain", label: "plain" }] }],
+])
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/info") return Response.json({ version: ORBIT_VERSION, pid: process.pid })
+    const answer = answers.get(url.pathname)
+    return answer === undefined ? new Response("not found", { status: 404 }) : Response.json(answer)
+  },
+})
+
+beforeAll(async () => {
+  // `orb debug config` finds the background service by its registration file, which this one points at the server above.
+  await fs.mkdir(path.join(root, "state"), { recursive: true })
+  await Bun.write(
+    path.join(root, "state", ServiceConfig.filename()),
+    JSON.stringify({ url: server.url.origin, pid: process.pid, version: ORBIT_VERSION }),
+  )
+})
+
+afterAll(async () => {
+  await server.stop(true)
+  await removeTree(root)
+})
+
+const connection = { server: Option.some(server.url.origin), standalone: false, trust: false }
+
+const written = async (effect: Effect.Effect<unknown, unknown, Global.Service>) => {
+  const chunks: string[] = []
+  const write = spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+    chunks.push(String(chunk))
+    return true
+  })
+  const exit = await Effect.runPromiseExit(
+    effect.pipe(
+      Effect.scoped,
+      Effect.provide(Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })),
+      Effect.provide(NodeFileSystem.layer),
+    ),
+  ).finally(() => write.mockRestore())
+  if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+  return chunks.join("")
+}
+
+// Every string that a JSON value holds, at any depth.
+const strings = (value: unknown): string[] => {
+  if (typeof value === "string") return [value]
+  if (value === null || typeof value !== "object") return []
+  return Object.values(value).flatMap(strings)
+}
+
+const statsInput = {
+  ...connection,
+  days: Option.none(),
+  year: Option.none(),
+  all: true,
+  project: Option.none(),
+  models: false,
+  tools: false,
+  cost: false,
+  full: false,
+  json: true,
+  limit: 5,
+}
+
+const dumps = [
+  { command: "orb debug config", plain: "plain-shell", run: () => debugConfig({ settings: [] }) },
+  {
+    command: "orb session export",
+    plain: "plain-text",
+    run: () => sessionExport({ ...connection, session: Option.some("ses_dump"), sanitize: false }),
+  },
+  { command: "orb stats --json", plain: "plain", run: () => stats(statsInput) },
+  { command: "orb auth export", plain: "plain", run: () => authExport({ ...connection, target: Option.none() }) },
+]
+
+test.each(dumps)("$command writes a hostile value out as JSON that parses back to it", async (row) => {
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>)
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(strings(JSON.parse(output))).toContain(row.plain)
+  expect(strings(JSON.parse(output))).toContain(hostile)
+})
