@@ -71,6 +71,85 @@ describe("provider error classification", () => {
     expect(messages.some(isContextOverflow)).toBe(false)
   })
 
+  // FU-M2-106 (class 7). Bedrock throttles with "Too many tokens, please wait before trying again.", which the overflow
+  // text also matches. A 429 or a throttle code is a rate limit whatever the text says: retried, never compacted. The rows
+  // without "please wait" pin the status and code guards on their own, apart from the text exclusion below.
+  test("classifies a 429 or a throttle code as a rate limit whatever the text says", () => {
+    const throttle = "Too many tokens, please wait before trying again."
+    const perMinute =
+      "Request too large for gpt-4o in organization org-test on tokens per min (TPM): Limit 30000, Requested 50000."
+    const rows: ReadonlyArray<readonly [string, ProviderFailure]> = [
+      ["a 429 with Bedrock's throttle text", { message: throttle, status: 429 }],
+      [
+        "a 429 with a ThrottlingException code",
+        { message: throttle, status: 429, rawBody: JSON.stringify({ code: "ThrottlingException", message: throttle }) },
+      ],
+      ["a 429 that says too many tokens", { message: "Too many tokens", status: 429 }],
+      [
+        "a ThrottlingException code with no status",
+        { message: "Too many tokens", rawBody: JSON.stringify({ code: "ThrottlingException" }) },
+      ],
+      [
+        "a rate_limit code with no status",
+        { message: "Too many tokens", rawBody: JSON.stringify({ error: { code: "rate_limit_exceeded" } }) },
+      ],
+      [
+        "a too_many_requests code with no status",
+        { message: "Too many tokens", rawBody: JSON.stringify({ error: { type: "too_many_requests" } }) },
+      ],
+      [
+        "a 429 rate_limit_exceeded for tokens per minute",
+        {
+          message: perMinute,
+          status: 429,
+          rawBody: JSON.stringify({ error: { code: "rate_limit_exceeded", type: "tokens", message: perMinute } }),
+        },
+      ],
+      [
+        "a 429 that carries an overflow code",
+        {
+          message: "Too many tokens",
+          status: 429,
+          rawBody: JSON.stringify({ error: { code: "context_length_exceeded" } }),
+        },
+      ],
+    ]
+
+    expect(
+      rows.map(([name, failure]) => {
+        const reason = classifyProviderFailure(failure)
+        return [name, reason._tag, "classification" in reason ? reason.classification : undefined]
+      }),
+    ).toEqual(rows.map(([name]) => [name, "RateLimit", undefined]))
+    // The retry hints a rate limit carries are kept.
+    expect(
+      classifyProviderFailure({
+        message: throttle,
+        status: 429,
+        retryAfterMs: 2_000,
+        rateLimit: { limit: { tokens: "1" } },
+      }),
+    ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 2_000, rateLimit: { limit: { tokens: "1" } } })
+    // The control: the same words on a 400, with no throttle code, are still an overflow.
+    expect(classifyProviderFailure({ message: "Too many tokens", status: 400 })).toMatchObject({
+      _tag: "InvalidRequest",
+      classification: "context-overflow",
+    })
+  })
+
+  test("does not read a throttle's 'please wait' as context overflow", () => {
+    expect(isContextOverflow("Too many tokens, please wait before trying again.")).toBe(false)
+    expect(isContextOverflow("Too many tokens per day, please wait before trying again.")).toBe(false)
+    // A bare string has no status or code, so only the text can tell them apart.
+    expect(classifyProviderFailure({ message: "Too many tokens, please wait before trying again." })).not.toMatchObject(
+      {
+        classification: "context-overflow",
+      },
+    )
+    // The control: the overflow wording alone still reads as an overflow.
+    expect(isContextOverflow("Too many tokens")).toBe(true)
+  })
+
   test("classifies V1 plain-text rate limit fallbacks", () => {
     expect(
       [

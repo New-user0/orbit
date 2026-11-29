@@ -1757,6 +1757,22 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  // FU-M2-106 (class 7). Mid-stream, the exception type is the only throttle signal: the frame has no 429. The second
+  // row has no "please wait", so it pins the code guard apart from the text exclusion.
+  ;["Too many tokens, please wait before trying again.", "Too many tokens"].forEach((message) =>
+    it.effect(`classifies a throttlingException that says ${JSON.stringify(message)} as a rate limit`, () =>
+      Effect.gen(function* () {
+        const body = concat([
+          eventFrame("messageStart", { role: "assistant" }),
+          exceptionFrame("throttlingException", { message }),
+        ])
+        const error = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
+
+        expect(error).toMatchObject({ reason: { _tag: "RateLimit" }, message })
+      }),
+    ),
+  )
+
   it.effect("classifies input-too-long validation exceptions", () =>
     Effect.gen(function* () {
       const error = yield* LLMClient.generate(baseRequest).pipe(
