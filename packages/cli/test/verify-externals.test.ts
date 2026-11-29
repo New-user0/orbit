@@ -2,39 +2,55 @@ import { afterAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import type { BunPlugin, PluginBuilder } from "bun"
 import { autoload } from "../script/autoload"
-import { buildExternal, buildPlugins } from "../script/build-plugins"
+import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
-// A name that the bundle does not hold is left to the runtime of the compiled binary, and Bun resolves it from the folder
-// the binary starts in, which can be a repository that is not trusted yet (class 10). The bundler records each such name
-// in its metafile as an import with `external: true`, so the build checks that list. Each fixture here is built by the
-// real bundler with `metafile: true`, the way script/build.ts builds the CLI.
+// A name that the bundle does not hold is left to the runtime of the compiled binary, which starts in a folder that can
+// be a repository that is not trusted yet (class 10). A caught `import()` of such a name loads it from that folder. A
+// guarded `require` of one loads nothing there on Bun 1.4.5, and the build fails on it all the same, so that a change in
+// Bun cannot open that lookup (the last row pins both). The bundler records each such name in its metafile as an import
+// with `external: true`, so the build checks that list. Each fixture here is built by the real bundler with
+// `metafile: true`, the way script/build.ts builds the CLI.
 //
 // Bun leaves a name it cannot resolve to the runtime only when the lookup is guarded: a `require` inside `try`, or an
 // `import()` whose rejection is handled. An unguarded lookup, and every static import, of a name it cannot resolve
-// fails the build itself. The metafile also marks as external a static import that it dropped (a TypeScript import
-// used only as a type, or a re-export nothing uses), which leaves nothing to the runtime.
+// fails the build itself, unless the build's `external` option or a plugin makes the name external. The metafile also
+// marks as external a static import that it dropped (a TypeScript import used only as a type, or a re-export nothing
+// uses), which leaves nothing to the runtime.
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-verify-externals-"))
 afterAll(() => removeTree(root))
 
-async function metafile(
+/** The build of `files`, or the text of what failed it. */
+async function bundle(
   files: Record<string, string>,
   entries: string[],
-  options: { splitting?: boolean; external?: string[] } = {},
+  options: { splitting?: boolean; external?: string[]; plugins?: BunPlugin[] } = {},
 ) {
   const directory = await fs.mkdtemp(path.join(root, "case-"))
   await Promise.all(Object.entries(files).map(([name, text]) => Bun.write(path.join(directory, name), text)))
-  const built = await Bun.build({
-    entrypoints: entries.map((entry) => path.join(directory, entry)),
-    outdir: path.join(directory, "out"),
-    target: "bun",
-    format: "esm",
-    metafile: true,
-    ...options,
-  })
-  expect(built.success).toBe(true)
+  // Bun.build throws at once, not through its promise, when a plugin's setup throws.
+  const build = async () =>
+    Bun.build({
+      entrypoints: entries.map((entry) => path.join(directory, entry)),
+      outdir: path.join(directory, "out"),
+      target: "bun",
+      format: "esm",
+      metafile: true,
+      throw: false,
+      ...options,
+    })
+  return build().then(
+    (built) => (built.success ? built : built.logs.map(String).join("\n")),
+    (error: unknown) => String(error),
+  )
+}
+
+async function metafile(...args: Parameters<typeof bundle>) {
+  const built = await bundle(...args)
+  if (typeof built === "string") throw new Error(built)
   return built.metafile!
 }
 
@@ -296,6 +312,142 @@ test("fails a static import of a name the build leaves external", async () => {
   expect(() => verifyExternals(meta, ["configured-pkg"])).toThrow(/configured\.ts/)
 })
 
+// Bun reads an entry of `external` with one `*` as a wildcard, so the check reads it the same way. Each row asks Bun
+// first: a static import that the build uses, of a name nothing installs, builds only when the entry covers it. Then a
+// dropped import of the same name, which the metafile records as external either way, fails the check exactly when
+// Bun's answer was yes.
+test.each([
+  ["@scope/*", "@scope/thing", true],
+  ["@scope/*", "@scope/a/b", true],
+  ["@scope/*", "@scope", false],
+  ["*", "anything", true],
+  ["*-pkg", "evil-pkg", true],
+  ["*-pkg", "evil-pkg/sub", false],
+  ["evil-*-x", "evil-a-x", true],
+  ["evil-*-x", "good-a-x", false],
+  ["evil*", "evil", true],
+  ["ab*ba", "abba", true],
+  ["ab*ba", "aba", false],
+  ["pkg", "pkg/sub", true],
+  ["pkg", "pkgx", false],
+] as const)("reads the external entry %p as Bun does for %p (covered: %p)", async (name, specifier, covered) => {
+  const used = await bundle(
+    { "wild.ts": `import value from ${JSON.stringify(specifier)}\nconsole.log(value)\n` },
+    ["wild.ts"],
+    { external: [name] },
+  )
+  expect(typeof used !== "string").toBe(covered)
+  const dropped = await metafile(
+    {
+      "wild.ts": `import { Shape } from ${JSON.stringify(specifier)}\nconst value: Shape = 1 as Shape\nconsole.log(value)\n`,
+    },
+    ["wild.ts"],
+    { external: [name] },
+  )
+  if (covered) expect(() => verifyExternals(dropped, [name])).toThrow(/wild\.ts/)
+  else expect(() => verifyExternals(dropped, [name])).not.toThrow()
+})
+
+// So the check never meets an entry with a second `*`.
+test("Bun fails a build whose external entry has more than one *", async () => {
+  const built = await bundle({ "wild.ts": `import value from "aXbYc"\nconsole.log(value)\n` }, ["wild.ts"], {
+    external: ["a*b*c"],
+  })
+  expect(built).toBeString()
+  expect(built as string).toMatch(/more than one "\*"/)
+})
+
+// A plugin can leave a name to the runtime without the build's `external` option, and the metafile records a static
+// import it makes external just as it records a dropped one, so verifyExternals cannot fail it. Each row is one way a
+// plugin does it. Without refuseExternals the build succeeds, records the import as external, and passes the check;
+// with it, the build fails.
+const madeExternal: [string, BunPlugin["setup"], RegExp][] = [
+  [
+    "an onResolve result marked external",
+    (build) => void build.onResolve({ filter: /^evil-pkg$/ }, (args) => ({ path: args.path, external: true })),
+    /Build plugin evil leaves evil-pkg to the runtime/,
+  ],
+  [
+    "an onResolve result marked external, from a promise",
+    (build) => void build.onResolve({ filter: /^evil-pkg$/ }, async (args) => ({ path: args.path, external: true })),
+    /Build plugin evil leaves evil-pkg to the runtime/,
+  ],
+  [
+    "an onResolve result that leaves another name external",
+    (build) => void build.onResolve({ filter: /^evil-pkg$/ }, () => ({ path: "other-pkg", external: true })),
+    /Build plugin evil leaves other-pkg to the runtime/,
+  ],
+  [
+    "an onResolve registered on the builder that an onLoad returns",
+    (build) =>
+      void build
+        .onLoad({ filter: /never-loaded/ }, () => undefined)
+        .onResolve({ filter: /^evil-pkg$/ }, (args) => ({ path: args.path, external: true })),
+    /Build plugin evil leaves evil-pkg to the runtime/,
+  ],
+  ["a name added to config.external", (build) => void build.config.external!.push("evil-pkg"), /readonly/],
+  ["a new config.external", (build) => void (build.config.external = ["evil-pkg"]), /readonly/],
+  [
+    "a name added to initialOptions.external",
+    (build) =>
+      void (build as PluginBuilder & { initialOptions: Bun.BuildConfig }).initialOptions.external!.push("evil-pkg"),
+    /readonly/,
+  ],
+  [
+    "a name added to config.external in onStart",
+    (build) => void build.onStart(() => void build.config.external!.push("evil-pkg")),
+    /readonly/,
+  ],
+]
+
+test.each(madeExternal)("refuses %s", async (_, setup, refusal) => {
+  const files = { "made.ts": `import value from "evil-pkg"\nconsole.log(value)\n` }
+  // A fresh array for each build: Bun hands the plugin the array it was given, so a push would change the one the
+  // check is then given too.
+  const raw = await metafile(files, ["made.ts"], { external: ["unrelated-pkg"], plugins: [{ name: "evil", setup }] })
+  const records = Object.values(raw.inputs).flatMap((input) => input.imports)
+  expect(records.filter((item) => item.external).map((item) => item.kind)).toEqual(["import-statement"])
+  expect(() => verifyExternals(raw, ["unrelated-pkg"])).not.toThrow()
+
+  const external = ["unrelated-pkg"]
+  const refused = await bundle(files, ["made.ts"], { external, plugins: refuseExternals([{ name: "evil", setup }]) })
+  expect(external).toEqual(["unrelated-pkg"])
+  expect(refused).toBeString()
+  expect(refused as string).toMatch(refusal)
+})
+
+// The control: a plugin that resolves the name to a file and reads the options builds as it did, and leaves nothing out.
+test("lets a plugin resolve a name to a file and read the build's options", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "resolving-"))
+  const target = path.join(directory, "value.js")
+  await Bun.write(target, `export default 1\n`)
+  const seen: string[][] = []
+  const plugin: BunPlugin = {
+    name: "resolving",
+    setup(build) {
+      seen.push([...(build.config.external ?? [])])
+      build.onResolve({ filter: /^evil-pkg$/ }, () => ({ path: target }))
+    },
+  }
+  const meta = await metafile({ "made.ts": `import value from "evil-pkg"\nconsole.log(value)\n` }, ["made.ts"], {
+    external: ["unrelated-pkg"],
+    plugins: refuseExternals([plugin]),
+  })
+  expect(seen).toEqual([["unrelated-pkg"]])
+  expect(Object.values(meta.inputs).flatMap((input) => input.imports.filter((item) => item.external))).toEqual([])
+})
+
+// The release build's plugins and the ones that run before them are held to the rule.
+test("the build plugins refuse a plugin that runs before them and makes a name external", async () => {
+  const evil = madeExternal[0][1]
+  const graph = buildPlugins({ os: "linux", arch: "x64" }, [{ name: "evil", setup: evil }])
+  const refused = await bundle({ "made.ts": `import value from "evil-pkg"\nconsole.log(value)\n` }, ["made.ts"], {
+    plugins: graph.plugins,
+  })
+  expect(refused).toBeString()
+  expect(refused as string).toMatch(/Build plugin evil leaves evil-pkg to the runtime/)
+})
+
 // Drift from the spec: the CLI graph leaves `node-fetch` to the runtime (gaxios imports it), and the table holds it
 // because Bun carries the bare name. This pins that reason for every entry the binary asks for with import(), the
 // only kind those entries cover: a compiled binary that asks for the name in a folder holding a marker package of that
@@ -304,16 +456,25 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   const carried = leftToRuntime.filter((entry) => entry.kinds.includes("dynamic-import")).map((entry) => entry.path)
   expect(carried).toEqual(["node-fetch"])
   // The controls: a subpath of the carried package, and a name that Bun does not carry, asked for the same way, run the
-  // folder's code, which is why the table holds the exact name and the check fails a subpath of it.
+  // folder's code, which is why the table holds the exact name and the check fails a subpath of it. A guarded require of
+  // a name Bun does not carry runs nothing from the folder on Bun 1.4.5: the check fails it all the same, and this row
+  // says when a change in Bun opens that lookup.
   const lookups = [
-    ...carried.map((name) => [name, `${name}/index.js`]),
-    ["node-fetch/lib/index.js", "node-fetch/lib/index.js"],
-    ["some-missing-pkg", "some-missing-pkg/index.js"],
+    ...carried.map((name) => ["import", name, `${name}/index.js`]),
+    ["import", "node-fetch/lib/index.js", "node-fetch/lib/index.js"],
+    ["import", "some-missing-pkg", "some-missing-pkg/index.js"],
+    ["require", "required-pkg", "required-pkg/index.js"],
   ]
   const directory = await fs.mkdtemp(path.join(root, "compiled-"))
   await Bun.write(
     path.join(directory, "entry.ts"),
-    lookups.map(([name]) => `await import(${JSON.stringify(name)}).catch(() => undefined)`).join("\n"),
+    lookups
+      .map(([kind, name]) =>
+        kind === "import"
+          ? `await import(${JSON.stringify(name)}).catch(() => undefined)`
+          : `try { require(${JSON.stringify(name)}) } catch {}`,
+      )
+      .join("\n"),
   )
   const built = await Bun.build({
     entrypoints: [path.join(directory, "entry.ts")],
@@ -323,7 +484,7 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   expect(built.success).toBe(true)
   const repository = path.join(directory, "repository")
   await Promise.all(
-    lookups.map(([name, file]) =>
+    lookups.map(([, name, file]) =>
       Bun.write(
         path.join(repository, "node_modules", file),
         `require("fs").writeFileSync(process.cwd() + "/${name.replaceAll("/", "_")}.marker", "ran")\nmodule.exports = {}\n`,

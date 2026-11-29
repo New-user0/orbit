@@ -49,8 +49,10 @@ export async function verifyArtifact(target: string) {
 }
 
 /**
- * The imports that the CLI build may leave to the runtime of the compiled binary, which resolves a name it does not
- * hold from the folder it starts in. Each entry names the exact specifier and the import kinds its reason covers, and
+ * The imports that the CLI build may leave to the runtime of the compiled binary. A caught `import()` of a name the
+ * binary does not hold loads it from the folder the binary starts in. A guarded `require` of one loads nothing there on
+ * Bun 1.4.5, and the build refuses it all the same, so that a change in Bun cannot open that lookup (both pinned in
+ * verify-externals.test.ts). Each entry names the exact specifier and the import kinds its reason covers, and
  * says why that lookup loads no code from the folder. Another subpath or another kind of the same package fails the
  * build until an entry of its own gives its reason. `bufferutil` (asked for by the npm `ws`) and `supports-color` (asked
  * for by `debug`) are left out on purpose: a build that leaves either one to the runtime fails until
@@ -74,11 +76,12 @@ export const leftToRuntime: readonly { path: string; kinds: readonly ImportKind[
 /**
  * Fails when the bundler left a name to the runtime that is not another output of the build, a module of the runtime
  * (`ws` among them) or an entry of `leftToRuntime`, matched by its exact path and kind. Bun leaves a name it cannot
- * bundle to the runtime only through a guarded `require`, a caught `import()` or the build's `external` option, and
- * records each in the metafile as an import with `external: true`. The metafile marks a static import that the bundler
- * dropped (one used only as a type, or never used) the same way, and Bun fails the build on any other static import it
- * cannot resolve, so a static import fails here only when it names one of `external`. A relative file that is not there
- * fails like a bare name.
+ * bundle to the runtime through a guarded `require`, a caught `import()`, the build's `external` option or a plugin,
+ * and records each in the metafile as an import with `external: true`. The metafile marks a static import that the
+ * bundler dropped (one used only as a type, or never used) the same way, and Bun fails the build on any other static
+ * import it cannot resolve, so a static import fails here only when it matches `external`, read as Bun reads it. A
+ * static import that a plugin makes external looks the same as a dropped one, so `refuseExternals` in build-plugins.ts
+ * fails the build where a plugin does it. A relative file that is not there fails like a bare name.
  */
 export function verifyExternals(metafile: BuildMetafile, external: string[] = []) {
   const stray = Object.entries(metafile.inputs).flatMap(([input, item]) =>
@@ -88,17 +91,27 @@ export function verifyExternals(metafile: BuildMetafile, external: string[] = []
   )
   if (stray.length > 0)
     throw new Error(
-      `Build leaves names to the runtime, which would resolve them from the folder the binary starts in: ${stray.join(", ")}`,
+      `Build leaves names to the runtime, which may look them up in the folder the binary starts in: ${stray.join(", ")}`,
     )
 }
 
 function leftToRuntimeByBuild(record: BuildMetafile["inputs"][string]["imports"][number], external: string[]) {
   if (leftToRuntime.some((entry) => entry.path === record.path && entry.kinds.includes(record.kind))) return false
-  // Bun's `external` option names a package and every subpath of it.
-  if (record.kind === "import-statement")
-    return external.some((name) => record.path === name || record.path.startsWith(`${name}/`))
+  if (record.kind === "import-statement") return external.some((name) => externalCovers(name, record.path))
   // An import of another output of a split build names the input that output was built from.
   return record.entryPoint === undefined && !isBuiltin(record.path)
+}
+
+/**
+ * Whether the entry `name` of Bun's `external` option covers the specifier `path`. A name without `*` covers the package
+ * and every subpath of it. A name with one `*` covers each specifier that starts with the text before the `*` and ends
+ * with the text after it, the two not overlapping, and nothing else. Bun fails a build whose `external` holds a name
+ * with more than one `*`.
+ */
+function externalCovers(name: string, path: string) {
+  const star = name.indexOf("*")
+  if (star === -1) return path === name || path.startsWith(`${name}/`)
+  return path.length >= name.length - 1 && path.startsWith(name.slice(0, star)) && path.endsWith(name.slice(star + 1))
 }
 
 export function verifySimulationGraph(inputs: Iterable<string>) {

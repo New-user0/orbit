@@ -13,7 +13,8 @@ const cli = path.resolve(import.meta.dir, "../..")
 
 // The release build installs the native package of every platform first (`bun install --os="*" --cpu="*"`) and bundles
 // each one. A test install holds only the package of this platform, so the others are bundled as empty modules here
-// instead of failing the build: what each one imports is the same native library on every platform.
+// instead of failing the build: what each one imports is the same native library on every platform. It runs ahead of
+// the release plugins and through the same `refuseExternals` as they do.
 const otherPlatforms: BunPlugin = {
   name: "other-platform-packages",
   setup(build) {
@@ -30,11 +31,11 @@ check(process.argv.at(-1)!).then(
 )
 
 async function check(outdir: string) {
-  const graph = buildPlugins({ os: process.platform, arch: process.arch })
+  const graph = buildPlugins({ os: process.platform, arch: process.arch }, [otherPlatforms])
   const result = await Bun.build({
     entrypoints: [path.join(cli, "src/index.ts")],
     tsconfig: path.join(cli, "tsconfig.json"),
-    plugins: [otherPlatforms, ...graph.plugins],
+    plugins: graph.plugins,
     external: buildExternal,
     format: "esm",
     target: "bun",
