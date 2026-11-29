@@ -453,7 +453,11 @@ describe("SessionOutput.compile", () => {
       Array.from({ length: 70 }, (_, index) => [`d${index}`, index === 69 ? { type: "string" } : { $ref: `#/$defs/d${index + 1}` }]),
     )
 
-    expect(SessionOutput.compile({ type: "object", properties: { a: { $ref: "#/$defs/d0" } }, $defs: defs }).ok).toBe(true)
+    const result = compiled({ type: "object", properties: { a: { $ref: "#/$defs/d0" } }, $defs: defs })
+
+    // The chain is followed to its end, whose check still applies.
+    expect(result.validate({ a: "x" })).toEqual([])
+    expect(result.validate({ a: 1 })).toEqual([{ pointer: "/a", reason: "must be a string, not a number" }])
   })
 
   test("refuses a nested $id, which would change what its references point at", () => {
