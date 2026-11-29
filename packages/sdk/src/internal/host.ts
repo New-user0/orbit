@@ -65,10 +65,11 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
     const projects = Context.get(services, Project.Service)
     const trust = Context.get(services, WorkspaceTrust.Service)
     const fs = Context.get(services, FSUtil.Service)
-    // The Effect SDK creates a session through core, past the `session.create` route and its checks, so it asks what the
-    // route asks: whether the folder named is absolute and one the disk takes, as this process's own folder is no base
-    // for it (class 3), and whether the folder the session will work in (the one named, or the parent's) is trusted,
-    // decided by its project's canonical folder (trust-first, class 12). A move is checked in core `SessionMove` itself.
+    // The Effect SDK creates a session through core, past the `session.create` route and its checks, so it asks what
+    // the route asks: whether the folder named is absolute and one the disk takes, as this process's own folder is no
+    // base for it (class 3), and whether the folder the session will work in (the one named, or the parent's) is
+    // trusted, decided by its project's canonical folder (trust-first, class 12). A move is checked in core
+    // `SessionMove` itself.
     const create = Effect.fn("EmbeddedHost.sessions.create")(function* (
       input: Parameters<Session.Interface["create"]>[0],
     ) {

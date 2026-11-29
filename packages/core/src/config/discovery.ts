@@ -138,9 +138,9 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
 
 /**
  * The explicit config file (ORBIT_CONFIG, or the file of `--settings`), when it is absolute. A relative name would be
- * read from this process's working folder, which for a server or a host is not the folder the person meant, so it is not
- * used, with one log line, and the rest of the config still loads (class 3, class 7). The CLI makes a person's value
- * absolute against the folder they started `orb` in before any server reads it.
+ * read from this process's working folder, which for a server or a host is not the folder the person meant, so it is
+ * not used, with one log line, and the rest of the config still loads (class 3, class 7). The CLI makes a person's
+ * value absolute against the folder they started `orb` in before any server reads it.
  */
 function explicit(file: string | undefined) {
   if (!file) return Effect.succeed(undefined)

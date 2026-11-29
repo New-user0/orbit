@@ -11,8 +11,8 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(FSUtil.node))
 
 // A folder that is not there yet is a valid name for a Location, as a session can be made for a folder before it is
-// created; only a name that is not absolute, or one the disk refuses, is refused (class 3, class 7; FU-M4-376). The doors
-// are in packages/server/test/location-directory.test.ts and packages/core/test/plugin/host-location.test.ts.
+// created; only a name that is not absolute, or one the disk refuses, is refused (class 3, class 7; FU-M4-376). The
+// doors are in packages/server/test/location-directory.test.ts and packages/core/test/plugin/host-location.test.ts.
 it.live("Location.directory takes an absolute folder that is not there yet, spelled as it was given", () =>
   Effect.gen(function* () {
     const root = (yield* tmpdirScoped("orbit-location-directory-")).path

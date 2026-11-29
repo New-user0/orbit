@@ -73,8 +73,8 @@ describe("FSUtil.resolveFrom with an injected platform", () => {
   })
 })
 
-// A Location's folder and an explicit config file are taken only when absolute in this sense, because a server or a host
-// would read any other spelling from a folder of its own (class 3, FU-M4-376).
+// A Location's folder and an explicit config file are taken only when absolute in this sense, because a server or a
+// host would read any other spelling from a folder of its own (class 3, FU-M4-376).
 describe("FSUtil.fullyAbsolute", () => {
   const rows: [NodeJS.Platform, string, boolean][] = [
     ["linux", "/work/repo", true],

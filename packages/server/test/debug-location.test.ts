@@ -8,9 +8,9 @@ import { startServer } from "./fixture/server"
 
 setDefaultTimeout(30_000)
 
-// Evicting a Location names it as every other Location route does, so it reads the name through the same check: a name
-// that is not absolute is refused with the typed 400 rather than read from the server's own folder (class 3, FU-M4-376).
-// The other doors are in location-directory.test.ts.
+// Evicting a Location names it as every other Location route does, so it reads the name through the same check: a
+// name that is not absolute is refused with the typed 400 rather than read from the server's own folder (class 3,
+// FU-M4-376). The other doors are in location-directory.test.ts.
 it.live("evicting a Location refuses a folder that is not absolute, and evicts an absolute one", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()

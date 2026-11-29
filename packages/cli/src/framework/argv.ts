@@ -56,7 +56,8 @@ export function classify(argv: ReadonlyArray<string>): Classified {
 export function subcommand(line: Classified) {
   if (line.mode !== "root") return undefined
   const separator = line.args.indexOf("--")
-  const first = scan(separator === -1 ? line.args : line.args.slice(0, separator)).find((token) => token.kind === "word")
+  const tokens = scan(separator === -1 ? line.args : line.args.slice(0, separator))
+  const first = tokens.find((token) => token.kind === "word")
   return first?.kind === "word" && subcommands.has(first.text) ? first.text : undefined
 }
 

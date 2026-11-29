@@ -19,10 +19,10 @@ export interface Interface extends Info {
 export class Service extends Context.Service<Service, Interface>()("@orbit/Location") {}
 
 /** A folder named for a Location that is not absolute, or that no file system takes. */
-export class InvalidDirectoryError extends Schema.TaggedError<InvalidDirectoryError>()("Location.InvalidDirectoryError", {
-  directory: Schema.String,
-  reason: Schema.String,
-}) {}
+export class InvalidDirectoryError extends Schema.TaggedError<InvalidDirectoryError>()(
+  "Location.InvalidDirectoryError",
+  { directory: Schema.String, reason: Schema.String },
+) {}
 
 /**
  * The folder a Location names, checked where the name comes in. Whoever reads a name that is not absolute reads it from

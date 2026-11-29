@@ -105,8 +105,8 @@ export function layer(options?: Options) {
         return { directory, id, persistent: id !== home && path.dirname(id) !== id }
       })
 
-      // A folder whose name the disk refuses is untrusted, as the reference answers for a name it holds no grant for: the
-      // decision never stops with a defect, and nothing is stored or published for it (class 7).
+      // A folder whose name the disk refuses is untrusted, as the reference answers for a name it holds no grant for:
+      // the decision never stops with a defect, and nothing is stored or published for it (class 7).
       const unnamed = (root: string) => {
         const directory = AbsolutePath.make(FSUtil.normalizePath(path.resolve(FSUtil.windowsPath(root))))
         return Effect.logWarning("folder not trusted: the file system does not take its name", { directory }).pipe(
@@ -141,8 +141,8 @@ export function layer(options?: Options) {
       // Where the walk up the parents starts. `identify` keeps the spelled path of a part that is not there, and a walk up
       // that spelling would let a missing folder below a link be covered by the folder the link sits in (class 4). So the
       // longest part that exists is made real and the rest is added to it. A part that is there but leads nowhere, such
-      // as a dangling link, gives no start, and only the folder's own grant counts. A part the disk refuses fails, as in
-      // `identify`.
+      // as a dangling link, gives no start, and only the folder's own grant counts. A part the disk refuses fails, as
+      // in `identify`.
       const real = (directory: string): Effect.Effect<string | undefined, PlatformError> =>
         fs.realPath(directory).pipe(
           Effect.catchReason("PlatformError", "NotFound", () =>

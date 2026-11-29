@@ -47,7 +47,10 @@ export const locationDirectory = (fs: FSUtil.Interface, directory: string) =>
     Effect.provideService(FSUtil.Service, fs),
     Effect.mapError(
       (error) =>
-        new InvalidRequestError({ message: `Invalid location directory: ${error.reason}`, field: "location.directory" }),
+        new InvalidRequestError({
+          message: `Invalid location directory: ${error.reason}`,
+          field: "location.directory",
+        }),
     ),
   )
 
