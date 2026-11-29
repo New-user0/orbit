@@ -1396,6 +1396,24 @@ describe("SessionRunnerLLM", () => {
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
   })
 
+  // A notice refills no step allowance, but it is still delivered input, so an untitled session retries its title.
+  scenario("retries title generation from the first prompt when only a notice is delivered", function* (s) {
+    yield* prepareTitleGeneration
+
+    yield* s.admit("First prompt")
+    yield* s.llm.push(Stream.fail(invalidRequest()), Stream.fail(invalidRequest()))
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    expect((yield* s.session.get(sessionID)).title).toBeUndefined()
+
+    const renamed = yield* watchRename(sessionID)
+    yield* s.session.synthetic({ sessionID, text: "Background job finished", resume: false })
+    yield* s.llm.push(TestLLM.text("Generated title", "text-title"), TestLLM.text("Noted", "text-noted"))
+    yield* s.resume
+    yield* Fiber.join(renamed)
+
+    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
   scenario("advertises and executes a location registered tool", function* (s) {
     const registry = yield* Tool.Service
     const contexts: Tool.Context[] = []
