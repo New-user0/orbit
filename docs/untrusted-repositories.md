@@ -1694,6 +1694,9 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- Every name the bundle leaves to the runtime, which resolves it from that folder: `verifyExternals` and
+  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build. Proof:
+  `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -3061,12 +3064,17 @@ kind in turn.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
-  three `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module), and
-  the build fails when a replacement matched no module. Add one when a dependency leaves a name to the runtime and the
-  lookup can load code. Two names are not replaced, because nothing loads code through either today (Known gaps, under
-  "Build checks"): `node-gyp`, which the bundle leaves to the runtime and npm only looks up, and `bufferutil`, which is
-  not in the bundle today and would be left to the runtime, and resolve from the working folder, if a change ever
-  bundled the npm `ws`.
+  four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
+  debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a
+  dependency leaves a name to the runtime and the lookup can load code.
+- `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
+  after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
+  that is not another output of the build, a module of the runtime or a name in `leftToRuntime`, and names the input
+  that asked. `leftToRuntime` holds `node-gyp` (npm only looks up the path of its script, and Orbit installs with
+  scripts off) and `node-fetch` (Bun carries it, so a package of that name in the folder never runs), each with its
+  reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
+  fails until a replacement in `runtime-requires.ts` takes its place. The plugins and external names that the build
+  uses are in `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3656,18 +3664,21 @@ The program-wide register of every follow-up, these gaps included, with each one
   node, accept a team member's session only when the run made it, and take no default model or eval models from the
   store, since the owner withholds the choice of a model from an untrusted folder. In a trusted folder a resumed run
   still takes all of these from the store as it records them. No task yet.
-- **Build checks.** `verifyArtifact` fails the build on an import or a `require` of a `#` name in the forms Bun writes in an unsplit build (`import("#x")`, `import"#x"`, `from"#x"`, `__require("#x")` and a call through the minified `import.meta.require` alias)
-  (`packages/cli/test/verify-artifact.test.ts`), and `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the
-  autoload options instead of copying them. The alias set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly, and a `splitting: true` build, where a chunk imports the alias from an earlier or later chunk, is not covered and has no test. It still does not fail the build on a stray bare name: a text scan of the
-  compiled binary finds hundreds of candidates, most of them guarded optional requires in dependencies (`ajv/dist/...`,
-  `node-fetch`, `@aws-sdk/signature-v4-crt`) and bytecode noise, so a reliable check needs the bundler's own list of
-  unresolved imports. Two names are not replaced in `packages/cli/script/runtime-requires.ts`, because nothing loads code through either
-  today. `bufferutil` is not in the bundle: the server uses the `ws` that Bun carries, and Bun carries `utf-8-validate`
-  but not `bufferutil`, so nothing asks for it. The npm `ws` package asks for it when it loads, so if a change ever
-  bundled that package, `bufferutil` would be left to the runtime, resolve from the working folder's `node_modules` and
-  run from there. `node-gyp/bin/node-gyp.js`, which the bundle does leave to the runtime, is only a path that npm looks
-  up with `require.resolve` and does not load, and Orbit installs with scripts off. Replace the first before the binary
-  imports the npm `ws`, and re-check the second before Orbit installs with scripts on.
+- **Build checks.** The build fails on every name that the bundler leaves to the runtime of the compiled binary,
+  unless it is another output of the build, a module of the runtime or a name in `leftToRuntime`: `verifyExternals`
+  reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
+  name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
+  CLI graph with the plugins of `build.ts` and checks it). `verifyArtifact` still scans the output text for a `#` name
+  in the forms Bun writes in an unsplit build (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a
+  dependency builds while it runs; its alias set covers the whole file, so a minifier that reuses the alias name for
+  another call could fail the build wrongly. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload
+  options instead of copying them. What remains open is a lookup whose name is computed: a `require(variable)`, a
+  `createRequire` lookup or an `import.meta.resolve` of a name the bundler cannot see never reaches the metafile. Look
+  for `__require(`, a `require` that is assigned, `createRequire` and `import.meta.resolve` in the unminified bundle
+  when a dependency changes. A caught `import()` of a name the bundle does not hold loads the package from the folder
+  the binary starts in, unless Bun carries the name itself: "a name the table holds because Bun carries it loads
+  nothing from the folder the binary starts in" pins both, `node-fetch` and a control name that Bun does not carry.
+  The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
   so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the
