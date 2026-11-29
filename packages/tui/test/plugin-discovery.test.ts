@@ -3,6 +3,7 @@ import { mkdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { localPluginDirectories, mergePluginTargets, trustedPluginDirectories } from "../src/plugin/discovery"
 import { themeDirectories } from "../src/util/config-directories"
+import { initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "./fixture/fixture"
 
 test("deduplicates equivalent local plugin targets while retaining the final source", () => {
@@ -85,6 +86,48 @@ test("a .git file that the server rejects does not widen the walk past the serve
   expect(themes).toContain(path.join(app, ".orbit"))
   // The control: without the server's answer, the walk reaches the folder with the `.git` file.
   expect(await themeDirectories({ ...folders, cwd: app, project: {} })).toContain(path.join(project, ".orbit"))
+})
+
+// Class 3 (FU-M4-327), the other direction: git passes over a `.git` folder that holds no repository and takes the folder
+// above it, and so does the server (core `project-git-trust.test.ts`, "uses the repository above a .git directory with
+// no HEAD"). The terminal UI's own walk stops at the empty folder, so the project's folder is the one the server decided
+// trust for whenever that folder holds the start folder (D1). Its plugins and themes are worked out from it.
+test("a .git folder the server passes over does not hide the project's outer .orbit", async () => {
+  await using root = await tmpdir()
+  const clone = path.join(root.path, "clone")
+  const sub = path.join(clone, "sub")
+  await mkdir(clone, { recursive: true })
+  await initRepo(clone)
+  await mkdir(path.join(sub, ".git"), { recursive: true })
+  await Promise.all(
+    [clone, sub].flatMap((folder) =>
+      ["plugins", "themes"].map((name) => mkdir(path.join(folder, ".orbit", name), { recursive: true })),
+    ),
+  )
+  const folders = { config: path.join(root.path, "config"), home: path.join(root.path, "home") }
+  const global = path.join(folders.config, "plugins")
+  const found = await localPluginDirectories(sub, folders)
+
+  // The server's project holds the start folder and lies above the empty `.git`: both `.orbit` folders are read.
+  expect(await trustedPluginDirectories(found, true, clone)).toEqual([
+    global,
+    path.join(clone, ".orbit", "plugins"),
+    path.join(sub, ".orbit", "plugins"),
+  ])
+  const themes = await themeDirectories({ ...folders, cwd: sub, project: { decided: clone } })
+  expect(themes).toContain(path.join(clone, ".orbit"))
+  expect(themes).toContain(path.join(sub, ".orbit"))
+
+  // The controls. A server whose project is `sub` gives only `sub`'s. So do a folder that only starts with the same
+  // letters as an ancestor, one that does not hold the start folder, and an older server that names no folder.
+  for (const decided of [sub, path.join(clone, "su"), path.join(root.path, "main"), undefined]) {
+    expect(await trustedPluginDirectories(found, true, decided)).toEqual([global, path.join(sub, ".orbit", "plugins")])
+    const narrow = await themeDirectories({ ...folders, cwd: sub, project: decided === undefined ? {} : { decided } })
+    expect(narrow).toContain(path.join(sub, ".orbit"))
+    expect(narrow).not.toContain(path.join(clone, ".orbit"))
+  }
+  // And nothing of the project's before the grant.
+  expect(await trustedPluginDirectories(found, false, clone)).toEqual([global])
 })
 
 test("plugin directories are the user's global config directory and the project's own .orbit directories", async () => {

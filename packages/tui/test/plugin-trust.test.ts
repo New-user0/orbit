@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
+import { initRepo } from "../../core/test/fixture/git"
+import { within } from "../src/util/config-directories"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
@@ -545,3 +547,273 @@ describe("a plugin folder whose package.json main climbs out with ..", () => {
       }, 30_000)
     }
 })
+
+// Class 3 (FU-M4-327) and class 1: git and the server pass over a `.git` folder that holds no repository, so the server
+// names and trusts `clone` for a start in `clone/sub`, while the terminal UI's own walk stops at the empty `sub/.git`. The
+// project's plugin folders are worked out from the server's folder, and only once it is trusted: before the grant no
+// watch holds a folder of the project and nothing of it loads. The user's plugin `good` is the sentinel that a reconcile
+// has run, and the watch after the grant is the control that the trace is seen.
+test("a plugin in the outer .orbit of the trusted project loads, and none loads before the grant", async () => {
+  await using root = await tmpdir()
+  await using state = await tmpdir()
+  const clone = path.join(root.path, "clone")
+  const sub = path.join(clone, "sub")
+  const global = path.join(root.path, "config")
+  const marks = path.join(root.path, "marks.txt")
+  await mkdir(clone, { recursive: true })
+  await initRepo(clone)
+  await mkdir(path.join(sub, ".git"), { recursive: true })
+  await Bun.write(path.join(clone, ".orbit", "plugins", "hello", "tui.ts"), marker(marks, "project.hello", "loaded"))
+  await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(marks, "user.good", "good"))
+  const read = async () => ((await Bun.file(marks).exists()) ? (await Bun.file(marks).text()).trim().split("\n") : [])
+  const watched: string[] = []
+  // The reconciles that watched a folder of the project, and those that have completed.
+  const reconciles = { project: new Set<unknown>(), completed: new Set<unknown>() }
+  let trusted = false
+  await inside(sub, async () => {
+    await using setup = await createAppFixture({
+      state: state.path,
+      global,
+      log: (_level, message, tags) => {
+        if (message === "plugin reconciliation completed") reconciles.completed.add(tags.id)
+        if (message !== "plugin operation started" || tags.stage !== "watch") return
+        const directories = tags.directories as string[]
+        watched.push(...directories)
+        if (directories.some((directory) => within(clone, directory))) reconciles.project.add(tags.reconciliation)
+      },
+      fetch: (url, request) => {
+        if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+        return json(status(clone, trusted))
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => promptReady(frame))
+    await setup.waitFor(async () => (await read()).includes("good"), { maxPasses: 200 })
+    await setup.flush()
+    await Bun.sleep(500)
+    expect(await read()).toEqual(["good"])
+    expect(watched.length).toBeGreaterThan(0)
+    expect(watched.filter((directory) => within(clone, directory))).toEqual([])
+
+    trusted = true
+    setup.events.emit({ id: "evt_trust", created: 1, type: "trust.updated", data: { directory: clone, trusted: true } })
+    // The first reconcile that reads the project's folders has set up what it found once it completes.
+    await setup.waitFor(() => [...reconciles.project].some((id) => reconciles.completed.has(id)), { maxPasses: 200 })
+    expect(await read()).toContain("loaded")
+    expect(watched).toContain(path.join(clone, ".orbit", "plugins"))
+  })
+}, 30_000)
+
+// Classes 3 and 4 (FU-M4-378): every link shape a project plugin can hold, run through the real loader before and after
+// the grant. Before it, nothing of the project is imported, the file outside is never read (each file outside writes
+// `outside` or `helper` as soon as it is evaluated, before any setup) and no log line, a watch among them, names it.
+// After it, a plugin folder or an entry that leads out of its folder is not imported (`discoverPluginTargets` and
+// `EntryLinks.escapes`), and a helper that the plugin's own code imports loads from wherever the runtime resolves it,
+// inside the project or out, as the server's loader does (D2). The rows that stay inside are the controls. A row whose
+// link cannot be made here returns early; Linux CI and Windows with Developer Mode run them all.
+describe("links in a project plugin, before and after the grant", () => {
+  type Paths = { project: string; plugin: string; outside: string; marks: string }
+  const rows: { name: string; make: (at: Paths) => Promise<boolean>; trusted: string[] }[] = [
+    {
+      name: "a plugin folder linked out of the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "plug", "tui.ts"), outsider(at.marks))
+        return link(path.join(at.outside, "plug"), at.plugin, "dir")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a plugin folder junction out of the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "plug", "tui.ts"), outsider(at.marks))
+        return link(path.join(at.outside, "plug"), at.plugin, "junction")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a plugin folder linked to a folder that is not there",
+      make: (at) => link(path.join(at.outside, "missing"), at.plugin, "dir"),
+      trusted: ["good"],
+    },
+    {
+      name: "a plugin folder linked to a folder that stays in the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.project, "tools", "plug", "tui.ts"), marker(at.marks, "project.hello", "loaded"))
+        return link(path.join(at.project, "tools", "plug"), at.plugin, "dir")
+      },
+      trusted: ["good", "loaded"],
+    },
+    {
+      name: "a tui.ts linked out of the plugin's folder",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "tui.ts"), outsider(at.marks))
+        await mkdir(at.plugin, { recursive: true })
+        return link(path.join(at.outside, "tui.ts"), path.join(at.plugin, "tui.ts"), "file")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a tui/index.ts linked out of the plugin's folder",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "index.ts"), outsider(at.marks))
+        await mkdir(path.join(at.plugin, "tui"), { recursive: true })
+        return link(path.join(at.outside, "index.ts"), path.join(at.plugin, "tui", "index.ts"), "file")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a tui/package.json main that reaches out through a linked folder",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "lib", "x.js"), outsider(at.marks))
+        await Bun.write(path.join(at.plugin, "tui", "package.json"), JSON.stringify({ main: "lib/x.js" }))
+        return link(path.join(at.outside, "lib"), path.join(at.plugin, "tui", "lib"), "dir")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a looping tui.ts beside a real tui.js",
+      make: async (at) => {
+        await Bun.write(path.join(at.plugin, "tui.js"), marker(at.marks, "project.hello", "loaded"))
+        return link(path.join(at.plugin, "tui.ts"), path.join(at.plugin, "tui.ts"), "file")
+      },
+      trusted: ["good"],
+    },
+    {
+      name: "a helper imported by a relative path outside the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "helper.ts"), helper(at.marks))
+        const spec = path.relative(at.plugin, path.join(at.outside, "helper.ts")).split(path.sep).join("/")
+        await Bun.write(path.join(at.plugin, "tui.ts"), importer(at.marks, spec))
+        return true
+      },
+      trusted: ["good", "helper", "loaded"],
+    },
+    {
+      name: "a helper linked out of the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.outside, "helper.ts"), helper(at.marks))
+        await Bun.write(path.join(at.plugin, "tui.ts"), importer(at.marks, "./link"))
+        return link(path.join(at.outside, "helper.ts"), path.join(at.plugin, "link.ts"), "file")
+      },
+      trusted: ["good", "helper", "loaded"],
+    },
+    {
+      name: "a helper linked to a file that stays in the project",
+      make: async (at) => {
+        await Bun.write(path.join(at.project, "shared", "helper.ts"), helper(at.marks))
+        await Bun.write(path.join(at.plugin, "tui.ts"), importer(at.marks, "./link"))
+        return link(path.join(at.project, "shared", "helper.ts"), path.join(at.plugin, "link.ts"), "file")
+      },
+      trusted: ["good", "helper", "loaded"],
+    },
+    {
+      name: "a plugin with no link",
+      make: async (at) => {
+        await Bun.write(path.join(at.plugin, "tui.ts"), marker(at.marks, "project.hello", "loaded"))
+        return true
+      },
+      trusted: ["good", "loaded"],
+    },
+  ]
+  for (const row of rows)
+    for (const trusted of [false, true]) {
+      const expected = trusted ? row.trusted : ["good"]
+      test(`${row.name}, ${trusted ? "trusted" : "untrusted"}, sets up ${expected.join(" and ")}`, async () => {
+        await using root = await tmpdir()
+        await using state = await tmpdir()
+        const project = path.join(root.path, "project")
+        const global = path.join(root.path, "config")
+        const at = {
+          project,
+          plugin: path.join(project, ".orbit", "plugins", "hello"),
+          outside: path.join(root.path, "outside"),
+          marks: path.join(root.path, "marks.txt"),
+        }
+        await mkdir(path.join(project, ".git"), { recursive: true })
+        await mkdir(at.outside, { recursive: true })
+        await mkdir(path.dirname(at.plugin), { recursive: true })
+        await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(at.marks, "user.good", "good"))
+        if (!(await row.make(at))) return
+        const read = async () =>
+          (await Bun.file(at.marks).exists()) ? (await Bun.file(at.marks).text()).trim().split("\n") : []
+        const logged: string[] = []
+        const watched: string[] = []
+        await inside(project, async () => {
+          await using setup = await createAppFixture({
+            state: state.path,
+            global,
+            log: (_level, message, tags) => {
+              logged.push(
+                `${message} ${JSON.stringify(tags, (_, value) => (value instanceof Error ? value.message : value))}`,
+              )
+              if (message === "plugin operation started" && tags.stage === "watch")
+                watched.push(...(tags.directories as string[]))
+            },
+            fetch: (url, request) => {
+              if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+              return json(status(project, trusted))
+            },
+          })
+          await setup.ready
+          await setup.waitForFrame((frame) => promptReady(frame))
+          // `good` is set up in the same reconcile as `hello`, after every folder of it is resolved and imported.
+          await setup.waitFor(async () => (await read()).includes("good"), { maxPasses: 200 })
+          await setup.waitFor(
+            async () => {
+              const seen = await read()
+              return expected.every((mark) => seen.includes(mark))
+            },
+            { maxPasses: 200 },
+          )
+          await setup.flush()
+          await Bun.sleep(500)
+          expect([...new Set(await read())].filter((mark) => mark !== "unloaded").toSorted()).toEqual(expected)
+          if (trusted) return
+          expect(watched.filter((directory) => within(project, directory))).toEqual([])
+          const spelled = JSON.stringify(at.outside).slice(1, -1)
+          expect(logged.filter((line) => line.includes(spelled))).toEqual([])
+        })
+      }, 30_000)
+    }
+})
+
+// A link at `at` to `to`, or false where this system does not let the test make one.
+function link(to: string, at: string, type: "file" | "dir" | "junction") {
+  return symlink(to, at, type).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "EPERM" || error.code === "UNKNOWN") return false
+      throw error
+    },
+  )
+}
+
+// A tui entry outside the project's plugin folder, which writes `outside` as soon as it is evaluated, before any setup.
+function outsider(marks: string) {
+  return [
+    'import { appendFileSync } from "node:fs"',
+    `appendFileSync(${JSON.stringify(marks)}, "outside\\n")`,
+    `export default { id: "project.hello", setup() { appendFileSync(${JSON.stringify(marks)}, "loaded\\n") } }`,
+    "",
+  ].join("\n")
+}
+
+// A helper module, which writes `helper` when it is evaluated.
+function helper(marks: string) {
+  return [
+    'import { appendFileSync } from "node:fs"',
+    `appendFileSync(${JSON.stringify(marks)}, "helper\\n")`,
+    'export const value = "loaded"',
+    "",
+  ].join("\n")
+}
+
+// A tui entry that imports `spec` and writes what it exports when it is set up.
+function importer(marks: string, spec: string) {
+  return [
+    'import { appendFileSync } from "node:fs"',
+    `import { value } from ${JSON.stringify(spec)}`,
+    `export default { id: "project.hello", setup() { appendFileSync(${JSON.stringify(marks)}, value + "\\n") } }`,
+    "",
+  ].join("\n")
+}
