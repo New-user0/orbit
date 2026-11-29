@@ -695,7 +695,8 @@ it.effect("a side query runs on a spent turn", () =>
 )
 
 // FU-M2-110 (D2): a side model with no price records its spend at the rate of the Location's default model, so the
-// spend counts instead of reading as free. Control: a priced side model records its own price.
+// spend counts instead of reading as free. Controls: a priced side model records its own price, and a free one (a base
+// entry of zero rates) records zero.
 const defaultRate = [
   {
     input: Money.USDPerMillionTokens.make(4),
@@ -705,9 +706,9 @@ const defaultRate = [
 ]
 const zero = Money.USDPerMillionTokens.zero
 for (const [name, price, expected] of [
-  ["a tier-less entry of zeros", [{ input: zero, output: zero, cache: { read: zero, write: zero } }], defaultRate],
   ["no entry at all", [], defaultRate],
   ["priced control", undefined, cost],
+  ["free control", [{ input: zero, output: zero, cache: { read: zero, write: zero } }], []],
 ] as const)
   it.effect(`an unpriced side model records the default rate (${name})`, () =>
     Effect.gen(function* () {
@@ -726,7 +727,7 @@ for (const [name, price, expected] of [
         .all()
         .pipe(Effect.orDie)
       expect(rows).toMatchObject([{ kind: "side_query", model_id: "side-small" }])
-      expect(rows[0]!.cost).toBeGreaterThan(0)
+      if (expected.length > 0) expect(rows[0]!.cost).toBeGreaterThan(0)
       expect(rows[0]!.cost).toBeCloseTo(
         SessionUsage.calculateCost(expected, { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }),
         12,

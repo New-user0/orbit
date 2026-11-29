@@ -37,11 +37,11 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info)
 }
 
 /**
- * Whether a model has a price of its own. A catalog entry with no price is one tier-less entry of zeros, and a model the
- * catalog does not list has none at all; both would let a turn spend without bound.
+ * Whether a model has a price of its own: a base entry, which applies at every request size. A catalog lists no entry
+ * for a model it gives no price, so that model is priced elsewhere rather than read as free. A base entry of zeros is a
+ * free model, which counts zero. A price that applies only past a context size leaves a smaller request without one.
  */
-export const priced = (costs: Model.Info["cost"]) =>
-  costs.some((cost) => cost.tier === undefined && (cost.input > 0 || cost.output > 0))
+export const priced = (costs: Model.Info["cost"]) => costs.some((cost) => cost.tier === undefined)
 
 /** The rate for a model with no price when the default model has none either, per million tokens. */
 export const FIXED_TIER: Model.Info["cost"] = [

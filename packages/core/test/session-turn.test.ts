@@ -820,8 +820,8 @@ for (const { persist, it } of modes) {
       }),
     )
 
-    // FU-M2-110 (D2): a record with tokens and a cost of zero came from a model priced at zero, since an unpriced one is
-    // priced where it is resolved, so it counts as zero and its tokens count in full.
+    // FU-M2-110 (D2): a record with tokens and a cost of zero came from a free model (its catalog entry has zero rates),
+    // since a model with no entry is priced where it is resolved, so it counts as zero and its tokens count in full.
     it.effect("counts a side query that carried tokens and no cost at a cost of zero", () =>
       Effect.gen(function* () {
         const s = yield* harness
@@ -1357,11 +1357,14 @@ describe("clients-ux-26 part 1 pricing", () => {
   const own = rate(3, 15, 0, 3.75)
   const defaultRate = rate(1, 2, 0.1, 1.25)
   const fixedTier = rate(5, 25, 0.5, 6.25)
-  // The two spellings of no price: a catalog entry with no `cost` (one tier-less entry of zeros) and none at all.
+  // The spellings of no price: no entry at all (what every catalog lists for a model it gives no price) and a price
+  // that applies only past a context size, which leaves a smaller request without one.
   const unpriced: ReadonlyArray<readonly [string, Model.Info["cost"]]> = [
-    ["a tier-less entry of zeros", rate(0, 0, 0, 0)],
     ["no entry at all", []],
+    ["a price past a context size alone", [{ ...rate(3, 15, 0, 3.75)[0]!, tier: { type: "context", size: 100_000 } }]],
   ]
+  // A free model: a base entry of zero rates, which is a price.
+  const zeroRates = rate(0, 0, 0, 0)
   const costs = new Map<string, Model.Info["cost"]>()
   const state = { defaultModel: undefined as Model.Info | undefined }
   const defaultModel = (cost: Model.Info["cost"]) =>
@@ -1462,6 +1465,7 @@ describe("clients-ux-26 part 1 pricing", () => {
   const reset = (input: { readonly default?: Model.Info["cost"]; readonly unpriced?: Model.Info["cost"] }) => {
     costs.clear()
     costs.set("priced", own)
+    costs.set("free", zeroRates)
     costs.set("unpriced", input.unpriced ?? [])
     state.defaultModel = input.default === undefined ? undefined : defaultModel(input.default)
   }
@@ -1500,8 +1504,8 @@ describe("clients-ux-26 part 1 pricing", () => {
       }),
     )
 
-    // FU-M4-302: the open step (reported, not yet ended) uses the same pricing; a response from a priced model that
-    // costs exactly zero counts zero.
+    // FU-M4-302: the open step (reported, not yet ended) uses the same pricing; a model priced at zero counts zero, and
+    // so does a response from a priced model that costs exactly zero.
     it.effect(`an open step with tokens from an unpriced model is counted (${spelling})`, () =>
       Effect.gen(function* () {
         reset({ default: defaultRate, unpriced: cost })
@@ -1538,13 +1542,34 @@ describe("clients-ux-26 part 1 pricing", () => {
         )
         expect(free.cost).toBe(0)
         expect(exceeded({ maxCost: Money.USD.make(100) }, free)).toBeUndefined()
+
+        // Control: a free model keeps its zero rates, so a response that used tokens counts zero under a cost limit.
+        expect(rates(yield* s.priceOf("free"))).toEqual(rates(zeroRates))
+        const zeroPricedStep = yield* open(
+          "free",
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+        )
+        const zeroPriced = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, zeroPricedStep))),
+        )
+        expect(zeroPriced).toMatchObject({ cost: 0, tokens: reported.input + reported.output })
+        expect(exceeded({ maxCost: Money.USD.make(Number.MIN_VALUE) }, zeroPriced)).toBeUndefined()
       }),
     )
   }
 
+  // A free default model is a price, so a model with none is priced at its zero rates.
+  it.effect("a free default model prices a model with no price at zero", () =>
+    Effect.gen(function* () {
+      reset({ default: zeroRates })
+      const s = yield* setup
+      expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(zeroRates))
+    }),
+  )
+
   for (const [name, fallback] of [
-    ["the default model has no price", rate(0, 0, 0, 0)],
-    ["the default model has an empty price", [] as Model.Info["cost"]],
+    ["the default model has no price", [] as Model.Info["cost"]],
+    ["the default model has a price past a context size alone", unpriced[1]![1]],
     ["no default model is configured", undefined],
   ] as const)
     it.effect(`falls back to the fixed tier when ${name}`, () =>
@@ -1566,16 +1591,14 @@ describe("clients-ux-26 part 1 pricing", () => {
       }),
     )
 
-  // What counts as a price of the model's own: an input or an output rate on its base entry. A price that applies only
-  // past a context size leaves every smaller request at zero, so it is not one.
-  const contextTier = (size: number, cost: Model.Info["cost"][number]) => ({
-    ...cost,
-    tier: { type: "context" as const, size },
-  })
+  // What counts as a price of the model's own: a base entry, whatever its rates, zeros included. A price that applies
+  // only past a context size leaves every smaller request without one, so it is not one.
   for (const [name, cost, keeps] of [
     ["an input rate alone", rate(3, 0, 0, 0), true],
     ["an output rate alone", rate(0, 15, 0, 0), true],
-    ["a price past a context size alone", [contextTier(100_000, rate(3, 15, 0, 3.75)[0]!)], false],
+    ["a cache read rate alone", rate(0, 0, 0.3, 0), true],
+    ["zero rates (a free model)", zeroRates, true],
+    ["a price past a context size alone", unpriced[1]![1], false],
   ] as const)
     it.effect(`a model with ${name} ${keeps ? "keeps its own rate" : "is priced at the default model's rate"}`, () =>
       Effect.gen(function* () {

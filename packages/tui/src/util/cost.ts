@@ -44,8 +44,8 @@ export type ModelCost = {
 /**
  * What /cost shows, from the server's summary of the whole session and its subagents. The catalog step stays here: a
  * response is unpriced when the server recorded no cost for it, or recorded $0 for a model the catalog lists without a
- * price (the server records $0 for it). Free models and models.dev models without a price both have zero-valued
- * catalog entries, so those two cannot be told apart. A model the catalog does not list keeps its recorded $0.
+ * price (the catalog lists no entry for it; a free model's entry has zero rates). A model the catalog does not list
+ * keeps its recorded $0.
  */
 export function costSummary(info: SessionCost.Info, models: ReadonlyArray<ModelInfo> | undefined) {
   const rows = info.rows
