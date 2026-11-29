@@ -92,7 +92,8 @@ describe("FileAccess.authorizeRead device order", () => {
               Effect.catchTag("FileAccess.DeviceError", () => Effect.succeed("device" as const)),
             )
           expect(outcome).toBe(refused ? "device" : "read")
-          expect(asked).toEqual([])
+          // A regular file is asked about; the device never reaches the question.
+          expect(asked.map((item) => item.action)).toEqual(refused ? [] : ["Read"])
           // Resolving the link stats it; nothing reads what it leads to.
           expect(
             recorded.calls.filter((call) => /^(read|open|stream)/i.test(call) && !/^readLink/i.test(call)),
