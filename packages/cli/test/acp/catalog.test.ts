@@ -344,9 +344,10 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
     const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd: control, mcpServers: [] }))
     expect(created.sessionId).toBeString()
 
-    // The first request in a folder also waits while the server builds that folder's Location (config, plugins), which
-    // took up to 4.7 s on a loaded machine, as long as the control's; the repeat finds the Location built, so its time is
-    // the catalog's own. The old catalog spent 5 s retrying on every request, so the repeat's 2 s bound is what tells
+    // The first request in a folder also waits while the server builds that folder's Location (config, plugins), as the
+    // control's does. Its worst time under CI-like load was 5.3 s on Windows (0.2 s on Linux in Docker), so its bound is
+    // twice that, rounded up to 5 s. The repeat finds the Location built, so its time is the catalog's own (at most 86 ms
+    // under the same load). The old catalog spent 5 s retrying on every request, so the repeat's 2 s bound is what tells
     // "at once" apart from a wait.
     const answers = []
     for (const row of rows) {
@@ -365,7 +366,7 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
       }).toEqual({ name: answer.row.name, attempt: answer.attempt, result: undefined, code: -32602 })
       expect(answer.response.error?.message).toContain(answer.row.message)
       expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
-      expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 10_000 : 2_000)
+      expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 15_000 : 2_000)
     }
   }, 120_000)
 })
