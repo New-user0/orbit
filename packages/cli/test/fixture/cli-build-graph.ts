@@ -1,13 +1,13 @@
 // Builds the CLI's source graph the way script/build.ts does, with its own plugins, external names and splitting, and
 // without `compile`, then posts what verifyExternals, verifySimulationGraph and verifyRuntimeRequires answered for it.
-// verify-externals.test.ts runs it in a Worker with a deadline, because the bundle is large.
+// verify-externals.test.ts runs it in a Worker with a deadline, because the bundle is large. The output folder comes
+// as the last of the Worker's `argv`, which the Worker holds from its start: a message posted to it before its module
+// has set a handler would be dropped, and the row would wait out its deadline.
 import path from "node:path"
 import type { BunPlugin } from "bun"
+import { buildExternal, buildPlugins } from "../../script/build-plugins"
 import { verifyRuntimeRequires } from "../../script/runtime-requires"
-import { verifySimulationGraph } from "../../script/verify-artifact"
-import { buildGraph, verifyExternals } from "./externals-api"
-
-declare var self: Worker
+import { verifyExternals, verifySimulationGraph } from "../../script/verify-artifact"
 
 const cli = path.resolve(import.meta.dir, "../..")
 
@@ -24,20 +24,18 @@ const otherPlatforms: BunPlugin = {
   },
 }
 
-self.onmessage = (event: MessageEvent<{ outdir: string }>) =>
-  check(event.data.outdir).then(
-    (error) => postMessage({ error }),
-    (error) => postMessage({ error: String(error) }),
-  )
+check(process.argv.at(-1)!).then(
+  (error) => postMessage({ error }),
+  (error) => postMessage({ error: String(error) }),
+)
 
 async function check(outdir: string) {
-  const build = await buildGraph()
-  const graph = build.buildPlugins({ os: process.platform, arch: process.arch })
+  const graph = buildPlugins({ os: process.platform, arch: process.arch })
   const result = await Bun.build({
     entrypoints: [path.join(cli, "src/index.ts")],
     tsconfig: path.join(cli, "tsconfig.json"),
     plugins: [otherPlatforms, ...graph.plugins],
-    external: build.buildExternal,
+    external: buildExternal,
     format: "esm",
     target: "bun",
     splitting: true,
@@ -46,7 +44,7 @@ async function check(outdir: string) {
   })
   if (!result.success) return result.logs.map(String).join("\n")
   const errors = [
-    () => verifyExternals(result.metafile!, build.buildExternal),
+    () => verifyExternals(result.metafile!, buildExternal),
     () => verifySimulationGraph(graph.simulationInputs),
     () => verifyRuntimeRequires(graph.replacedRuntimeRequires),
   ].flatMap((verify) => {

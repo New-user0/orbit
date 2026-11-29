@@ -3069,9 +3069,11 @@ kind in turn.
   dependency leaves a name to the runtime and the lookup can load code.
 - `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
   after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
-  that is not another output of the build, a module of the runtime or a name in `leftToRuntime`, and names the input
-  that asked. `leftToRuntime` holds `node-gyp` (npm only looks up the path of its script, and Orbit installs with
-  scripts off) and `node-fetch` (Bun carries it, so a package of that name in the folder never runs), each with its
+  that is not another output of the build, a module of the runtime or an entry of `leftToRuntime`, and names the kind,
+  the specifier and the input that asked. Each entry is exact: it names one specifier and the import kinds its reason
+  covers, and another subpath or kind of the same package fails. `leftToRuntime` holds `node-gyp/bin/node-gyp.js` as a
+  `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
+  `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
   reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
   fails until a replacement in `runtime-requires.ts` takes its place. The plugins and external names that the build
   uses are in `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
@@ -3665,10 +3667,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   store, since the owner withholds the choice of a model from an untrusted folder. In a trusted folder a resumed run
   still takes all of these from the store as it records them. No task yet.
 - **Build checks.** The build fails on every name that the bundler leaves to the runtime of the compiled binary,
-  unless it is another output of the build, a module of the runtime or a name in `leftToRuntime`: `verifyExternals`
+  unless it is another output of the build, a module of the runtime or an entry of `leftToRuntime`: `verifyExternals`
   reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
   name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
-  CLI graph with the plugins of `build.ts` and checks it). `verifyArtifact` still scans the output text for a `#` name
+  CLI graph with the plugins of `build.ts` and checks it). An entry of the table passes only its exact specifier and
+  the import kinds its reason covers, so a `require` of node-gyp or of its script, a static import of it and an
+  `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's reason does not cover"). `verifyArtifact` still scans the output text for a `#` name
   in the forms Bun writes in an unsplit build (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a
   dependency builds while it runs; its alias set covers the whole file, so a minifier that reuses the alias name for
   another call could fail the build wrongly. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload
@@ -3677,7 +3681,8 @@ The program-wide register of every follow-up, these gaps included, with each one
   for `__require(`, a `require` that is assigned, `createRequire` and `import.meta.resolve` in the unminified bundle
   when a dependency changes. A caught `import()` of a name the bundle does not hold loads the package from the folder
   the binary starts in, unless Bun carries the name itself: "a name the table holds because Bun carries it loads
-  nothing from the folder the binary starts in" pins both, `node-fetch` and a control name that Bun does not carry.
+  nothing from the folder the binary starts in" pins both, the bare `node-fetch` and two controls that run the
+  folder's code, `node-fetch/lib/index.js` and a name that Bun does not carry.
   The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,

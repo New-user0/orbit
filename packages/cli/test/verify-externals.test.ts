@@ -3,8 +3,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { autoload } from "../script/autoload"
+import { buildExternal, buildPlugins } from "../script/build-plugins"
+import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { buildGraph, leftToRuntime, verifyExternals } from "./fixture/externals-api"
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, and Bun resolves it from the folder
 // the binary starts in, which can be a repository that is not trusted yet (class 10). The bundler records each such name
@@ -129,10 +130,16 @@ test("passes node:, bun: and builtin names", async () => {
   expect(() => verifyExternals(meta)).not.toThrow()
 })
 
+const listsPackage = (name: string) =>
+  leftToRuntime.some((entry) => entry.path === name || entry.path.startsWith(`${name}/`))
+
 test("passes names in leftToRuntime, each with a reason", async () => {
   expect(leftToRuntime.length).toBeGreaterThan(0)
-  for (const entry of leftToRuntime) expect(entry.reason.trim()).not.toBe("")
-  expect(leftToRuntime.map((entry) => entry.name)).toContain("node-gyp")
+  for (const entry of leftToRuntime) {
+    expect(entry.reason.trim()).not.toBe("")
+    expect(entry.kinds.length).toBeGreaterThan(0)
+  }
+  expect(leftToRuntime.map((entry) => entry.path)).toEqual(["node-gyp/bin/node-gyp.js", "node-fetch"])
 
   // What @npmcli/run-script does: it asks for the path of node-gyp's script, a name that the build leaves external.
   const meta = await metafile(
@@ -141,26 +148,56 @@ test("passes names in leftToRuntime, each with a reason", async () => {
     { external: ["node-gyp"] },
   )
   expect(() => verifyExternals(meta, ["node-gyp"])).not.toThrow()
+
+  // What gaxios does: a caught import() of the bare node-fetch, which Bun carries.
+  const fetch = await metafile({ "fetch.ts": `console.log(await import("node-fetch").catch(() => undefined))\n` }, [
+    "fetch.ts",
+  ])
+  expect(() => verifyExternals(fetch)).not.toThrow()
+})
+
+// An entry of the table names one exact specifier and the import kinds its reason covers. Its reason holds for nothing
+// else: another subpath of the package is code that Bun does not carry, and a require of node-gyp's script loads it
+// where require.resolve only returns its path. Each row is a lookup that the entry's package shares but its reason does
+// not cover, so each fails the build.
+test.each([
+  [
+    "a caught import() of a subpath of node-fetch",
+    `console.log(await import("node-fetch/lib/index.js").catch(() => 1))`,
+  ],
+  ["a guarded require of the bare node-fetch", `try { require("node-fetch") } catch {}`],
+  ["a guarded require of the bare node-gyp", `try { require("node-gyp") } catch {}`],
+  ["a guarded require of a module of node-gyp", `try { require("node-gyp/lib/node-gyp.js") } catch {}`],
+  ["a guarded require of node-gyp's script", `try { require("node-gyp/bin/node-gyp.js") } catch {}`],
+  ["a require.resolve of another file of node-gyp", `try { require.resolve("node-gyp/lib/node-gyp.js") } catch {}`],
+  ["a static import of node-gyp", `import "node-gyp"`],
+  ["a static import of node-gyp's script", `import "node-gyp/bin/node-gyp.js"`],
+])("fails %s, which the table's reason does not cover", async (_, source) => {
+  const meta = await metafile({ "covered.ts": `${source}\nconsole.log(1)\n` }, ["covered.ts"], {
+    external: ["node-gyp"],
+  })
+  expect(() => verifyExternals(meta, ["node-gyp"])).toThrow(/Build leaves names to the runtime/)
+  expect(() => verifyExternals(meta, ["node-gyp"])).toThrow(/covered\.ts/)
 })
 
 // bufferutil is what the npm ws asks for, and supports-color is what debug asks for: neither may pass by being listed,
 // so a build that leaves one to the runtime fails until runtime-requires.ts replaces the lookup.
 test.each(["bufferutil", "supports-color"])("fails %s until runtime-requires replaces it", async (name) => {
-  expect(leftToRuntime.map((entry) => entry.name)).not.toContain(name)
+  expect(listsPackage(name)).toBe(false)
   const meta = await metafile({ "optional.ts": `try { require(${JSON.stringify(name)}) } catch {}\n` }, ["optional.ts"])
   expect(() => verifyExternals(meta)).toThrow(name)
 })
 
 test("the cli build graph has no external outside the table", async () => {
   const outdir = await fs.mkdtemp(path.join(root, "cli-"))
-  const worker = new Worker(path.join(import.meta.dir, "fixture/cli-build-graph.ts"))
+  // The Worker takes the folder as its last argument and posts its answer when it is done, so nothing is sent to it.
+  const worker = new Worker(path.join(import.meta.dir, "fixture/cli-build-graph.ts"), { argv: [outdir] })
   const deadline = Promise.withResolvers<never>()
   const timer = setTimeout(() => deadline.reject(new Error("the cli build graph did not finish within 120 s")), 120_000)
   const answer = new Promise<{ error?: string }>((resolve, reject) => {
     worker.onmessage = (event) => resolve(event.data)
     worker.onerror = (event) => reject(new Error(event.message))
   })
-  worker.postMessage({ outdir })
   const result = await Promise.race([answer, deadline.promise]).finally(() => {
     clearTimeout(timer)
     worker.terminate()
@@ -176,8 +213,7 @@ test.each([
   [{ os: "win32", arch: "x64" }, "@parcel/watcher-win32-x64"],
   [{ os: "darwin", arch: "arm64" }, "@parcel/watcher-darwin-arm64"],
 ])("the build plugins for %o load the watcher package %s and record the simulation inputs", async (target, name) => {
-  const build = await buildGraph()
-  const graph = build.buildPlugins(target)
+  const graph = buildPlugins(target)
   const directory = await fs.mkdtemp(path.join(root, "plugins-"))
   const server = path.join(directory, "packages", "simulation", "src", "control-server.ts")
   await Promise.all([
@@ -219,10 +255,9 @@ test("the release build bundles with the shared plugins and fails on a name it l
     "verifyRuntimeRequires(graph.replacedRuntimeRequires)",
   ])
     expect(text).toContain(line)
-  // Each name the build leaves external has its reason in the table.
-  const build = await buildGraph()
-  expect(build.buildExternal.length).toBeGreaterThan(0)
-  for (const name of build.buildExternal) expect(leftToRuntime.map((entry) => entry.name)).toContain(name)
+  // Each package the build leaves external has an entry with its reason in the table.
+  expect(buildExternal.length).toBeGreaterThan(0)
+  for (const name of buildExternal) expect(listsPackage(name)).toBe(true)
 })
 
 // Drift from the spec, recorded at the spec check: the metafile marks a static import that the bundler dropped as
@@ -258,17 +293,23 @@ test("fails a static import of a name the build leaves external", async () => {
 })
 
 // Drift from the spec: the CLI graph leaves `node-fetch` to the runtime (gaxios imports it), and the table holds it
-// because Bun carries it. This pins that reason for every entry but node-gyp, whose lookup only returns a path: a
-// compiled binary that asks for the name in a folder holding a marker package of that name runs nothing from it.
+// because Bun carries the bare name. This pins that reason for every entry the binary asks for with import(), the
+// only kind those entries cover: a compiled binary that asks for the name in a folder holding a marker package of that
+// name runs nothing from it.
 test("a name the table holds because Bun carries it loads nothing from the folder the binary starts in", async () => {
-  const carried = leftToRuntime.map((entry) => entry.name).filter((name) => name !== "node-gyp")
-  expect(carried).toContain("node-fetch")
-  // The control: a name that Bun does not carry, asked for the same way, runs the folder's package.
-  const names = [...carried, "some-missing-pkg"]
+  const carried = leftToRuntime.filter((entry) => entry.kinds.includes("dynamic-import")).map((entry) => entry.path)
+  expect(carried).toEqual(["node-fetch"])
+  // The controls: a subpath of the carried package, and a name that Bun does not carry, asked for the same way, run the
+  // folder's code, which is why the table holds the exact name and the check fails a subpath of it.
+  const lookups = [
+    ...carried.map((name) => [name, `${name}/index.js`]),
+    ["node-fetch/lib/index.js", "node-fetch/lib/index.js"],
+    ["some-missing-pkg", "some-missing-pkg/index.js"],
+  ]
   const directory = await fs.mkdtemp(path.join(root, "compiled-"))
   await Bun.write(
     path.join(directory, "entry.ts"),
-    names.map((name) => `await import(${JSON.stringify(name)}).catch(() => undefined)`).join("\n"),
+    lookups.map(([name]) => `await import(${JSON.stringify(name)}).catch(() => undefined)`).join("\n"),
   )
   const built = await Bun.build({
     entrypoints: [path.join(directory, "entry.ts")],
@@ -278,15 +319,15 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   expect(built.success).toBe(true)
   const repository = path.join(directory, "repository")
   await Promise.all(
-    names.map((name) =>
+    lookups.map(([name, file]) =>
       Bun.write(
-        path.join(repository, "node_modules", name, "index.js"),
-        `require("fs").writeFileSync(process.cwd() + "/${name}.marker", "ran")\nmodule.exports = {}\n`,
+        path.join(repository, "node_modules", file),
+        `require("fs").writeFileSync(process.cwd() + "/${name.replaceAll("/", "_")}.marker", "ran")\nmodule.exports = {}\n`,
       ),
     ),
   )
   const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(0)
   const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
-  expect(ran).toEqual(["some-missing-pkg.marker"])
+  expect(ran.toSorted()).toEqual(["node-fetch_lib_index.js.marker", "some-missing-pkg.marker"])
 }, 180_000)
