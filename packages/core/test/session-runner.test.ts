@@ -271,6 +271,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     modelInfo: undefined as Model.Info | undefined,
     compaction,
     modelResolveHook: resolvesModel,
+    // Runs when a model of this ID resolves, after `modelResolveHook`: a model its provider removed fails here.
+    modelHooks: new Map<string, Effect.Effect<void, SessionRunnerModel.Error>>(),
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -555,6 +557,7 @@ const makeLayer = (persist: boolean, real = false) =>
     const models = Layer.mock(SessionRunnerModel.Service)({
       resolve: (session) =>
         state.modelResolveHook.pipe(
+          Effect.andThen(Effect.suspend(() => state.modelHooks.get(String(session.model?.id)) ?? Effect.void)),
           Effect.map(() => {
             const selected =
               session.model?.id === "replacement"
@@ -12416,14 +12419,8 @@ describe("clients-ux-26 part 1", () => {
   const fallbackRef = { providerID: Provider.ID.make("fake"), id: ID.make("replacement") }
   // One token in and one out: $1 at `price`.
   const oneEach = { nonCachedInputTokens: 1, outputTokens: 1 }
-  // What the catalog lists for a model with no price: one tier-less entry of zeros.
-  const noPrice: Model.Info["cost"] = [
-    {
-      input: Money.USDPerMillionTokens.zero,
-      output: Money.USDPerMillionTokens.zero,
-      cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
-    },
-  ]
+  // What a catalog lists for a model with no price: no entry at all.
+  const noPrice: Model.Info["cost"] = []
   const answer = (id: string) =>
     TestLLM.complete(
       { reason: { normalized: "stop" }, usage: oneEach },
@@ -12776,4 +12773,286 @@ describe("clients-ux-26 part 1 estimates", () => {
       expect(settled.error?.type).toBe("aborted")
       expect(settled.cost).toBeGreaterThan(0)
     })
+})
+
+// FU-M4-293, every member of the restart settle. A foreground subagent that a process death cut off is settled by its
+// parent's next drain, so the parent's recovered turn counts what the child sent; each cut-off row is priced at its own
+// model; and a response that streamed to its end before the death keeps its provider state for the next request.
+describe("clients-ux-26 part 1 restart settle", () => {
+  // $1 per million tokens: the Session's own model, which keeps the parent's estimate far below every limit below.
+  const cheap = {
+    input: Money.USDPerMillionTokens.make(1),
+    output: Money.USDPerMillionTokens.make(1),
+    cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+  }
+  const sessionModel = { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") }
+  // Priced at `price`, $0.50 a token, so its estimate alone is over every cost limit below.
+  const expensive = { id: ID.make("replacement"), providerID: Provider.ID.make("fake") }
+  const childModel = { id: ID.make("child-model"), providerID: Provider.ID.make("fake") }
+  const limitOf = (exit: Exit.Exit<unknown, unknown>) => {
+    if (Exit.isSuccess(exit)) return undefined
+    const error = Cause.squash(exit.cause)
+    return error instanceof StepFailedError ? error.error.type : Cause.pretty(exit.cause)
+  }
+  const tokensOf = (message: SessionMessage.Info | undefined) =>
+    message?.type === "assistant" && message.tokens
+      ? message.tokens.input + message.tokens.output + message.tokens.reasoning + message.tokens.cache.write
+      : 0
+  const row = (s: Scenario, session: Session.ID, id: SessionMessage.ID) =>
+    s.session.context(session).pipe(Effect.map((messages) => messages.find((message) => message.id === id)))
+  // A response that the process died in: `Step.Started` and nothing that ends it.
+  const started = (s: Scenario, session: Session.ID, model: typeof sessionModel) =>
+    Effect.gen(function* () {
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Step.Started, {
+        sessionID: session,
+        assistantMessageID,
+        agent: Agent.ID.make("build"),
+        model,
+        started: DateTime.toEpochMillis(yield* DateTime.now),
+      })
+      return assistantMessageID
+    })
+  // The parent's Agent call, running its child when the process died.
+  const agentCall = (s: Scenario, assistantMessageID: SessionMessage.ID) =>
+    Effect.gen(function* () {
+      const id = "restart-agent-call"
+      yield* s.bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id, name: "Agent" })
+      yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { sessionID, assistantMessageID, id, text: "{}" })
+      yield* s.bus.publish(SessionEvent.Tool.Called, { sessionID, assistantMessageID, id, input: {}, executed: false })
+    })
+  // The child: about 10,000 tokens of context, so its estimate alone is over the token limit, and its response is on
+  // the expensive model, so its estimate alone is over the cost limit.
+  const childOf = (s: Scenario) =>
+    Effect.gen(function* () {
+      yield* insertSession(otherSessionID)
+      yield* s.db
+        .update(SessionTable)
+        .set({ parent_id: sessionID })
+        .where(eq(SessionTable.id, otherSessionID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.session.prompt({ sessionID: otherSessionID, text: "x".repeat(40_000), resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+      return yield* started(s, otherSessionID, expensive)
+    })
+  const setChildModel = (s: Scenario) =>
+    s.db.update(SessionTable).set({ model: childModel }).where(eq(SessionTable.id, otherSessionID)).run().pipe(Effect.orDie)
+  // How the child stands when the parent's drain starts again.
+  const children = {
+    "cut off": (_s: Scenario, _id: SessionMessage.ID) => Effect.void,
+    // Control: the child's response ended with its usage, which the turn counts as recorded.
+    "ended control": (s: Scenario, id: SessionMessage.ID) =>
+      s.bus.publish(SessionEvent.Step.Ended, {
+        sessionID: otherSessionID,
+        assistantMessageID: id,
+        finish: "stop",
+        cost: Money.USD.make(20_000),
+        tokens: { input: 40_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    // A child that holds an execution claim (a running or recovered background subagent) settles itself.
+    claimed: (s: Scenario, _id: SessionMessage.ID) =>
+      s.db
+        .update(SessionTable)
+        .set({ time_suspended: 1 })
+        .where(eq(SessionTable.id, otherSessionID))
+        .run()
+        .pipe(Effect.orDie),
+    // A child that an interruption ended has an idle marker after its row, so nothing of it is in flight.
+    interrupted: (s: Scenario, _id: SessionMessage.ID) =>
+      s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID: otherSessionID, reason: "user" }),
+    // A child whose context no longer loads keeps its rows, and the parent goes on.
+    "no longer loading": (s: Scenario, _id: SessionMessage.ID) =>
+      Effect.gen(function* () {
+        s.modelHooks.set(
+          "child-model",
+          Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({ providerID: childModel.providerID, modelID: childModel.id }),
+          ),
+        )
+        yield* setChildModel(s)
+      }),
+  } as const
+  for (const limit of [
+    { name: "cost", turn: { maxCost: Money.USD.make(1) }, expected: "limit.cost" },
+    { name: "tokens", turn: { maxTokens: 8_000 }, expected: "limit.tokens" },
+  ] as const)
+    for (const [name, settled, refused] of [
+      ["cut off", true, true],
+      ["ended control", false, true],
+      ["claimed", false, false],
+      ["interrupted", false, false],
+      ["no longer loading", false, false],
+    ] as const)
+      scenario(`a subagent cut off by a restart counts toward its parent's ${limit.name} limit (${name})`, function* (s) {
+        s.modelCost = [cheap]
+        s.modelCosts.set("replacement", [price])
+        yield* s.session.prompt({ sessionID, text: "Work", turn: limit.turn, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const parent = yield* started(s, sessionID, sessionModel)
+        yield* agentCall(s, parent)
+        const child = yield* childOf(s)
+        yield* children[name](s, child)
+        // The process died here; the next drain starts from the durable rows alone.
+        yield* s.llm.push(TestLLM.text("Answered", "after-restart"))
+        const exit = yield* s.resume.pipe(Effect.exit)
+
+        // The parent's own estimate is far below both limits, so only the child's spend refuses the turn.
+        const own = yield* row(s, sessionID, parent)
+        expect(own?.type === "assistant" ? own.cost : undefined).toBeLessThan(0.1)
+        expect(tokensOf(own)).toBeLessThan(8_000)
+        expect(limitOf(exit)).toBe(refused ? limit.expected : undefined)
+        expect(s.requests).toHaveLength(refused ? 0 : 1)
+        const cut = yield* row(s, otherSessionID, child)
+        expect(cut?.type).toBe("assistant")
+        if (cut?.type !== "assistant") return
+        if (name === "ended control")
+          return expect({ error: cut.error, cost: cut.cost }).toEqual({ error: undefined, cost: Money.USD.make(20_000) })
+        if (!settled) return expect(cut.cost).toBeUndefined()
+        expect(cut.error?.type).toBe("aborted")
+        // Priced at the child's response's own model, not at the Session's cheap one.
+        expect(cut.cost).toBeGreaterThan(1)
+        expect(tokensOf(cut)).toBeGreaterThan(8_000)
+      })
+
+  // A subagent of a subagent is settled too, unless it holds a claim, at any depth.
+  const grandchildID = Session.ID.make("ses_runner_grandchild")
+  for (const [name, claimed] of [
+    ["cut off", false],
+    ["holding a claim", true],
+  ] as const)
+    scenario(`a subagent's subagent counts toward the top turn's limit after a restart (${name})`, function* (s) {
+      s.modelCost = [cheap]
+      s.modelCosts.set("replacement", [price])
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(1) }, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      yield* insertSession(otherSessionID)
+      yield* insertSession(grandchildID)
+      yield* s.db
+        .update(SessionTable)
+        .set({ parent_id: sessionID })
+        .where(eq(SessionTable.id, otherSessionID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.db
+        .update(SessionTable)
+        .set({ parent_id: otherSessionID, ...(claimed ? { time_suspended: 1 } : {}) })
+        .where(eq(SessionTable.id, grandchildID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.session.prompt({ sessionID: grandchildID, text: "Grandchild work", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, grandchildID, "steer")
+      const cut = yield* started(s, grandchildID, expensive)
+      yield* s.llm.push(TestLLM.text("Answered", "after-grandchild-restart"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBe(claimed ? undefined : "limit.cost")
+      expect(s.requests).toHaveLength(claimed ? 1 : 0)
+      const settled = yield* row(s, grandchildID, cut)
+      expect(settled?.type === "assistant" ? settled.cost : "missing").toEqual(
+        claimed ? undefined : expect.any(Number),
+      )
+    })
+
+  // The interruption of a subagent's settle is not swallowed: it ends the parent's drain.
+  scenario("an interruption while a subagent is settled ends the parent's drain", function* (s) {
+    s.modelCost = [cheap]
+    yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* childOf(s)
+    yield* setChildModel(s)
+    s.modelHooks.set("child-model", Effect.interrupt)
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.requests).toHaveLength(0)
+  })
+
+  // A cut-off row is priced at its own model. In a switched turn that is the fallback, whose price alone puts the turn
+  // over its limit; a row on the Session's model is under it, and a row whose model no longer resolves is priced at the
+  // Session's.
+  for (const [name, model, refused] of [
+    ["on the turn's fallback", expensive, true],
+    ["on the Session's model", sessionModel, false],
+    ["on a model that no longer resolves", { id: ID.make("removed"), providerID: Provider.ID.make("fake") }, false],
+  ] as const)
+    scenario(`a response cut off by a restart is priced at its own model (${name})`, function* (s) {
+      s.modelCost = [cheap]
+      s.modelCosts.set("replacement", [price])
+      s.modelHooks.set(
+        "removed",
+        Effect.fail(
+          new SessionRunnerModel.ModelUnavailableError({ providerID: Provider.ID.make("fake"), modelID: ID.make("removed") }),
+        ),
+      )
+      yield* s.session.prompt({
+        sessionID,
+        text: "Work",
+        turn: { fallbackModel: expensive, maxCost: Money.USD.make(1) },
+        resume: false,
+      })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      yield* s.bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: "The previous model was overloaded, so this turn continues on a different model.",
+        description: "Switched after repeated overloads",
+        metadata: { notice: "fallback", model: expensive, previous: sessionModel },
+      })
+      const cut = yield* started(s, sessionID, model)
+      yield* s.llm.push(TestLLM.text("Answered", "after-priced-restart"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBe(refused ? "limit.cost" : undefined)
+      expect(s.requests).toHaveLength(refused ? 0 : 1)
+      const settled = yield* row(s, sessionID, cut)
+      expect(settled?.type === "assistant" ? settled.error?.type : undefined).toBe("aborted")
+    })
+
+  // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
+  // estimate and no error, and the next request still carries its reasoning's provider state. Control: a row cut off
+  // mid-stream fails, and its reasoning goes as plain text.
+  for (const streamed of [true, false])
+    scenario(
+      `a response that ${streamed ? "streamed to its end" : "was cut off mid-stream"} before a restart ${streamed ? "keeps" : "drops"} its provider state`,
+      function* (s) {
+        s.modelCost = [cheap]
+        yield* s.session.prompt({ sessionID, text: "Think", resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const assistantMessageID = yield* started(s, sessionID, sessionModel)
+        yield* s.bus.publish(SessionEvent.Reasoning.Started, { sessionID, assistantMessageID, ordinal: 0 })
+        yield* s.bus.publish(SessionEvent.Reasoning.Ended, {
+          sessionID,
+          assistantMessageID,
+          ordinal: 0,
+          text: "Signed thought",
+          state: { signature: "sig_restart" },
+        })
+        const id = "restart-echo-call"
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { sessionID, assistantMessageID, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, {
+          sessionID,
+          assistantMessageID,
+          id,
+          input: { text: "x" },
+          executed: false,
+        })
+        if (streamed) yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID })
+        yield* s.llm.push(TestLLM.text("Answered", "after-streamed-restart"))
+        yield* s.resume
+
+        const settled = yield* row(s, sessionID, assistantMessageID)
+        expect(settled?.type).toBe("assistant")
+        if (settled?.type !== "assistant") return
+        expect(settled.cost).toBeGreaterThan(0)
+        expect({ finish: settled.finish, error: settled.error?.type }).toEqual(
+          streamed ? { finish: "unknown", error: undefined } : { finish: "error", error: "aborted" },
+        )
+        expect(s.requests).toHaveLength(1)
+        const reasoning = s.requests[0]?.messages
+          .flatMap((message) => message.content)
+          .find((part) => part.type === "reasoning")
+        expect(reasoning?.providerMetadata).toEqual(streamed ? { openai: { signature: "sig_restart" } } : undefined)
+      },
+    )
 })

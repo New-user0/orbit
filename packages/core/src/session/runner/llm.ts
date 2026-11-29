@@ -147,6 +147,7 @@ const layer = Layer.effect(
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
       yield* settleStaleSteps(sessionID)
+      yield* settleStaleDescendants(sessionID)
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -796,30 +797,93 @@ const layer = Layer.effect(
       }
     })
 
+    // A foreground subagent dies with the process that ran its parent, and the next start resumes only top-level
+    // Sessions and background subagents, so nothing else settles what the child left. The parent's drain settles each
+    // subagent below it that a process death cut off, so its recovered turn counts what they sent. A subagent that holds
+    // an execution claim (one that is running, or a background subagent the start resumes) settles itself and what is
+    // below it when its own drain starts, so the walk stops there and no row is settled twice. The query finds the
+    // Sessions with a row the settle takes, so a drain reads no other subagent's history. A subagent whose context no
+    // longer loads keeps its rows, with one log line, and costs only itself.
+    const settleStaleDescendants = Effect.fn("SessionRunner.settleStaleDescendants")(function* (
+      sessionID: SessionSchema.ID,
+    ) {
+      const stale = yield* db
+        .all<{ id: SessionSchema.ID }>(
+          sql`WITH RECURSIVE unclaimed(id) AS (
+            SELECT id FROM session_v2 WHERE parent_id = ${sessionID} AND time_suspended IS NULL
+            UNION
+            SELECT child.id FROM session_v2 AS child JOIN unclaimed ON child.parent_id = unclaimed.id
+            WHERE child.time_suspended IS NULL
+          )
+          SELECT DISTINCT m.session_id AS id FROM session_message AS m
+          WHERE m.session_id IN (SELECT id FROM unclaimed)
+            AND m.type = 'assistant'
+            AND json_extract(m.data, '$.time.completed') IS NULL
+            AND json_extract(m.data, '$.retry') IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM session_message AS i WHERE i.session_id = m.session_id AND i.type = 'idle' AND i.seq > m.seq
+            )`,
+        )
+        .pipe(Effect.orDie)
+      for (const child of stale)
+        yield* Effect.gen(function* () {
+          yield* settleStaleToolCalls(child.id)
+          yield* settleStaleSteps(child.id)
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("could not settle a subagent cut off by a restart").pipe(
+                  Effect.annotateLogs({ sessionID, childID: child.id, cause: Cause.pretty(cause) }),
+                ),
+          ),
+        )
+    })
+
     // A process death between a response's start and its end leaves a row with no completion time (an end or a failure
-    // always sets one, with its finish). Its request was sent, so it was probably billed: the row fails with an
-    // estimate, and the recovered turn counts it before its next request. The estimate is the context the next step would send,
-    // prepared as that step prepares it and priced at the Session's own model, which holds the cut-off request and what
-    // streamed of its reply. One drain runs a Session at a time, so no row of this Session is streaming as its drain
-    // starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front of an idle
-    // marker (an interruption ends its busy period with one), one that a later response closed (the draft a fallback
-    // switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
+    // always sets one, with its finish). Its request was sent, so it was probably billed: the row is settled with an
+    // estimate, and the recovered turn counts it before its next request. The estimate is the context the next step
+    // would send, prepared once as that step prepares it, which holds the cut-off request and what streamed of its
+    // reply. Each row is priced at its own model (the turn's fallback when a switch moved the response there), or at the
+    // Session's when that no longer resolves. A response that streamed to its end (the death came while its tools ran)
+    // is complete, so its row ends with an unknown finish and no error, which keeps its provider state for the next
+    // request; a row cut off mid-stream fails. One drain runs a Session at a time, so no row of this Session is streaming
+    // as its drain starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front
+    // of an idle marker (an interruption ends its busy period with one), one that a later response closed (the draft a
+    // fallback switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
     const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (sessionID: SessionSchema.ID) {
       const messages = yield* store.context(sessionID)
-      for (const message of messages
+      const stale = messages
         .slice(messages.findLastIndex((row) => row.type === "idle") + 1)
         .filter(
-          (row) =>
-            row.type === "assistant" &&
-            row.time.completed === undefined &&
-            row.retry === undefined,
-        )) {
-        const loaded = yield* context.load(yield* prepareContext(sessionID))
+          (row): row is SessionMessage.Assistant =>
+            row.type === "assistant" && row.time.completed === undefined && row.retry === undefined,
+        )
+      if (stale.length === 0) return
+      const loaded = yield* context.load(yield* prepareContext(sessionID))
+      const size = { input: estimate(loaded), output: 0 }
+      for (const message of stale) {
+        const spent = SessionUsage.estimate(
+          yield* context.resolveModel({ ...loaded.session, model: message.model }).pipe(
+            Effect.map((resolved) => resolved.cost),
+            Effect.orElseSucceed(() => loaded.model.cost),
+          ),
+          size,
+        )
+        if (message.time.streamed !== undefined) {
+          yield* bus.publish(SessionEvent.Step.Ended, {
+            sessionID,
+            assistantMessageID: message.id,
+            finish: "unknown",
+            ...spent,
+          })
+          continue
+        }
         yield* bus.publish(SessionEvent.Step.Failed, {
           sessionID,
           assistantMessageID: message.id,
           error: { type: "aborted", message: "The response was cut off when the process stopped" },
-          ...SessionUsage.estimate(loaded.model.cost, { input: estimate(loaded), output: 0 }),
+          ...spent,
         })
       }
     })
