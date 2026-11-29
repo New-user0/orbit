@@ -195,7 +195,7 @@ describe("the budget reminder of a turn with limits", () => {
     yield* s.resume
 
     expect(budgets(s.requests[0])[0]).not.toContain("Do not start new work")
-    expect(budgets(s.requests[1])[0]).toContain("Do not start new work")
+    expect(budgets(s.requests[1])[0]).toContain("Do not start new work; give your final answer now.")
     expect(budgets(s.requests[1])[0]).not.toContain("last one")
   })
 
@@ -287,6 +287,9 @@ describe("the budget reminder of a turn with limits", () => {
   // The hand-in's own result tells the model to end the turn, so the last step must not ask for the answer again.
   const acceptedLine = "The answer has been accepted. Close the turn with a short reply and no tool calls."
   const handInLine = `Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`
+  // The lines that ask for the answer: right on a turn that still owes it, and wrong once the hand-in is accepted.
+  const askLines = ["give your final answer now", "so your final answer has to come before that."]
+  const expectNoAsk = (text: string | undefined) => askLines.forEach((line) => expect(text).not.toContain(line))
   scenario("does not ask for the answer again on the last step once the hand-in is accepted", function* (s) {
     withProducer(s)
     s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
@@ -307,7 +310,47 @@ describe("the budget reminder of a turn with limits", () => {
     expect(budgets(s.requests[2])[0]).toContain(acceptedLine)
     expect(budgets(s.requests[2])[0]).not.toContain("must carry")
     expect(budgets(s.requests[2])[0]).not.toContain(handInLine)
+    // The last step also wraps up, and that line must not ask for the answer either.
+    expect(budgets(s.requests[2])[0]).toContain("A limit is nearly used up. Do not start new work.")
+    expect(budgets(s.requests[2])[0]).toContain(
+      "When any one of these limits is reached the turn stops at once and no reply is sent.",
+    )
+    expectNoAsk(budgets(s.requests[2])[0])
   })
+
+  // The wrap-up from 90 % of a cost or token limit, on a step that is not the last, once the hand-in is accepted.
+  for (const [name, turn, usage] of [
+    ["cost", { maxCost: Money.USD.make(10) }, { nonCachedInputTokens: 10, outputTokens: 8 }],
+    ["tokens", { maxTokens: 20 }, { nonCachedInputTokens: 10, outputTokens: 8 }],
+  ] as const)
+    scenario(
+      `does not ask for the answer again at 90 percent of the ${name} limit once the hand-in is accepted`,
+      function* (s) {
+        withProducer(s)
+        s.modelCost = [price]
+        s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+        yield* s.session.prompt({
+          sessionID,
+          text: "Work",
+          turn: { ...turn, output: { schema: { type: "object" } } },
+          resume: false,
+        })
+        yield* s.llm.push(
+          TestLLM.complete(
+            { reason: { normalized: "tool-calls" }, usage },
+            LLMEvent.toolCall({ id: `wrap-accepted-${name}`, name: SessionOutput.NAME, input: {} }),
+          ),
+          TestLLM.stop(),
+        )
+        yield* s.resume
+
+        expect(s.requests).toHaveLength(2)
+        expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toMatchObject({ latest: "accepted" })
+        expect(budgets(s.requests[1])[0]).toContain("A limit is nearly used up. Do not start new work.")
+        expect(budgets(s.requests[1])[0]).not.toContain("last one")
+        expectNoAsk(budgets(s.requests[1])[0])
+      },
+    )
 
   scenario("keeps asking for the answer in the last response of a turn without an output schema", function* (s) {
     withProducer(s)
@@ -317,14 +360,14 @@ describe("the budget reminder of a turn with limits", () => {
 
     expect(s.requests).toHaveLength(3)
     expect(budgets(s.requests[2])[0]).toContain("so the response itself must carry your final answer.")
+    askLines.forEach((line) => expect(budgets(s.requests[2])[0]).toContain(line))
     expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
   })
 
   for (const [name, second] of [
     [
       "rejected",
-      () =>
-        TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-rejected-out", name: SessionOutput.NAME, input: {} })),
+      () => TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-rejected-out", name: SessionOutput.NAME, input: {} })),
     ],
     ["not made", () => toolStep()],
   ] as const)
@@ -347,6 +390,7 @@ describe("the budget reminder of a turn with limits", () => {
       )
       expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
       expect(budgets(s.requests[2])[0]).not.toContain("must carry")
+      askLines.forEach((line) => expect(budgets(s.requests[2])[0]).toContain(line))
     })
 
   scenario("does not ask for the hand-in early once it is accepted", function* (s) {
@@ -369,6 +413,9 @@ describe("the budget reminder of a turn with limits", () => {
     expect(budgets(s.requests[1])[0]).toContain("- Steps: 1 of 3 used, 2 left.")
     expect(budgets(s.requests[1])[0]).not.toContain("Make that hand-in")
     expect(budgets(s.requests[1])[0]).not.toContain(handInLine)
+    // Neither the standing limit line nor a wrap-up asks for the answer on a step that is neither last nor at 90 %.
+    expect(budgets(s.requests[1])[0]).not.toContain("Do not start new work")
+    expectNoAsk(budgets(s.requests[1])[0])
   })
 
   scenario("never names the output tool on a turn without a structured answer", function* (s) {

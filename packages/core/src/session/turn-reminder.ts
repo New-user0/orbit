@@ -77,9 +77,12 @@ export const durable = (db: Database.Interface["db"]): Durable => ({
             ),
             "These figures count what was spent before this request, " +
               "subagents and background work such as compaction included.",
-            "When any one of these limits is reached the turn stops at once and no reply is sent, " +
-              `so ${answer} has to come before that.`,
-            ...(wrapUp ? [`A limit is nearly used up. Do not start new work; give ${answer} now.`] : []),
+            // Once the hand-in is accepted the answer is in: asking for it again would draw a second hand-in.
+            "When any one of these limits is reached the turn stops at once and no reply is sent" +
+              (accepted ? "." : `, so ${answer} has to come before that.`),
+            ...(wrapUp
+              ? ["A limit is nearly used up. Do not start new work" + (accepted ? "." : `; give ${answer} now.`)]
+              : []),
             ...handIn,
             ...(handInDue && !lastStep
               ? [
