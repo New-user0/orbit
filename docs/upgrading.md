@@ -5954,3 +5954,17 @@ keeps what it read of that folder for the life of the process, so the plugin loa
 **Affects:** people who develop a local plugin and install its packages while Orbit runs.
 
 **What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.
+
+### Control characters in `orb run` output, CLI JSON dumps and log lines are written out
+
+The default format of `orb run` (and `orb -p`) now writes control characters in the answer and in the thinking lines out as
+`\x1b`-style escapes; line breaks and tabs stay. `orb debug config`, `orb session export`, `orb stats` and `orb auth export`
+write them as `\uXXXX` in their JSON, which `JSON.parse` reads back as the original value. A log value or key that is not
+printable ASCII without a space, `=`, `"`, `\` or a backtick is written as quoted JSON in the log file and with
+`--print-logs`. `plain` and `progress` also write out U+2028 and U+2029, so a title or file name holding one shows as
+`\u{2028}`.
+
+**Affects:** scripts that read the default `orb run` output for control characters, and anything that matches a log value
+with such characters or a backtick.
+
+**What to do:** Read `--format json` or `stream-json` when you need the exact text of the answer.
