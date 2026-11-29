@@ -1,6 +1,6 @@
 import { define } from "@orbit/plugin/effect/plugin"
 import type { Entry } from "@orbit/schema/config"
-import { Duration, Effect, Schedule, Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
@@ -135,8 +135,12 @@ export function make(origin = "http://127.0.0.1:1234", interval: Duration.Input 
         yield* ctx.provider.reload()
       })
 
+      // The first discovery is awaited, so the Location's plugins count as applied only once a running LM Studio's
+      // models are in the catalog: the first session of a folder whose only models come from here, such as an ACP
+      // `session/new` that reads the catalog once, finds them. Each request has its own 1 second limit.
+      yield* refresh().pipe(Effect.ignore)
       // Keep the last successful inventory through transient outages instead of flickering model availability.
-      yield* refresh().pipe(Effect.ignore, Effect.repeat(Schedule.spaced(interval)), Effect.forkScoped)
+      yield* refresh().pipe(Effect.ignore, Effect.delay(interval), Effect.forever, Effect.forkScoped)
       const reload = Effect.fn("LMStudioPlugin.reload")(function* () {
         const next = configured(yield* config.entries(), origin)
         if (

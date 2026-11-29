@@ -20,9 +20,10 @@ export type Catalog = {
 
 /**
  * The folder has no enabled model, or no primary agent, so no session can start there. The model and agent routes answer
- * once the plugins already on the machine are applied, so this is the folder's answer at the time of the read and it is
- * not retried. A failed load is not kept, so the next request after a change (a model configured, or a provider package
- * whose install finished) reads again.
+ * once the plugins already on the machine are applied, and the Ollama, LM Studio and vLLM plugins count as applied only
+ * after their first discovery has answered or reached its 1 second limit per request. So this is the folder's answer at
+ * the time of the read and it is not retried. A failed load is not kept, so the next request after a change (a model
+ * configured, or a provider package whose install finished) reads again.
  */
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("ACPCatalogUnavailableError", {
   reason: Schema.Literals(["models", "agents"]),
@@ -145,8 +146,9 @@ export const make = Effect.fnUntraced(function* (client: OrbitClient) {
   })
 })
 
-// One read decides: the server holds the model and agent routes until the Location's plugins are applied, however long
-// that takes, so there is no timer here and no cap on the wait (FU-M5-021).
+// One read decides: the server holds the model and agent routes until the Location's plugins are applied, including the
+// first discovery of the local Ollama, LM Studio and vLLM servers, however long that takes, so there is no timer here
+// and no cap on the wait (FU-M5-021).
 const load = (client: OrbitClient, cwd: string) => read(client, cwd).pipe(Effect.withSpan("cli.acp.catalog.load"))
 
 const read = Effect.fnUntraced(function* (client: OrbitClient, cwd: string) {

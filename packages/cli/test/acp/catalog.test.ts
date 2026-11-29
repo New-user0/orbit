@@ -310,13 +310,12 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
     await using fixture = await createAcpFixture()
     const global = path.join(fixture.root, "config", "orbit.json")
     const verifier = await Bun.file(global).json()
-    // Ollama is asked at the fixture's model server, which has no Ollama routes, so a local Ollama adds no models.
+    // Ollama, LM Studio and vLLM are asked at the fixture's model server, which has none of their routes, so one of them
+    // running on its default port adds no models.
+    const local = { settings: { baseURL: verifier.providers.test.settings.baseURL } }
     await Bun.write(
       global,
-      JSON.stringify({
-        update: "disable",
-        providers: { ollama: { settings: { baseURL: verifier.providers.test.settings.baseURL } } },
-      }),
+      JSON.stringify({ update: "disable", providers: { ollama: local, lmstudio: local, vllm: local } }),
     )
     const folder = async (name: string, config?: Record<string, unknown>) => {
       const directory = path.join(fixture.home, name)
@@ -368,6 +367,47 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
       expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
       expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 15_000 : 2_000)
     }
+  }, 120_000)
+
+  // LM Studio needs no config: it is asked at its default port, and its models are what it answers. The catalog reads
+  // the model list once, so the first `session/new` of a folder whose only model comes from LM Studio has to find it,
+  // although LM Studio answers 300 ms after it is asked: the plugin's start waits for that first answer.
+  test("a folder whose only model comes from a slow LM Studio creates a session on the first request", async () => {
+    await using fixture = await createAcpFixture()
+    const global = path.join(fixture.root, "config", "orbit.json")
+    const verifier = await Bun.file(global).json()
+    const asked = { count: 0 }
+    using lmstudio = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname !== "/api/v1/models") return new Response("Not found", { status: 404 })
+        asked.count++
+        await Bun.sleep(300)
+        return Response.json({
+          models: [
+            { type: "llm", key: "slow-model", display_name: "Slow", loaded_instances: [], max_context_length: 8192 },
+          ],
+        })
+      },
+    })
+    const local = { settings: { baseURL: verifier.providers.test.settings.baseURL } }
+    await Bun.write(
+      global,
+      JSON.stringify({
+        update: "disable",
+        providers: { ollama: local, vllm: local, lmstudio: { settings: { baseURL: `${lmstudio.url.origin}/v1` } } },
+      }),
+    )
+    const cwd = path.join(fixture.home, "lmstudio-only")
+    await fs.mkdir(cwd, { recursive: true })
+    const acp = fixture.spawn({ TACHYON_API_KEY: undefined, TACHYON_CHAT_COMPLETION_BASE_URL: undefined })
+    await initialize(acp)
+
+    const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd, mcpServers: [] }))
+
+    expect(currentValue(created, "model")).toBe("lmstudio/slow-model")
+    expect(asked.count).toBeGreaterThan(0)
   }, 120_000)
 })
 

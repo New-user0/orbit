@@ -2400,6 +2400,11 @@ says "No enabled model is configured for this folder", or "No primary agent is a
 turned off. The refusal is not kept, so a later `session/new` reads again once a model is configured or a provider
 package has finished installing.
 
+LM Studio and vLLM used to look for their models in the background, which the 5 s of reading again covered. Like
+Ollama, they now count as applied only once their first look has answered, or each of its requests has reached its
+1 second limit, so a folder whose only models come from a local LM Studio or vLLM server gets a session on its first
+`session/new`. When one of these servers is slow to reply, the first answer in a folder waits for it, up to that limit.
+
 **Affects:** editors that use `orb acp`, and scripts that matched the internal error.
 
 **What to do:** configure a model (or turn a primary agent back on) for the folder, then start the session again.
