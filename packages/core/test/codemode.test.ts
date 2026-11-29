@@ -30,6 +30,7 @@ import { Network } from "@orbit/util/network"
 import { Cause, Effect, Exit, Fiber, Layer, PubSub, References, Schema, Stream } from "effect"
 import path from "node:path"
 import { location } from "./fixture/location"
+import { fakeProxy, proxyVariables } from "./fixture/web-proxy"
 import { it, testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { allowAllPermission } from "./lib/permission"
@@ -1255,6 +1256,111 @@ describe("CodeMode fetch connections", () => {
       }),
     )
   })
+})
+
+// FU-M4-r3-no-proxy (sweep-m6-a-web). A program's fetch takes the same path as WebFetch: one proxy decision, a direct
+// request to the checked address through a client that reads no proxy variable, the name to the proxy otherwise, and a
+// typed refusal for a proxy value that is not an http(s) address. Names under .test resolve to the local server only
+// through the configuration's resolver; a proxied request reaches only the fake proxy.
+describe("CodeMode fetch and proxy variables", () => {
+  const allowAll: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
+  const resolving = Effect.fn(function* (lookup: (name: string) => Promise<ReadonlyArray<string>>) {
+    const tools = yield* Tool.Service
+    yield* tools.transform((editor) => editor.web({ lookup }))
+  })
+  const attempt = (url: string) =>
+    run(
+      `try { const reply = await fetch("${url}"); return reply.status + " " + (await reply.text()) } catch (e) { return e.message }`,
+    ).pipe(Effect.map((result) => result.output.output))
+
+  // Each row of the class matrix (spec section 4) for Code Mode: the environment, the URL, and either "direct" (the
+  // local server answers and the proxy sees nothing) or the line the proxy must see for the name.
+  const rows: ReadonlyArray<
+    readonly [string, (port: number) => Record<string, string>, (port: number) => string, "direct" | ((port: number) => string)]
+  > = [
+    ["a bare entry for the host", () => ({ NO_PROXY: "example.test" }), (s) => `http://example.test:${s}/a`, "direct"],
+    ["a bare entry, for a subdomain it does not name", () => ({ NO_PROXY: "example.test" }), (s) => `http://www.example.test:${s}/a`, (s) => `GET http://www.example.test:${s}/a HTTP/1.1`],
+    ["a dotted entry, for the name itself", () => ({ NO_PROXY: ".example.test" }), (s) => `http://example.test:${s}/a`, "direct"],
+    ["a dotted entry, for a subdomain", () => ({ NO_PROXY: ".example.test" }), (s) => `http://a.example.test:${s}/a`, "direct"],
+    ["a host:port entry, for that port", (s) => ({ NO_PROXY: `example.test:${s}` }), (s) => `http://example.test:${s}/a`, "direct"],
+    ["a host:port entry, for the default port", (s) => ({ NO_PROXY: `example.test:${s}` }), () => "http://example.test/a", () => "GET http://example.test/a HTTP/1.1"],
+    ["a NO_PROXY of *", () => ({ NO_PROXY: "*" }), (s) => `http://example.test:${s}/a`, "direct"],
+    ["a literal address", () => ({}), (s) => `http://127.0.0.1:${s}/a`, "direct"],
+    ["localhost", () => ({}), (s) => `http://localhost:${s}/a`, "direct"],
+  ]
+  for (const [label, bypass, target, expected] of rows)
+    web.live(`with ${label}, ${expected === "direct" ? "connects directly to the checked address" : "sends the name to the proxy"}`, () =>
+      Effect.gen(function* () {
+        const proxy = yield* fakeProxy
+        const { hits, server } = yield* serve
+        const port = server.port ?? 0
+        yield* proxyVariables(
+          { HTTPS_PROXY: proxy.url, HTTP_PROXY: proxy.url, ...bypass(port) },
+          Effect.gen(function* () {
+            yield* seed(allowAll)
+            yield* resolving(async () => ["127.0.0.1"])
+
+            const output = yield* attempt(target(port))
+            if (expected === "direct") {
+              expect(output).toBe("200 served")
+              expect(hits).toEqual(["GET /a"])
+              expect(proxy.state.connections).toBe(0)
+              return
+            }
+            expect(proxy.lines[0]).toBe(expected(port))
+            expect(hits).toEqual([])
+          }),
+        )
+      }),
+    )
+
+  web.live("a direct request ignores proxy variables set after the decision", () =>
+    Effect.gen(function* () {
+      const proxy = yield* fakeProxy
+      const { hits, server } = yield* serve
+      yield* proxyVariables(
+        {},
+        Effect.gen(function* () {
+          yield* seed(allowAll)
+          // No proxy is configured when the request decides how to connect; one appears while its host is resolved.
+          yield* resolving(async () => {
+            process.env.HTTP_PROXY = proxy.url
+            process.env.HTTPS_PROXY = proxy.url
+            return ["127.0.0.1"]
+          })
+
+          expect(yield* attempt(`http://late.example.test:${server.port}/a`)).toBe("200 served")
+          expect(hits).toEqual(["GET /a"])
+          expect(proxy.state.connections).toBe(0)
+        }),
+      )
+    }),
+  )
+
+  for (const [label, value] of [
+    ["an address with no scheme", (port: number) => `127.0.0.1:${port}`],
+    ["a socks5: address", (port: number) => `socks5://127.0.0.1:${port}`],
+    ["text that does not parse", () => "http://["],
+  ] as const)
+    web.live(`a proxy variable that is not an http(s) address fails the fetch with WebProxyError naming it: ${label}`, () =>
+      Effect.gen(function* () {
+        const proxy = yield* fakeProxy
+        const { hits, server } = yield* serve
+        yield* proxyVariables(
+          { HTTPS_PROXY: value(proxy.port) },
+          Effect.gen(function* () {
+            yield* seed(allowAll)
+            yield* resolving(async () => ["127.0.0.1"])
+
+            // Windows has one variable for both spellings, so the name is the one the decision read first.
+            expect(yield* attempt(`http://intranet.example.test:${server.port}/a`)).toMatch(/https_proxy/i)
+            // Nothing falls back to a direct connection while a proxy is configured.
+            expect(hits).toEqual([])
+            expect(proxy.state.connections).toBe(0)
+          }),
+        )
+      }),
+    )
 })
 
 function updated() {

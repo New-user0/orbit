@@ -14,20 +14,34 @@ import { SideQuery } from "@orbit/core/side-query"
 import { Document, Info } from "@orbit/schema/config"
 import { Tool } from "@orbit/core/tool"
 import { WebFetchTool } from "@orbit/core/tool/plugin/webfetch"
-import { proxyFor } from "../src/tool/web-pin"
+import { proxyFor, WebPin } from "../src/tool/web-pin"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Image } from "@orbit/core/image"
+import { Network } from "@orbit/util/network"
+import path from "node:path"
+import { fakeProxy, fakeSite, proxyVariables } from "./fixture/web-proxy"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
 
+// What sweep-m6-a-web adds to WebPin (spec section 2), read through its planned shape so that this file typechecks
+// before it exists. Once it does, `planned` is `WebPin` itself.
+const planned = WebPin as typeof WebPin & {
+  readonly route: (url: URL, environment: Readonly<Record<string, string | undefined>>) => unknown
+  readonly bypasses: (url: URL, list: string | undefined) => boolean
+  readonly WebProxyError: abstract new (...args: never) => Error
+}
+
 // No test resolves a real name: a name answers with `addresses[name]`, or with a public address.
 const publicAddress = "93.184.216.34"
 const lookups: string[] = []
 let addresses: Record<string, ReadonlyArray<string> | Error> = {}
+// Runs while a name is looked up, which is after the request decided whether it goes through a proxy.
+let duringLookup: (name: string) => void = () => {}
 const lookup = async (name: string) => {
   lookups.push(name)
+  duringLookup(name)
   const answer = addresses[name] ?? [publicAddress]
   if (answer instanceof Error) throw answer
   return answer
@@ -144,6 +158,7 @@ const reset = () => {
   assertions.length = 0
   lookups.length = 0
   addresses = {}
+  duringLookup = () => {}
   respond = () => Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 }
 
@@ -1285,28 +1300,6 @@ describe("WebFetchTool address guard and pinning", () => {
   )
 
   const P = "http://proxy.test:3128"
-  for (const [label, values] of [
-    ["a NO_PROXY entry for the host", { HTTPS_PROXY: P, NO_PROXY: "example.com" }],
-    ["a NO_PROXY entry for its domain", { HTTPS_PROXY: P, NO_PROXY: ".example.com,other.test" }],
-    ["a NO_PROXY of *", { HTTPS_PROXY: P, NO_PROXY: "*" }],
-    ["a NO_PROXY entry for its port", { HTTPS_PROXY: P, NO_PROXY: "example.com:8443" }],
-    ["a proxy value that is not an http address", { HTTPS_PROXY: "socks5://proxy.test:1080" }],
-  ] as const) {
-    it.effect(`pins the checked address with ${label}`, () =>
-      withProxyEnvironment(
-        values,
-        Effect.gen(function* () {
-          reset()
-          const registry = yield* Tool.Service
-
-          yield* run(registry, { url: "https://example.com:8443/x", prompt: "q" })
-          expect(requests[0]?.url).toBe(`https://${publicAddress}:8443/x`)
-          expect(requests[0]?.init).not.toHaveProperty("proxy")
-          expect(lookups).toEqual(["example.com"])
-        }),
-      ),
-    )
-  }
 
   // The reference takes one proxy for every URL, from the first of these that is set, the lowercase spelling first.
   for (const [label, values, url, proxy] of [
@@ -1387,6 +1380,282 @@ describe("proxyFor", () => {
     expect(proxyFor(url, { ...environment, no_proxy: "example.com" })).toBeUndefined()
     for (const target of ["https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://app.localhost/"])
       expect(proxyFor(new URL(target), environment)).toBeUndefined()
+  })
+})
+
+// FU-M4-r3-no-proxy (sweep-m6-a-web). A request that connects directly goes to the checked address through a client
+// that reads no proxy variable, and a request that goes through the proxy is for the name. These rows drive the real
+// transport against a fake proxy and a fake site on this machine: a name resolves to the site through `addresses`.
+describe("WebFetchTool proxy and direct connections", () => {
+  // The harness refuses any request for a name that is not this machine's. A proxied request is for the name and is
+  // sent only to the fake proxy, so it is let through when the proxy it goes to is that one.
+  const throughFakeProxy = (proxy: string) =>
+    Object.assign(
+      (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        const proxied = init?.proxy !== undefined && String(init.proxy).startsWith(proxy)
+        if (proxied || ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return fetch(input, init)
+        return Promise.reject(new Error(`test attempted network request: ${url.href}`))
+      },
+      { preconnect: fetch.preconnect },
+    )
+  const names = ["example.com", "www.example.com", "a.example.com", "intranet", "late", "other.test", "localhost"]
+  const fetchThrough = Effect.fn(function* (proxy: string, url: string) {
+    const registry = yield* Tool.Service
+    return yield* run(registry, { url, prompt: "q", timeout: 10 }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, throughFakeProxy(proxy)),
+    )
+  })
+
+  live.live("a host that NO_PROXY names is fetched directly from its checked address; the proxy sees no connection", () =>
+    Effect.gen(function* () {
+      const proxy = yield* fakeProxy
+      const site = yield* fakeSite
+      yield* proxyVariables(
+        { HTTPS_PROXY: proxy.url, HTTP_PROXY: proxy.url, NO_PROXY: "intranet" },
+        Effect.gen(function* () {
+          reset()
+          addresses = Object.fromEntries(names.map((name) => [name, ["127.0.0.1"]]))
+          yield* allowLocal
+
+          // A name with no dot keeps its http: scheme, so the plain site answers it.
+          const settled = yield* fetchThrough(proxy.url, `http://intranet:${site.port}/page`)
+          expect(settled).toMatchObject({ status: "completed", content: [{ type: "text", text: "site" }] })
+          expect(site.requests).toEqual([{ host: `intranet:${site.port}`, path: "/page" }])
+          expect(lookups).toEqual(["intranet"])
+          expect(proxy.state.connections).toBe(0)
+        }),
+      )
+    }),
+  )
+
+  // Each row of the class matrix (spec section 4): the environment, the URL, and whether it connects directly to the
+  // checked address or goes to the proxy for the name. An https: page reaches the plain site only as a connection, since
+  // its handshake gets no answer, so a direct row is read from the connections the site and the proxy saw.
+  const rows: ReadonlyArray<
+    readonly [string, (proxy: string) => Record<string, string>, (port: number) => string, "direct" | ((port: number) => string)]
+  > = [
+    ["a bare entry for the host", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p, NO_PROXY: "example.com" }), (s) => `https://example.com:${s}/x`, "direct"],
+    ["a bare entry, for a subdomain it does not name", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p, NO_PROXY: "example.com" }), (s) => `https://www.example.com:${s}/x`, (s) => `CONNECT www.example.com:${s} HTTP/1.1`],
+    ["a dotted entry, for the name itself", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p, NO_PROXY: ".example.com" }), (s) => `https://example.com:${s}/x`, "direct"],
+    ["a dotted entry, for a subdomain", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p, NO_PROXY: ".example.com" }), (s) => `https://a.example.com:${s}/x`, "direct"],
+    ["a host:port entry, for that port", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p }), (s) => `https://example.com:${s}/x`, "direct"],
+    ["a host:port entry, for the default port", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p }), () => "https://example.com/x", () => "CONNECT example.com:443 HTTP/1.1"],
+    ["a NO_PROXY of *", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p, NO_PROXY: "*" }), (s) => `https://example.com:${s}/x`, "direct"],
+    ["a literal address", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p }), (s) => `http://127.0.0.1:${s}/x`, "direct"],
+    ["localhost", (p) => ({ HTTPS_PROXY: p, HTTP_PROXY: p }), (s) => `http://localhost:${s}/x`, "direct"],
+  ]
+  for (const [label, environment, target, expected] of rows)
+    live.live(`with ${label}, ${expected === "direct" ? "connects directly to the checked address" : "sends the name to the proxy"}`, () =>
+      Effect.gen(function* () {
+        const proxy = yield* fakeProxy
+        const site = yield* fakeSite
+        // The host:port rows name the site's own port, which is only known once it listens.
+        const values = label.startsWith("a host:port")
+          ? { ...environment(proxy.url), NO_PROXY: `example.com:${site.port}` }
+          : environment(proxy.url)
+        yield* proxyVariables(
+          values,
+          Effect.gen(function* () {
+            reset()
+            addresses = Object.fromEntries(names.map((name) => [name, ["127.0.0.1"]]))
+            yield* allowLocal
+
+            yield* fetchThrough(proxy.url, target(site.port))
+            if (expected === "direct") {
+              expect(proxy.lines).toEqual([])
+              expect(proxy.state.connections).toBe(0)
+              expect(site.state.connections).toBeGreaterThan(0)
+              return
+            }
+            expect(proxy.lines[0]).toBe(expected(site.port))
+            expect(site.state.connections).toBe(0)
+            expect(lookups).toEqual([])
+          }),
+        )
+      }),
+    )
+
+  live.live("a direct request ignores proxy variables set after the decision", () =>
+    Effect.gen(function* () {
+      const proxy = yield* fakeProxy
+      const site = yield* fakeSite
+      yield* proxyVariables(
+        {},
+        Effect.gen(function* () {
+          reset()
+          addresses = { late: ["127.0.0.1"] }
+          // No proxy is configured when the request decides how to connect. One appears while its host is looked up,
+          // after that decision and before the connection, which must not read it.
+          duringLookup = () => {
+            process.env.HTTP_PROXY = proxy.url
+            process.env.HTTPS_PROXY = proxy.url
+          }
+          yield* allowLocal
+
+          const settled = yield* fetchThrough(proxy.url, `http://late:${site.port}/page`)
+          expect(settled).toMatchObject({ status: "completed", content: [{ type: "text", text: "site" }] })
+          expect(site.requests).toEqual([{ host: `late:${site.port}`, path: "/page" }])
+          expect(proxy.state.connections).toBe(0)
+        }),
+      )
+    }),
+  )
+
+  for (const [label, value] of [
+    ["an address with no scheme", (port: number) => `127.0.0.1:${port}`],
+    ["a socks5: address", (port: number) => `socks5://127.0.0.1:${port}`],
+    ["text that does not parse", () => "http://["],
+  ] as const)
+    live.live(`a proxy variable that is not an http(s) address fails the request with WebProxyError naming it: ${label}`, () =>
+      Effect.gen(function* () {
+        const proxy = yield* fakeProxy
+        const site = yield* fakeSite
+        yield* proxyVariables(
+          { HTTPS_PROXY: value(proxy.port) },
+          Effect.gen(function* () {
+            reset()
+            addresses = { intranet: ["127.0.0.1"] }
+            yield* allowLocal
+
+            const settled = yield* fetchThrough(proxy.url, `http://intranet:${site.port}/page`)
+            expect(settled.status).toBe("error")
+            // Windows has one variable for both spellings, so the name is the one the decision read first.
+            expect(settled.error?.message).toMatch(/https_proxy/i)
+            // Orbit never falls back to a direct connection while a proxy is configured.
+            expect(site.state.connections).toBe(0)
+            expect(site.requests).toEqual([])
+            expect(proxy.state.connections).toBe(0)
+          }),
+        )
+      }),
+    )
+
+  // The certificate of the TLS site is valid for localhost and 127.0.0.1, and is issued by a private test CA, which
+  // these rows trust the way `orb` does (ORBIT_CA_CERTS).
+  const tlsFixture = (name: string) => path.join(import.meta.dir, "..", "..", "util", "test", "fixture", "tls", name)
+  const trustingTestCA = Effect.acquireRelease(
+    Effect.sync(() => {
+      const saved = { fetch: globalThis.fetch, ca: process.env.ORBIT_CA_CERTS }
+      process.env.ORBIT_CA_CERTS = tlsFixture("ca.pem")
+      Network.install(process.env)
+      return saved
+    }),
+    (saved) =>
+      Effect.sync(() => {
+        globalThis.fetch = saved.fetch
+        if (saved.ca === undefined) delete process.env.ORBIT_CA_CERTS
+        else process.env.ORBIT_CA_CERTS = saved.ca
+      }),
+  )
+  const secureSite = Effect.acquireRelease(
+    Effect.promise(async () => {
+      const hits: Array<string> = []
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        tls: {
+          cert: await Bun.file(tlsFixture("server.pem")).text(),
+          key: await Bun.file(tlsFixture("server.key")).text(),
+        },
+        fetch: (request) => {
+          hits.push(`${request.headers.get("host")} ${new URL(request.url).pathname}`)
+          return new Response("served over TLS", { headers: { "content-type": "text/plain" } })
+        },
+      })
+      return { hits, server }
+    }),
+    (secure) => Effect.promise(() => secure.server.stop(true)),
+  )
+
+  live.live("a pinned https request checks the certificate for the name, not the address", () =>
+    Effect.gen(function* () {
+      const proxy = yield* fakeProxy
+      const secure = yield* secureSite
+      yield* trustingTestCA
+      yield* proxyVariables(
+        { HTTPS_PROXY: proxy.url, HTTP_PROXY: proxy.url, NO_PROXY: "other.test" },
+        Effect.gen(function* () {
+          reset()
+          addresses = { "other.test": ["127.0.0.1"], localhost: ["127.0.0.1"] }
+          yield* allowLocal
+
+          // localhost is in the certificate, and the request connects directly.
+          expect(yield* fetchThrough(proxy.url, `https://localhost:${secure.server.port}/name`)).toMatchObject({
+            status: "completed",
+            content: [{ type: "text", text: "served over TLS" }],
+          })
+          expect(secure.hits).toEqual([`localhost:${secure.server.port} /name`])
+
+          // other.test connects to 127.0.0.1, which the certificate is valid for, but the request is for other.test,
+          // which it is not valid for: the handshake is refused and nothing is sent.
+          expect((yield* fetchThrough(proxy.url, `https://other.test:${secure.server.port}/other`)).status).toBe("error")
+          expect(secure.hits).toEqual([`localhost:${secure.server.port} /name`])
+          expect(proxy.state.connections).toBe(0)
+        }),
+      )
+    }),
+  )
+})
+
+// One proxy decision (`WebPin.route`) and one bypass parser (`WebPin.bypasses`), with the reference's rules: the first
+// set of https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY; no_proxy before NO_PROXY; a bare entry for the exact name, a
+// dotted one for the name and its subdomains, host:port exact, * alone for every host. The environment is passed in,
+// because on Windows the two spellings of a variable are one.
+describe("WebPin.route and WebPin.bypasses", () => {
+  const P = "http://proxy.test:3128"
+  const url = new URL("https://example.com/x")
+
+  test("goes through the proxy, or directly when none is set or the bypass list names the host", () => {
+    expect(planned.route(url, { HTTPS_PROXY: P })).toEqual({ proxy: `${P}/` })
+    expect(planned.route(new URL("http://example.com/x"), { HTTPS_PROXY: P })).toEqual({ proxy: `${P}/` })
+    expect(planned.route(url, {})).toEqual({ direct: true })
+    expect(planned.route(url, { HTTPS_PROXY: P, NO_PROXY: "example.com" })).toEqual({ direct: true })
+    expect(planned.route(new URL("https://www.example.com/x"), { HTTPS_PROXY: P, NO_PROXY: "example.com" })).toEqual({
+      proxy: `${P}/`,
+    })
+    for (const target of ["https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://app.localhost/"])
+      expect(planned.route(new URL(target), { HTTPS_PROXY: P })).toEqual({ direct: true })
+  })
+
+  test("reads no_proxy before NO_PROXY", () => {
+    const environment = { HTTPS_PROXY: P, no_proxy: "a", NO_PROXY: "b" }
+    expect(planned.route(new URL("https://a/x"), environment)).toEqual({ direct: true })
+    expect(planned.route(new URL("https://b/x"), environment)).toEqual({ proxy: `${P}/` })
+  })
+
+  test.each([
+    ["an address with no scheme", { https_proxy: "proxy.corp:3128" }, "https_proxy"],
+    ["a socks5: address", { HTTPS_PROXY: "socks5://p" }, "HTTPS_PROXY"],
+    ["text that does not parse", { http_proxy: "http://[" }, "http_proxy"],
+    ["a first variable that is unusable, before a usable one", { https_proxy: "proxy.corp:3128", HTTP_PROXY: P }, "https_proxy"],
+  ])("refuses %s with a WebProxyError that names the variable", (_label, environment, variable) => {
+    const answer = planned.route(url, environment)
+    expect(answer).toBeInstanceOf(planned.WebProxyError)
+    expect((answer as Error).message).toContain(variable)
+  })
+
+  test.each([
+    ["https://example.com/", "example.com", true],
+    ["https://www.example.com/", "example.com", false],
+    ["https://example.com/", "EXAMPLE.com", true],
+    ["https://example.com/", ".example.com", true],
+    ["https://a.b.example.com/", ".example.com", true],
+    ["https://notexample.com/", ".example.com", false],
+    ["https://example.com:8443/", "example.com:8443", true],
+    ["https://example.com/", "example.com:8443", false],
+    ["https://example.com/", "example.com:443", true],
+    ["http://example.com/", "example.com:80", true],
+    ["http://example.com/", "example.com:443", false],
+    ["https://example.com/", "*", true],
+    ["https://example.com/", "other.test,example.com", true],
+    ["https://example.com/", "other.test example.com", true],
+    ["https://example.com/", "other.test", false],
+    ["https://127.0.0.1/", "127.0.0.1", true],
+    ["https://example.com/", "", false],
+    ["https://example.com/", undefined, false],
+  ])("bypasses(%s, %p) is %p", (target, list, expected) => {
+    expect(planned.bypasses(new URL(target), list)).toBe(expected)
   })
 })
 
