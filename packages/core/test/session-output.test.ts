@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
+import { eq } from "drizzle-orm"
 import { Effect, Exit, Schema } from "effect"
 import path from "path"
 import { SessionOutput } from "@orbit/core/session/output"
+import { SessionMessageTable } from "@orbit/core/session/sql"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { scenario, sessionID } from "./lib/runner"
@@ -408,6 +410,44 @@ describe("SessionOutput.compile", () => {
     expect(result.validate({ list: Array.from({ length: 2_100 }, () => "x") })).toEqual([])
   })
 
+  // Each node of the chain also checks the type, so every hop is followed by recursion and counts against the cap.
+  test("follows 2,048 references that also check something, and refuses the next one", () => {
+    const chain = (length: number) =>
+      compiled({
+        type: "object",
+        $ref: "#/$defs/d0",
+        $defs: Object.fromEntries(
+          Array.from({ length }, (_, index) => [
+            `d${index}`,
+            index === length - 1 ? { type: "object" } : { $ref: `#/$defs/d${index + 1}`, type: "object" },
+          ]),
+        ),
+      })
+
+    expect(chain(2_048).validate({})).toEqual([])
+    expect(chain(2_049).validate({}).map((failure) => failure.reason)).toEqual(["is checked through too many references"])
+  })
+
+  test("lets true accept any value and false refuse every one, also as a branch of a combinator", () => {
+    const result = compiled({
+      type: "object",
+      properties: { any: { anyOf: [{ type: "string" }, true] }, never: { not: true }, none: false },
+    })
+
+    expect(result.validate({ any: 1 })).toEqual([])
+    expect(result.validate({ never: 1 }).map((failure) => failure.pointer)).toEqual(["/never"])
+    expect(result.validate({ none: 1 })).toEqual([{ pointer: "/none", reason: "no value is allowed here" }])
+  })
+
+  // At 400 levels the leaf's own property is checked one level past the limit, by `true`, which checks nothing.
+  test("checks an answer nested to the depth limit, and calls only a deeper one too deep", () => {
+    const result = compiled({ type: "object", properties: { next: { $ref: "#" } }, additionalProperties: true })
+    const nest = (levels: number): unknown => (levels === 0 ? { leaf: 1 } : { next: nest(levels - 1) })
+
+    expect(result.validate(nest(400))).toEqual([])
+    expect(result.validate(nest(401)).map((failure) => failure.reason)).toEqual(["is nested too deeply to check"])
+  })
+
   test("counts nesting, not chained references, against the depth limit", () => {
     const defs = Object.fromEntries(
       Array.from({ length: 70 }, (_, index) => [`d${index}`, index === 69 ? { type: "string" } : { $ref: `#/$defs/d${index + 1}` }]),
@@ -542,6 +582,34 @@ describe("SessionOutput.progress", () => {
     const rows = yield* SessionOutput.handInRows(s.db, sessionID, -1)
     expect(rows.map((row) => row.id)).toEqual(assistants.slice(2, 6).map((message) => message.id))
     expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
+    // A turn that began after the rejected hand-in counts only the accepted one after it.
+    expect(yield* SessionOutput.progress(s.db, sessionID, rows[2]!.seq)).toEqual({ latest: "accepted", rejected: 0 })
+
+    // Only a tool part is a hand-in: an edited or imported row whose text part carries the tool's name is not one.
+    const prose = yield* s.db
+      .select()
+      .from(SessionMessageTable)
+      .where(eq(SessionMessageTable.id, assistants[0]!.id))
+      .get()
+      .pipe(Effect.orDie)
+    const last = rows.at(-1)!
+    yield* s.db
+      .insert(SessionMessageTable)
+      .values({
+        ...prose!,
+        id: `${prose!.id}named` as never,
+        seq: last.seq + 1_000,
+        data: {
+          ...prose!.data,
+          content: (prose!.data as unknown as { content: Array<Record<string, unknown>> }).content.map((part) => ({
+            ...part,
+            name: SessionOutput.NAME,
+          })),
+        } as never,
+      })
+      .run()
+      .pipe(Effect.orDie)
+    expect((yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)).toEqual(rows.map((row) => row.id))
   })
 })
 

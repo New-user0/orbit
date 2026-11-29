@@ -441,10 +441,9 @@ function walk(node: unknown, value: unknown, pointer: string, run: Run): boolean
 
 /** Checks `value` against one schema node at the current depth. */
 function holds(node: unknown, value: unknown, pointer: string, run: Run): boolean {
-  if (node === true) return true
   if (node === false) return fail(run, pointer, "no value is allowed here")
-  if (!isObject(node)) return true
-  return apply(node, value, pointer, run)
+  // Admission lets only an object, true or false through, so a node that is not an object here is true.
+  return isObject(node) ? apply(node, value, pointer, run) : true
 }
 
 /** Whether `value` follows `node`, without recording why not. */
