@@ -109,9 +109,10 @@ describe("acp catalog service", () => {
     ),
   )
 
-  // Forced timing: the server holds the model read, as it does while the Location's plugins activate. The load waits for
-  // that one read however long it takes: the test clock passes 30 seconds, six times the old cap, before the answer.
-  it.effect("a slow activation is waited for, with no cap", () => {
+  // Forced timing: the server holds the model read, as it does while the Location's plugins activate. The load sets no
+  // client-side timeout on that one read: the test clock passes 30 seconds before the answer, and the read still decides.
+  // The removal of the old retry cap is pinned by 'an empty model list is answered by one read, at once'.
+  it.effect("a held model read has no client-side timeout", () => {
     const gate = { held: true, release: Promise.withResolvers<void>() }
     return withCatalog(
       {
@@ -137,10 +138,10 @@ describe("acp catalog service", () => {
     )
   })
 
-  // Forced timing: the caller is interrupted while the model read is held. Its wait ends at once. The load it started is
-  // shared, so a get that comes next joins it without a second read; when the read then answers with no model, the
-  // failure is not kept, and a later get reads again.
-  it.effect("an interrupt during the held read ends the load and leaves no entry", () => {
+  // Forced timing: the caller is interrupted while the model read is held. Its wait ends at once, but the load it started
+  // is shared and goes on, so a get that comes next joins it without a second read; when the read then answers with no
+  // model, the failure is not kept, and a later get reads again.
+  it.effect("an interrupted caller stops waiting; the shared read goes on and its failure is not kept", () => {
     const gate = { held: true, release: Promise.withResolvers<void>() }
     return withCatalog(
       {
