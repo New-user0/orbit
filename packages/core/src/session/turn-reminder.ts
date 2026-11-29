@@ -52,17 +52,18 @@ export const durable = (db: Database.Interface["db"]): Durable => ({
           : [{ name: "Tokens", used: spent.tokens, max: options.maxTokens, show: whole }]),
       ]
       const lastStep = options.maxSteps !== undefined && options.maxSteps - spent.steps <= 1
-      const answered = options.output
-        ? (yield* SessionOutput.progress(db, input.session.id, options.seq)).latest === "accepted"
-        : true
+      const noOutput = !options.output
+      const accepted =
+        !noOutput && (yield* SessionOutput.progress(db, input.session.id, options.seq)).latest === "accepted"
+      const owed = !noOutput && !accepted
       // A hand-in is a tool call, and an accepted one still needs a further request to close the turn. With a step
       // limit, the hand-in therefore has to arrive one step earlier than a plain written answer.
-      const handInDue = !answered && options.maxSteps !== undefined && options.maxSteps - spent.steps <= 2
+      const handInDue = owed && options.maxSteps !== undefined && options.maxSteps - spent.steps <= 2
       const wrapUp = lastStep || handInDue || limits.some((limit) => limit.used >= limit.max * WRAP_UP)
       const answer = "your final answer"
-      const handIn = answered
-        ? []
-        : [`Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`]
+      const handIn = owed
+        ? [`Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`]
+        : []
 
       return [
         {
@@ -85,10 +86,14 @@ export const durable = (db: Database.Interface["db"]): Durable => ({
                   "Make that hand-in in this response: once it is accepted, one more request is needed to close the turn.",
                 ]
               : []),
+            // After an accepted hand-in the answer is already in, and the hand-in's result asked for the turn to end.
             ...(lastStep
               ? [
-                  "This response is the last one of the turn. Tool calls made in it get no follow-up request" +
-                    (answered ? `, so the response itself must carry ${answer}.` : "."),
+                  "This response is the last one of the turn. " +
+                    (accepted
+                      ? "The answer has been accepted. Close the turn with a short reply and no tool calls."
+                      : "Tool calls made in it get no follow-up request" +
+                        (noOutput ? `, so the response itself must carry ${answer}.` : ".")),
                 ]
               : []),
           ].join("\n"),

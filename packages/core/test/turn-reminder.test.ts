@@ -348,6 +348,28 @@ describe("the budget reminder of a turn with limits", () => {
       expect(budgets(s.requests[2])[0]).not.toContain("must carry")
     })
 
+  scenario("does not ask for the hand-in early once it is accepted", function* (s) {
+    withProducer(s)
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({
+      sessionID,
+      text: "Work",
+      turn: { maxSteps: 3, output: { schema: { type: "object" } } },
+      resume: false,
+    })
+    yield* s.llm.push(
+      TestLLM.toolCalls(LLMEvent.toolCall({ id: "early-accepted-out", name: SessionOutput.NAME, input: {} })),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    // Two of the three steps are left, where a turn that still owes the hand-in is asked to make it now.
+    expect(s.requests).toHaveLength(2)
+    expect(budgets(s.requests[1])[0]).toContain("- Steps: 1 of 3 used, 2 left.")
+    expect(budgets(s.requests[1])[0]).not.toContain("Make that hand-in")
+    expect(budgets(s.requests[1])[0]).not.toContain(handInLine)
+  })
+
   scenario("never names the output tool on a turn without a structured answer", function* (s) {
     withProducer(s)
     yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
