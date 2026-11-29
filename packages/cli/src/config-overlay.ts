@@ -445,26 +445,21 @@ async function settingsFile(value: string, cwd: string) {
   const stat = await fs.stat(typed).catch(() => undefined)
   if (!stat?.isFile()) throw refuse("is not a file that exists and is not JSON")
   if (stat.size > MAX_BYTES) throw refuse(`is ${stat.size} bytes; the most one run takes is ${MAX_BYTES}`)
-  // A failure after the stat (permission denied, a file another program holds open) names the flag, like the rest.
-  const unreadable = (error: unknown) => refuse(`could not be read: ${errorMessage(error)}`)
-  const file = await fs.realpath(typed).catch((error) => {
-    throw unreadable(error)
-  })
-  const bytes = await Bun.file(file)
-    .arrayBuffer()
-    .then(
-      (buffer) => new Uint8Array(buffer),
-      (error) => {
-        throw unreadable(error)
-      },
-    )
-  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))
+  // A failure after the stat (permission denied, a file another program holds open, a file removed since) names the
+  // flag, like the rest, whether resolving the file or reading it fails.
+  const read = await fs
+    .realpath(typed)
+    .then(async (file) => ({ file, bytes: new Uint8Array(await Bun.file(file).arrayBuffer()) }))
+    .catch((error) => {
+      throw refuse(`could not be read: ${errorMessage(error)}`)
+    })
+  if ((read.bytes[0] === 0xff && read.bytes[1] === 0xfe) || (read.bytes[0] === 0xfe && read.bytes[1] === 0xff))
     throw refuse("is UTF-16; save it as UTF-8")
-  const text = new TextDecoder().decode(bytes)
+  const text = new TextDecoder().decode(read.bytes)
   // An empty file is an empty document, as in any other config file, and there is nothing for the server to load.
   if (text.trim() === "") return { path: undefined, servers: 0 }
   const document = object(`${flag} ${shown(value)}`, parseJsonc(`${flag} ${shown(value)}`, text))
-  return { path: file, servers: serverCount(document) }
+  return { path: read.file, servers: serverCount(document) }
 }
 
 // What a value says about itself in an error: short, and without characters that act on a terminal.
