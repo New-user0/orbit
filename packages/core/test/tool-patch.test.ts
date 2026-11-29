@@ -1775,6 +1775,22 @@ describe("PatchTool hunk order", () => {
       files: { "a.txt": "a1\na2\n" },
       patch: patch("*** Delete File: a.txt", "*** Add File: a.txt\n+new"),
       expected: { "a.txt": "new\n" },
+      // The add follows the delete, so it shows a new file, not the deleted text replaced.
+      before: ["a1\na2\n", ""],
+    },
+    {
+      name: "an update of a, then an add of a, shows the updated text replaced",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Add File: a.txt\n+new"),
+      expected: { "a.txt": "new\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+    },
+    {
+      name: "an add of d, then a move of c onto d, shows the added text replaced",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch("*** Add File: d.txt\n+d1", moveCD),
+      expected: { "c.txt": undefined, "d.txt": "C1\nc2\n" },
+      before: ["", "c1\nc2\n", "d1\n"],
     },
     {
       name: "two updates of a apply in order (control)",
