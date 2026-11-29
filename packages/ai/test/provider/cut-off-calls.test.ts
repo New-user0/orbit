@@ -237,6 +237,20 @@ describe("a response that does not show it finished", () => {
     )
   })
 
+  // The cut-off call ahead of it makes the finish `unknown`, but a no-argument call that ended with the stream still runs.
+  chatFixtures.forEach((row) => {
+    it.effect(`OpenAI Chat runs a call with no arguments behind a cut-off one when ${row.name}`, () =>
+      Effect.gen(function* () {
+        const result = yield* run(row.request, row.stream(cutOff, ""))
+
+        expect(result.calls).toHaveLength(1)
+        expect(result.calls[0]).toMatchObject({ id: "call_1", name: "write", input: {} })
+        expect(result.seen.filter(LLMEvent.is.toolInputError)).toHaveLength(0)
+        expect(result.finishes[0].reason.normalized).toBe("unknown")
+      }),
+    )
+  })
+
   it.effect("OpenAI Chat fails a stream without a finish_reason by default and never calls the cut-off call", () =>
     Effect.gen(function* () {
       const result = yield* run(chat.request(), sseEvents(...chat.calls([cutOff])))
@@ -501,23 +515,44 @@ describe("a call whose arguments are not valid JSON", () => {
         )
       })
 
-    it.effect(`${route.route} keeps provider order when a malformed call sits between complete ones`, () =>
-      Effect.gen(function* () {
-        const result = yield* run(route.request, respond(route, [whole, malformed, later], "tool-calls"))
+    // [name, inputs, the calls and input errors released at tool-calls, in order]
+    ;(
+      [
+        [
+          "a malformed call sits between complete ones",
+          [whole, malformed, later],
+          [
+            ["call", { path: "b.ts", content: "all" }],
+            ["input error", malformed],
+            ["call", { path: "c.ts", content: "end" }],
+          ],
+        ],
+        // The second input error arrives while the first is still held, so it joins the queue behind it.
+        [
+          "a complete call sits between malformed ones",
+          [malformed, whole, cutOff],
+          [
+            ["input error", malformed],
+            ["call", { path: "b.ts", content: "all" }],
+            ["input error", cutOff],
+          ],
+        ],
+      ] as const
+    ).forEach(([name, inputs, expected]) => {
+      it.effect(`${route.route} keeps provider order when ${name}`, () =>
+        Effect.gen(function* () {
+          const result = yield* run(route.request, respond(route, inputs, "tool-calls"))
 
-        expect(result.failure).toBeUndefined()
-        expect(
-          result.seen.flatMap((event) => {
-            if (LLMEvent.is.toolCall(event)) return [["call", event.input]]
-            if (LLMEvent.is.toolInputError(event)) return [["input error", event.raw]]
-            return []
-          }),
-        ).toEqual([
-          ["call", { path: "b.ts", content: "all" }],
-          ["input error", malformed],
-          ["call", { path: "c.ts", content: "end" }],
-        ])
-      }),
-    )
+          expect(result.failure).toBeUndefined()
+          expect(
+            result.seen.flatMap((event) => {
+              if (LLMEvent.is.toolCall(event)) return [["call", event.input]]
+              if (LLMEvent.is.toolInputError(event)) return [["input error", event.raw]]
+              return []
+            }),
+          ).toEqual(expected)
+        }),
+      )
+    })
   })
 })
