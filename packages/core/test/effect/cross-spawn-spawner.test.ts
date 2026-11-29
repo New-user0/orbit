@@ -536,9 +536,10 @@ describe("cross-spawn spawner", () => {
             fs.writeFile(path.join(tmp.path, "planted.bat"), `@echo off\r\necho ran> "${marker}"\r\n`),
           )
 
+          // `planted` is on no PATH, so it fails to start as missing; that error is pinned by the rows of bare names below.
           yield* withCurrentDirectoryOnPath(
             ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
-              svc.exitCode(ChildProcess.make(command, args, { cwd: tmp.path, extendEnv: true })),
+              Effect.exit(svc.exitCode(ChildProcess.make(command, args, { cwd: tmp.path, extendEnv: true }))),
             ),
           )
 
