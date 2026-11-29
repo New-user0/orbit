@@ -283,7 +283,7 @@ export const makeNative = Effect.fnUntraced(function* (
   backend: ParcelWatcher.BackendType | undefined,
   directories: DirectoryMode = "parcel",
 ) {
-  const pool: Pool = { ending: undefined }
+  const pool: Pool = { ending: undefined, paths: new Map() }
   return Native.of({
     subscribe: (input) => {
       if (input.type === "file" || input.type === "entries") {
@@ -364,7 +364,13 @@ export const node = configured()
 // it when the last one ends, so a watch of any folder that is made while the last one is being ended joins the backend
 // that is going away and hears nothing for good. A subscribe waits for this, so an unsubscribe that never settles blocks
 // every later directory subscribe of the process, each until its 10 s limit.
-type Pool = { ending: Promise<unknown> | undefined }
+//
+// Parcel also keeps what it read of a folder by its path, for every watch of the path whatever its ignore list: a watch made
+// while another of the path is open reads nothing, and takes what that one read. `paths` holds the native watches of each
+// path that are open: one that ended for folders that came into it ends the others of its path with it, and a new watch of
+// the path waits until every one that ended is closed, so it reads the tree itself.
+type Pool = { ending: Promise<unknown> | undefined; paths: Map<string, Set<Live>> }
+type Live = { ended: boolean; readonly end: () => void; readonly closed: Promise<void>; readonly close: () => void }
 
 function subscribeDirectory(
   native: Pick<typeof ParcelWatcher, "subscribe"> | undefined,
@@ -386,8 +392,18 @@ function subscribeDirectory(
   const finish = () => {
     if (over) return
     over = true
+    live.ended = true
     clearTimeout(settle)
     end?.()
+  }
+  let close = () => {}
+  const closed = new Promise<void>((resolve) => (close = resolve))
+  const live: Live = { ended: false, end: finish, closed, close: () => close() }
+  const siblings = () => pool.paths.get(directory) ?? new Set<Live>()
+  // Folders came into the watch: every watch of the path ends, since they share what Parcel read of it.
+  const folders = () => {
+    finish()
+    for (const other of siblings()) other.end()
   }
   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
     if (error) Effect.runFork(Effect.logError("watcher callback failed", { error }))
@@ -405,18 +421,33 @@ function subscribeDirectory(
         (info) => {
           if (!info.isDirectory() || over) return
           clearTimeout(settle)
-          settle = setTimeout(finish, FOLDERS_SETTLE_MS)
+          settle = setTimeout(folders, FOLDERS_SETTLE_MS)
         },
         () => {},
       )
     }
   }
-  const subscribe = () => native.subscribe(directory, callback, { ignore: [...ignore], backend })
-  const pending = pool.ending ? pool.ending.then(subscribe) : subscribe()
+  const subscribe = () => {
+    pool.paths.set(directory, siblings().add(live))
+    return native.subscribe(directory, callback, { ignore: [...ignore], backend })
+  }
+  // Every watch of the path that ended is closed first. The subscribe's own limit, below, bounds the wait.
+  const others = [...siblings()].filter((other) => other.ended).map((other) => other.closed)
+  const waited = others.length > 0 ? Promise.all([pool.ending, ...others]) : pool.ending
+  const pending = waited ? waited.then(subscribe) : subscribe()
+  const forget = () => {
+    const set = siblings()
+    set.delete(live)
+    if (set.size === 0) pool.paths.delete(directory)
+    live.close()
+  }
+  // A subscribe that failed leaves nothing open.
+  pending.catch(forget)
   const release = (subscription: ParcelWatcher.AsyncSubscription) => {
     over = true
+    live.ended = true
     clearTimeout(settle)
-    return ending(pool, subscription.unsubscribe())
+    return ending(pool, subscription.unsubscribe().finally(forget))
   }
   return Effect.promise(() => pending).pipe(
     Effect.map((subscription) => ({ unsubscribe: () => release(subscription), backend })),

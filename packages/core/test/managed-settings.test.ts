@@ -908,6 +908,33 @@ describe("ManagedSettings service", () => {
       30_000,
     )
 
+  // A watch the platform cannot make ends at once, having told nothing: it is not asked for again, or the managed folder
+  // and the config would ask for it, and read again, without end.
+  it.live("asks once for a watch that could not be made", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed/managed-settings.json": { shell: "first" },
+        "project/.orbit/orbit.json": { shell: "project" },
+      })
+      const asked: string[] = []
+      const none = Watcher.Native.of({
+        subscribe: (input) => Effect.sync(() => void asked.push(input.target)),
+      })
+      yield* Effect.gen(function* () {
+        yield* Config.Service
+        // Ten times the config's wait before it reads again.
+        yield* Effect.sleep("1 second")
+        const count = (folder: string) => asked.filter((target) => target === path.join(tmp.path, folder)).length
+        expect({ managed: count("managed"), orbit: count("project/.orbit") }).toEqual({ managed: 1, orbit: 1 })
+      }).pipe(
+        Effect.provide(
+          layers(tmp.path, undefined, Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, none)))),
+        ),
+      )
+    }),
+  )
+
   // The folder is read once at the start and watched after: an edit made in between is read once the watch is in place,
   // though the watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine.
   it.live(

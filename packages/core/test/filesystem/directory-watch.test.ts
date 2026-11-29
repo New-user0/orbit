@@ -227,6 +227,48 @@ describe("an inotify folder watch that folders come into", () => {
   )
 })
 
+// Parcel keeps what it read of a folder by its path, whatever the ignore list: a watch made while another of the path is
+// open takes what that one read. Two consumers watch one folder with different lists (a configured plugin folder and a
+// plugin module's watch of it, or two plugins' watch of one skills folder); a tree moves in and both watches end. The
+// first watches again at once, the second lets go of its old watch a second later: the first's new watch waits for it,
+// and reads the tree itself. Before, it took the old one's tree, without the moved tree's folders, and never heard an
+// edit in them (0 of 10 in a script).
+describe("two inotify watches of one folder", () => {
+  ;(inotify ? it.live : it.live.skip)("a watch made again while the other is let go of late reads the whole tree", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const folder = path.join(tmp.path, "watched")
+        const staging = path.join(tmp.path, "staging", "agents")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(folder)
+          await Bun.write(path.join(staging, "team", "helper.md"), "one")
+        })
+        const service = yield* Watcher.Service
+        // The second consumer, which takes a second for each update it is told of.
+        const ready = yield* Deferred.make<void>()
+        yield* service
+          .subscribe({ path: folder, type: "directory", ignore: [".git"] }, Deferred.succeed(ready, undefined))
+          .pipe(
+            Effect.flatMap(Stream.runForEach(() => Effect.sleep("1 second"))),
+            Effect.forkChild({ startImmediately: true }),
+          )
+        yield* Deferred.await(ready)
+        const watch = yield* watching(folder)
+        const ends = watch.counts.ends
+        yield* watch.after(() => fs.rename(staging, path.join(folder, "agents")))
+        yield* watch.settled(ends)
+        // An edit that is not heard is made again; one that is never heard ends in the row's time limit.
+        const edit = path.join("agents", "team", "helper.md")
+        for (let index = 0; ; index++) {
+          const seen = yield* watch.after(() => Bun.write(path.join(folder, edit), `edit ${index}`))
+          if (seen.some((line) => line.endsWith(edit))) break
+        }
+        yield* watch.stop
+      }).pipe(Effect.provide(realLayer)),
+    ),
+  )
+})
+
 // Orbit's own watch is ready when its subscribe answers: a file written in that turn is heard. The serial probe
 // (test/serial/directory-ready.test.ts) holds the primitive to that under load; this row holds the watch built on it.
 describe("a directory watch over Bun's fs.watch", () => {

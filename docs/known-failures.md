@@ -251,7 +251,16 @@ it:
   folder watch on inotify now ends once folders stop coming into it (200 ms after the last, so a burst ends it once), and
   each consumer watches again and reads again once the new watch, which reads the whole tree, is in place: the config,
   the rules folders, the managed settings folder, the configured plugin folders and the plugin modules' package watches.
-  A file, a link, or a folder the ignore list leaves out does not end it. Rows: "an inotify folder watch that folders
+  A file, a link, or a folder the ignore list leaves out does not end it. Parcel keeps what it read of a folder by its
+  path, whatever the ignore list, so a watch made while another of the same path is open takes what that one read and
+  misses the moved tree's folders: such an end ends every native watch of the path, and a new watch of the path waits,
+  within its 10 s limit, until each one that ended is closed ("two inotify watches of one folder > a watch made again
+  while the other is let go of late reads the whole tree", `directory-watch.test.ts`, Linux; it fails without the
+  wait). Pairs that can watch one path are a configured plugin folder and a plugin module's watch of it, and two
+  plugins' watches of one skills folder. A consumer watches again only after a watch that told of something ended: one
+  that could not be made ends having told nothing, and is not asked for again ("asks once for a watch that could not be
+  made", `managed-settings.test.ts`, for the managed folder and the config; it fails when the end always asks again).
+  Rows: "an inotify folder watch that folders
   come into > ends once for a burst of folders, and not for a file, a link or an ignored folder" and "a tree moved in is
   reported, and an edit in a folder inside it is reported after" (`directory-watch.test.ts`), "hears an edit in a folder
   that came inside a folder moved into .orbit" (`config/reload.test.ts`), all three failing on Linux without the end; and
