@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Logger, References, Stream } from "effect"
 import fs from "fs/promises"
+import { writeFileSync } from "fs"
 import path from "path"
 import { CompatNames } from "@orbit/compat/names"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -27,6 +28,7 @@ import { emptyCredentialNode, emptyManagedNode, emptyWellknownNode } from "./fix
 import { scriptedMarkdown } from "./fixture/front-matter"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
+import { lateNative } from "./fixture/native-watcher"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { readInitial, readUpdate, state } from "./lib/instructions"
@@ -450,6 +452,50 @@ describe("ConfigInstructionPlugin.Plugin", () => {
     ),
   )
 
+  // A native watch ends when its folder goes away (Watcher.TestInterface.end does what the native one does), and the plugin
+  // forgets it, so the rescan that the end causes watches the file again and a later edit is heard.
+  it.live("watches an instruction file again after its watch ended", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const home = path.join(tmp.path, "home")
+        const project = path.join(home, "repo")
+        const projectFile = path.join(project, "AGENTS.md")
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.writeFile(projectFile, "project")
+          })
+          yield* start()
+          const watcher = yield* Watcher.Test
+          const watches = () =>
+            Effect.map(watcher.subscriptions(), (items) => items.filter((item) => item.path === projectFile).length)
+          expect(yield* watches()).toBe(1)
+          yield* Effect.promise(() => fs.writeFile(projectFile, "changed"))
+          yield* rescanAfter(watcher.end({ type: "update", path: projectFile }))
+          expect(yield* watches()).toBe(2)
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home,
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location({ directory: AbsolutePath.make(project) }, { projectDirectory: AbsolutePath.make(project) }),
+                ),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("discovers a newly created instruction file above the project root", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -657,9 +703,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
           Config.Service.of({
             entries: () => Effect.succeed([]),
             changes: () => Stream.never,
-            fingerprints: () => Effect.succeed([]),
-            pluginsChanged: () => Effect.succeed(false),
             notify: () => Effect.void,
+            rejected: () => Effect.succeed([]),
             compatEnabled: () => Effect.sync(() => state.enabled),
             compat: () => Effect.sync(() => ({ enabled: state.enabled, roots: [] })),
           }),
@@ -2210,6 +2255,51 @@ describe("ConfigInstructionPlugin.Plugin keeps a link in a wide project from lea
             }),
         )
 
+  // FU-M4-163: a file of the walk or a rule that is left out for leading outside is told to a person as an `outside`
+  // warning naming the file as it is spelled, and still never reaches the model. A link that stays inside the started
+  // folder loads with no warning (the control).
+  linked("warns about a walk file and a rule that a wide project leaves out for leading outside", () =>
+    Effect.gen(function* () {
+      const base = yield* folders
+      const directory = path.join(base.home, "Downloads", "x")
+      const where = { ...base, repo: base.home, directory }
+      const secret = path.join(base.home, ".ssh", "id_rsa")
+      yield* write(secret, "PRIVATE KEY MARKER")
+      yield* write(path.join(directory, "docs", "inside.md"), "INSIDE RULE MARKER")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(directory, ".orbit", "rules"), { recursive: true })
+        await fs.symlink(secret, path.join(directory, "AGENTS.md"), "file")
+        await fs.symlink(secret, path.join(directory, ".orbit", "rules", "key.md"), "file")
+        await fs.symlink(path.join(directory, "docs", "inside.md"), path.join(directory, ".orbit", "rules", "inside.md"), "file")
+      })
+      yield* Effect.gen(function* () {
+        const discovery = yield* start()
+        const text = (yield* readBody(yield* discovery.load())).text
+        expect(text).not.toContain("PRIVATE KEY MARKER")
+        expect(text).toContain("INSIDE RULE MARKER")
+        const warnings = (yield* discovery.status()).warnings
+        expect(warnings.filter((warning) => warning.type === "outside").map((warning) => warning.path).toSorted()).toEqual(
+          [path.join(directory, ".orbit", "rules", "key.md"), path.join(directory, "AGENTS.md")].toSorted(),
+        )
+        for (const warning of warnings) expect(warning.message).toContain("outside")
+        expect(warnings.some((warning) => warning.path.endsWith("inside.md"))).toBe(false)
+        expect(JSON.stringify(placesOf(yield* discovery.list())).replaceAll("\\\\", "/")).not.toContain(slashed(secret))
+      }).pipe(scoped(where, false))
+
+      // A plain file that is left out is no link anyone made: a file above a project that is not trusted is not named.
+      const narrow = yield* folders
+      yield* write(path.join(path.dirname(narrow.repo), "AGENTS.md"), "ABOVE MARKER")
+      yield* write(narrow.rootFile, "ROOT MARKER")
+      yield* Effect.gen(function* () {
+        const discovery = yield* start()
+        const text = (yield* readBody(yield* discovery.load())).text
+        expect(text).not.toContain("ABOVE MARKER")
+        expect(text).toContain("ROOT MARKER")
+        expect((yield* discovery.status()).warnings).toEqual([])
+      }).pipe(scoped(narrow, false))
+    }),
+  )
+
   // The control: the same names as plain files in the started folder are sent, so the rows above fail only because of the link.
   for (const link of links)
     it.live(`home project, not trusted: ${link.name} as a plain file in the started folder is sent`, () =>
@@ -2469,10 +2559,9 @@ describe("ConfigInstructionPlugin.Plugin lets a trusted holder import from outsi
       yield* write(shared, "SHARED MARKER")
       yield* Effect.gen(function* () {
         const discovery = yield* start()
-        // With `code` trusted and the project not, the file above is not read at all.
-        yield* rescanAfter(grantFolder(code))
+        // While the project is not trusted, the file above is not read at all. (A grant for `code` would cover the
+        // project below it as well, so the project cannot be left untrusted under a trusted `code`.)
         expect(placesOf(yield* discovery.list())).not.toContain(above)
-        yield* rescanAfter(revokeFolder(code))
         yield* rescanAfter(grantProject)
         expect(placesOf(yield* discovery.list())).toContain(above)
         expect(placesOf(yield* discovery.list())).not.toContain(shared)
@@ -4031,6 +4120,109 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
     }),
   )
 
+  // A rules folder is watched before it is scanned: a rule written the moment the first pass is over is heard though the
+  // folder's watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine. The config watches no folder
+  // here, as it watches none of the person's rules folders, so the plugin's watch is the only one.
+  it.live(
+    "hears a rule written the moment the first pass is over, with the folder's watch armed late",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+        yield* Effect.gen(function* () {
+          const { discovery, text } = yield* baseline()
+          expect(text).toContain("A RULE")
+          yield* write(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          // The row's time limit bounds the wait: a rule that is never heard is never loaded.
+          while (!(yield* readBody(yield* discovery.load())).text.includes("B RULE")) yield* Effect.sleep("20 millis")
+        }).pipe(
+          // Real watches for the plugin, in place of the in-memory ones of the other rows.
+          Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300))))),
+          Effect.provide(layerFor(where)),
+        )
+      }),
+    30_000,
+  )
+
+  // What is written while the folder's watch is being made is read by the scan that follows it: a scan made before the
+  // watch would miss it, and the watch, armed after it was written, would never tell of it.
+  it.live("reads a rule written while the folder's watch is being made", () =>
+    Effect.gen(function* () {
+      const where = yield* folders
+      yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+      const late = lateNative(300)
+      let written = false
+      const writing = Watcher.Native.of({
+        subscribe: (input) => {
+          if (input.type === "directory" && input.target === rulesOf(where.repo) && !written) {
+            written = true
+            writeFileSync(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          }
+          return late.subscribe(input)
+        },
+      })
+      yield* Effect.gen(function* () {
+        const { text } = yield* baseline()
+        expect({ written, read: text.includes("B RULE") }).toEqual({ written: true, read: true })
+      }).pipe(
+        Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, writing)))),
+        Effect.provide(layerFor(where)),
+      )
+    }),
+  )
+
+  // A native watch ends when its folder goes away (Watcher.TestInterface.end does what the native one does). The plugin
+  // forgets the folder, and the pass that the last update causes watches it again.
+  it.live("watches a rules folder again after its watch ended", () =>
+    Effect.gen(function* () {
+      const where = yield* folders
+      yield* write(path.join(rulesOf(where.repo), "a.md"), "a")
+      yield* Effect.gen(function* () {
+        yield* baseline()
+        const watcher = yield* Watcher.Test
+        const rules = () =>
+          Effect.map(
+            watcher.subscriptions(),
+            (items) => items.filter((item) => item.type === "directory" && item.path === rulesOf(where.repo)).length,
+          )
+        expect(yield* rules()).toBe(1)
+        yield* watcher.end({ type: "update", path: path.join(rulesOf(where.repo), "a.md") })
+        // The time limit of the row bounds the wait.
+        while ((yield* rules()) < 2) yield* Effect.sleep("20 millis")
+        expect(yield* rules()).toBe(2)
+      }).pipe(Effect.provide(layerFor(where)))
+    }),
+  )
+
+  // A folder watch on inotify ends, with no update, once folders came into it: the plugin watches the folder again and
+  // reads it again, so a rule written while nothing watched it is loaded.
+  it.live(
+    "watches a rules folder again, and reads it again, after its watch ended with nothing to tell",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        yield* write(path.join(rulesOf(where.repo), "a.md"), "A RULE")
+        yield* Effect.gen(function* () {
+          const { discovery } = yield* baseline()
+          const watcher = yield* Watcher.Test
+          const rules = () =>
+            Effect.map(
+              watcher.subscriptions(),
+              (items) => items.filter((item) => item.type === "directory" && item.path === rulesOf(where.repo)).length,
+            )
+          expect(yield* rules()).toBe(1)
+          yield* watcher.emit({ type: "create", path: path.join(rulesOf(where.repo), "team") })
+          yield* Effect.sleep("300 millis")
+          yield* write(path.join(rulesOf(where.repo), "b.md"), "B RULE")
+          yield* watcher.close(rulesOf(where.repo))
+          // The row's time limit bounds the waits.
+          while ((yield* rules()) < 2) yield* Effect.sleep("20 millis")
+          while (!(yield* readBody(yield* discovery.load())).text.includes("B RULE")) yield* Effect.sleep("20 millis")
+        }).pipe(Effect.provide(layerFor(where)))
+      }),
+    30_000,
+  )
+
   // Class 6: a rules folder of the project, Orbit's own or the other product's, that is a link to a network share is never
   // statted, listed, read or watched, trusted or not: each would connect to a host the repository named. The file system
   // below answers a network path itself, so a regression fails here and contacts no host. Only Windows has shares, and the
@@ -4162,6 +4354,44 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
         expect(open.waiting).toEqual(["waits.md"])
       }),
     )
+
+    // Classes 1 and 4: the instruction walk above the project is the reference's, which follows links. Once the project is
+    // trusted, a rules folder above it is read wherever its links lead, as the instruction file beside it is; until then
+    // nothing above the project loads. The plain file above is the control of each row.
+    const aboveModes = [
+      { name: "a rules folder above the project that is a link to a folder outside it", file: false },
+      { name: "a rule file above the project that is a link to a file outside it", file: true },
+    ] as const
+    for (const mode of aboveModes)
+      (mode.file && !canLinkFile ? it.live.skip : it.live)(`reads ${mode.name} once the project is trusted, and not before`, () =>
+        Effect.gen(function* () {
+          const where = yield* folders
+          const above = path.dirname(where.repo)
+          const secret = path.join(outside(where), "secret.md")
+          yield* write(secret, "SECRET MARKER")
+          yield* write(path.join(above, "AGENTS.md"), "ABOVE FILE")
+          if (mode.file) {
+            yield* write(path.join(rulesOf(above), "kept.md"), "ABOVE RULE")
+            yield* Effect.promise(() => fs.symlink(secret, path.join(rulesOf(above), "link.md")))
+          } else {
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.dirname(rulesOf(above)), { recursive: true })
+              await fs.symlink(outside(where), rulesOf(above), "junction")
+            })
+          }
+          const run = (trusted: boolean) =>
+            Effect.gen(function* () {
+              return (yield* baseline()).text
+            }).pipe(Effect.provide(layerFor(where, { trusted })))
+          const closed = yield* run(false)
+          expect(closed).not.toContain("SECRET MARKER")
+          expect(closed).not.toContain("ABOVE FILE")
+          const open = yield* run(true)
+          expect(open).toContain("SECRET MARKER")
+          expect(open).toContain("ABOVE FILE")
+          if (mode.file) expect(open).toContain("ABOVE RULE")
+        }),
+      )
 
     // Class 15 on a bound of time: one pass spends one allowance of import tokens over every file it loads, the walk's
     // instruction files and the rule files of every level alike, so a clone that spreads its tokens over many files gets

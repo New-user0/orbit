@@ -2,6 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { tmpdir } from "../test/fixture/tmpdir"
 import { testArgs } from "../../../tools/test/args"
+import { runTests } from "../../../tools/test/watchdog"
 
 await using directory = await tmpdir("oc-")
 const home = directory.path
@@ -37,19 +38,23 @@ const environment = {
   ...(process.platform === "win32" ? { USERPROFILE: home, TMP: temporary, TEMP: temporary } : {}),
 }
 
-const child = Bun.spawn({
-  cmd: [process.execPath, ...testArgs(["--only-failures", ...process.argv.slice(2)])],
-  env: environment,
-  stdin: "inherit",
-  stdout: "inherit",
-  stderr: "inherit",
-})
-const interrupt = () => child.kill("SIGINT")
-const terminate = () => child.kill("SIGTERM")
-process.once("SIGINT", interrupt)
-process.once("SIGTERM", terminate)
-const result = await child.exited
-process.off("SIGINT", interrupt)
-process.off("SIGTERM", terminate)
-
-process.exitCode = result
+// The files in test/serial keep the machine busy, and run alone after the others, so that nothing runs beside them: they are
+// left out of the parallel run, and a run that names no file of its own, or one in that folder, runs them once. A run in
+// shards runs them in the first. Coverage, reports and timings are the parallel run's.
+const extra = process.argv.slice(2)
+const serial = "test/serial"
+const named = extra.filter((arg) => !arg.startsWith("-") && /\.test\.[cm]?[jt]sx?$|^test\//.test(arg))
+const only = named.length > 0 && named.every((arg) => arg.replaceAll("\\", "/").startsWith(serial))
+const shard = extra.find((arg) => arg.startsWith("--shard="))
+// A run that picks rows by name asked for those rows, and not for the load of the file that runs alone.
+const picked = extra.some((arg) => arg === "-t" || arg.startsWith("--test-name-pattern"))
+const everyone = named.length === 0 && !picked && (shard === undefined || shard.startsWith("--shard=1/"))
+const main = only ? 0 : await runTests(testArgs(["--only-failures", `--path-ignore-patterns=${serial}/**`, ...extra]), environment)
+const alone =
+  only || everyone
+    ? await runTests(
+        ["test", "--isolate", "--only-failures", ...(only ? named : [serial])],
+        environment,
+      )
+    : 0
+process.exitCode = main || alone

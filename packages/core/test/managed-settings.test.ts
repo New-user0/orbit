@@ -20,6 +20,8 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { emptyCredentialNode, emptyWellknownNode } from "./fixture/config-nodes"
 import { location } from "./fixture/location"
+import { lateNative } from "./fixture/native-watcher"
+import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -27,7 +29,11 @@ const it = testEffect(Layer.empty)
 
 // The managed folder, the project and the global config folder live in one temp folder; the real /etc/orbit and
 // %ProgramFiles%\Orbit are never read because the directory is always given.
-const layers = (root: string, directory = path.join(root, "managed")) =>
+const layers = (
+  root: string,
+  directory = path.join(root, "managed"),
+  watcher: Layer.Layer<Watcher.Service> = Watcher.testLayer,
+) =>
   Layer.mergeAll(
     AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, ManagedPolicy.node, ManagedSettings.node]), [
       ManagedSettings.node.replace(ManagedSettings.configured({ directory })),
@@ -40,7 +46,7 @@ const layers = (root: string, directory = path.join(root, "managed")) =>
       Global.node.replace(Global.layerWith({ config: path.join(root, "global"), home: path.join(root, "home") })),
       Credential.node.replace(emptyCredentialNode),
       WellKnown.node.replace(emptyWellknownNode),
-      Watcher.node.replace(Watcher.testLayer),
+      Watcher.node.replace(watcher),
     ]),
     Watcher.testLayer,
   )
@@ -435,6 +441,60 @@ describe("ManagedSettings.read", () => {
 })
 
 const secured = process.platform !== "win32" && process.getuid?.() !== 0
+// icacls by its full path: a bare name is looked for in the working folder first on Windows (class 10).
+const icacls = (...args: string[]) =>
+  runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), ...args])
+// Windows PowerShell by its full path (class 10), running `command` with `file` in its environment.
+const powershell = (command: string, file: string) =>
+  Bun.spawn(
+    [
+      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      // A failed .NET call ends only its own statement unless errors stop the script, so without this the helper would
+      // go on to say it locked a file it never opened.
+      `$ErrorActionPreference = 'Stop'; ${command}`,
+    ],
+    { env: { ...process.env, ORBIT_HELD_FILE: file }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  )
+// Locks the whole of `file` from a PowerShell child until the scope ends. Windows checks a lock on every read, whatever
+// the account and however the reader opened the file, so no reader gets the file's bytes while the child runs.
+const lock = (file: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      // It waits on a timer, not on its input, so nothing but the release below ends it, and the lock with it.
+      const child = powershell(
+        "$held = [System.IO.File]::Open($env:ORBIT_HELD_FILE, 'Open', 'Read', 'ReadWrite'); $held.Lock(0, [Int64]::MaxValue); [Console]::Out.WriteLine('locked ' + $held.Name); [Console]::Out.Flush(); Start-Sleep -Seconds 300",
+        file,
+      )
+      const said = new TextDecoder().decode((await child.stdout.getReader().read()).value)
+      if (!said.startsWith("locked "))
+        throw new Error(`Could not lock ${file}: ${said}${await new Response(child.stderr).text()}`)
+      return child
+    }),
+    (child) =>
+      Effect.promise(async () => {
+        child.kill()
+        await child.exited
+      }),
+  )
+// Whether this account's backup privilege is enabled, which lets it open a file past an access list that denies it.
+// The GitHub Windows runner's account has it enabled; a developer's account does not.
+const backup = async () =>
+  (await runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), "/priv"])).stdout
+    .toString()
+    .split(/\r?\n/)
+    .some((line) => /^SeBackupPrivilege\s.*\sEnabled$/.test(line.trim()))
+// What a plain read of `file` meets, with the call that failed: a lock fails the read, an access list or a file held
+// with no sharing fails the open.
+const attempt = (file: string) =>
+  Effect.promise(() =>
+    fs.readFile(file).then(
+      () => "read",
+      (error: NodeJS.ErrnoException) => `${error.code} ${error.syscall}`,
+    ),
+  )
 const base = { managed: { mcp: { deny: ["x"] } } }
 
 describe("ManagedSettings.read unreadable input", () => {
@@ -470,19 +530,35 @@ describe("ManagedSettings.read unreadable input", () => {
       listed: false,
     },
     {
-      name: "a file that an access list denies",
+      name: "a file this account cannot read",
       skip: process.platform !== "win32",
       setup: (directory: string) =>
         write(directory, { "managed-settings.json": base }).pipe(
+          // Locked first: the deny below would keep the helper out too.
+          Effect.andThen(lock(path.join(directory, "managed-settings.json"))),
+          // The row is about a file this account cannot read, so each step must be seen to bind before the product
+          // reads. The lock alone stops a plain read: the open succeeds and the read fails.
+          Effect.tap(() =>
+            attempt(path.join(directory, "managed-settings.json")).pipe(
+              Effect.map((outcome) => expect(outcome).toBe("EBUSY read")),
+            ),
+          ),
           Effect.andThen(
             Effect.acquireRelease(
-              Effect.sync(() =>
-                Bun.spawnSync(["icacls", path.join(directory, "managed-settings.json"), "/deny", "*S-1-1-0:(R)"]),
+              Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/deny", "*S-1-1-0:(R)")),
+              () => Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/remove:d", "*S-1-1-0")),
+            ),
+          ),
+          Effect.andThen(
+            Effect.all([attempt(path.join(directory, "managed-settings.json")), Effect.promise(backup)]).pipe(
+              Effect.map(([outcome, privileged]) =>
+                // The access list refuses the open where it binds. An account with the backup privilege opens past it
+                // and meets the lock.
+                expect({ privileged, outcome }).toEqual({
+                  privileged,
+                  outcome: privileged ? "EBUSY read" : "EPERM open",
+                }),
               ),
-              () =>
-                Effect.sync(() =>
-                  Bun.spawnSync(["icacls", path.join(directory, "managed-settings.json"), "/remove:d", "*S-1-1-0"]),
-                ),
             ),
           ),
         ),
@@ -797,6 +873,92 @@ describe("ManagedSettings service", () => {
         expect(Config.latest(yield* config.entries(), "shell")).toBe("second")
       }).pipe(Effect.provide(layers(tmp.path)))
     }),
+  )
+
+  // A folder watch on inotify ends, with no update, once folders came into it (Parcel never watches the folders inside
+  // them): its consumer watches again and reads again once the new watch is in place, so an edit made while nothing
+  // watched the folder is read. One row for the managed folder and one for a project's `.orbit` folder, each through the
+  // config.
+  for (const row of [
+    { name: "the managed folder", file: "managed/managed-settings.json", watched: "managed" },
+    { name: "a project's .orbit folder", file: "project/.orbit/orbit.json", watched: "project/.orbit" },
+  ])
+    it.live(`watches ${row.name} again and reads it again after its watch ended with nothing to tell`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { [row.file]: { shell: "first" }, "project/.keep": "" })
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          const watcher = yield* Watcher.Test
+          const folder = path.join(tmp.path, row.watched)
+          const watches = () =>
+            Effect.map(watcher.subscriptions(), (items) => items.filter((item) => item.path === folder).length)
+          const before = yield* watches()
+          expect(before).toBeGreaterThan(0)
+          // Told of something first, as a watch is of the folders that came into it, then ended a while after.
+          yield* watcher.emit({ type: "create", path: path.join(folder, "agents") })
+          yield* Effect.sleep("300 millis")
+          yield* write(tmp.path, { [row.file]: { shell: "second" } })
+          yield* watcher.close(folder)
+          // The row's time limit bounds the waits: a folder that is not watched again, or not read again, is never seen.
+          while ((yield* watches()) === before) yield* Effect.sleep("20 millis")
+          while (Config.latest(yield* config.entries(), "shell") !== "second") yield* Effect.sleep("20 millis")
+        }).pipe(Effect.provide(layers(tmp.path)))
+      }),
+      30_000,
+    )
+
+  // A watch the platform cannot make ends at once, having told nothing: it is not asked for again, or the managed folder
+  // and the config would ask for it, and read again, without end.
+  it.live("asks once for a watch that could not be made", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed/managed-settings.json": { shell: "first" },
+        "project/.orbit/orbit.json": { shell: "project" },
+      })
+      const asked: string[] = []
+      const none = Watcher.Native.of({
+        subscribe: (input) => Effect.sync(() => void asked.push(input.target)),
+      })
+      yield* Effect.gen(function* () {
+        yield* Config.Service
+        // Ten times the config's wait before it reads again.
+        yield* Effect.sleep("1 second")
+        const count = (folder: string) => asked.filter((target) => target === path.join(tmp.path, folder)).length
+        expect({ managed: count("managed"), orbit: count("project/.orbit") }).toEqual({ managed: 1, orbit: 1 })
+      }).pipe(
+        Effect.provide(
+          layers(tmp.path, undefined, Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, none)))),
+        ),
+      )
+    }),
+  )
+
+  // The folder is read once at the start and watched after: an edit made in between is read once the watch is in place,
+  // though the watch is armed 300 ms after it is asked for, as Parcel's is on a busy machine.
+  it.live(
+    "reads an edit made the moment it started, with the folder's watch armed late",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "managed/managed-settings.json": { shell: "first" }, "project/.keep": "" })
+        yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          yield* write(tmp.path, { "managed/managed-settings.json": { shell: "second" } })
+          // The row's time limit bounds the wait: an edit that is never read is never seen.
+          while (Config.latest(yield* config.entries(), "shell") !== "second") yield* Effect.sleep("20 millis")
+        }).pipe(
+          Effect.provide(
+            layers(
+              tmp.path,
+              undefined,
+              Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300)))),
+            ),
+          ),
+        )
+      }),
+    30_000,
   )
 
   it.live("publishes config.updated for an edit that changes only restrictions", () =>

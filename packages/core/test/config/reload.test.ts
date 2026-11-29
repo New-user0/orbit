@@ -1,7 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
-import { writeFileSync } from "node:fs"
-import { describe, expect } from "bun:test"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { CompatNames } from "@orbit/compat/names"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { Agent } from "@orbit/core/agent"
@@ -29,22 +29,89 @@ import { Credential } from "@orbit/core/credential"
 import { WellKnown } from "@orbit/core/wellknown"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { AppProcess } from "@orbit/util/process"
-import { Deferred, Effect, Layer, Schema } from "effect"
+import { Deferred, Effect, Layer, Schema, Stream } from "effect"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { location } from "../fixture/location"
+import { lateNative, processNative } from "../fixture/native-watcher"
 import { tmpdir } from "../fixture/tmpdir"
 
 const it = testEffect(
   Layer.merge(PluginTestLayer, AppNodeBuilder.build(LayerNode.group([AppProcess.node, ShellSelect.node, Job.node]))),
 )
+// The process's native watches (the config's and the plugins', file and entries watches too), with each subscribe, update,
+// end and failed end written to `seen` with the time since the row began, and handed to `noted` as it happens.
+function recorded(seen: string[], began: number, noted?: (line: string) => void): Watcher.NativeInterface {
+  const note = (line: string) => {
+    seen.push(`${String(Date.now() - began).padStart(6)} ms ${line}`)
+    noted?.(line)
+  }
+  const real = processNative(Watcher.binding, Watcher.backend())
+  return Watcher.Native.of({
+    subscribe: (input) => {
+      const name = `${input.type} ${input.target}`
+      note(`subscribe ${name}`)
+      return real
+        .subscribe({
+          ...input,
+          publish: (update) => {
+            note(`update ${update.type} ${update.path}`)
+            input.publish(update)
+          },
+          end: input.end && (() => (note(`ended ${name}`), input.end?.())),
+        })
+        .pipe(
+          Effect.map((subscription) =>
+            subscription
+              ? {
+                  ...subscription,
+                  unsubscribe: () =>
+                    subscription.unsubscribe().then(
+                      () => void note(`unsubscribed ${name}`),
+                      (error: unknown) => {
+                        note(`unsubscribe rejected ${name}: ${error}`)
+                        throw error
+                      },
+                    ),
+                }
+              : subscription,
+          ),
+        )
+    },
+  })
+}
+// The native watches with an update of a path dropped when it follows another of the path within `window` ms, which is what
+// Bun's fs.watch on Linux does to a folder that is removed and made again at once.
+function collapsing(real: Watcher.NativeInterface, window: number): Watcher.NativeInterface {
+  return Watcher.Native.of({
+    subscribe: (input) => {
+      const last = new Map<string, number>()
+      return real.subscribe({
+        ...input,
+        publish: (update) => {
+          const now = Date.now()
+          const before = last.get(update.path)
+          last.set(update.path, now)
+          if (before !== undefined && now - before < window) return
+          input.publish(update)
+        },
+      })
+    },
+  })
+}
 const decode = Schema.decodeUnknownSync(Info)
 const document = path.join(import.meta.dir, "orbit.json")
 
 const probeSkill = (description: string) => `---\nname: probe\ndescription: ${description}\n---\nTest skill`
+
+// Most rows here wait for the operating system to report a file change through the native watcher. On a machine with
+// more busy processes than cores that report took longer than bun's 5 s default in about 30 of 100 runs, and the same
+// runs passed with a 60 s limit (the rows end in about a second when the machine is not loaded), so the wait is latency
+// and not a lost event; the limit bounds a wait that has no count of its own.
+setDefaultTimeout(30_000)
 
 describe("config plugin reloads", () => {
   for (const input of [
@@ -60,6 +127,8 @@ describe("config plugin reloads", () => {
             const project = path.join(tmp.path, "project")
             const root = path.resolve(project, input.root)
             const file = path.join(project, "orbit.json")
+            const seen: string[] = []
+            const native = recorded(seen, Date.now())
             yield* Effect.promise(async () => {
               await fs.mkdir(path.join(project, "home"), { recursive: true })
               await fs.mkdir(path.join(project, "global"))
@@ -88,7 +157,319 @@ describe("config plugin reloads", () => {
               yield* waitUntil(probes.pipe(Effect.map((items) => items.length === 0)))
               yield* Effect.promise(() => Bun.write(skill, probeSkill("Recreated")))
               yield* waitUntil(probes.pipe(Effect.map((items) => items[0]?.description === "Recreated")))
-            }).pipe(Effect.provide(liveConfig(project, undefined, { global: input.global })))
+            }).pipe(
+              // Name what the watches saw when the row ends in a timeout, so a recurrence shows its cause.
+              Effect.timeoutOption("20 seconds"),
+              Effect.flatMap((done) =>
+                done._tag === "Some"
+                  ? Effect.void
+                  : Effect.sync(() => console.error(`no skill reload in 20 s; native watch calls:\n${seen.join("\n")}`)).pipe(
+                      Effect.andThen(Effect.die(new Error("no skill reload in 20 s, see the native watch calls above"))),
+                    ),
+              ),
+              Effect.provide(
+                // A root in the folder above is read only when that folder is the project's root (D7).
+                // The plugin's own watches go through `native` too, not only the config's.
+                Layer.merge(
+                  liveConfig(
+                    project,
+                    native,
+                    { global: input.global },
+                    input.root.startsWith("../") ? tmp.path : project,
+                  ),
+                  Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native))),
+                ),
+              ),
+            )
+          }),
+        ),
+      ),
+    )
+
+    // The config watches only the root's own entry, so this skills folder, made in a root that was there all along, is
+    // seen only through the plugin's watch of the root. The row above met the same case when the root was made a moment
+    // before its skills folder and the plugin looked in between (Linux core, run 45964175972).
+    it.live(`loads skills when ${input.root} is there at startup and its skills folder comes later`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const project = path.join(tmp.path, "project")
+            const root = path.resolve(project, input.root)
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(project, "home"), { recursive: true })
+              await fs.mkdir(path.join(project, "global"))
+              await fs.mkdir(root, { recursive: true })
+              await Bun.write(path.join(project, "orbit.json"), JSON.stringify({ shell: "initial" }))
+            })
+            return yield* Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              const skills = yield* Skill.Service
+              const probes = skills.list().pipe(Effect.map((items) => items.filter((item) => item.id === "probe")))
+              yield* ConfigCompatibilityPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+              expect(yield* probes).toEqual([])
+              const skill = path.join(root, "skills", "probe", "SKILL.md")
+              yield* Effect.promise(() => Bun.write(skill, probeSkill("Later")))
+              yield* waitUntil(probes.pipe(Effect.map((items) => items[0]?.description === "Later")))
+              expect((yield* probes)[0]?.path).toBe(AbsolutePath.make(skill))
+            }).pipe(
+              Effect.provide(
+                liveConfig(
+                  project,
+                  undefined,
+                  { global: input.global },
+                  input.root.startsWith("../") ? tmp.path : project,
+                ),
+              ),
+            )
+          }),
+        ),
+      ),
+    )
+  }
+
+  // Bun keeps one fs.watch per path on Linux: while one stays open after its folder was removed and made again, a new
+  // watch of the path hears nothing. A root that is removed and made again before the config's debounced reload reads
+  // the change kept its dead watch of settings.json, and the plugin's watch of the root for its skills folder, opened
+  // between the root and its skills folder, was dead too (Linux core, run 46097880990). Each source here is in the
+  // state before: a root with no skills folder, removed and made again at once, then a skills folder a moment later.
+  for (const input of [
+    { root: CompatNames.agents, global: false },
+    { root: `../${CompatNames.vendor.directory}`, global: false },
+    { root: `home/${CompatNames.agents}`, global: true },
+    { root: `home/${CompatNames.vendor.directory}`, global: true },
+  ]) {
+    it.live(`loads skills when ${input.root} is removed and made again, and its skills folder comes later`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const project = path.join(tmp.path, "project")
+            const root = path.resolve(project, input.root)
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(project, "home"), { recursive: true })
+              await fs.mkdir(path.join(project, "global"))
+              await fs.mkdir(root, { recursive: true })
+              await Bun.write(path.join(project, "orbit.json"), JSON.stringify({ shell: "initial" }))
+            })
+            return yield* Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              const skills = yield* Skill.Service
+              const probes = skills.list().pipe(Effect.map((items) => items.filter((item) => item.id === "probe")))
+              yield* ConfigCompatibilityPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+              yield* Effect.sleep("500 millis")
+              // Back to back, inside the config's debounce of its reload.
+              yield* Effect.promise(async () => {
+                await fs.rm(root, { recursive: true })
+                await fs.mkdir(root)
+              })
+              yield* Effect.sleep("1500 millis")
+              yield* Effect.promise(() => Bun.write(path.join(root, "skills", "probe", "SKILL.md"), probeSkill("Later")))
+              // A skills folder that is never seen ends in the row's time limit.
+              yield* waitUntil(probes.pipe(Effect.map((items) => items[0]?.description === "Later")))
+            }).pipe(
+              Effect.provide(
+                liveConfig(
+                  project,
+                  undefined,
+                  { global: input.global },
+                  input.root.startsWith("../") ? tmp.path : project,
+                ),
+              ),
+            )
+          }),
+        ),
+      ),
+    )
+  }
+
+  // Bun's fs.watch on Linux reports a folder that is removed and made again at once as one event (the two within 5 ms are
+  // one; 20 of 20 tries). The first is read at once, when the folder is not there, and nothing reports it coming back. The
+  // native watches here collapse an event on a path that follows another within 300 ms, which is what the system does to
+  // the two, and the folder is made again in the moment its watch ends, as it is at once: made later, after the plugin
+  // looked again (its look is 100 ms after the change), it is a change the system reports, which the 300 ms would drop.
+  // A source that does not watch the folder again is lost for good (home/.agents, 3 of 25 runs with the machine busy,
+  // before).
+  for (const input of [
+    { root: CompatNames.agents, global: false },
+    { root: `../${CompatNames.vendor.directory}`, global: false },
+    { root: `home/${CompatNames.agents}`, global: true },
+    { root: `home/${CompatNames.vendor.directory}`, global: true },
+  ]) {
+    it.live(`loads skills when ${input.root} is made again after its removal was read, with the two events as one`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const project = path.join(tmp.path, "project")
+            const root = path.resolve(project, input.root)
+            const seen: string[] = []
+            const skillsFolder = path.join(root, "skills")
+            let removed = false
+            let made = false
+            const native = collapsing(
+              recorded(seen, Date.now(), (line) => {
+                if (!removed || made || line !== `unsubscribed file ${skillsFolder}`) return
+                made = true
+                mkdirSync(root)
+              }),
+              300,
+            )
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(project, "home"), { recursive: true })
+              await fs.mkdir(path.join(project, "global"))
+              await fs.mkdir(root, { recursive: true })
+              await Bun.write(path.join(project, "orbit.json"), JSON.stringify({ shell: "initial" }))
+            })
+            return yield* Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              const skills = yield* Skill.Service
+              const probes = skills.list().pipe(Effect.map((items) => items.filter((item) => item.id === "probe")))
+              yield* ConfigCompatibilityPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+              // What the plugin does about the skills folder of the root, as the native watches saw it.
+              const watches = (name: string) =>
+                seen.filter((line) => line.includes(name) && line.endsWith(`${path.sep}skills`)).length
+              yield* waitUntil(Effect.sync(() => watches("subscribe file") > 0))
+              const before = watches("subscribe file")
+              removed = true
+              yield* Effect.promise(() => fs.rm(root, { recursive: true }))
+              // The plugin's watch of the folder ended with it, and the folder was made again in that moment.
+              yield* waitUntil(Effect.sync(() => made))
+              // The row's time limit bounds the waits: a folder that is not watched again is never heard.
+              yield* waitUntil(Effect.sync(() => watches("subscribe file") > before))
+              yield* Effect.promise(() => Bun.write(path.join(root, "skills", "probe", "SKILL.md"), probeSkill("Later")))
+              yield* waitUntil(probes.pipe(Effect.map((items) => items[0]?.description === "Later")))
+            }).pipe(
+              Effect.provide(
+                // The plugin's own watches go through \`native\` too, not only the config's.
+                Layer.merge(
+                  liveConfig(project, native, { global: input.global }, input.root.startsWith("../") ? tmp.path : project),
+                  Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native))),
+                ),
+              ),
+            )
+          }),
+        ),
+      ),
+    )
+  }
+
+  // A tree moved into `.orbit` with one rename: on Linux Parcel watched only its top folder, so an edit in a folder inside
+  // it was never heard (3 of 3). The watch ends once the folders stop coming, and the config watches again, which reads
+  // the whole tree. An edit is heard only by a watch that is ready, some time after the move, so an edit that is not
+  // heard is made again; one that is never heard ends in the row's time limit.
+  it.live("hears an edit in a folder that came inside a folder moved into .orbit", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = path.join(tmp.path, ".orbit")
+          const staging = path.join(tmp.path, "staging", "agents")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(root)
+            await Bun.write(path.join(root, "orbit.json"), JSON.stringify({ shell: "a" }))
+            await Bun.write(path.join(staging, "team", "helper.md"), "one")
+          })
+          return yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const heard: string[] = []
+            yield* config.changes().pipe(
+              Stream.runForEach((update) => Effect.sync(() => heard.push(update.path))),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* waitUntil(config.entries().pipe(Effect.map((entries) => Config.latest(entries, "shell") === "a")))
+            yield* Effect.promise(() => fs.rename(staging, path.join(root, "agents")))
+            const edit = path.join(root, "agents", "team", "helper.md")
+            for (let index = 0; ; index++) {
+              yield* Effect.promise(() => Bun.write(edit, `edit ${index}`))
+              const done = yield* waitUntil(Effect.sync(() => heard.includes(edit))).pipe(Effect.timeoutOption("500 millis"))
+              if (done._tag === "Some") break
+            }
+          }).pipe(Effect.provide(liveConfig(tmp.path)))
+        }),
+      ),
+    ),
+  )
+
+  // The config watches the folder of a project's .orbit as a folder. The watch ends when the folder is removed, and the
+  // config watches the new one: a folder that is removed and made again before the config reads the change keeps its old
+  // watch otherwise, and an edit later is heard by nothing.
+  it.live("hears an edit in .orbit after it was removed and made again", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = path.join(tmp.path, ".orbit")
+          const file = path.join(root, "orbit.json")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(root)
+            await Bun.write(file, JSON.stringify({ shell: "a" }))
+          })
+          return yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const shell = (value: string) =>
+              config.entries().pipe(Effect.map((entries) => Config.latest(entries, "shell") === value))
+            yield* waitUntil(shell("a"))
+            yield* Effect.promise(async () => {
+              await fs.rm(root, { recursive: true })
+              await fs.mkdir(root)
+              await Bun.write(file, JSON.stringify({ shell: "b" }))
+            })
+            yield* waitUntil(shell("b"))
+            // An edit is heard only by a watch of the new folder, which is ready some time after the reload that read it, so an
+            // edit that is not heard is made again. An edit that is never heard ends in the row's time limit.
+            for (let edit = 0; ; edit++) {
+              yield* Effect.promise(() => Bun.write(file, JSON.stringify({ shell: `c${edit}` })))
+              const heard = yield* waitUntil(shell(`c${edit}`)).pipe(Effect.timeoutOption("500 millis"))
+              if (heard._tag === "Some") break
+            }
+          }).pipe(Effect.provide(liveConfig(tmp.path)))
+        }),
+      ),
+    ),
+  )
+
+  // The plugin looks into a folder only once its watch of that folder is in place, so what is written while the watch is
+  // still being made is found by that look, since the watch will not report it. Each watch here writes the skill before
+  // it subscribes, which is where a slow native subscription leaves such a write: into a skills folder that is there
+  // (the directory watch), and into a root that has none yet (the root's watch for its skills folder).
+  for (const row of [
+    { name: "lists a compatibility skills folder after its watch is in place", type: "directory", made: "probe" },
+    { name: "looks again for a skills folder made while the root's watch is made", type: "file", made: "root" },
+  ] as const) {
+    it.live(row.name, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const project = path.join(tmp.path, "project")
+            const root = path.join(project, CompatNames.agents)
+            const skill = path.join(root, "skills", "probe", "SKILL.md")
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(project, "home"), { recursive: true })
+              await fs.mkdir(path.join(project, "global"))
+              await fs.mkdir(row.made === "probe" ? path.dirname(skill) : root, { recursive: true })
+              await Bun.write(path.join(project, "orbit.json"), JSON.stringify({ shell: "initial" }))
+            })
+            const real = processNative(Watcher.binding, Watcher.backend())
+            const native = Watcher.Native.of({
+              subscribe: (input) =>
+                input.type === row.type && path.basename(input.target) === "skills"
+                  ? Effect.sleep("100 millis").pipe(
+                      Effect.andThen(Effect.promise(() => Bun.write(skill, probeSkill("During the watch")))),
+                      Effect.andThen(real.subscribe(input)),
+                    )
+                  : real.subscribe(input),
+            })
+            return yield* Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              const skills = yield* Skill.Service
+              const probes = skills.list().pipe(Effect.map((items) => items.filter((item) => item.id === "probe")))
+              yield* ConfigCompatibilityPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+              yield* waitUntil(probes.pipe(Effect.map((items) => items[0]?.description === "During the watch")))
+            }).pipe(
+              Effect.provide(
+                // The plugin's own watches go through `native` too, not only the config's.
+                Layer.merge(
+                  liveConfig(project, native),
+                  Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native))),
+                ),
+              ),
+            )
           }),
         ),
       ),
@@ -229,7 +610,7 @@ describe("config plugin reloads", () => {
             const publish = yield* Deferred.await(parent)
             yield* Effect.promise(() => fs.mkdir(root))
             publish({ path: root, type: "create" })
-            yield* Deferred.await(starting).pipe(Effect.timeout("2 seconds"))
+            yield* Deferred.await(starting)
             // No file event: the recursive native watch has not been acquired yet.
             yield* Effect.promise(() =>
               fs.writeFile(path.join(root, "orbit.json"), JSON.stringify({ references: { docs: "./docs" } })),
@@ -306,7 +687,12 @@ describe("config plugin reloads", () => {
               yield* waitUntil(
                 references.list().pipe(Effect.map((items) => items.length === 1 && items[0]?.name === "next")),
               )
-            }).pipe(Effect.provide(liveConfig(project)))
+            }).pipe(
+              Effect.provide(
+                // A file in the folder above is read only when that folder is the project's root (D7).
+                liveConfig(project, undefined, undefined, input.file.startsWith("../") ? tmp.path : project),
+              ),
+            )
           }),
         ),
       ),
@@ -348,65 +734,132 @@ describe("config plugin reloads", () => {
     ),
   )
 
-  it.live("reloads config-backed domains without reloading external plugins", () =>
-    Effect.gen(function* () {
-      const agents = yield* Agent.Service
-      const providers = yield* Provider.Service
-      const commands = yield* Command.Service
-      const integrations = yield* Integration.Service
-      const bus = yield* Bus.Service
-      const plugins = yield* Plugin.Service
-      const references = yield* Reference.Service
-      const skills = yield* Skill.Service
-      const host = yield* PluginHost.make(plugins)
-      const test = yield* Config.Test
-
-      yield* ConfigAgentPlugin.Plugin.effect(host)
-      yield* ConfigCommandPlugin.Plugin.effect(host)
-      yield* ConfigSkillPlugin.Plugin.effect(host)
-      yield* ConfigReferencePlugin.Plugin.effect(host)
-      yield* ConfigProviderPlugin.Plugin.effect(host)
-
-      expect((yield* agents.get(Agent.ID.make("first")))?.description).toBe("First agent")
-      expect((yield* commands.get("first"))?.description).toBe("First command")
-      expect(yield* integrations.get(Integration.ID.make("first"))).toBeDefined()
-      expect((yield* skills.list()).some((skill) => skill.id === "first")).toBe(true)
-      expect((yield* references.list()).map((reference) => reference.name)).toEqual(["first"])
-      expect(yield* providers.get(Provider.ID.make("first"))).toBeDefined()
-
-      yield* test.setEntries([config("second")])
-      yield* Effect.yieldNow
-      yield* bus.publish(Event.Updated, {})
-      yield* waitUntil(
+  // A skills folder is watched before it is read, and again on every reload, which asks for its watches again: a skill
+  // written the moment a load is over is heard though each folder watch is armed 300 ms after it is asked for, as Parcel's
+  // is on a busy machine.
+  it.live("hears a skill written the moment a load is over, with folder watches armed late", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
         Effect.gen(function* () {
-          return (
-            (yield* agents.get(Agent.ID.make("first"))) === undefined &&
-            (yield* agents.get(Agent.ID.make("second")))?.description === "Second agent" &&
-            (yield* commands.get("first")) === undefined &&
-            (yield* commands.get("second"))?.description === "Second command" &&
-            (yield* integrations.get(Integration.ID.make("first"))) === undefined &&
-            (yield* integrations.get(Integration.ID.make("second"))) !== undefined &&
-            (yield* references.list()).some((reference) => reference.name === "second") &&
-            (yield* providers.get(Provider.ID.make("first"))) === undefined &&
-            (yield* providers.get(Provider.ID.make("second"))) !== undefined
+          const folder = path.join(tmp.path, "skills")
+          yield* Effect.promise(() => fs.mkdir(folder))
+          const document = new Document({
+            type: "document",
+            path: AbsolutePath.make(path.join(tmp.path, "orbit.json")),
+            info: decode({ skills: [folder] }),
+          })
+          return yield* Effect.gen(function* () {
+            const plugins = yield* Plugin.Service
+            const skills = yield* Skill.Service
+            const has = (id: string) => skills.list().pipe(Effect.map((items) => items.some((item) => item.id === id)))
+            const skill = (id: string) => `---\nname: ${id}\ndescription: ${id}\n---\nTest skill`
+            yield* ConfigSkillPlugin.Plugin.effect(yield* PluginHost.make(plugins))
+            // The first load, and the reload that the first skill causes.
+            yield* Effect.promise(() => Bun.write(path.join(folder, "first", "SKILL.md"), skill("first")))
+            // The row's time limit bounds the waits: a skill that is never heard is never loaded.
+            yield* waitUntil(has("first"))
+            yield* Effect.promise(() => Bun.write(path.join(folder, "second", "SKILL.md"), skill("second")))
+            yield* waitUntil(has("second"))
+          }).pipe(
+            Effect.provide(
+              Layer.merge(
+                Config.testLayer([document]),
+                Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, lateNative(300)))),
+              ),
+            ),
+            Effect.provideService(Global.Service, Global.Service.of(Global.make())),
           )
         }),
-      )
+      ),
+    ),
+  )
 
-      expect((yield* skills.list()).some((skill) => skill.id === "first")).toBe(false)
-      expect((yield* skills.list()).some((skill) => skill.id === "second")).toBe(true)
-    }).pipe(
-      Effect.provide(Config.testLayer([config("first")])),
-      Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+  // The skill folders are copies in the row's own folder: the config's skill watch outlives the row on Windows
+  // (test/fixture/native-watcher.ts), and a folder of the checkout would keep it live, where the row's folder ends it
+  // when the row removes it.
+  it.live("reloads config-backed domains without reloading external plugins", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.tap((tmp) =>
+        Effect.promise(() => fs.cp(path.join(import.meta.dir, "fixture", "skills"), tmp.path, { recursive: true })),
+      ),
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const agents = yield* Agent.Service
+          const providers = yield* Provider.Service
+          const commands = yield* Command.Service
+          const integrations = yield* Integration.Service
+          const bus = yield* Bus.Service
+          const plugins = yield* Plugin.Service
+          const references = yield* Reference.Service
+          const skills = yield* Skill.Service
+          const host = yield* PluginHost.make(plugins)
+          const test = yield* Config.Test
+
+          yield* ConfigAgentPlugin.Plugin.effect(host)
+          yield* ConfigCommandPlugin.Plugin.effect(host)
+          yield* ConfigSkillPlugin.Plugin.effect(host)
+          yield* ConfigReferencePlugin.Plugin.effect(host)
+          yield* ConfigProviderPlugin.Plugin.effect(host)
+
+          expect((yield* agents.get(Agent.ID.make("first")))?.description).toBe("First agent")
+          expect((yield* commands.get("first"))?.description).toBe("First command")
+          expect(yield* integrations.get(Integration.ID.make("first"))).toBeDefined()
+          expect((yield* skills.list()).some((skill) => skill.id === "first")).toBe(true)
+          expect((yield* references.list()).map((reference) => reference.name)).toEqual(["first"])
+          expect(yield* providers.get(Provider.ID.make("first"))).toBeDefined()
+
+          yield* test.setEntries([config("second", tmp.path)])
+          yield* Effect.yieldNow
+          yield* bus.publish(Event.Updated, {})
+          yield* waitUntil(
+            Effect.gen(function* () {
+              return (
+                (yield* agents.get(Agent.ID.make("first"))) === undefined &&
+                (yield* agents.get(Agent.ID.make("second")))?.description === "Second agent" &&
+                (yield* commands.get("first")) === undefined &&
+                (yield* commands.get("second"))?.description === "Second command" &&
+                (yield* integrations.get(Integration.ID.make("first"))) === undefined &&
+                (yield* integrations.get(Integration.ID.make("second"))) !== undefined &&
+                (yield* references.list()).some((reference) => reference.name === "second") &&
+                (yield* providers.get(Provider.ID.make("first"))) === undefined &&
+                (yield* providers.get(Provider.ID.make("second"))) !== undefined &&
+                // Skills are read from disk, so they finish after the domains above; waiting for them is what makes the two
+                // checks below read the state after the reload, not a state it has not reached yet.
+                (yield* skills.list()).every((skill) => skill.id !== "first") &&
+                (yield* skills.list()).some((skill) => skill.id === "second")
+              )
+            }),
+          )
+
+          expect((yield* skills.list()).some((skill) => skill.id === "first")).toBe(false)
+          expect((yield* skills.list()).some((skill) => skill.id === "second")).toBe(true)
+        }).pipe(
+          Effect.provide(Config.testLayer([config("first", tmp.path)])),
+          Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+        ),
+      ),
     ),
   )
 })
 
-function liveConfig(directory: string, native?: Watcher.NativeInterface, options: Config.Options = { global: false }) {
+function liveConfig(
+  directory: string,
+  native?: Watcher.NativeInterface,
+  options: Config.Options = { global: false },
+  projectDirectory = directory,
+) {
   return AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, Reference.node, Global.node, Location.node]), [
     Config.node.replace(Config.configured(options)),
     Location.node.replace(
-      Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of(
+          location(
+            { directory: AbsolutePath.make(directory) },
+            { projectDirectory: AbsolutePath.make(projectDirectory) },
+          ),
+        ),
+      ),
     ),
     Global.node.replace(
       Global.layerWith({ config: path.join(directory, "global"), home: path.join(directory, "home") }),
@@ -419,14 +872,14 @@ function liveConfig(directory: string, native?: Watcher.NativeInterface, options
   ])
 }
 
-function config(name: string) {
+function config(name: string, skills: string) {
   return new Document({
     type: "document",
     path: AbsolutePath.make(document),
     info: decode({
       agents: { [name]: { description: `${title(name)} agent`, mode: "subagent" } },
       commands: { [name]: { template: `${title(name)} command`, description: `${title(name)} command` } },
-      skills: [path.join(import.meta.dir, "fixture", "skills", `${name}-source`)],
+      skills: [path.join(skills, `${name}-source`)],
       references: { [name]: `/references/${name}` },
       providers: { [name]: { models: { chat: { name: `${title(name)} model` } } } },
     }),
@@ -445,10 +898,8 @@ function title(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+// A file watch has no promise of how soon it reports, so the wait has no count of its own, which reported a loaded
+// machine as a wrong result: the test's time limit bounds it and reports a timeout as a timeout.
 const waitUntil = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (yield* condition) return
-    yield* Effect.sleep("10 millis")
-  }
-  return yield* Effect.die("Timed out waiting for config plugin reloads")
+  while (!(yield* condition)) yield* Effect.sleep("10 millis")
 })

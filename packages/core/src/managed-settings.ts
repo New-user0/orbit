@@ -25,7 +25,8 @@ export interface Diagnostic {
   readonly source: string
   /** `$` for the file, or `$.managed.mcp.deny` style for a field or entry. */
   readonly path: string
-  readonly kind: "invalid" | "unsupported"
+  /** A `conflict` is a value the file set twice, of which one was kept; the file is still taken as written. */
+  readonly kind: "invalid" | "unsupported" | "conflict"
   readonly message: string
 }
 
@@ -192,7 +193,7 @@ const loadFile = Effect.fnUntraced(function* (fs: FSUtil.Interface, source: stri
   const restrictions = cleanRestrictions(managed)
   const normalized = ConfigNormalize.normalize(others)
   const reported: Problem[] = normalized.diagnostics.map((diagnostic) => ({
-    kind: diagnostic.kind === "unsupported" ? "unsupported" : "invalid",
+    kind: diagnostic.kind,
     path: `$.${diagnostic.path.join(".")}`,
     message: diagnostic.message,
   }))
@@ -500,12 +501,14 @@ export const layer = (options?: Options) =>
           Stream.runForEach(() => reload),
           Effect.forkScoped({ startImmediately: true }),
         )
-        yield* watcher
-          .subscribe({ path: directory, type: "directory" })
-          .pipe(
-            Effect.flatMap(Stream.runForEach(() => PubSub.publish(reloads, undefined))),
-            Effect.forkScoped({ startImmediately: true }),
-          )
+        // Once the watch is in place the folder is read again: what was written since the first read, before the watch
+        // was armed (Parcel's is armed some time after it is asked for), is heard by nothing else. A watch that ends after
+        // it told of something (on inotify, folders came into it) is made again, and read again once it is in place.
+        const reread = PubSub.publish(reloads, undefined)
+        const watch: Effect.Effect<void> = watcher
+          .subscribe({ path: directory, type: "directory" }, Effect.asVoid(reread))
+          .pipe(Effect.flatMap((updates) => Watcher.follow(updates, () => reread, Effect.suspend(() => watch))))
+        yield* watch.pipe(Effect.forkScoped({ startImmediately: true }))
       }
 
       return Service.of({

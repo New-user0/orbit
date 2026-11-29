@@ -7,7 +7,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
 import { basename, dirname, join, relative } from "path"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Deferred, Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
@@ -24,7 +24,7 @@ import { ConfigInstructionRules } from "../instruction-rules.js"
 // imports say which of the files another one imported, and `read` the real path of every import that was read.
 type Contribution = {
   readonly files: InstructionDiscovery.File[]
-  readonly warnings: (InstructionDiscovery.Warning | InstructionDiscovery.ImportWarning)[]
+  readonly warnings: InstructionDiscovery.AnyWarning[]
   readonly imports: InstructionDiscovery.Import[]
   readonly conditional: InstructionDiscovery.ConditionalRule[]
   readonly read: string[]
@@ -100,23 +100,48 @@ export const Plugin = define({
       const places: { roots: readonly Config.CompatRoot[]; user: readonly string[] } = { roots: [], user: [] }
 
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
+      // Each watch returns once it is in place, so what the pass reads next cannot change unseen. A watch the platform
+      // cannot make ends at once, and must not leave the pass waiting.
       const subscribe = Effect.fnUntraced(function* (path: string) {
-        const updates = yield* watcher.subscribe({ path, type: "file" })
-        yield* FiberMap.run(watches, path, updates.pipe(Stream.runForEach(publish)), {
-          onlyIfMissing: true,
-          startImmediately: true,
-        })
+        if (yield* FiberMap.has(watches, path)) return
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe({ path, type: "file" }, Deferred.succeed(ready, undefined))
+        yield* FiberMap.run(
+          watches,
+          path,
+          updates.pipe(
+            Stream.runForEach(publish),
+            // A watch ends when its folder goes away. The path is forgotten, so the next pass watches it again.
+            Effect.ensuring(
+              Deferred.succeed(ready, undefined).pipe(
+                Effect.andThen(Effect.sync(() => (watched.delete(path), watchedImports.delete(path)))),
+              ),
+            ),
+          ),
+          { onlyIfMissing: true, startImmediately: true },
+        )
+        yield* Deferred.await(ready)
       })
       // A rules folder that is there and may be read is watched as a folder, once: a rule that is edited, added or removed
       // under it, at any depth, starts a new pass.
       const watchDirectory = Effect.fnUntraced(function* (path: string) {
         if (watchedDirectories.has(path)) return
         watchedDirectories.add(path)
-        const updates = yield* watcher.subscribe({ path, type: "directory" })
-        yield* FiberMap.run(watches, `directory:${path}`, updates.pipe(Stream.runForEach(publish)), {
-          onlyIfMissing: true,
-          startImmediately: true,
-        })
+        const ready = yield* Deferred.make<void>()
+        const updates = yield* watcher.subscribe({ path, type: "directory" }, Deferred.succeed(ready, undefined))
+        yield* FiberMap.run(
+          watches,
+          `directory:${path}`,
+          // The watch ends when the folder goes away, or (inotify) when folders came into it. It is forgotten, and the
+          // pass this asks for watches it again and reads it again.
+          Watcher.follow(updates, publish, PubSub.publish(changes, path)).pipe(
+            Effect.ensuring(
+              Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.sync(() => watchedDirectories.delete(path)))),
+            ),
+          ),
+          { onlyIfMissing: true, startImmediately: true },
+        )
+        yield* Deferred.await(ready)
       })
       // Which names to look for follows the compatibility switch, so every refresh resolves it again and watches any
       // name it has newly enabled. Names that were switched off are left watched, and ignored when loading.
@@ -265,7 +290,7 @@ export const Plugin = define({
           ),
           read: loaded.read,
           kinds: loaded.files.map((item) => [item.path, scope] as const),
-        }
+        } satisfies Contribution as Contribution
       })
 
       const globalSource = Effect.fn("ConfigInstructionPlugin.globalSource")(function* (
@@ -318,14 +343,14 @@ export const Plugin = define({
         const scanned = yield* Effect.forEach(input.directories, (directory) =>
           Effect.gen(function* () {
             ruleRoots.add(directory)
-            const found = yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow })
-            // A folder that is there and may be read is watched, once, so that an edit or a new rule is seen.
+            // A folder that is there and may be read is watched, once, so that an edit or a new rule is seen. It is
+            // watched before it is scanned: a rule written between the scan and the watch would be heard by nothing.
             const real = yield* trust.leads(directory)
             if (!/^[\\/]{2}/.test(real) && !LinkShare.isUnresolved(real) && (yield* fs.isDir(real)) && (yield* input.allow(real))) {
               ruleRoots.add(real)
               yield* watchDirectory(real)
             }
-            return found
+            return yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow })
           }),
         )
         const wanted = scanned
@@ -390,6 +415,15 @@ export const Plugin = define({
         visited: Set<string>,
       ) {
         if (!project) return nothing
+        // The files and rules of this pass that are links and were left out for leading outside, which a person is told
+        // about (FU-M4-163). A plain file that is left out is not a link anyone made, so it is not named.
+        const outside = new Set<string>()
+        const leftOut = (spelling: string) =>
+          Effect.isSuccess(fs.readLink(spelling)).pipe(
+            Effect.map((link) => {
+              if (link) outside.add(spelling)
+            }),
+          )
         // An excluded file is as good as absent, so the next name in its slot takes its place. Exclusion comes first,
         // and only takes files out: what is left meets the same gate as before.
         const wanted = yield* ConfigInstructionFile.included(
@@ -410,7 +444,7 @@ export const Plugin = define({
                 : Effect.logWarning("instruction file skipped", {
                     path: candidate.file,
                     reason: "outside the project, which is not trusted",
-                  }),
+                  }).pipe(Effect.andThen(leftOut(candidate.file))),
             ),
           ),
         )
@@ -480,6 +514,7 @@ export const Plugin = define({
                       : Effect.succeed(false),
                   ),
                   Effect.flatMap((ok) => (ok && spelling !== undefined ? Effect.map(leadsOut(spelling, real), (out) => !out) : Effect.succeed(ok))),
+                  Effect.tap((ok) => (ok || spelling === undefined ? Effect.void : leftOut(spelling))),
                 ),
               patterns,
               visited,
@@ -490,7 +525,15 @@ export const Plugin = define({
           const local = yield* readSlot(slot(true), true)
           if (local !== undefined) contributions.push(local)
         }
-        return merge(contributions)
+        return merge([
+          ...contributions,
+          {
+            ...nothing,
+            warnings: [...outside].map(
+              (path) => new InstructionDiscovery.OutsideWarning({ path: AbsolutePath.make(path), kind: "outside" }),
+            ),
+          },
+        ])
       })
 
       const isolate = <A, E, R>(source: string, effect: Effect.Effect<A, E, R>) =>

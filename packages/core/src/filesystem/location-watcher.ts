@@ -1,7 +1,7 @@
 export * as LocationWatcher from "./location-watcher.js"
 
 import { makeLocationNode } from "@orbit/util/effect/app-node"
-import { Cause, Context, Effect, Exit, Layer, Scope, Semaphore, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Semaphore, Stream } from "effect"
 import { FileSystem } from "@orbit/schema/filesystem"
 import path from "path"
 import { Bus } from "../bus.js"
@@ -57,7 +57,9 @@ const layer = Layer.effect(
     const lock = Semaphore.makeUnsafe(1)
     let stopped = false
     let active: { path: string; scope: Scope.Closeable } | undefined
-    const reconcile = () =>
+    // The scope of a watch that ended and waits for its folder to come back: it is no longer the active one.
+    let waiting: Scope.Closeable | undefined
+    const reconcile = (): Effect.Effect<void> =>
       lock.withPermit(
         Effect.gen(function* () {
           if (stopped) return
@@ -72,11 +74,43 @@ const layer = Layer.effect(
           active = { path: next, scope }
           yield* Effect.gen(function* () {
             const updates = yield* watcher.subscribe({ path: next, type: "file" })
-            yield* Stream.runForEach(updates, publish)
+            let heard = false
+            yield* Stream.runForEach(updates, (update) => ((heard = true), publish(update)))
+            // A watch that ends after an update lost its folder (the folder went away): it is forgotten, and the next
+            // reconcile watches again. One that ends without an update could not be made, and is not made again at once.
+            if (!heard || stopped) return
+            yield* Effect.sync(() => {
+              if (active?.scope === scope) active = undefined
+            })
+            // The folder may not be back yet: the folder around it says when it is. It is looked at once the watch of the
+            // folder around it is in place, so a folder that came back before is not waited for.
+            const folder = path.dirname(next)
+            waiting = scope
+            const ready = yield* Deferred.make<void>()
+            const back = yield* watcher.subscribe(
+              { path: path.dirname(folder), type: "entries", names: [path.basename(folder)] },
+              Deferred.succeed(ready, undefined),
+            )
+            const waited = yield* Stream.runHead(back).pipe(Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.await(ready)
+            if (yield* fs.isDir(folder)) yield* Fiber.interrupt(waited)
+            else yield* Fiber.join(waited)
+            waiting = undefined
+            yield* reconcile()
+            // This watch is over, and so is what holds it.
+            yield* Scope.close(scope, Exit.void)
           }).pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterrupts(cause),
-              (cause) => Effect.logError("location watcher subscription failed", { path: next, cause }),
+              (cause) =>
+                Effect.logError("location watcher subscription failed", { path: next, cause }).pipe(
+                  // A watch that could not be made is forgotten too, so the next reconcile tries again.
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      if (active?.scope === scope) active = undefined
+                    }),
+                  ),
+                ),
             ),
             Effect.forkIn(scope, { startImmediately: true }),
           )
@@ -88,6 +122,8 @@ const layer = Layer.effect(
           stopped = true
           if (active) yield* Scope.close(active.scope, Exit.void)
           active = undefined
+          if (waiting) yield* Scope.close(waiting, Exit.void)
+          waiting = undefined
         }),
       ),
     )

@@ -6,7 +6,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
 import { Global } from "@orbit/util/global"
 import path from "path"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Deferred, Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
@@ -36,15 +36,29 @@ export const Plugin = define({
     const changes = yield* PubSub.sliding<string>(1)
     const lock = Semaphore.makeUnsafe(1)
 
+    // Returns once the watch is in place, so what the caller reads next cannot change unseen: a folder watch of Parcel is
+    // armed some time after it is asked for, and every refresh asks for its watches again.
     const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (directory: string, type: "file" | "directory") {
       const target = path.resolve(directory)
-      const updates = yield* watcher.subscribe({ path: target, type })
+      const key = `${type}:${target}`
+      if (yield* FiberMap.has(watches, key)) return
+      const ready = yield* Deferred.make<void>()
+      const updates = yield* watcher.subscribe({ path: target, type }, Deferred.succeed(ready, undefined))
       yield* FiberMap.run(
         watches,
-        `${type}:${target}`,
-        updates.pipe(Stream.runForEach((update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid))),
+        key,
+        Watcher.follow(
+          updates,
+          (update) => PubSub.publish(changes, update.path),
+          // A watch that ended is made again by the refresh this asks for.
+          PubSub.publish(changes, target),
+        ).pipe(
+          // A watch the platform cannot make ends at once, and must not leave the scan waiting.
+          Effect.ensuring(Deferred.succeed(ready, undefined)),
+        ),
         { onlyIfMissing: true, startImmediately: true },
       )
+      yield* Deferred.await(ready)
     })
 
     function firstMissing(target: string): Effect.Effect<string | undefined> {

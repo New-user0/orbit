@@ -4,7 +4,7 @@ import type { Plugin } from "@orbit/plugin/effect/plugin"
 import { Host } from "@orbit/plugin/host"
 import { createPluginSources } from "@orbit/plugin/source"
 import { Npm } from "@orbit/util/npm"
-import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
+import { Deferred, Effect, FiberSet, Option, PubSub, Schema, Stream } from "effect"
 import path from "path"
 import { stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
@@ -19,15 +19,33 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
+  // The files whose watch ended after it told of something: their next watch is a change once it is in place, so what was
+  // written while nothing watched them is read by a load.
+  const ended = new Set<string>()
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
     if (watched.has(file)) return
     watched.add(file)
     const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
-    const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
-    yield* updates.pipe(
-      Stream.runForEach(() => PubSub.publish(changes, undefined)),
-      Effect.ensuring(Deferred.succeed(ready, undefined)),
+    const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid)
+    const again = ended.delete(file)
+    yield* Effect.gen(function* () {
+      // A file that is not there yet (a package before its install, a helper before its folder) is waited for one part of
+      // its path at a time. Each part is a change once it is watched, so what was written before that is read by a load.
+      for (let first = true; ; first = false) {
+        const target = yield* Effect.promise(() => watchTarget(file))
+        const armed = first ? Deferred.succeed(ready, undefined).pipe(Effect.andThen(again ? changed : Effect.void)) : changed
+        const updates = yield* watcher.subscribe(target, armed)
+        if (target.path === file) {
+          // A watch that ended after it told of something (its folder went away, or on inotify folders came into it) is
+          // a change: the load it causes watches the file again.
+          return yield* Watcher.follow(updates, () => changed, Effect.sync(() => ended.add(file)).pipe(Effect.andThen(changed)))
+        }
+        // A watch that ends with nothing to tell could not be made.
+        if (Option.isNone(yield* Stream.runHead(updates))) return
+      }
+    }).pipe(
+      // A watch ends when its folder goes away. The file is forgotten, so the next load watches it again.
+      Effect.ensuring(Deferred.succeed(ready, undefined).pipe(Effect.andThen(Effect.sync(() => watched.delete(file))))),
       Effect.forkIn(scope, { startImmediately: true }),
     )
     yield* Deferred.await(ready)
@@ -45,14 +63,20 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   }
 })
 
-// A missing dependency may have missing parents too. Watch the nearest existing
-// ancestor recursively so creating the rest of the path can trigger recovery.
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+// A file that is there is watched itself, a folder whole without its dependencies. One that is not is watched for by the
+// name of its next part, in the nearest folder above it that is there: that reads nothing in the folder, which may be a
+// node_modules of thousands of packages or the home folder.
+function watchTarget(file: string, next?: string): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info): Watcher.WatchInput =>
+      next !== undefined && info.isDirectory()
+        ? { path: file, type: "entries", names: [next] }
+        : info.isDirectory()
+          ? { path: file, type: "directory", ignore: Watcher.dependencyFolders }
+          : { path: file, type: "file" },
     (cause) => {
       if (path.dirname(file) === file) throw cause
-      return watchTarget(path.dirname(file))
+      return watchTarget(path.dirname(file), path.basename(file))
     },
   )
 }

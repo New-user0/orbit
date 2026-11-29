@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { Cause, Context, Effect, Exit, FiberSet, Latch, Layer, Schema, Scope, Semaphore, Stream, Types } from "effect"
 import { Trust } from "@orbit/schema/trust"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { plain } from "@orbit/util/plain"
 import { Credential } from "../credential.js"
 import { Bus } from "../bus.js"
 import { Environment } from "../environment/index.js"
@@ -19,6 +20,7 @@ import { Config } from "../config.js"
 import { ConfigEnv } from "../config/env.js"
 import { Location } from "../location.js"
 import { ManagedPolicy } from "../managed-policy.js"
+import { FileAccess } from "../file-access.js"
 import { ProjectTrust } from "../project-trust.js"
 import { McpRestriction } from "./restriction.js"
 import { waitForAbort } from "@orbit/util/process"
@@ -378,14 +380,22 @@ export const layer = (options?: Options) =>
         run: (connection: McpClient.Connection) => Effect.Effect<A, E>,
       ) =>
         run(connection).pipe(
-          Effect.catchIf(
+          Effect.catch((error) => {
             // The client module is loaded lazily, so match the tagged error by tag rather than class.
-            (error) => "_tag" in error && error._tag === "MCP.SessionExpiredError",
-            (error) =>
-              recover(name, entry, connection).pipe(
+            if ("_tag" in error && error._tag === "MCP.SessionExpiredError")
+              return recover(name, entry, connection).pipe(
                 Effect.flatMap(() => (entry.client ? run(entry.client) : Effect.fail(error))),
-              ),
-          ),
+              )
+            // A request that was in flight when another path reconnected the server (a late callback saw the session
+            // expire first) fails with the connection closed under it, and with the answer that the server did not know
+            // the session, so it did not run. The reconnect holds the lock until the replacement is up: a connection that
+            // is not the live one by then was replaced, and the request runs once more against its replacement.
+            if (!error.message.includes("Server not initialized")) return Effect.fail(error)
+            return Effect.sync(() => entry).pipe(
+              locks.withLock(name),
+              Effect.flatMap(() => (entry.client && entry.client !== connection ? run(entry.client) : Effect.fail(error))),
+            )
+          }),
         )
 
       const loadCatalog = (name: ServerName, entry: ServerEntry, connection: McpClient.Connection) =>
@@ -448,17 +458,32 @@ export const layer = (options?: Options) =>
         connection.onResourcesChanged(() => live(bus.publish(McpEvent.ResourcesChanged, { server: name })))
       }
 
-      // Stdio servers that did not start because the project folder is not trusted.
+      // Where a server starts, or why it may not start now. A stdio server starts in the project's folder unless its config
+      // names another working folder, and the programs it runs (bun, npx, uvx, git) read that folder's own files first. So
+      // the project's folder has to be trusted, and so does the folder the config names, which is read once from the
+      // Location's folder (`FileAccess.resolveNamed`) and decided as a Location there would be, by its project's canonical
+      // folder: the stricter answer wins (class 3). The server is then started in that very folder. The user's and the
+      // organization's servers wait too.
+      const place = Effect.fnUntraced(function* (config: Mcp.ServerConfig) {
+        if (config.type !== "local") return { config }
+        if (!(yield* trust.trusted())) return { error: "Waiting for this project folder to be trusted before it starts." }
+        if (config.cwd === undefined) return { config }
+        const cwd = FileAccess.resolveNamed(location.directory, config.cwd)
+        if (cwd === undefined) return { error: "Its working folder is not a name a file system takes." }
+        const state = yield* trust.folder(cwd)
+        if (state.trusted) return { config: { ...config, cwd } }
+        return { error: `Waiting for ${plain(state.directory)}, its working folder, to be trusted before it starts.` }
+      })
+      // Stdio servers that did not start. A grant places each again and starts the ones that may start now
+      // (`resumeTrusted`); one whose working folder no file system takes never may.
       const waiting = new Set<ServerName>()
       const startServer = (name: ServerName, entry: ServerEntry) =>
         Effect.gen(function* () {
-          // A stdio server starts with the project's folder as its working folder unless its config says otherwise, and the
-          // programs it runs (bun, npx, uvx, git) read that folder's own files first. Until the person trusts the folder none
-          // starts, the user's and the organization's included; a grant starts them (`resumeTrusted`).
-          if (entry.config.type === "local" && !(yield* trust.trusted())) {
+          const placed = yield* place(entry.config)
+          if (placed.config === undefined) {
             waiting.add(name)
-            entry.status = { status: "failed", error: "Waiting for this project folder to be trusted before it starts." }
-            yield* Effect.logWarning("mcp server waits for the project folder to be trusted", { server: name })
+            entry.status = { status: "failed", error: placed.error }
+            yield* Effect.logWarning("mcp server does not start", { server: name, reason: placed.error })
             yield* bus.publish(McpEvent.StatusChanged, { server: name })
             return
           }
@@ -475,7 +500,7 @@ export const layer = (options?: Options) =>
           // leaving it connected with a silently empty tool list and no path to recover.
           const load = McpClient.connect(
             name,
-            entry.config,
+            placed.config,
             location.directory,
             authProvider,
             elicitation,
@@ -674,16 +699,18 @@ export const layer = (options?: Options) =>
         ),
       )
       // A trust grant starts the servers that waited for it. A revoke leaves running servers to the next reload.
+      // Each server is asked under its own lock, not only the ones waiting when the grant lands: a server that is being
+      // placed then read the trust before the grant and joins `waiting` only after it, and would wait until the next one.
       const resumeTrusted = Effect.fnUntraced(function* () {
         yield* Effect.forEach(
-          Array.from(waiting),
+          Array.from(entries.keys()),
           (name) =>
             Effect.gen(function* () {
               const entry = entries.get(name)
-              if (!entry || !waiting.has(name) || !(yield* trust.trusted())) return
+              if (!entry || !waiting.has(name) || (yield* place(entry.config)).config === undefined) return
               yield* startServer(name, entry)
             }).pipe(locks.withLock(name)),
-          { discard: true },
+          { concurrency: "unbounded", discard: true },
         )
       })
       fork(
@@ -753,6 +780,7 @@ export const layer = (options?: Options) =>
           const name = ServerName.make(server)
           yield* Effect.gen(function* () {
             const target = yield* requireServer(name)
+            waiting.delete(name) // Turned off: a later grant leaves it off, and only `connect` starts it again.
             yield* stopServer(name, target.entry)
             target.entry.status = { status: "disabled" }
             yield* bus.publish(McpEvent.StatusChanged, { server: name })
