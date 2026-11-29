@@ -55,6 +55,7 @@ import { SessionRunnerLLM } from "@orbit/core/session/runner/llm"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionTurn } from "@orbit/core/session/turn"
 import { ShellResult } from "@orbit/core/shell/result"
+import { SubagentCompletion } from "@orbit/core/session/subagent-completion"
 import { SessionOutput } from "@orbit/core/session/output"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
@@ -7742,6 +7743,136 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
     expect(s.executions).toEqual(["before", "after"])
   })
+
+  // Each source admits its notice the way its producer does: same text, metadata, delivery and resume shape.
+  const steeredNotices = [
+    [
+      "subagent completion",
+      "NOTICE-subagent",
+      (s: Scenario) =>
+        SubagentCompletion.deliver(
+          s.session,
+          { completeBackground: () => Effect.void },
+          {
+            status: "completed",
+            output: "NOTICE-subagent",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: sessionID,
+              childSessionID: Session.ID.create(),
+              agent: "explore",
+              description: "Look around",
+            },
+          },
+        ),
+    ],
+    [
+      "shell background job",
+      "NOTICE-shell",
+      (s: Scenario) =>
+        s.session.synthetic({
+          sessionID,
+          description: "make",
+          ...ShellResult.notification({
+            jobID: "job-shell",
+            shellID: "shell-1",
+            command: "make",
+            state: "completed",
+            text: "NOTICE-shell",
+          }),
+        }),
+    ],
+    [
+      "plugin host",
+      "NOTICE-plugin",
+      (s: Scenario) => s.session.synthetic({ sessionID, text: "NOTICE-plugin", delivery: "steer" }),
+    ],
+    [
+      "restart recovery",
+      "NOTICE-restart",
+      (s: Scenario) =>
+        s.session.synthetic({
+          sessionID,
+          description: "make",
+          ...ShellResult.notification({
+            jobID: "job-restart",
+            shellID: "shell-2",
+            command: "make",
+            state: "cancelled",
+            text: "NOTICE-restart",
+          }),
+          resume: false,
+        }),
+    ],
+  ] as const
+
+  for (const [source, marker, admit] of steeredNotices)
+    scenario(`keeps the step allowance when a synthetic notice is steered into the turn (${source})`, function* (s) {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.steps = 2
+        }),
+      )
+      yield* s.admit("Start work")
+      yield* s.llm.push(
+        TestLLM.tool("call-before-notice", "echo", { text: "before" }),
+        TestLLM.tool("call-after-notice", "echo", { text: "after" }),
+        TestLLM.stop(),
+      )
+      const tools = yield* s.blockTools()
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      // The notice lands while the first step's tool runs, so the next step boundary promotes it.
+      yield* tools.started
+      yield* admit(s)
+      yield* tools.release
+      yield* Fiber.join(run)
+
+      // The notice does not refill the allowance, so the second step is the last one and offers no tools.
+      expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.requests).toHaveLength(2)
+      expect(s.executions).toEqual(["before"])
+      expect(userTexts(s.requests[1]).join("\n")).toContain(marker)
+    })
+
+  for (const order of ["prompt first", "notice first"] as const)
+    scenario(
+      `resets the allowance once for a steer batch that holds a user prompt and a notice (${order})`,
+      function* (s) {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(Agent.ID.make("build"), (agent) => {
+            agent.steps = 2
+          }),
+        )
+        yield* s.admit("Start work")
+        yield* s.llm.push(
+          TestLLM.tool("call-before-batch", "echo", { text: "before" }),
+          TestLLM.tool("call-after-batch", "echo", { text: "after" }),
+          TestLLM.stop(),
+        )
+        const tools = yield* s.blockTools()
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        yield* tools.started
+        const prompt = s.session.prompt({ sessionID, text: "Change direction" })
+        const notice = s.session.synthetic({ sessionID, text: "NOTICE-batch" })
+        yield* order === "prompt first" ? prompt : notice
+        yield* order === "prompt first" ? notice : prompt
+        yield* tools.release
+        yield* Fiber.join(run)
+
+        // Both rows reach the model in one batch, in the order they were admitted.
+        const batch = userTexts(s.requests[1]).join("\n")
+        expect(batch.indexOf("Change direction") < batch.indexOf("NOTICE-batch")).toBe(order === "prompt first")
+        expect(batch).toContain("Change direction")
+        expect(batch).toContain("NOTICE-batch")
+        expect(s.requests).toHaveLength(3)
+        expect(s.requests[1]?.toolChoice).toBeUndefined()
+        expect(s.requests[1]?.tools).not.toEqual([])
+        expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
+        expect(s.executions).toEqual(["before", "after"])
+      },
+    )
 
   scenario("projects provider errors as terminal assistant step failures", function* (s) {
     yield* s.llm.push([LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "Provider unavailable" })])
