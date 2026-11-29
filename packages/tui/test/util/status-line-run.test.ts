@@ -85,32 +85,45 @@ process.exit(0)
 )
 
 // Class 10 (FU-M3-370). Off Windows the status line command runs in `/bin/sh` by its path. A bare `sh` is looked up on
-// PATH, and a relative PATH entry (`bin`) resolves against the folder the command runs in, which can be a repository that
-// is not trusted. The folder plants an `sh` there that leaves a marker; the control is the command's own output.
+// the PATH that the TUI was started with, and a relative entry of it (`bin`, as `node_modules/.bin` often is) resolves
+// against the folder the command runs in, which can be a repository that is not trusted. The folder plants an `sh` there
+// that leaves a marker. The host is a process of its own, because a spawn reads the PATH its process started with; the
+// control is the command's own output.
 test.skipIf(process.platform === "win32")(
   "the status line starts /bin/sh, not an sh found on a relative PATH entry",
   async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-sh-"))
-    const before = { cwd: process.cwd(), path: process.env.PATH }
     try {
       const marker = path.join(dir, "ran.txt")
       await Bun.write(path.join(dir, "bin", "sh"), `#!/bin/sh\necho planted > '${marker}'\necho planted\n`)
       await chmod(path.join(dir, "bin", "sh"), 0o755)
-      process.chdir(dir)
-      process.env.PATH = `bin${path.delimiter}${before.path}`
-      const status = createRoot((dispose) => ({
-        dispose,
-        line: createStatusLine({ command: () => "echo ok", interval: () => 60_000, payload: () => ({}), cwd: dir }),
-      }))
-      const deadline = Date.now() + 10_000
-      while (status.line.lines() === undefined && Date.now() < deadline) await wait(25)
-      status.dispose()
+      const host = path.join(dir, "host.ts")
+      const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      await Bun.write(
+        host,
+        `import { createRoot } from "solid-js"
+import { createStatusLine } from ${JSON.stringify(source)}
+const status = createRoot((dispose) => ({
+  dispose,
+  line: createStatusLine({ command: () => "echo ok", interval: () => 60_000, payload: () => ({}), cwd: ${JSON.stringify(dir)} }),
+}))
+const deadline = Date.now() + 10_000
+while (status.line.lines() === undefined && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
+status.dispose()
+process.stdout.write(JSON.stringify(status.line.lines() ?? null))
+process.exit(0)
+`,
+      )
+      const child = Bun.spawn([process.execPath, host], {
+        cwd: path.join(import.meta.dir, "../.."),
+        env: { ...process.env, PATH: `bin${path.delimiter}${process.env.PATH}` },
+        stdout: "pipe",
+      })
+      const [out] = await Promise.all([new Response(child.stdout).text(), child.exited])
 
       expect(await Bun.file(marker).exists()).toBe(false)
-      expect(status.line.lines()).toEqual(["ok"])
+      expect(JSON.parse(out)).toEqual(["ok"])
     } finally {
-      process.chdir(before.cwd)
-      process.env.PATH = before.path
       await rm(dir, { recursive: true, force: true })
     }
   },
