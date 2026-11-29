@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { MAX_MARKDOWN_BYTES } from "../src/tool/html-markdown"
@@ -15,7 +15,7 @@ import { Document, Info } from "@orbit/schema/config"
 import { Tool } from "@orbit/core/tool"
 import { WebFetchTool } from "@orbit/core/tool/plugin/webfetch"
 import { proxyFor } from "../src/tool/web-pin"
-import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { makeLocationNode, Node } from "@orbit/util/effect/app-node"
 import { Image } from "@orbit/core/image"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
@@ -123,14 +123,14 @@ const permission = permissionLayer({
       ),
     ),
 })
+const bindings = [
+  Permission.node.replace(permission),
+  Config.node.replace(configLayer),
+  SideQuery.node.replace(sideQuery),
+  Image.node.replace(imagePassthrough),
+]
 const toolLayer = (replacements: LayerNode.Replacements = []) =>
-  AppNodeBuilder.build(LayerNode.group([Tool.node, webFetchToolNode]), [
-    Permission.node.replace(permission),
-    Config.node.replace(configLayer),
-    SideQuery.node.replace(sideQuery),
-    Image.node.replace(imagePassthrough),
-    ...replacements,
-  ])
+  AppNodeBuilder.build(LayerNode.group([Tool.node, webFetchToolNode]), [...bindings, ...replacements])
 const it = testEffect(toolLayer([LayerNodePlatform.httpClient.replace(http)]))
 const live = testEffect(toolLayer())
 
@@ -152,6 +152,23 @@ const call = (input: typeof WebFetchTool.Input.Type, id = "call-webfetch") => ({
   ...toolIdentity,
   call: { type: "tool-call" as const, id, name: "WebFetch", input },
 })
+
+// The owner's exception (2026-10-19, FU-M1-008): through a configured proxy the request is for the name.
+const withProxyEnvironment = <A, E, R>(values: Record<string, string>, effect: Effect.Effect<A, E, R>) => {
+  const names = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
+  const saved = names.map((name) => [name, process.env[name]] as const)
+  return Effect.sync(() => {
+    names.forEach((name) => delete process.env[name])
+    Object.assign(process.env, values)
+  }).pipe(
+    Effect.andThen(effect),
+    Effect.ensuring(
+      Effect.sync(() =>
+        saved.forEach(([name, value]) => (value === undefined ? delete process.env[name] : (process.env[name] = value))),
+      ),
+    ),
+  )
+}
 
 describe("WebFetchTool helpers", () => {
   test("requires a prompt, ignores a stale format and rejects invalid timeout controls", () => {
@@ -1250,23 +1267,6 @@ describe("WebFetchTool address guard and pinning", () => {
     }),
   )
 
-  // The owner's exception (2026-10-19, FU-M1-008): through a configured proxy the request is for the name.
-  const withProxyEnvironment = <A, E, R>(values: Record<string, string>, effect: Effect.Effect<A, E, R>) => {
-    const names = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"]
-    const saved = names.map((name) => [name, process.env[name]] as const)
-    return Effect.sync(() => {
-      names.forEach((name) => delete process.env[name])
-      Object.assign(process.env, values)
-    }).pipe(
-      Effect.andThen(effect),
-      Effect.ensuring(
-        Effect.sync(() =>
-          saved.forEach(([name, value]) => (value === undefined ? delete process.env[name] : (process.env[name] = value))),
-        ),
-      ),
-    )
-  }
-
   it.effect("sends the name to a configured proxy and resolves nothing itself", () =>
     withProxyEnvironment(
       { HTTPS_PROXY: "http://proxy.test:3128" },
@@ -1661,6 +1661,195 @@ describe("WebFetchTool cache", () => {
       yield* run(registry, input)
       yield* run(registry, input)
       expect(requests).toHaveLength(2)
+    }),
+  )
+
+  // FU-M3-135: a hit never serves a page that the address guard would refuse now. Each entry is tagged with whether a
+  // request of its chain was checked with local servers allowed, and such an entry is served only while they still are.
+  const setLocal = (registry: Tool.Interface, allow: boolean) =>
+    registry.transform((editor) => editor.web({ allowLocal: allow }))
+  const serve = (fetch: () => Response | Promise<Response>) =>
+    Effect.acquireRelease(
+      Effect.sync(() => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch })),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+
+  live.effect("serves a page fetched while local servers were allowed only while they still are", () =>
+    Effect.gen(function* () {
+      reset()
+      let received = 0
+      const server = yield* serve(() => {
+        received++
+        return text("local page")
+      })
+      const registry = yield* Tool.Service
+      const input = { url: new URL("/page", server.url).href, prompt: "q" }
+
+      yield* setLocal(registry, true)
+      expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "local page" }] })
+      // Control: while local servers are still allowed, a repeat is a hit.
+      expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "local page" }] })
+      expect(received).toBe(1)
+
+      yield* setLocal(registry, false)
+      expect(yield* run(registry, input)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(received).toBe(1)
+    }),
+  )
+
+  it.effect("serves a page fetched while local servers were allowed only while they still are: a public page", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      const input = { url: "https://example.com/p", prompt: "q" } as const
+
+      expect((yield* run(registry, input)).status).toBe("completed")
+      yield* setLocal(registry, true)
+      expect((yield* run(registry, input)).status).toBe("completed")
+      yield* setLocal(registry, false)
+      expect((yield* run(registry, input)).status).toBe("completed")
+      expect(requests).toHaveLength(1)
+    }),
+  )
+
+  // A request through a configured proxy is not checked (the owner's exception), so it counts as not local.
+  it.effect("serves a page fetched while local servers were allowed only while they still are: through a configured proxy", () =>
+    withProxyEnvironment(
+      { HTTPS_PROXY: "http://proxy.test:3128" },
+      Effect.gen(function* () {
+        reset()
+        const registry = yield* Tool.Service
+        const input = { url: "https://example.com/p", prompt: "q" } as const
+
+        yield* setLocal(registry, true)
+        expect((yield* run(registry, input)).status).toBe("completed")
+        yield* setLocal(registry, false)
+        expect((yield* run(registry, input)).status).toBe("completed")
+        expect(requests).toHaveLength(1)
+        expect(requests[0]?.init).toMatchObject({ proxy: "http://proxy.test:3128/" })
+      }),
+    ),
+  )
+
+  // Two Locations of one server: each builds its own location nodes (tools, settings, plugin), and both share one build
+  // of the global nodes, as `Instance.layer` does for every Location it serves.
+  const twoLocations = Effect.gen(function* () {
+    const memoMap = Layer.makeMemoMapUnsafe()
+    const scope = yield* Effect.scope
+    const location = () =>
+      Layer.buildWithMemoMap(
+        LayerNode.compile(LayerNode.group([Tool.node, webFetchToolNode]), {
+          replacements: [...bindings, LayerNodePlatform.httpClient.replace(http)],
+          shared: Node.tags.values.global,
+        }),
+        memoMap,
+        scope,
+      ).pipe(Effect.map((context) => Context.get(context, Tool.Service)))
+    return [yield* location(), yield* location()] as const
+  })
+
+  it.effect("one cache for every Location: a public page is shared, a local one is not served to a Location that refuses local servers", () =>
+    Effect.gen(function* () {
+      reset()
+      const [a, b] = yield* twoLocations
+      const publicPage = { url: "https://example.com/p", prompt: "q" } as const
+      const localPage = { url: "http://127.0.0.1/local", prompt: "q" } as const
+
+      expect((yield* run(a, publicPage)).status).toBe("completed")
+      expect((yield* run(b, publicPage)).status).toBe("completed")
+      expect(requests).toHaveLength(1)
+
+      yield* setLocal(a, true)
+      expect((yield* run(a, localPage)).status).toBe("completed")
+      expect(requests).toHaveLength(2)
+      expect(yield* run(b, localPage)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(requests).toHaveLength(2)
+    }),
+  )
+
+  it.effect("one cache for every Location: a page reached through a configured proxy is shared", () =>
+    withProxyEnvironment(
+      { HTTPS_PROXY: "http://proxy.test:3128" },
+      Effect.gen(function* () {
+        reset()
+        const [a, b] = yield* twoLocations
+        const input = { url: "https://example.com/p", prompt: "q" } as const
+
+        yield* setLocal(a, true)
+        expect((yield* run(a, input)).status).toBe("completed")
+        expect((yield* run(b, input)).status).toBe("completed")
+        expect(requests).toHaveLength(1)
+      }),
+    ),
+  )
+
+  // Forced: the server holds its answer until the setting has changed, so the change lands inside the fetch every run.
+  live.effect("tags the entry with the setting the guard used, when the setting changes while the page is fetched", () =>
+    Effect.gen(function* () {
+      reset()
+      const arrived = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let received = 0
+      const server = yield* serve(async () => {
+        received++
+        Deferred.doneUnsafe(arrived, Effect.void)
+        await Effect.runPromise(Deferred.await(release))
+        return text("held page")
+      })
+      const registry = yield* Tool.Service
+      const input = { url: new URL("/held", server.url).href, prompt: "q" }
+
+      yield* setLocal(registry, true)
+      const fiber = yield* run(registry, input).pipe(Effect.forkChild)
+      // The request has reached the server, so the guard has checked its address with local servers allowed.
+      yield* Deferred.await(arrived)
+      yield* setLocal(registry, false)
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(fiber)).toMatchObject({ status: "completed", content: [{ type: "text", text: "held page" }] })
+
+      expect(yield* run(registry, input)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(received).toBe(1)
+    }),
+  )
+
+  // Forced: the first hop's lookup is held, so local servers are refused when the call starts and its first check runs,
+  // and allowed by the time the second hop, which answers with a loopback address, is checked.
+  it.effect("a fetch whose setting is turned on mid-flight is tagged by the check, not by the start of the call", () =>
+    Effect.gen(function* () {
+      reset()
+      addresses = { "www.example.com": ["127.0.0.1"] }
+      route({
+        "example.com/a": () => redirect(301, "https://www.example.com/a"),
+        "www.example.com/a": () => text("local page"),
+      })
+      const looking = yield* Deferred.make<void>()
+      const held = yield* Deferred.make<void>()
+      let hold = true
+      const registry = yield* Tool.Service
+      yield* registry.transform((editor) =>
+        editor.web({
+          lookup: async (name) => {
+            if (hold && name === "example.com") {
+              hold = false
+              Deferred.doneUnsafe(looking, Effect.void)
+              await Effect.runPromise(Deferred.await(held))
+            }
+            return lookup(name)
+          },
+        }),
+      )
+      const input = { url: "https://example.com/a", prompt: "q" } as const
+
+      const fiber = yield* run(registry, input).pipe(Effect.forkChild)
+      yield* Deferred.await(looking)
+      yield* setLocal(registry, true)
+      yield* Deferred.succeed(held, undefined)
+      expect(yield* Fiber.join(fiber)).toMatchObject({ status: "completed", content: [{ type: "text", text: "local page" }] })
+      expect(requests).toHaveLength(2)
+
+      yield* setLocal(registry, false)
+      expect(yield* run(registry, input)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(requests).toHaveLength(3)
     }),
   )
 })

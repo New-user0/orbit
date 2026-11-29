@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Context, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { HttpClientError } from "effect/unstable/http"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -55,12 +55,13 @@ class Fixture {
 
 const it = testEffect(TestWebSearch.layer)
 // `realForm` keeps the real Form service, so a test answers, cancels or times out a form the way a client does.
-const makeSetup = (realForm: boolean) => Effect.gen(function* () {
+// `loaded` false installs no provider, as on a machine where no search integration is set up.
+const makeSetup = (realForm: boolean, loaded = true) => Effect.gen(function* () {
   const fixture = new Fixture()
   const websearch = yield* TestWebSearch.Service
   const kv = yield* KV.Service
   yield* websearch.transform((editor) =>
-    providers.forEach((provider) =>
+    (loaded ? providers : []).forEach((provider) =>
       editor.add({
         ...provider,
         execute: (input) =>
@@ -111,6 +112,7 @@ const makeSetup = (realForm: boolean) => Effect.gen(function* () {
 })
 const setup = makeSetup(false)
 const setupReal = makeSetup(true)
+const setupBare = makeSetup(false, false)
 
 describe("WebSearchTool registration", () => {
   it.effect("asserts permission before delegating to WebSearch", () =>
@@ -530,7 +532,7 @@ describe("WebSearchTool registration", () => {
           ...toolIdentity,
           call: { type: "tool-call", id: "call-disable", name: "WebSearch", input: { query: "effect" } },
         }),
-      ).toMatchObject({ status: "error" })
+      ).toMatchObject({ status: "error", error: { type: "websearch.not-enabled" } })
       expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
       expect(yield* fixture.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
       expect(fixture.websearch.queries).toHaveLength(1)
@@ -828,4 +830,102 @@ describe("WebSearchTool consent stays a user decision", () => {
       expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
     }),
   )
+})
+
+// Every way a search is refused before anything is sent reaches each client as `websearch.not-enabled` (class 13), with
+// a fixed text: the model's query is never echoed back to it (FU-M3-107). A failure of a search that was sent keeps
+// `tool.execution` and its HTTP text.
+describe("WebSearchTool refusals", () => {
+  const marker = "marker-q-7f3"
+  type Fixture = Effect.Success<typeof setup>
+  const rows: ReadonlyArray<{
+    readonly label: string
+    readonly setup?: typeof setup
+    readonly arrange: (fixture: Fixture) => Effect.Effect<void, never, Scope.Scope>
+    readonly type: string
+    readonly message?: string
+  }> = [
+    {
+      label: "the consent form answered Disable",
+      arrange: (fixture) =>
+        Effect.sync(() => {
+          fixture.formResponse = { status: "answered", answer: { choice: "disable" } }
+        }),
+      type: "websearch.not-enabled",
+    },
+    {
+      label: "a call after Disable was stored",
+      arrange: (fixture) => fixture.websearch.select(false),
+      type: "websearch.not-enabled",
+    },
+    {
+      label: "no search provider loaded",
+      setup: setupBare,
+      arrange: () => Effect.void,
+      type: "websearch.not-enabled",
+    },
+    {
+      label: "a chosen provider that is not listed",
+      arrange: (fixture) =>
+        Effect.sync(() => {
+          fixture.formResponses.push(
+            { status: "answered", answer: { choice: "choose" } },
+            { status: "answered", answer: { provider: "nope" } },
+          )
+        }),
+      type: "websearch.not-enabled",
+    },
+    {
+      // The provider was listed when the form was built and is gone by the time the search runs.
+      label: "a chosen provider that is gone before the search",
+      arrange: (fixture) =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make()
+          yield* fixture.websearch
+            .transform((editor) =>
+              editor.add({ id: WebSearch.ID.make("gone"), name: "Gone", execute: () => Effect.succeed([]) }),
+            )
+            .pipe(Effect.provideService(Scope.Scope, scope))
+          fixture.formResponses.push(
+            { status: "answered", answer: { choice: "choose" } },
+            { status: "answered", answer: { provider: "gone" } },
+          )
+          fixture.formWait = Scope.close(scope, Exit.void)
+        }),
+      type: "websearch.not-enabled",
+    },
+    {
+      label: "a cancelled consent form (control, typed before this change)",
+      arrange: () => Effect.void,
+      type: "websearch.not-enabled",
+      message: WebSearchTool.NOT_ENABLED,
+    },
+    {
+      label: "HTTP 429 from the provider (control: a search that was sent)",
+      arrange: (fixture) =>
+        Effect.gen(function* () {
+          yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+          fixture.error = TestWebSearch.httpError(429)
+        }),
+      type: "tool.execution",
+      message: "Web search rate limited (HTTP 429)",
+    },
+  ]
+
+  for (const row of rows)
+    it.effect(`fails every refusal as websearch.not-enabled with fixed text that never repeats the query: ${row.label}`, () =>
+      Effect.gen(function* () {
+        const fixture = yield* (row.setup ?? setup)
+        yield* row.arrange(fixture)
+        const result = yield* executeTool(fixture.registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-refusal", name: "WebSearch", input: { query: marker } },
+        })
+
+        expect(result).toMatchObject({ status: "error", error: { type: row.type } })
+        expect(result.error?.message).not.toContain(marker)
+        if (row.message !== undefined) expect(result.error?.message).toBe(row.message)
+      }),
+    )
 })
