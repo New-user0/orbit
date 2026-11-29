@@ -1978,6 +1978,22 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
   project's folder, and does once both hold').
+- A Location's folder is never read from the server's working folder, nor from a host's. `Location.directory`
+  (`packages/core/src/location.ts`) takes a name only when `FSUtil.fullyAbsolute` calls it absolute on this platform (on
+  Windows a drive letter with a separator or a share, so not `\x`, `/x`, `C:x`, the `\\?\` and `\\.\` forms or `/c/x`)
+  and the disk takes it: a folder that is not there passes, and any other refusal of its real path is refused. It
+  returns the name as given. Every door that names a Location calls it before a Location is built: `requestRef` in
+  `packages/server/src/location.ts` (the query and the header, for the Location middleware, the form route's `global`
+  branch and the debug evict route), `session.create` and `session.import`, the plugin host (`locationRef` and
+  `session.create`) and the Effect SDK's `sessions.create`. A request that names no Location gets the server's default
+  one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` 'refuses a Location that
+  is not an absolute folder at every door, and never reads one from the server's own folder' (the server runs in
+  `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts`,
+  `packages/sdk/test/host-location.test.ts`, `packages/server/test/debug-location.test.ts` and
+  `packages/core/test/location-directory.test.ts`. The explicit config file follows the same rule: the CLI makes a
+  relative `ORBIT_CONFIG` absolute against the folder it started in (`Env.resolveConfigFile`, except on a `serve` line,
+  which is the server), and `ConfigDiscovery.discover` uses only an absolute one, with one log line for any other
+  (`packages/cli/test/config-file-base.test.ts`, `packages/core/test/config/config-file-base.test.ts`).
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**
@@ -2363,6 +2379,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the last answer (`packages/tui/src/context/trust.tsx`); a read that fails, times out or does not decode as a trust
   status keeps its prompts closed and opens the question ('a trust read that … keeps Home's prompt closed').
 - `ConfigTrust.classification` is exhaustive at compile time, and a field it does not know is held back.
+- A folder name the disk refuses for a reason other than its not being there (one too long for it, one below a part
+  this user may not search) is untrusted: `WorkspaceTrust.status`, `grant` and `revoke` answer so with one log line, and
+  store and publish nothing for it (`packages/core/test/workspace-trust.test.ts`, 'answers untrusted for a name no file
+  system takes, and stores no grant for it' and 'a folder below a part this user may not search is untrusted and
+  covered by no grant above it').
 - Bound what a parsed value comes to, not only its text. YAML keeps an alias as one more reference to the node its
   anchor names, so a few hundred bytes can stand for billions of values, or for a value that holds itself, and every
   reader that copies or serializes the value pays for each reference: the round 11 audit measured about 2 GB for a

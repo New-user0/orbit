@@ -833,6 +833,22 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
+### A relative `ORBIT_CONFIG` is read from the folder you start `orb` in
+
+`ORBIT_CONFIG` names a config file to load. A relative name, such as `cfg.json` or `./cfg.json`, is now made absolute
+by `orb` against the folder you start it in, once, before a server it starts reads it, so the private server of
+`orb api --standalone` reads the file you meant, whatever folder it runs in. No shell expanded a `~` in the value, so
+`~/cfg.json` names a folder called `~` there. A server no longer reads a relative name from its own working folder:
+`orb serve` started with a relative value, a server started by something other than `orb`, and an SDK host given a
+relative `config.file` leave it unloaded, log one line ("ignoring ORBIT_CONFIG: not an absolute path") and load the
+rest of the config. Before, a relative name was read from the folder the server process ran in, which need not be
+yours (`packages/cli/test/config-file-base.test.ts`, `packages/core/test/config/config-file-base.test.ts`).
+
+**Affects:** people who give `orb serve`, or a server they start without `orb`, a relative `ORBIT_CONFIG`, and SDK
+callers that pass a relative `config.file`.
+
+**What to do:** Give those an absolute path.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -3273,6 +3289,38 @@ link named like a tui entry" and "a plugin folder whose package.json main climbs
 outside the folder.
 
 **What to do:** Remove the link, rename it, or point it at a file inside the plugin folder.
+
+### A Location must name an absolute folder
+
+Every door that names a Location now checks its folder before anything is built for it: the `location[directory]`
+query and the `x-orbit-directory` header that Location routes read, the `location` of `session.create` and
+`experimental.session.import`, a plugin's `location` (as `session.create`, `agent.list` and `mcp.list` take it) and
+the Effect SDK's `sessions.create`. The folder must be absolute on the server's platform and a name the file system
+takes; one that is not there yet is still a valid name. Refused are a relative name (`repo`, `./repo`, `../repo`), a
+`~` name, an empty name, a name with a NUL character and a name too long for the file system, and on Windows a name
+read against the server's own drive (`\repo`, `/repo`), a drive-relative name (`C:repo`), the `\\?\` and `\\.\`
+device forms and the Git Bash form `/c/repo`. Over HTTP the refusal is a 400 `InvalidRequestError` with
+`field: "location.directory"`; a plugin and the Effect SDK get `Location.InvalidDirectoryError`. Before, such a name
+was read from the server process's own working folder. A request that names no Location still gets the server's
+default one, the folder it was started in (`packages/server/test/location-directory.test.ts`,
+`packages/core/test/plugin/host-location.test.ts`, `packages/sdk/test/host-location.test.ts`).
+
+**Affects:** HTTP clients, plugins and SDK callers that name a folder by a relative, `~` or drive-relative path.
+
+**What to do:** Send an absolute path, resolved in the process that knows which folder it means.
+
+### The trust store answers untrusted for a folder name the file system refuses
+
+`WorkspaceTrust.status`, `grant` and `revoke` in `@orbit/core` now answer that a folder is not trusted, log one line,
+and store and publish nothing, when the file system refuses its name for a reason other than its not being there: a
+name longer than it takes, or one below a folder this user may not open. They used to stop with a defect. A folder
+below one this user may not open is not covered by a grant for a folder above it either
+(`packages/core/test/workspace-trust.test.ts`, 'answers untrusted for a name no file system takes, and stores no grant
+for it' and 'a folder below a part this user may not search is untrusted and covered by no grant above it').
+
+**Affects:** code built on `@orbit/core` that asks the trust store about such a name.
+
+**What to do:** Nothing.
 
 ## Agent loop
 
