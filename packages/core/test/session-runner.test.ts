@@ -7892,6 +7892,81 @@ describe("SessionRunnerLLM", () => {
       },
     )
 
+  // The same notice must get the same allowance whether it lands while the turn's last step streams, after the drain
+  // went idle, or while a turn that is out of steps streams its last answer: in each case it starts the next turn.
+  const admitNotice = (s: Scenario) =>
+    s.session.synthetic({ sessionID, text: "NOTICE-turn-end", delivery: "steer", resume: false })
+  // What the notice's turn is answered with: a tool call, then a stop.
+  const noticeTurn = [TestLLM.tool("call-notice", "echo", { text: "x" }), TestLLM.stop()]
+  const turnEnds = [
+    [
+      "during the last step",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(TestLLM.text("Done", "text-done"), ...noticeTurn)
+          const gate = yield* s.llm.gate
+          const run = yield* s.resume.pipe(Effect.forkChild)
+          yield* gate.started
+          yield* admitNotice(s)
+          yield* gate.release
+          yield* Fiber.join(run)
+        }),
+      { requests: 1, executions: [] },
+    ],
+    [
+      "after the drain",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(TestLLM.text("Done", "text-done"), ...noticeTurn)
+          yield* s.resume
+          yield* admitNotice(s)
+          yield* s.resume
+        }),
+      { requests: 1, executions: [] },
+    ],
+    [
+      "after the step limit",
+      (s: Scenario) =>
+        Effect.gen(function* () {
+          yield* s.llm.push(
+            TestLLM.tool("call-first", "echo", { text: "first" }),
+            TestLLM.text("Done", "text-done"),
+            ...noticeTurn,
+          )
+          const tools = yield* s.blockTools()
+          const run = yield* s.resume.pipe(Effect.forkChild)
+          yield* tools.started
+          // Holds the second step, the turn's last one, while the notice is admitted.
+          const gate = yield* s.llm.gate
+          yield* tools.release
+          yield* gate.started
+          yield* admitNotice(s)
+          yield* gate.release
+          yield* Fiber.join(run)
+        }),
+      { requests: 2, executions: ["first"] },
+    ],
+  ] as const
+
+  for (const [timing, endTurn, prelude] of turnEnds)
+    scenario(`starts a fresh allowance for a notice steered in as the turn ends (${timing})`, function* (s) {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.steps = 2
+        }),
+      )
+      yield* s.admit("Start work")
+      yield* endTurn(s)
+
+      expect(s.requests).toHaveLength(prelude.requests + 2)
+      const first = s.requests[prelude.requests]
+      expect(userTexts(first).join("\n")).toContain("NOTICE-turn-end")
+      expect(first?.toolChoice).toBeUndefined()
+      expect(s.requests[prelude.requests + 1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.executions).toEqual([...prelude.executions, "x"])
+    })
+
   scenario("projects provider errors as terminal assistant step failures", function* (s) {
     yield* s.llm.push([LLMEvent.stepStart({ index: 0 }), LLMEvent.providerError({ message: "Provider unavailable" })])
 

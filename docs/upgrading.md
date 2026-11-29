@@ -3952,11 +3952,14 @@ that is still waiting out of the inbox instead of staging a revert.
 An agent's `steps` allowance used to start again from one whenever anything was steered into its running turn. A
 finished subagent, a background shell job that ended, a job reported after a restart or a synthetic message from a
 plugin or client could each land mid-turn and give the agent its full allowance back, so background work could keep
-an agent going past its limit. Now only the person's own steered input starts the count again; a notice is delivered
-into the turn and the count carries on. A queued item that starts a new turn at an idle boundary still starts at step
-one (`session-runner.test.ts`, "keeps the step allowance when a synthetic notice is steered into the turn (subagent
-completion)", "... (shell background job)", "... (plugin host)" and "... (restart recovery)", and "resets the allowance
-once for a steer batch that holds a user prompt and a notice (prompt first)" and "... (notice first)").
+an agent going past its limit. Now only the person's own steered input starts the count again; a notice delivered
+into a running turn keeps the count. A notice that starts the next turn begins at step one, as a queued item at an idle
+boundary does: one that waited while the turn's last step streamed, or while a turn out of steps gave its last answer,
+gets the same allowance as one admitted after the session went idle (`session-runner.test.ts`, "keeps the step
+allowance when a synthetic notice is steered into the turn (subagent completion)", "... (shell background job)", "...
+(plugin host)" and "... (restart recovery)", "resets the allowance once for a steer batch that holds a user prompt and
+a notice (prompt first)" and "... (notice first)", and "starts a fresh allowance for a notice steered in as the turn
+ends (during the last step)", "... (after the drain)" and "... (after the step limit)").
 
 `Tool.ErrorCode`, which the SDK re-exports, now also names the codes the runner gives its own tool failures:
 `Execution` (`tool.execution`), `InputTruncated` (`tool.input-truncated`), `InputJson` (`tool.input-json`) and

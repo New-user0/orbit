@@ -268,8 +268,9 @@ const layer = Layer.effect(
                     })
                   // Only the person's new input refills the allowance. A notice steered into the turn (a finished
                   // subagent or background job, a client's synthetic message) keeps the running count, so background
-                  // work cannot give an agent more steps than it was configured with.
-                  if (promoted.user) step = 1
+                  // work cannot give an agent more steps than it was configured with. A notice that waited while the
+                  // turn ended, on its own or at the limit, starts the next turn, so that turn begins at step one.
+                  if (promoted.user || !continuing) step = 1
                   return {
                     _tag: "Ready" as const,
                     selection: selected,
