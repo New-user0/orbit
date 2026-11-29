@@ -3346,8 +3346,11 @@ Not every request is checked. Title generation, a compaction that recovers from 
 compaction start without the check, and their spend counts at the next one. A subagent also checks the cost and
 token limits of every turn above it before each of its own steps, counting what that turn has spent so far, siblings
 included, so a subagent stops with `limit.cost` or `limit.tokens` instead of overshooting by a whole run; the parent's
-step limit counts only the parent's own responses and never stops a subagent. A response is still priced after it
-arrives, so the overshoot is at most one response. A subagent is limited by the turn that was open when its latest
+step limit counts only the parent's own responses and never stops a subagent. A response counts once the provider
+reports its usage, and a subagent that a tool call of the parent's response starts can check before that response has
+reported, so the overshoot is bounded by the parent's response in flight plus the last response of each subagent running
+beside it (`session-runner.test.ts`, "a child's limit check while the parent streams stays within the documented
+bound"). A subagent is limited by the turn that was open when its latest
 prompt was admitted, not when it was delivered, even after that turn ends: a continued subagent belongs to the turn that continues it, not the one that
 created it, and a background subagent that is still running when the turn ends, whether it succeeded, failed or hit the
 limit, stops at the same cost or token limit, counting what the turn had spent. The completion notice of a background
@@ -3972,6 +3975,59 @@ sends synthetic messages to while they run: such a turn now ends at the limit. S
 
 **What to do:** Nothing for most setups. If an agent now stops at its limit while it waits on background work, raise
 its `steps`, or send a prompt of your own to give it a fresh allowance.
+
+### A model with no price is counted at the default model's rate, and a cost limit no longer refuses it
+
+A cost limit (`--max-cost`, `turn.maxCost`) used to refuse a turn with `limit.cost-unknown` when the model had no price,
+and when anything in the turn carried tokens with a cost of zero or no tokens at all; a token limit refused with
+`limit.tokens-unknown` when a response or record reported no tokens. Both refusals are gone, so the notes above that
+describe them no longer apply. A model with no price, one the catalog does not list or lists with every rate at zero, is
+now priced at the rate of the default model (the configured `model`, or the first available one), or, when that has no
+price either, at $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens. The price applies
+wherever the model is used: the turn's responses, the fallback model, subagents, titles, compaction, side queries and
+generations. A model that is really free is counted the same way. A response or usage record that reported no tokens
+records an estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
+what they recorded. So a run with a cost limit goes on, through a fallback switch to an unpriced model too, and stops
+with `limit.cost` when the counted spend reaches the limit; the fallback notice is published only once the limit check
+before it has passed (`session-turn.test.ts`, "an unpriced model is priced at the default model's rate" and "falls
+back to the fixed tier when ..."; `session-runner.test.ts`, "continues on an unpriced fallback under a cost limit" and
+"no fallback notice when the fallback is over the limit"; `side-query.test.ts`, "an unpriced side model records the
+default rate"; and the "... reported no usage records its estimate" rows of the side query, title, generation and
+compaction tests). The session's shown cost includes these prices (the server's `session-cost.test.ts`, "the cost route
+answers the summary and refuses an unknown session with SessionNotFoundError"). Side queries run whatever
+the turn has spent, as before, and the next check of the turn counts what they spent (`side-query.test.ts`, "a side
+query runs on a spent turn"). The two error types stay readable, for refusals stored by older versions.
+
+**Affects:** people who run with `--max-cost` or `--max-tokens`, and SDK and HTTP callers that send `turn` limits or
+handle the `limit.*` error types.
+
+**What to do:** Nothing. Give a model a price in its provider config if the default rate is far from what it costs, so
+that a cost limit stops where you expect.
+
+### A response cut off when the process stopped counts toward the turn's limits
+
+When the process stopped while a response streamed (a crash, or a service stop that kills it), the response stayed in
+the history with no end and counted as free, so the recovered turn could send one more step than its limit allowed.
+The next run of that session now ends the response with an error before its first step and records an estimate of its
+request, which the turn's cost and token limits count. A response that nothing was waiting on keeps its state: one
+before an interruption, the draft that a fallback switch closed, and one waiting for a retry (`session-runner.test.ts`,
+"a step cut off by a restart counts its estimate" and "the next drain settles an unfinished row only when it was ...").
+
+**Affects:** clients that show a session's messages after a restart: the cut-off response shows as failed.
+
+**What to do:** Nothing.
+
+### A wake-up gets a fresh step allowance and keeps the turn's spend
+
+A background job's or subagent's completion notice that wakes a session continues the limits of the turn before it.
+It used to count that turn's steps too, so it could find its step limit already spent. It now counts its steps from its
+own start, as a new prompt would, while its cost and tokens still count from the prompt that set the limits
+(`session-turn.test.ts`, "a wake-up starts a fresh step count and keeps the cost" and "a wake-up fired at once after
+the turn ends").
+
+**Affects:** people who run with `--max-steps` and background jobs or subagents.
+
+**What to do:** Nothing.
 
 ## Prompts and instructions
 
@@ -5357,8 +5413,10 @@ highest-priority of those that sets a replacement decides, and an empty string c
   in the session and in its subagents. They used to count only responses, compaction and titles.
 - A response that the provider cut off before it reported usage (a stream that failed part way, a side query that
   timed out after it was sent, a title or summary compaction call that failed) is counted by an estimate priced with the model's
-  own rates, so recovery after it (continuing the reply, retrying, the fallback model) runs under a cost limit
-  instead of ending the turn as `limit.cost-unknown`. A request the provider refused before it began costs nothing.
+  own rates, so recovery after it (continuing the reply, retrying, the fallback model) runs under a cost limit and
+  counts that estimate (`session-runner.test.ts`, "continues a reply cut off mid-stream under a cost limit and counts the
+  cut-off by estimate", and for the fallback model "continues on an unpriced fallback under a cost limit (a priced
+  fallback)"). A request the provider refused before it began costs nothing.
   An attempt that reported usage and was then retried is counted too.
 - A subagent's limit check now includes the response of its parent that started it, from the moment the provider
   reported that response, instead of after the parent's tools finished.
