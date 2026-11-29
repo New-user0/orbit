@@ -3947,6 +3947,29 @@ that is still waiting out of the inbox instead of staging a revert.
 
 **What to do:** Delete a queued prompt from the queued prompts list if you do not want it after the rewind.
 
+### A notice steered into a running turn no longer refills the agent's steps
+
+An agent's `steps` allowance used to start again from one whenever anything was steered into its running turn. A
+finished subagent, a background shell job that ended, a job reported after a restart or a synthetic message from a
+plugin or client could each land mid-turn and give the agent its full allowance back, so background work could keep
+an agent going past its limit. Now only the person's own steered input starts the count again; a notice is delivered
+into the turn and the count carries on. A queued item that starts a new turn at an idle boundary still starts at step
+one (`session-runner.test.ts`, "keeps the step allowance when a synthetic notice is steered into the turn (subagent
+completion)", "... (shell background job)", "... (plugin host)" and "... (restart recovery)", and "resets the allowance
+once for a steer batch that holds a user prompt and a notice (prompt first)" and "... (notice first)").
+
+`Tool.ErrorCode`, which the SDK re-exports, now also names the codes the runner gives its own tool failures:
+`Execution` (`tool.execution`), `InputTruncated` (`tool.input-truncated`), `InputJson` (`tool.input-json`) and
+`ResultMissing` (`tool.result-missing`). The values are the ones already stored and sent, so nothing that matches the
+strings changes (`session-step.test.ts`, "gives every runner-made tool failure a code listed in Tool.ErrorCode").
+
+**Affects:** agents with a `steps` limit that start subagents or background shell jobs, or that a plugin or client
+sends synthetic messages to while they run: such a turn now ends at the limit. SDK callers can match the new
+`Tool.ErrorCode` names instead of the strings.
+
+**What to do:** Nothing for most setups. If an agent now stops at its limit while it waits on background work, raise
+its `steps`, or send a prompt of your own to give it a fresh allowance.
+
 ## Prompts and instructions
 
 What the model is told about itself and the place it works in.
