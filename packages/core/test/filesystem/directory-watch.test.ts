@@ -267,6 +267,35 @@ describe("two inotify watches of one folder", () => {
       }).pipe(Effect.provide(realLayer)),
     ),
   )
+
+  // The second watch is made the moment after the tree moved in, before the first ends: it takes the first's tree, which
+  // has the moved folder but none inside it, and is told of nothing that would end it. The first's end ends it too.
+  ;(inotify ? it.live : it.live.skip)(
+    "a watch made while the other is about to end for a tree moved in ends with it",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const folder = path.join(tmp.path, "watched")
+          const staging = path.join(tmp.path, "staging", "agents")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(folder)
+            await Bun.write(path.join(staging, "team", "helper.md"), "one")
+          })
+          const first = yield* watching(folder, [".git"])
+          yield* Effect.promise(() => fs.rename(staging, path.join(folder, "agents")))
+          const second = yield* watching(folder)
+          yield* second.settled(0)
+          // An edit that is not heard is made again; one that is never heard ends in the row's time limit.
+          const edit = path.join("agents", "team", "helper.md")
+          for (let index = 0; ; index++) {
+            const seen = yield* second.after(() => Bun.write(path.join(folder, edit), `edit ${index}`))
+            if (seen.some((line) => line.endsWith(edit))) break
+          }
+          yield* first.stop
+          yield* second.stop
+        }).pipe(Effect.provide(realLayer)),
+      ),
+  )
 })
 
 // Orbit's own watch is ready when its subscribe answers: a file written in that turn is heard. The serial probe

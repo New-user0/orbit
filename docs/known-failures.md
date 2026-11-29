@@ -255,8 +255,9 @@ it:
   path, whatever the ignore list, so a watch made while another of the same path is open takes what that one read and
   misses the moved tree's folders: such an end ends every native watch of the path, and a new watch of the path waits,
   within its 10 s limit, until each one that ended is closed ("two inotify watches of one folder > a watch made again
-  while the other is let go of late reads the whole tree", `directory-watch.test.ts`, Linux; it fails without the
-  wait). Pairs that can watch one path are a configured plugin folder and a plugin module's watch of it, and two
+  while the other is let go of late reads the whole tree", which fails without the wait, and "a watch made while the
+  other is about to end for a tree moved in ends with it", which fails when the end does not end the other watches of the
+  path; `directory-watch.test.ts`, Linux, 3 of 3 each). Pairs that can watch one path are a configured plugin folder and a plugin module's watch of it, and two
   plugins' watches of one skills folder. A consumer watches again only after a watch that told of something ended: one
   that could not be made ends having told nothing, and is not asked for again ("asks once for a watch that could not be
   made", `managed-settings.test.ts`, for the managed folder and the config; it fails when the end always asks again).
