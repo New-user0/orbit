@@ -2365,6 +2365,45 @@ machine a command line with several steps (`a & b`) can still start its next ste
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
 
+### `orb doctor` reports the ripgrep and git that Orbit runs
+
+The `ripgrep` and `git` lines of `orb doctor` used Bun's own program lookup, which differs from the one Orbit uses to
+start those programs. They now use Orbit's: a relative `PATH` entry such as `node_modules/.bin` is skipped, a quoted
+entry on Windows is read without its quotes, and a ripgrep that is only in Orbit's `bin` folder is reported as found,
+with its path, as the search tools use it. Before, the doctor could name a program that Orbit never started, and said
+`rg is not on PATH` for a copy in the `bin` folder. `orb flow` also starts git by the full path that this lookup finds,
+not by its name.
+
+**Affects:** people who read `orb doctor` output, and those who keep git or ripgrep only in a folder that a relative
+`PATH` entry names.
+
+**What to do:** Nothing. If a line now says the program is missing, put it in a folder that an absolute `PATH` entry
+names, or, for ripgrep, copy it to the `bin` folder that the message names.
+
+### The log names each program Orbit starts without its arguments
+
+Each program that Orbit starts used to be logged at the default level with all its arguments, which could hold the text
+of a shell command that you declined or that never ran, such as the script Orbit hands PowerShell to parse a command.
+The line now holds the program, the number of arguments and the folder. The arguments are logged at Debug only. A
+configured OTLP endpoint gets the same lines as the local log.
+
+**Affects:** people who read the log, or an OTLP collector, for the arguments of started programs.
+
+**What to do:** set `ORBIT_LOG_LEVEL=DEBUG` to see the arguments again.
+
+### ACP refuses a folder with no model or no primary agent at once
+
+When an editor asked for a new ACP session in a folder that had no enabled model, `orb acp` read the model list again
+every 25 ms for up to 5 s and then answered with an internal error. The server now answers the model list once the
+folder's plugins are applied, so the first answer is used: `session/new` fails at once with an invalid-params error that
+says "No enabled model is configured for this folder", or "No primary agent is available" when every primary agent is
+turned off. The refusal is not kept, so a later `session/new` reads again once a model is configured or a provider
+package has finished installing.
+
+**Affects:** editors that use `orb acp`, and scripts that matched the internal error.
+
+**What to do:** configure a model (or turn a primary agent back on) for the folder, then start the session again.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
