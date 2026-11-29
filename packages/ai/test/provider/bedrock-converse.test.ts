@@ -1049,6 +1049,7 @@ describe("Bedrock Converse route", () => {
   )
 
   // Bedrock closes a tool block before the stop reason arrives, so only the finish tells a cut-off call from a whole one.
+  // A clean finish still never runs the cut-off arguments: it reports them as an input error.
   ;(
     [
       ["max_tokens", "length", 0],
@@ -1056,8 +1057,8 @@ describe("Bedrock Converse route", () => {
       // The finish comes from the stop field alone, so a reason that this route does not know is not a clean one.
       ["a_reason_added_later", "unknown", 0],
     ] as const
-  ).forEach(([stopReason, normalized, calls]) => {
-    it.effect(`${calls ? "emits" : "withholds"} a tool call with cut-off input on ${stopReason}`, () =>
+  ).forEach(([stopReason, normalized, errors]) => {
+    it.effect(`${errors ? "fails" : "withholds"} a tool call with cut-off input on ${stopReason}`, () =>
       Effect.gen(function* () {
         const response = yield* LLMClient.generate(
           LLMRequest.update(baseRequest, {
@@ -1084,8 +1085,8 @@ describe("Bedrock Converse route", () => {
         )
 
         // Counted first: Bun's toEqual takes a list of `undefined` markers for an empty list.
-        expect(response.toolCalls).toHaveLength(calls)
-        expect(response.toolCalls.every((call) => call.partialInput === true)).toBe(true)
+        expect(response.toolCalls).toHaveLength(0)
+        expect(response.events.filter(LLMEvent.is.toolInputError)).toHaveLength(errors)
         expect(response.finishReason).toEqual({ normalized, raw: stopReason })
         expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
       }),
@@ -1249,7 +1250,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("recovers incomplete tool input at finalization", () =>
+  it.effect("fails incomplete tool input at finalization as an input error", () =>
     Effect.gen(function* () {
       const body = eventStreamBody(
         ["messageStart", { role: "assistant" }],
@@ -1266,11 +1267,10 @@ describe("Bedrock Converse route", () => {
       )
       const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
-      expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
-        id: "tool_1",
-        name: "lookup",
-        input: { query: "partial" },
-      })
+      expect(response.toolCalls).toEqual([])
+      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+        { type: "tool-input-error", id: "tool_1", name: "lookup", raw: '{"query":"partial' },
+      ])
       expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "end_turn" })
     }),
   )
