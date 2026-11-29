@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
@@ -33,6 +33,10 @@ import { testEffect } from "../lib/effect"
 // Location that cannot start, and the projection of a run's selection that permissions-5b-p3 publishes.
 
 const it = testEffect(Layer.empty)
+
+// Each row starts one or two servers over a new git repository. The slowest row took 1.6 s in Linux Docker (4 CPUs, two
+// workers, coverage, 5 runs) and 3.7 s on Windows with four busy loops beside two workers, against bun's 5 s default.
+setDefaultTimeout(15_000)
 
 const MODE_EVENT = Event.versionedType("session.permission.mode.selected", 1)
 

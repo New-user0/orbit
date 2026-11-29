@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Schema } from "effect"
@@ -31,6 +31,10 @@ import { testEffect } from "../lib/effect"
 // from, opened once in a server that trusts no folder and once, as the control, in one that trusts it.
 
 const it = testEffect(Layer.empty)
+
+// Each row clones a repository and starts a server over it. The slowest row took 1.3 s in Linux Docker (4 CPUs, two
+// workers, coverage, 5 runs) and 3.3 s on Windows with four busy loops beside two workers, against bun's 5 s default.
+setDefaultTimeout(15_000)
 
 /** A clone of a repository whose last commit adds `file` with `contents`. */
 const clone = Effect.fn("clone")(function* (file: string, contents: unknown) {
