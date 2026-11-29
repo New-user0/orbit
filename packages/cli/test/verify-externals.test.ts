@@ -385,6 +385,14 @@ const madeExternal: [string, BunPlugin["setup"], RegExp][] = [
         .onResolve({ filter: /^evil-pkg$/ }, (args) => ({ path: args.path, external: true })),
     /Build plugin evil leaves evil-pkg to the runtime/,
   ],
+  [
+    "an onResolve registered on the builder that an onResolve returns",
+    (build) =>
+      void build
+        .onResolve({ filter: /^never-resolved$/ }, () => undefined)
+        .onResolve({ filter: /^evil-pkg$/ }, (args) => ({ path: args.path, external: true })),
+    /Build plugin evil leaves evil-pkg to the runtime/,
+  ],
   ["a name added to config.external", (build) => void build.config.external!.push("evil-pkg"), /readonly/],
   ["a new config.external", (build) => void (build.config.external = ["evil-pkg"]), /readonly/],
   [
@@ -417,14 +425,17 @@ test.each(madeExternal)("refuses %s", async (_, setup, refusal) => {
 })
 
 // The control: a plugin that resolves the name to a file and reads the options builds as it did, and leaves nothing out.
+// A property of Bun's builder that is not a function, such as its `esbuild` object, reads as it does without the check.
 test("lets a plugin resolve a name to a file and read the build's options", async () => {
   const directory = await fs.mkdtemp(path.join(root, "resolving-"))
   const target = path.join(directory, "value.js")
   await Bun.write(target, `export default 1\n`)
   const seen: string[][] = []
+  const properties: string[] = []
   const plugin: BunPlugin = {
     name: "resolving",
     setup(build) {
+      properties.push(typeof (build as PluginBuilder & { esbuild: unknown }).esbuild)
       seen.push([...(build.config.external ?? [])])
       build.onResolve({ filter: /^evil-pkg$/ }, () => ({ path: target }))
     },
@@ -434,6 +445,7 @@ test("lets a plugin resolve a name to a file and read the build's options", asyn
     plugins: refuseExternals([plugin]),
   })
   expect(seen).toEqual([["unrelated-pkg"]])
+  expect(properties).toEqual(["object"])
   expect(Object.values(meta.inputs).flatMap((input) => input.imports.filter((item) => item.external))).toEqual([])
 })
 
