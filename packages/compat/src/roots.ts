@@ -47,9 +47,12 @@ export const discover = Effect.fn("CompatRoots.discover")(function* (input: {
   // never reads files the person keeps for their own work.
   const ceiling =
     process.env.ORBIT_TEST_HOME === undefined ? undefined : path.dirname(yield* fs.resolve(process.env.ORBIT_TEST_HOME))
+  // Real paths, so a walk that spells a reserved root through a link, or in another case on Windows, still meets it
+  // (class 4). A root that a link leads to a share is not resolved, which would connect: it keeps its lexical spelling,
+  // which no candidate can resolve to.
   const reserved = yield* Effect.forEach(
     [global.config, ...conventions.map((convention) => path.join(global.home, convention.name))],
-    (item) => fs.resolve(item),
+    (item) => LinkShare.resolve(fs, item).pipe(Effect.map((resolved) => resolved ?? path.resolve(item))),
   )
 
   const candidates = (yield* Effect.forEach(input.directories, (directory) =>
@@ -75,8 +78,8 @@ export const discover = Effect.fn("CompatRoots.discover")(function* (input: {
   // Global.home still walks through home. path.relative compares case-insensitively there, where === would not.
   const reenters = (resolved: string) =>
     input.global
-      ? reserved.includes(resolved)
-      : reserved.some((root) => resolved === root || resolved.startsWith(root + path.sep))
+      ? reserved.some((root) => path.relative(root, resolved) === "")
+      : reserved.some((root) => FSUtil.contains(root, resolved))
   const visible = candidates.filter(
     (candidate) =>
       path.relative(candidate.parent, home) !== "" &&

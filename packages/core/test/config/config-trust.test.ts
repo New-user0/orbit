@@ -822,6 +822,8 @@ describe("Config explicit file", () => {
       ["a \\\\?\\ device path", (file) => `\\\\?\\${file}`],
       ["a \\\\.\\ device path", (file) => `\\\\.\\${file}`],
       ["a // share path", () => "//127.0.0.1/orbit-no-such-share$/team.json"],
+      // The NT spelling, which Windows opens as a share or device too: one separator, so a two-separator test misses it.
+      ["an NT \\??\\ path", (file) => `\\??\\${file}`],
     ]
     spellings.forEach(([name, spell]) =>
       it.live(`refuses ${name} before any disk access`, () =>

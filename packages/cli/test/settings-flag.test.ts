@@ -195,6 +195,33 @@ describe("a file", () => {
     }
   })
 
+  // Class 4 (FU-M3-130): core refuses a share or device spelling of the explicit file, so the --settings door refuses it
+  // too, before the stat that would connect to the host. The device rows name a file that exists, so without the rule
+  // Windows reads it; the share rows name a share that does not exist. Mutation: dropping the check gives each row
+  // another message (it loads, or it is not a file that exists).
+  test("a network or device path is refused before it is opened", async () => {
+    const real = path.join(typed, "local.json")
+    await Bun.write(real, "{}")
+    const values = [
+      "\\\\127.0.0.1\\orbit-no-such-share$\\s.json",
+      "//127.0.0.1/orbit-no-such-share$/s.json",
+      `\\\\?\\${real}`,
+      `\\\\.\\${real}`,
+      `\\??\\${real}`,
+    ]
+    for (const value of values)
+      expect(await refused([value])).toBe(
+        `--settings: ${value} is a network or device path; copy the file to a local drive`,
+      )
+    // A relative name typed in a folder that Windows names by a device path is that path too.
+    if (process.platform === "win32")
+      expect(await refused(["local.json"], { cwd: `\\\\?\\${typed}` })).toBe(
+        "--settings: local.json is a network or device path; copy the file to a local drive",
+      )
+    // The control: the same file by its own path travels by its real path.
+    expect((await build([real]))?.file).toBe(await fs.realpath(real))
+  })
+
   test("a third value reaches the handler and is refused in one line", async () => {
     const message = await refused(["a.json", "b.json", "c.json"])
     expect(message).toBe("--settings was given 3 times; give one file or one JSON value")

@@ -2838,6 +2838,40 @@ describe("Config global config re-entry", () => {
       }),
     )
 
+    // Started in the global folder, there is no project walk at all, so a `.orbit` folder kept inside it is not read
+    // as a project's root. Mutation: `===` in place of the real-path comparison at the walk's start walks the folder and
+    // loads the nested file at project scope.
+    it.live("walks no project from the global config folder spelled in another case", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, ".orbit")
+        yield* write({
+          [path.join(folder, "orbit.json")]: marker("global"),
+          [path.join(folder, ".orbit", "orbit.json")]: marker("nested"),
+        })
+        expect(
+          documentLabels(root, yield* entriesOf({ root, global: folder.toUpperCase(), directory: folder, project })),
+        ).toEqual(["user:global"])
+      }),
+    )
+
+    // Started below the global folder, the walk passes through it: its own files are the user's, matched however the
+    // walk spells them. Mutation: `includes` in place of the real-path comparison for the global folder's files loads
+    // its `orbit.json` a second time, as a direct file of the walk.
+    it.live("reads the global config's files once when the walk passes through its folder in another case", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, ".orbit")
+        const below = path.join(folder, "below")
+        yield* write({ [path.join(folder, "orbit.json")]: marker("global"), [path.join(below, ".keep")]: "" })
+        expect(
+          documentLabels(root, yield* entriesOf({ root, global: folder.toUpperCase(), directory: below, project })),
+        ).toEqual(["user:global"])
+      }),
+    )
+
     // The same comparison guards the roots of other products (`CompatRoots.discover`): a global config folder that is
     // the project's `.agents` root, typed in another case, is the user's and is not listed as the project's.
     // Mutation: `includes` in place of the real-path comparison for the reserved roots lists it as a project root.
@@ -2858,6 +2892,36 @@ describe("Config global config re-entry", () => {
         expect(elsewhere.filter((item) => item.scope === "project").map((item) => item.path)).toEqual([
           AbsolutePath.make(folder),
         ])
+      }),
+    )
+
+    // With global config off, nothing at or below the global folder is read, however the walk spells it: a project kept
+    // inside it supplies no file and no root of another product. Mutation: `startsWith` in place of `FSUtil.contains`
+    // in `reentersGlobal` loads the project's file, and in `CompatRoots.discover` lists its `.agents` root.
+    it.live("reads nothing below the global config folder spelled in another case with global config off", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const folder = path.join(root, "work", "config")
+        const project = path.join(folder, "repo")
+        yield* write({
+          [path.join(project, "orbit.json")]: marker("project"),
+          [path.join(project, CompatNames.agents, "orbit.json")]: marker("agents"),
+        })
+        const layer = testLayer(
+          project,
+          folder.toUpperCase(),
+          project,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { global: false },
+          path.join(root, "home"),
+        )
+        const entries = yield* Config.Service.use((config) => config.entries()).pipe(Effect.provide(layer))
+        expect(documentLabels(root, entries)).toEqual([])
+        const roots = yield* compatRoots(root).pipe(Effect.provide(layer))
+        expect(roots.map((item) => item.path)).toEqual([])
       }),
     )
   })
