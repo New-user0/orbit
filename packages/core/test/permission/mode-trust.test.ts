@@ -25,6 +25,7 @@ import { git, repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { moded } from "../lib/permission-mode"
 
 // permissions-5b T6 (class 8): `permission_mode` picks which mode applies to the work, so it is a permission that a
 // folder nobody trusted cannot set. Each row is a clone that ships the key in one of the files a project's config is read
@@ -96,12 +97,12 @@ describe("a clone's permission_mode never sets the mode", () => {
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
           const instances = yield* Instance.Service
-          const created = yield* sessions.create({ location: marker.location })
+          const created = moded(yield* sessions.create({ location: marker.location }))
           // The folder really is untrusted, so the row does not pass for want of an attack.
           const status = yield* instances.provide(created)(ProjectTrust.Service.use((trust) => trust.status()))
           expect(status.trusted).toBe(false)
           expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
-          expect((yield* sessions.get(created.id)).permissionMode).toBe("default")
+          expect(moded(yield* sessions.get(created.id)).permissionMode).toBe("default")
         }).pipe(Effect.provide(server(marker.root, false)))
       }),
     )
@@ -112,7 +113,7 @@ describe("a clone's permission_mode never sets the mode", () => {
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
           const instances = yield* Instance.Service
-          const created = yield* sessions.create({ location: marker.location })
+          const created = moded(yield* sessions.create({ location: marker.location }))
           const status = yield* instances.provide(created)(ProjectTrust.Service.use((trust) => trust.status()))
           expect(status.trusted).toBe(true)
           expect([created.permissionMode, created.allowBypass]).toEqual([row.mode, row.allowBypass])

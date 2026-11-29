@@ -18,7 +18,6 @@ import { KV } from "@orbit/core/kv"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
-import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionExecution } from "@orbit/core/session/execution"
@@ -32,6 +31,7 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { loadPermissionMode, moded } from "../lib/permission-mode"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -146,6 +146,7 @@ describe("PermissionMode across a restart", () => {
           const sessions = Context.get(running, Session.Service)
           const instances = Context.get(running, Instance.Service)
           const created = yield* sessions.create({ location, agent: Agent.ID.make("build") })
+          const PermissionMode = yield* loadPermissionMode
           const selecting = yield* instances.provide(created)(PermissionMode.Service.use(Effect.succeed))
           for (const mode of row.selections) yield* selecting.select({ sessionID: created.id, mode, source: "api" })
           yield* sessions.prompt({ sessionID: created.id, text: "Write notes.txt" })
@@ -162,7 +163,7 @@ describe("PermissionMode across a restart", () => {
           const restarted = yield* Layer.buildWithScope(server(root, second), after)
           const again = Context.get(restarted, Session.Service)
           const bus = Context.get(restarted, Bus.Service)
-          const reopened = yield* again.get(created.id)
+          const reopened = moded(yield* again.get(created.id))
           expect(reopened.permissionMode).toBe(row.stored)
           const modes = yield* Context.get(restarted, Instance.Service).provide(reopened)(
             PermissionMode.Service.use(Effect.succeed),
