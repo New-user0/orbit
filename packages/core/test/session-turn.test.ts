@@ -1,28 +1,49 @@
 import { describe, expect } from "bun:test"
 import { asc, eq, sql } from "drizzle-orm"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
+import { LanguageModel, Usage } from "@orbit/ai"
+import { OpenAIChat } from "@orbit/ai/protocols"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
+import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
+import { InstructionBuiltIns } from "@orbit/core/instructions/builtins"
+import { Instructions } from "@orbit/core/instructions/index"
+import { Location } from "@orbit/core/location"
+import { McpInstructions } from "@orbit/core/mcp/instructions"
 import { Model } from "@orbit/core/model"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
+import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { Project } from "@orbit/core/project"
 import { ProjectTable } from "@orbit/core/project/sql"
 import { Provider } from "@orbit/core/provider"
+import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
+import { SessionContext } from "@orbit/core/session/context"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
+import { SessionRehydration } from "@orbit/core/session/rehydration"
+import { SessionReminders } from "@orbit/core/session/reminders"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { InstructionStateTable, SessionInboxTable, SessionMessageTable, SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTurn } from "@orbit/core/session/turn"
+import { SessionUsage } from "@orbit/core/session/usage"
+import { SkillInstructions } from "@orbit/core/skill/instructions"
+import { Tool } from "@orbit/core/tool"
+import { ToolOutput } from "@orbit/core/tool-output"
 import { Money } from "@orbit/schema/money"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
+import { noMemory } from "./lib/memory"
+import { noScratchpad } from "./lib/scratchpad"
+import { noVcsSnapshot } from "./lib/vcs-snapshot"
 
 // Every limit test runs with the Bus a CLI server has (it keeps no event log) and with a persisting one: a limit that
 // reads the event log counts nothing on the first, which is the setting every shipped server uses.
@@ -1255,6 +1276,369 @@ describe("SessionTurn.exceeded", () => {
     modes[0]!.it.effect(name, () =>
       Effect.sync(() => {
         expect(SessionTurn.exceeded(options, usage, priced)?.type).toBe(type)
+      }),
+    )
+})
+
+// clients-ux-26 part 1. `exceeded` loses its `priced` argument (FU-M2-110, D2): a limit check takes the turn's options
+// and what it spent, and an unpriced model is priced where it is resolved instead of refused.
+const exceeded = SessionTurn.exceeded as (
+  options: SessionTurn.Options,
+  spent: SessionTurn.Usage,
+) => ReturnType<typeof SessionTurn.exceeded>
+const turnTokens = { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } }
+const noTurnTokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+
+// A response written the way the runner writes one, started and ended, with the cost and tokens it recorded.
+const respondWith = (id: Session.ID, at: number, spend: { readonly cost: number; readonly tokens?: typeof turnTokens }) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID: id,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: primary,
+      started: at,
+    })
+    yield* bus.publish(SessionEvent.Step.Ended, {
+      sessionID: id,
+      assistantMessageID,
+      finish: "tool-calls",
+      cost: Money.USD.make(spend.cost),
+      tokens: spend.tokens ?? turnTokens,
+    })
+  })
+
+for (const { persist, it } of modes)
+  describe(`clients-ux-26 part 1 limits (persist: ${persist})`, () => {
+    // The limit the runner checks before each request: the turn's options against what the turn spent under them.
+    const limitOf = (s: Effect.Success<typeof harness>) =>
+      Effect.gen(function* () {
+        const turn = yield* s.current
+        if (!turn.options) return undefined
+        return exceeded(turn.options, yield* SessionTurn.usage(s.db, sessionID, turn.options))
+      })
+    const spentOf = (s: Effect.Success<typeof harness>) =>
+      Effect.gen(function* () {
+        const turn = yield* s.current
+        return yield* SessionTurn.usage(s.db, sessionID, turn.options!)
+      })
+
+    // FU-M4-007 (D5): a wake-up runs as a new prompt with the same limits, so its steps start again at its boundary,
+    // while what the turn spent keeps counting from the person's prompt.
+    for (const delivery of ["steer", "queue"] as const)
+      it.effect(`a wake-up starts a fresh step count and keeps the cost (${delivery})`, () =>
+        Effect.gen(function* () {
+          const s = yield* harness
+          yield* s.admit("Work", { turn: { maxSteps: 2, maxCost: Money.USD.make(3) } })
+          yield* s.promote("input")
+          yield* respondWith(sessionID, 1_000, { cost: 1 })
+          yield* respondWith(sessionID, 1_100, { cost: 1 })
+          expect((yield* limitOf(s))?.type).toBe("limit.steps")
+          yield* s.idle
+          yield* s.admitSynthetic("Background work finished", delivery)
+          yield* s.promote("input")
+
+          expect(yield* limitOf(s)).toBeUndefined()
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 2 })
+          yield* respondWith(sessionID, 2_000, { cost: 0.5 })
+          expect(yield* limitOf(s)).toBeUndefined()
+          yield* respondWith(sessionID, 2_100, { cost: 0.25 })
+          expect((yield* limitOf(s))?.type).toBe("limit.steps")
+          expect(yield* spentOf(s)).toMatchObject({ steps: 2, cost: 2.75 })
+
+          // Control: the person's own prompt starts its own turn, fresh on steps and on spend alike.
+          yield* s.idle
+          yield* s.admit("Next", { delivery: "queue", turn: { maxSteps: 2, maxCost: Money.USD.make(3) } })
+          yield* s.promote("input")
+          expect(yield* limitOf(s)).toBeUndefined()
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 0 })
+        }),
+      )
+
+    // Forced timing (FU-M4-007): the completion notice is admitted in the same tick as the idle marker, before any
+    // delay, while a subagent's spend from that tick is on the books. The step count still starts at the wake-up and
+    // the spend still counts from the prompt, the subagent's included.
+    for (const delivery of ["steer", "queue"] as const)
+      it.effect(`a wake-up fired at once after the turn ends (${delivery})`, () =>
+        Effect.gen(function* () {
+          const s = yield* harness
+          const childID = Session.ID.make("ses_turn_wake_child")
+          yield* s.db
+            .insert(SessionTable)
+            .values({
+              id: childID,
+              parent_id: sessionID,
+              project_id: Project.ID.global,
+              slug: childID,
+              directory: "/project",
+              title: "child",
+              version: "test",
+            })
+            .run()
+          yield* s.admit("Work", { turn: { maxSteps: 2, maxCost: Money.USD.make(2) } })
+          yield* s.promote("input")
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          yield* respondWith(childID, 0, { cost: 0.5 })
+          yield* s.idle
+          yield* s.admitSynthetic("Background work finished", delivery)
+          yield* s.promote("input")
+
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 1.5 })
+          expect(yield* limitOf(s)).toBeUndefined()
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          expect(yield* spentOf(s)).toMatchObject({ steps: 1, cost: 2 })
+          expect((yield* limitOf(s))?.type).toBe("limit.cost")
+        }),
+      )
+
+    // D3: a response or record stored with no tokens (before the upgrade, or from a provider that omits usage) counts as
+    // recorded, so a token limit does not refuse the turn over it. The runner records an estimate instead of zeros from
+    // now on (session-runner.test.ts, the test of the same name).
+    it.effect("a response with no tokens counts its estimate", () =>
+      Effect.gen(function* () {
+        const s = yield* harness
+        yield* s.admit("Work", { turn: { maxTokens: 500 } })
+        yield* s.promote("input")
+        yield* respondWith(sessionID, 1_000, { cost: 1 })
+        // Control: a row with tokens counts them.
+        expect(yield* spentOf(s)).toMatchObject({ tokens: 24 })
+        expect(yield* limitOf(s)).toBeUndefined()
+
+        yield* respondWith(sessionID, 1_100, { cost: 0, tokens: noTurnTokens })
+        const bus = yield* Bus.Service
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "title",
+          cost: Money.USD.make(0),
+          tokens: noTurnTokens,
+        })
+        expect(yield* spentOf(s)).toMatchObject({ tokens: 24, cost: 1 })
+        expect(yield* limitOf(s)).toBeUndefined()
+      }),
+    )
+  })
+
+// FU-M2-110 (D2) and FU-M4-302: a model with no price is priced where it is resolved for a request, which every recorder
+// shares (`SessionContext.resolveModel`): at the rate of the Location's default model (`Model.Service.default`, which the
+// configured `model` sets), or else at a fixed tier.
+describe("clients-ux-26 part 1 pricing", () => {
+  const usd = (value: number) => Money.USDPerMillionTokens.make(value)
+  const rate = (input: number, output: number, read: number, write: number): Model.Info["cost"] => [
+    { input: usd(input), output: usd(output), cache: { read: usd(read), write: usd(write) } },
+  ]
+  // A model's own price. Its cache reads are free, so a response of cache reads alone costs exactly zero.
+  const own = rate(3, 15, 0, 3.75)
+  const defaultRate = rate(1, 2, 0.1, 1.25)
+  const fixedTier = rate(5, 25, 0.5, 6.25)
+  // The two spellings of no price: a catalog entry with no `cost` (one tier-less entry of zeros) and none at all.
+  const unpriced: ReadonlyArray<readonly [string, Model.Info["cost"]]> = [
+    ["a tier-less entry of zeros", rate(0, 0, 0, 0)],
+    ["no entry at all", []],
+  ]
+  const costs = new Map<string, Model.Info["cost"]>()
+  const state = { defaultModel: undefined as Model.Info | undefined }
+  const defaultModel = (cost: Model.Info["cost"]) =>
+    Model.Info.make({ ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("default-model")), cost })
+  const language = (id: string) => LanguageModel.make({ id, provider: "test", route: OpenAIChat.route })
+  const runnerModels = Layer.mock(SessionRunnerModel.Service)({
+    resolve: (session) =>
+      Effect.succeed(
+        SessionRunnerModel.resolved(language(session.model?.id ?? "unset"), {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          cost: costs.get(session.model?.id ?? "unset") ?? [],
+          limit: { context: 200_000, output: 32_000 },
+        }),
+      ),
+  })
+  const catalog = Layer.mock(Model.Service, {
+    default: () => Effect.sync(() => state.defaultModel),
+    get: (_providerID, id) => Effect.sync(() => (id === state.defaultModel?.id ? state.defaultModel : undefined)),
+    available: () => Effect.sync(() => (state.defaultModel ? [state.defaultModel] : [])),
+    all: () => Effect.sync(() => (state.defaultModel ? [state.defaultModel] : [])),
+    small: () => Effect.undefined,
+  })
+  const empty = Instructions.empty
+  const it = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        Project.node,
+        SessionProjector.node,
+        SessionStore.node,
+        Agent.node,
+        SessionContext.node,
+        SessionReminders.node,
+        InstructionBuiltIns.node,
+        PluginHooks.node,
+        ToolOutput.node,
+      ]),
+      [
+        SessionReminders.node.replace(SessionReminders.configured(SessionReminders.production)),
+        Model.node.replace(catalog),
+        SessionRunnerModel.node.replace(runnerModels),
+        InstructionBuiltIns.node.replace(
+          Layer.mock(InstructionBuiltIns.Service, {
+            preferences: () => Effect.succeed(empty),
+            toolResults: () => empty,
+            load: () => Effect.succeed(empty),
+          }),
+        ),
+        noScratchpad,
+        noMemory,
+        noVcsSnapshot,
+        SessionRehydration.node.replace(SessionRehydration.noopLayer),
+        InstructionDiscovery.node.replace(
+          Layer.mock(InstructionDiscovery.Service, { project: true, global: true, load: () => Effect.succeed(empty) }),
+        ),
+        SkillInstructions.node.replace(Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(empty) })),
+        ReferenceInstructions.node.replace(
+          Layer.mock(ReferenceInstructions.Service, { load: () => Effect.succeed(empty) }),
+        ),
+        McpInstructions.node.replace(Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(empty) })),
+        PluginSupervisor.node.replace(Layer.empty),
+        Tool.node.replace(Layer.mock(Tool.Service, {})),
+        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      ],
+    ),
+  )
+  const pricingID = Session.ID.make("ses_turn_pricing")
+
+  // Resolves a model for a request of the Session, as every recorder does, and returns the price it carries.
+  const setup = Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const store = yield* SessionStore.Service
+    const context = yield* SessionContext.Service
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: pricingID,
+        project_id: Project.ID.global,
+        slug: pricingID,
+        directory: "/project",
+        title: "pricing",
+        version: "test",
+      })
+      .run()
+    const session = (yield* store.get(pricingID))!
+    const priceOf = (id: string) =>
+      context
+        .resolveModel({ ...session, model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(id) }) })
+        .pipe(Effect.map((resolved) => resolved.cost))
+    return { db, priceOf }
+  })
+  const reset = (input: { readonly default?: Model.Info["cost"]; readonly unpriced?: Model.Info["cost"] }) => {
+    costs.clear()
+    costs.set("priced", own)
+    costs.set("unpriced", input.unpriced ?? [])
+    state.defaultModel = input.default === undefined ? undefined : defaultModel(input.default)
+  }
+  // What one million tokens of each kind cost at a price, which tells every rate of it apart.
+  const rates = (cost: Model.Info["cost"]) => ({
+    input: SessionUsage.calculateCost(cost, { ...noTurnTokens, input: 1_000_000 }),
+    output: SessionUsage.calculateCost(cost, { ...noTurnTokens, output: 1_000_000 }),
+    read: SessionUsage.calculateCost(cost, { ...noTurnTokens, cache: { read: 1_000_000, write: 0 } }),
+    write: SessionUsage.calculateCost(cost, { ...noTurnTokens, cache: { read: 0, write: 1_000_000 } }),
+  })
+  // Everything the Session recorded counts: the window starts before its first row.
+  const window = { seq: -1, time: DateTime.makeUnsafe(0) }
+  const reported = { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }
+
+  for (const [spelling, cost] of unpriced) {
+    it.effect(`an unpriced model is priced at the default model's rate (${spelling})`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        const price = yield* s.priceOf("unpriced")
+        const recorded = SessionUsage.record(
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+          price,
+        )
+        expect(recorded.cost).toBeGreaterThan(0)
+        expect(recorded.cost).toBeCloseTo(SessionUsage.calculateCost(defaultRate, reported), 12)
+        // Control: a model with a price keeps its own.
+        expect(rates(yield* s.priceOf("priced"))).toEqual(rates(own))
+
+        // The recorded step counts at that rate, and a cost limit counts it instead of refusing the turn.
+        yield* respondWith(pricingID, 1_000, { cost: recorded.cost, tokens: recorded.tokens })
+        const spent = yield* SessionTurn.usage(s.db, pricingID, window)
+        expect(spent.cost).toBeCloseTo(recorded.cost, 12)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, spent)).toBeUndefined()
+        expect(exceeded({ maxCost: Money.USD.make(recorded.cost) }, spent)?.type).toBe("limit.cost")
+      }),
+    )
+
+    // FU-M4-302: the open step (reported, not yet ended) uses the same pricing; a response from a priced model that
+    // costs exactly zero counts zero.
+    it.effect(`an open step with tokens from an unpriced model is counted (${spelling})`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        const bus = yield* Bus.Service
+        const open = (model: string, usage: Usage) =>
+          Effect.gen(function* () {
+            const assistantMessageID = SessionMessage.ID.create()
+            yield* bus.publish(SessionEvent.Step.Started, {
+              sessionID: pricingID,
+              assistantMessageID,
+              agent: Agent.ID.make("build"),
+              model: primary,
+              started: 1_000,
+            })
+            SessionTurn.reportStep(pricingID, assistantMessageID, SessionUsage.record(usage, yield* s.priceOf(model)))
+            return assistantMessageID
+          })
+        const unpricedStep = yield* open(
+          "unpriced",
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+        )
+        const spent = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, unpricedStep))),
+        )
+        expect(spent.cost).toBeGreaterThan(0)
+        expect(spent.cost).toBeCloseTo(SessionUsage.calculateCost(defaultRate, reported), 12)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, spent)).toBeUndefined()
+
+        // Control: a priced model's response of cache reads alone costs zero, and counts zero.
+        const freeStep = yield* open("priced", Usage.from({ cacheReadInputTokens: 5_000 }))
+        const free = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, freeStep))),
+        )
+        expect(free.cost).toBe(0)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, free)).toBeUndefined()
+      }),
+    )
+  }
+
+  for (const [name, fallback] of [
+    ["the default model has no price", rate(0, 0, 0, 0)],
+    ["the default model has an empty price", [] as Model.Info["cost"]],
+    ["no default model is configured", undefined],
+  ] as const)
+    it.effect(`falls back to the fixed tier when ${name}`, () =>
+      Effect.gen(function* () {
+        reset({ default: fallback })
+        const s = yield* setup
+        // $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens.
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual({
+          input: Money.USD.make(5),
+          output: Money.USD.make(25),
+          read: Money.USD.make(0.5),
+          write: Money.USD.make(6.25),
+        })
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(fixedTier))
+
+        // Control: a default model with a price is the rate instead.
+        reset({ default: defaultRate })
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(defaultRate))
       }),
     )
 })

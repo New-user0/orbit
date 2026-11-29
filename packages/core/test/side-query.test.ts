@@ -26,6 +26,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { SessionContext } from "@orbit/core/session/context"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionEvent } from "@orbit/core/session/event"
+import { SessionInbox } from "@orbit/core/session/inbox"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
@@ -35,6 +36,7 @@ import { SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
 import { SessionStats } from "@orbit/core/session/stats"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTurn } from "@orbit/core/session/turn"
+import { SessionUsage } from "@orbit/core/session/usage"
 import { SideQuery } from "@orbit/core/side-query"
 import { SkillInstructions } from "@orbit/core/skill/instructions"
 import { Tool } from "@orbit/core/tool"
@@ -82,6 +84,9 @@ const primaryInfo = catalog("side-primary")
 let selections: Array<{ id: string | undefined; variant: string | undefined }> = []
 let provided: string[] = []
 let toolDefinitions: ToolDefinition[] = []
+// A model's price by its ID in place of `cost`, and the Location's default model, for the pricing tests.
+let costs = new Map<string, Model.Info["cost"]>()
+let defaultModel: Model.Info | undefined
 
 const models = Layer.mock(SessionRunnerModel.Service)({
   resolve: (session) => {
@@ -89,7 +94,7 @@ const models = Layer.mock(SessionRunnerModel.Service)({
     return Effect.succeed(
       SessionRunnerModel.resolved(languages.get(session.model?.id ?? "side-primary") ?? primary, {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
-        cost,
+        cost: costs.get(session.model?.id ?? "side-primary") ?? cost,
         limit: { context: 200_000, output: 32_000 },
         variant: session.model?.variant,
       }),
@@ -97,6 +102,7 @@ const models = Layer.mock(SessionRunnerModel.Service)({
   },
 })
 const catalogModels = Layer.mock(Model.Service, {
+  default: () => Effect.sync(() => defaultModel),
   small: () => Effect.succeed(smallInfo),
   get: (_providerID, id) =>
     Effect.succeed(id === pinnedInfo.id ? pinnedInfo : id === primaryInfo.id ? primaryInfo : undefined),
@@ -174,6 +180,8 @@ beforeEach(() => {
   selections = []
   provided = []
   toolDefinitions = []
+  costs = new Map()
+  defaultModel = undefined
 })
 
 const setup = (config?: {
@@ -643,3 +651,85 @@ it.effect("load leaves the unreasoned model unset when the catalog does not list
     expect(yield* (loaded.unreasoned ?? Effect.succeed(undefined))).toBeUndefined()
   }),
 )
+
+// FU-M4-006 (D6): a side query is not refused by the turn's limits. It runs whatever the turn has spent, and what it
+// spends lands on the Session, where the next main check counts it.
+it.effect("a side query runs on a spent turn", () =>
+  Effect.gen(function* () {
+    const { db, bus, sideQuery } = yield* setup()
+    const test = yield* TestLLM.Test
+    const inbox = yield* SessionInbox.make()
+    yield* inbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID,
+      item: {
+        type: "user",
+        payload: SessionInbox.UserPayload.make({
+          text: "Work",
+          turn: { maxCost: Money.USD.make(0.001), maxTokens: 10 },
+        }),
+        delivery: "steer",
+      },
+    })
+    yield* SessionInbox.promote(db, bus, sessionID, "input")
+    yield* bus.publish(SessionEvent.UsageRecorded, {
+      sessionID,
+      source: "title",
+      cost: Money.USD.make(1),
+      tokens: { input: 100, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    const turn = (yield* SessionTurn.current(db, sessionID)).options!
+    const before = yield* SessionTurn.usage(db, sessionID, turn)
+    // The turn is over both of its limits before the side query starts.
+    expect(before.cost).toBeGreaterThanOrEqual(turn.maxCost!)
+    expect(before.tokens).toBeGreaterThanOrEqual(turn.maxTokens!)
+    const sent = (yield* test.requests()).length
+    yield* test.push(answer("pear"))
+
+    expect((yield* sideQuery.text(base)).text).toBe("pear")
+    expect(yield* test.requests()).toHaveLength(sent + 1)
+    const after = yield* SessionTurn.usage(db, sessionID, turn)
+    expect(after.cost).toBeCloseTo(before.cost + 0.0012, 10)
+    expect(after.tokens).toBe(before.tokens + 1_100)
+  }),
+)
+
+// FU-M2-110 (D2): a side model with no price records its spend at the rate of the Location's default model, so the
+// spend counts instead of reading as free. Control: a priced side model records its own price.
+const defaultRate = [
+  {
+    input: Money.USDPerMillionTokens.make(4),
+    output: Money.USDPerMillionTokens.make(8),
+    cache: { read: Money.USDPerMillionTokens.make(0.4), write: Money.USDPerMillionTokens.make(5) },
+  },
+]
+const zero = Money.USDPerMillionTokens.zero
+for (const [name, price, expected] of [
+  ["a tier-less entry of zeros", [{ input: zero, output: zero, cache: { read: zero, write: zero } }], defaultRate],
+  ["no entry at all", [], defaultRate],
+  ["priced control", undefined, cost],
+] as const)
+  it.effect(`an unpriced side model records the default rate (${name})`, () =>
+    Effect.gen(function* () {
+      if (price) costs.set("side-small", price)
+      defaultModel = Model.Info.make({ ...catalog("side-default"), cost: defaultRate })
+      const { db, sideQuery } = yield* setup()
+      const test = yield* TestLLM.Test
+      yield* test.push(answer("pear"))
+
+      yield* sideQuery.text(base)
+
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toMatchObject([{ kind: "side_query", model_id: "side-small" }])
+      expect(rows[0]!.cost).toBeGreaterThan(0)
+      expect(rows[0]!.cost).toBeCloseTo(
+        SessionUsage.calculateCost(expected, { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }),
+        12,
+      )
+    }),
+  )

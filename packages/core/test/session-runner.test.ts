@@ -265,6 +265,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     currentModel: model,
     toolsEnabled: true,
     modelCost: [] as Model.Info["cost"],
+    // A price for one model by its ID, in place of `modelCost`: a priced primary beside an unpriced fallback.
+    modelCosts: new Map<string, Model.Info["cost"]>(),
     // What the catalog lists for the session model; unset lists nothing.
     modelInfo: undefined as Model.Info | undefined,
     compaction,
@@ -562,7 +564,7 @@ const makeLayer = (persist: boolean, real = false) =>
                   : state.currentModel
             return SessionRunnerModel.resolved(selected, {
               capabilities: { tools: state.toolsEnabled, input: ["text", "image"], output: ["text"] },
-              cost: state.modelCost,
+              cost: state.modelCosts.get(String(selected.id)) ?? state.modelCost,
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
               compaction: state.compaction,
@@ -12397,5 +12399,248 @@ describe("SessionRunnerLLM message budget", () => {
     expect(after).toHaveLength(1)
     expect(after[0]!.used).toBeGreaterThan(11_000)
     expect(after[0]!.used).toBeLessThan(30_000)
+  })
+})
+
+// clients-ux-26 part 1: one count of spend. An unpriced model is priced, never refused (D2); a missing token report and a
+// step cut off by a restart count an estimate (D3, FU-M4-293); the fallback notice follows the limit check (FU-M4-107).
+describe("clients-ux-26 part 1", () => {
+  const fallbackRef = { providerID: Provider.ID.make("fake"), id: ID.make("replacement") }
+  // One token in and one out: $1 at `price`.
+  const oneEach = { nonCachedInputTokens: 1, outputTokens: 1 }
+  // What the catalog lists for a model with no price: one tier-less entry of zeros.
+  const noPrice: Model.Info["cost"] = [
+    {
+      input: Money.USDPerMillionTokens.zero,
+      output: Money.USDPerMillionTokens.zero,
+      cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+    },
+  ]
+  const answer = (id: string) =>
+    TestLLM.complete(
+      { reason: { normalized: "stop" }, usage: oneEach },
+      LLMEvent.textStart({ id }),
+      LLMEvent.textDelta({ id, text: "Done" }),
+      LLMEvent.textEnd({ id }),
+    )
+  const fallbackNotices = (s: Scenario) =>
+    s.context.pipe(
+      Effect.map((messages) =>
+        messages.filter((message) => message.type === "synthetic" && message.metadata?.notice === "fallback"),
+      ),
+    )
+  // Resumes the Session, firing each retry it schedules, and returns how its busy period ended.
+  const resumeThroughRetries = (s: Scenario) =>
+    Effect.gen(function* () {
+      const scheduled = yield* subscribeRetries(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      while (
+        yield* Effect.raceFirst(Queue.take(scheduled).pipe(Effect.as(true)), Fiber.await(run).pipe(Effect.as(false)))
+      )
+        yield* TestClock.adjust("1 minute")
+      return yield* Fiber.join(run)
+    })
+  // The limit a busy period failed with, or undefined when it did not fail; any other failure is shown whole.
+  const limitOf = (exit: Exit.Exit<unknown, unknown>) => {
+    if (Exit.isSuccess(exit)) return undefined
+    const error = Cause.squash(exit.cause)
+    return error instanceof StepFailedError ? error.error.type : Cause.pretty(exit.cause)
+  }
+  const turnSpend = (s: Scenario) =>
+    Effect.gen(function* () {
+      const options = (yield* SessionTurn.current(s.db, sessionID)).options!
+      return yield* SessionTurn.usage(s.db, sessionID, options)
+    })
+
+  // FU-M2-110 and FU-M4-203: three mid-stream overloads under a cost limit move the step to the fallback model, which
+  // runs although it has no price: it is priced at the default rate instead of ending the turn as unknown spend.
+  for (const [name, cost] of [
+    ["an unpriced fallback", noPrice],
+    ["a priced fallback", undefined],
+  ] as const)
+    scenario(`continues on an unpriced fallback under a cost limit (${name})`, function* (s) {
+      s.modelCost = [price]
+      if (cost) s.modelCosts.set("replacement", cost)
+      yield* s.session.prompt({
+        sessionID,
+        text: "Partial",
+        turn: { fallbackModel: fallbackRef, maxCost: Money.USD.make(1_000_000) },
+        resume: false,
+      })
+      yield* s.llm.push(
+        ...[0, 1, 2].map((index) =>
+          TestLLM.failAfter(
+            overloaded(),
+            LLMEvent.stepStart({ index: 0 }),
+            LLMEvent.textStart({ id: `priced-partial-${index}` }),
+            LLMEvent.textDelta({ id: `priced-partial-${index}`, text: `Partial ${index}` }),
+          ),
+        ),
+        answer("unpriced-fallback-answer"),
+      )
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel])
+      expect(yield* fallbackNotices(s)).toHaveLength(1)
+      const answered = (yield* s.context).filter((message) => message.type === "assistant" && message.finish === "stop")
+      expect(answered).toMatchObject([{ model: { id: "replacement" } }])
+      expect(answered[0]?.type === "assistant" ? answered[0].cost : undefined).toBeGreaterThan(0)
+    })
+
+  // FU-M4-107: the limit is checked against the fallback before the notice is published, so a turn the switch would put
+  // over its limit fails with the limit and leaves no notice for a switch that never ran. Forced: the third overload's
+  // attempt streamed before it failed, so its own estimated spend is what crosses the limit.
+  for (const row of [
+    { name: "over the limit", maxCost: 1, expected: "limit.cost", requests: 3, notices: 0 },
+    { name: "under the limit", maxCost: 1_000_000_000, expected: undefined, requests: 4, notices: 1 },
+  ] as const)
+    scenario(`no fallback notice when the fallback is over the limit (${row.name})`, function* (s) {
+      s.modelCost = [price]
+      s.modelCosts.set("replacement", noPrice)
+      yield* s.session.prompt({
+        sessionID,
+        text: "Overloaded",
+        turn: { fallbackModel: fallbackRef, maxCost: Money.USD.make(row.maxCost) },
+        resume: false,
+      })
+      yield* s.llm.push(
+        Stream.fail(overloaded()),
+        Stream.fail(overloaded()),
+        TestLLM.failAfter(overloaded(), LLMEvent.stepStart({ index: 0 })),
+        answer("over-limit-fallback-answer"),
+      )
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBe(row.expected)
+      expect(s.requests).toHaveLength(row.requests)
+      expect(yield* fallbackNotices(s)).toHaveLength(row.notices)
+      if (row.notices > 0) expect(s.requests.at(-1)?.model).toBe(replacementModel)
+    })
+
+  // FU-M4-293, forced: a process death between `Step.Started` and its end leaves a response row with no finish and no
+  // error. The next drain settles it with the estimate for its request, so the recovered turn counts it and refuses at
+  // its limit without another request. Control: the same row ended with its usage.
+  for (const row of [
+    { name: "cost", turn: { maxCost: Money.USD.make(1) }, expected: "limit.cost" },
+    { name: "tokens", turn: { maxTokens: 1 }, expected: "limit.tokens" },
+  ] as const)
+    for (const ended of [false, true])
+      scenario(`a step cut off by a restart counts its estimate (${row.name}${ended ? ", ended control" : ""})`, function* (s) {
+        s.modelCost = [price]
+        yield* s.session.prompt({ sessionID, text: "Work", turn: row.turn, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID,
+          agent: Agent.ID.make("build"),
+          model: { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+          started: 0,
+        })
+        if (ended)
+          yield* s.bus.publish(SessionEvent.Step.Ended, {
+            sessionID,
+            assistantMessageID,
+            finish: "tool-calls",
+            cost: Money.USD.make(1),
+            tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+        // The process died here; the next drain starts from the durable rows alone.
+        yield* s.llm.push(TestLLM.text("Never sent", "after-restart"))
+        const exit = yield* s.resume.pipe(Effect.exit)
+
+        expect(s.requests).toHaveLength(0)
+        expect(limitOf(exit)).toBe(row.expected)
+      })
+
+  // D3: a response whose provider reported no usage records the estimate for its request, so a token limit counts it
+  // instead of refusing the turn as unknown. Control: the next response reports its usage.
+  scenario("a response with no tokens counts its estimate", function* (s) {
+    s.modelCost = [price]
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxTokens: 1_000_000_000 }, resume: false })
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "tool-calls" } },
+        LLMEvent.toolCall({ id: "no-usage-call", name: "echo", input: { text: "x" } }),
+      ),
+      answer("after-no-usage"),
+    )
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(limitOf(exit)).toBeUndefined()
+    expect(s.requests).toHaveLength(2)
+    const responses = (yield* s.context).flatMap((message) => (message.type === "assistant" ? [message] : []))
+    expect(responses).toHaveLength(2)
+    const first = responses[0]!.tokens
+    expect(first ? first.input + first.output + first.reasoning + first.cache.read + first.cache.write : 0).toBeGreaterThan(0)
+    expect(responses[0]!.cost).toBeGreaterThan(0)
+    expect(responses[1]!.tokens).toMatchObject({ input: 1, output: 1 })
+  })
+
+  // FU-M4-339 (D7), forced: a child started by the parent's tool call checks its ancestors' limits while the parent's
+  // response is still streaming. The reference's window is kept: the parent's response counts only from its step-finish,
+  // so the overshoot stays within the documented bound, the limit plus the parent's response in flight plus each
+  // running child's last response. The parent's step-finish is held until the child's first response has streamed.
+  scenario("a child's limit check while the parent streams stays within the documented bound", function* (s) {
+    s.modelCost = [price]
+    const maxCost = 1.5
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(maxCost) }, resume: false })
+    yield* insertSession(otherSessionID)
+    yield* s.db
+      .update(SessionTable)
+      .set({ parent_id: sessionID, time_created: 1 })
+      .where(eq(SessionTable.id, otherSessionID))
+      .run()
+      .pipe(Effect.orDie)
+    const childStreamed = yield* Deferred.make<void>()
+    const parentReported = yield* Deferred.make<void>()
+    const child: { exit?: Exit.Exit<void, unknown> } = {}
+    s.echoProbe = Effect.gen(function* () {
+      yield* s.session.prompt({ sessionID: otherSessionID, text: "Child work", resume: false })
+      child.exit = yield* s.session.resume(otherSessionID).pipe(Effect.exit)
+    }).pipe(Effect.orDie)
+    yield* s.llm.push(
+      // The parent calls the tool that runs the child, then holds its step-finish until the child has streamed.
+      Stream.fromIterable([
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.toolCall({ id: "parent-call", name: "echo", input: { text: "run the child" } }),
+      ]).pipe(
+        Stream.concat(Stream.fromEffect(Deferred.await(childStreamed)).pipe(Stream.drain)),
+        Stream.concat(
+          Stream.fromIterable([
+            LLMEvent.stepFinish({ index: 0, reason: { normalized: "tool-calls" }, usage: oneEach }),
+            LLMEvent.finish({ reason: { normalized: "tool-calls" } }),
+          ]),
+        ),
+        // Pulled only once the step-finish before it has been reported.
+        Stream.concat(Stream.fromEffect(Deferred.succeed(parentReported, undefined)).pipe(Stream.drain)),
+      ),
+      // The child's first response lets the parent's step-finish through and waits until it is reported.
+      Stream.fromIterable(
+        TestLLM.complete(
+          { reason: { normalized: "tool-calls" }, usage: oneEach },
+          LLMEvent.toolCall({ id: "child-call", name: "silent", input: {} }),
+        ),
+      ).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Deferred.succeed(childStreamed, undefined).pipe(Effect.andThen(Deferred.await(parentReported))),
+          ).pipe(Stream.drain),
+        ),
+      ),
+      answer("child-second"),
+      answer("parent-second"),
+    )
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(limitOf(exit)).toBe("limit.cost")
+    expect(child.exit && limitOf(child.exit)).toBe("limit.cost")
+    // The child's first check did not count the parent's response in flight, so the child sent one request, and its
+    // second check counted both.
+    expect(s.requests).toHaveLength(2)
+    const spent = yield* turnSpend(s)
+    expect(spent.cost).toBe(2)
+    expect(spent.cost).toBeLessThanOrEqual(maxCost + 1 + 1)
   })
 })
