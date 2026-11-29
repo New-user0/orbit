@@ -1,7 +1,7 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Flock } from "@orbit/util/flock"
 import { Global } from "@orbit/util/global"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Logger, Option, Schema } from "effect"
 import { expect, test } from "bun:test"
 import { parse } from "jsonc-parser"
 import path from "path"
@@ -630,6 +630,132 @@ test("updates a config draft while preserving JSONC comments", async () => {
   expect(await Bun.file(path.join(directory.path, "cli.json")).text()).toContain("// Keep this comment")
 })
 
+// FU-M3-069, class 7, D3: cli.json decoded all or nothing, so one bad value dropped every setting. Each top-level key now
+// costs only itself, and the warning names the key, never the value. Each row runs from the file and again from
+// ORBIT_CLI_CONFIG_CONTENT. An unknown key is dropped as it was, with no claim about a warning.
+test("one bad value drops only its own setting", async () => {
+  const rows = [
+    {
+      name: "a nested value out of range",
+      config: { theme: { name: "kept" }, attention: { volume: 2 } },
+      dropped: "attention",
+    },
+    {
+      name: "a top-level value of the wrong type",
+      config: { theme: { name: "kept" }, animations: "marker-value" },
+      dropped: "animations",
+    },
+    { name: "an unknown key", config: { theme: { name: "kept" }, nope: "marker-value" }, dropped: undefined },
+  ]
+  for (const row of rows) {
+    for (const source of ["file", "ORBIT_CLI_CONFIG_CONTENT"] as const) {
+      await using directory = await tmpdir()
+      if (source === "file") await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify(row.config))
+      const read = await withContent(source === "file" ? undefined : JSON.stringify(row.config), () =>
+        runLogged(
+          directory.path,
+          Effect.gen(function* () {
+            const service = yield* Config.Service
+            return yield* service.get()
+          }),
+        ),
+      )
+      expect({ row: row.name, source, config: read.value }).toEqual({
+        row: row.name,
+        source,
+        config: { theme: { name: "kept" } },
+      })
+      if (!row.dropped) continue
+      expect({ row: row.name, source, warnings: read.warnings.length }).toEqual({ row: row.name, source, warnings: 1 })
+      expect(read.warnings[0]).toContain(row.dropped)
+      expect(read.warnings[0]).not.toContain("marker-value")
+    }
+  }
+})
+
+test("one bad value drops only its own setting: a valid file decodes whole, and one that is not JSON gives the defaults", async () => {
+  await using valid = await tmpdir()
+  const whole = { theme: { name: "kept" }, attention: { volume: 0.5 }, animations: false }
+  await Bun.write(path.join(valid.path, "cli.json"), JSON.stringify(whole))
+  await using broken = await tmpdir()
+  await Bun.write(path.join(broken.path, "cli.json"), '{ "theme": { "name": "kept" ')
+  const get = Effect.gen(function* () {
+    const service = yield* Config.Service
+    return yield* service.get()
+  })
+
+  expect(await run(valid.path, get)).toEqual(whole)
+  expect(await run(broken.path, get)).toEqual({})
+})
+
+// FU-M3-069: an update used to fail on the re-decode of the whole file, so no setting could be changed from the
+// interface until the person repaired the file by hand. It fails now only on a bad value it writes itself, and a bad key
+// it does not touch stays in the file as the person wrote it.
+test("an update succeeds beside a bad key it does not touch, and fails on a bad value it writes", async () => {
+  await using beside = await tmpdir()
+  const besideFile = path.join(beside.path, "cli.json")
+  await Bun.write(besideFile, JSON.stringify({ attention: { volume: 2 }, animations: true }))
+  const updated = await run(
+    beside.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.animations = false
+      })
+    }),
+  )
+  expect(updated).toEqual({ animations: false })
+  expect(await Bun.file(besideFile).json()).toEqual({ attention: { volume: 2 }, animations: false })
+
+  await using writes = await tmpdir()
+  const writesFile = path.join(writes.path, "cli.json")
+  await Bun.write(writesFile, JSON.stringify({ animations: true }))
+  const failed = await run(
+    writes.path,
+    Effect.flip(
+      Effect.gen(function* () {
+        const service = yield* Config.Service
+        return yield* service.update((draft) => {
+          draft.attention = { volume: 5 }
+        })
+      }),
+    ),
+  )
+  expect(failed.message).toBe("Failed to update CLI config")
+  expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+  expect(await Bun.file(writesFile).json()).toEqual({ animations: true })
+})
+
+// Runs the effect as `run` does and keeps the text of each warning it logged, building the layer included.
+async function runLogged<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
+  const warnings: string[] = []
+  const logger = Logger.make((entry) => {
+    if (entry.logLevel === "Warn") warnings.push(JSON.stringify(entry.message))
+  })
+  const value = await Effect.runPromise(
+    effect.pipe(
+      Effect.provide(Config.layer),
+      Effect.provide(Global.layerWith({ config: directory, state: directory })),
+      Effect.provide(NodeFileSystem.layer),
+      Effect.provide(Logger.layer([logger])),
+    ),
+  )
+  return { value, warnings }
+}
+
+// Runs `body` with ORBIT_CLI_CONFIG_CONTENT set to `content`, or unset when it is undefined, and puts the old value back.
+async function withContent<A>(content: string | undefined, body: () => Promise<A>) {
+  const previous = process.env.ORBIT_CLI_CONFIG_CONTENT
+  if (content === undefined) delete process.env.ORBIT_CLI_CONFIG_CONTENT
+  else process.env.ORBIT_CLI_CONFIG_CONTENT = content
+  try {
+    return await body()
+  } finally {
+    if (previous === undefined) delete process.env.ORBIT_CLI_CONFIG_CONTENT
+    else process.env.ORBIT_CLI_CONFIG_CONTENT = previous
+  }
+}
+
 // Waits for the file a child writes once it has got that far, for as long as the row's limit allows: a fixed five
 // seconds here was shorter than a loaded Windows runner took to start the child and load the config (Windows cli 3/6 of
 // run 45771612425). A child that exits first fails the row with its exit code and what it wrote to stderr.
@@ -640,5 +766,7 @@ async function waitForFile(file: string, child: { exited: Promise<number>; stder
   })
   while (!state.exited && !(await Bun.file(file).exists())) await Promise.race([Bun.sleep(10), exited])
   if (await Bun.file(file).exists()) return
-  throw new Error(`the child exited with ${await child.exited} before it wrote ${file}: ${await new Response(child.stderr).text()}`)
+  throw new Error(
+    `the child exited with ${await child.exited} before it wrote ${file}: ${await new Response(child.stderr).text()}`,
+  )
 }

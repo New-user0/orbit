@@ -190,7 +190,9 @@ describe("prompt local attachments", () => {
       mime: "image/png",
       content,
     })
-    expect(await readLocalAttachmentWith(files({ mime: "application/pdf", bytes: content }), "/tmp/file.pdf")).toBeUndefined()
+    expect(
+      await readLocalAttachmentWith(files({ mime: "application/pdf", bytes: content }), "/tmp/file.pdf"),
+    ).toBeUndefined()
   })
 
   test("resolves every image extension through the table and leaves pdf as text", async () => {
@@ -354,3 +356,85 @@ describe("prompt local attachments", () => {
     expect(await resolvePastedAttachments(first, process.platform)).toBeUndefined()
   })
 })
+
+// FU-M4-355, class 6. On Windows a file URL with a host became a share path, and reading it opened an SMB connection to
+// the host the paste named. The recording reader lists every path the paste asks about, so no row touches the network.
+// Every host is under .invalid, which never resolves. The controls come first on each platform, so a reader that is not
+// passed through fails there, before a row could reach a host.
+test("a file URL with a host is never read on any platform, and a raw share path is read as the person pasted it", async () => {
+  // The reader is the third argument; read through this type so the file compiles before the argument exists.
+  const resolve = resolvePastedAttachments as (
+    text: string,
+    platform: string,
+    files: LocalFiles,
+  ) => ReturnType<typeof resolvePastedAttachments>
+  const tables = [
+    {
+      platform: "win32",
+      controls: [
+        ["file://localhost/C:/x.png", "C:\\x.png"],
+        ["file:///C:/x.png", "C:\\x.png"],
+      ],
+      // D1: the reference reads any path its platform calls absolute, a share among them.
+      shares: [
+        ["\\\\host.invalid\\share\\x.png", "\\\\host.invalid\\share\\x.png"],
+        ["//host.invalid/share/x.png", "//host.invalid/share/x.png"],
+      ],
+    },
+    {
+      platform: "linux",
+      controls: [
+        ["file://localhost/tmp/x.png", "/tmp/x.png"],
+        ["file:///tmp/x.png", "/tmp/x.png"],
+      ],
+      shares: [["//host.invalid/share/x.png", "//host.invalid/share/x.png"]],
+    },
+  ]
+  const hosts = [
+    "file://host.invalid/share/x.png",
+    "file://HOST.INVALID/share/x.png",
+    "file://host.invalid:445/share/x.png",
+  ]
+  for (const table of tables) {
+    for (const [piece, file] of [...table.controls, ...table.shares]) {
+      const reader = recordingFiles()
+      const resolved = await resolve(piece, table.platform, reader.files)
+      expect({ platform: table.platform, piece, asked: reader.asked, rest: resolved?.rest }).toEqual({
+        platform: table.platform,
+        piece,
+        asked: [file],
+        rest: "",
+      })
+    }
+    for (const host of hosts) {
+      const reader = recordingFiles()
+      // The control piece attaches, so the host piece is what is left in `rest`, as typed.
+      const resolved = await resolve(`${table.controls[0][0]}\n${host}`, table.platform, reader.files)
+      expect({ platform: table.platform, host, asked: reader.asked, rest: resolved?.rest }).toEqual({
+        platform: table.platform,
+        host,
+        asked: [table.controls[0][1]],
+        rest: host,
+      })
+    }
+  }
+})
+
+// Answers every path as a one-byte png and lists, once each, the paths it was asked about.
+function recordingFiles() {
+  const asked: string[] = []
+  const note = (file: string) => {
+    if (!asked.includes(file)) asked.push(file)
+  }
+  const files: LocalFiles = {
+    mime: async (file) => {
+      note(file)
+      return "image/png"
+    },
+    readBytes: async (file) => {
+      note(file)
+      return new Uint8Array([1])
+    },
+  }
+  return { asked, files }
+}

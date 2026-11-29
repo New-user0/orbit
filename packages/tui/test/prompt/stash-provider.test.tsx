@@ -1,0 +1,142 @@
+/** @jsxImportSource @opentui/solid */
+import { testRenderTimed } from "../fixture/render"
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
+import { TuiPathsProvider } from "../../src/context/runtime"
+import { parsePromptStash, PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
+import { tmpdir } from "../fixture/fixture"
+
+// FU-M3-246, class 7. A push appended to the stash file while a pop, a remove and the start's own rewrite replaced it,
+// with no order between them, so a rewrite could land before an append that came first, or an append after a rewrite
+// that left its entry out, and a popped entry came back on the next start. Every row here runs its writes in the same
+// tick and waits for the provider's queue with settled(); a fresh provider on the same state folder then reads the
+// file the way the next start does.
+
+test("a popped entry stays popped after a restart: push then pop in the same tick", async () => {
+  await using tmp = await tmpdir()
+  const first = await renderStash(tmp.path, ["kept"])
+  try {
+    await loaded(first.stash, ["kept"])
+    await settled(first.stash)
+
+    // A push alone is on disk once the queue has settled, so a push cannot run outside it.
+    first.stash.push(entry("pushed"))
+    await settled(first.stash)
+    expect(saved(tmp.path)).toEqual(["kept", "pushed"])
+
+    first.stash.push(entry("popped"))
+    expect(first.stash.pop()?.prompt.text).toBe("popped")
+    await settled(first.stash)
+  } finally {
+    first.app.renderer.destroy()
+  }
+  expect(await restarted(tmp.path)).toEqual(["kept", "pushed"])
+})
+
+test("a popped entry stays popped after a restart: pop then push in the same tick", async () => {
+  await using tmp = await tmpdir()
+  const first = await renderStash(tmp.path, ["kept", "old"])
+  try {
+    await loaded(first.stash, ["kept", "old"])
+    await settled(first.stash)
+
+    // The pop's rewrite is queued before the push's append, so it writes what the stash held when the pop was asked
+    // for; one that read the stash when it ran would hold "new" already, and the append would add it a second time.
+    expect(first.stash.pop()?.prompt.text).toBe("old")
+    first.stash.push(entry("new"))
+    await settled(first.stash)
+    expect(saved(tmp.path)).toEqual(["kept", "new"])
+  } finally {
+    first.app.renderer.destroy()
+  }
+  expect(await restarted(tmp.path)).toEqual(["kept", "new"])
+})
+
+test("a popped entry stays popped after a restart: push and remove during the start's rewrite", async () => {
+  await using tmp = await tmpdir()
+  // The file holds entries, so the start rewrites it. Large entries keep that rewrite in flight while the row runs.
+  const prefilled = Array.from({ length: 40 }, (_, index) => `kept ${index} ${"x".repeat(20_000)}`)
+  const first = await renderStash(tmp.path, prefilled)
+  try {
+    // The rewrite is queued in the same step that fills the list, so it has not finished when the list is seen full.
+    await loaded(first.stash, prefilled)
+    first.stash.push(entry("pushed"))
+    first.stash.remove(0)
+    first.stash.push(entry("popped"))
+    expect(first.stash.pop()?.prompt.text).toBe("popped")
+    await settled(first.stash)
+    expect(saved(tmp.path)).toEqual([...prefilled.slice(1), "pushed"])
+  } finally {
+    first.app.renderer.destroy()
+  }
+  expect(await restarted(tmp.path)).toEqual([...prefilled.slice(1), "pushed"])
+})
+
+function entry(text: string) {
+  return { prompt: { text, files: [], agents: [], pasted: [] } }
+}
+
+// settled() is the provider's wait for the writes it has queued. It is read by name so this file compiles before the
+// provider has it.
+function settled(stash: object) {
+  return (stash as { settled: () => Promise<unknown> }).settled()
+}
+
+// The texts the stash file holds now, read in one go, as the next start reads them.
+function saved(root: string) {
+  return parsePromptStash(readFileSync(path.join(root, "state", "prompt-stash.jsonl"), "utf8")).map(
+    (item) => item.prompt.text,
+  )
+}
+
+// The texts a fresh provider on the same state folder lists once it has read the file.
+async function restarted(root: string) {
+  const next = await renderStash(root)
+  try {
+    await loaded(next.stash)
+    return next.stash.list().map((item) => item.prompt.text)
+  } finally {
+    next.app.renderer.destroy()
+  }
+}
+
+async function renderStash(root: string, persisted?: string[]) {
+  const state = path.join(root, "state")
+  await mkdir(state, { recursive: true })
+  if (persisted)
+    await Bun.write(
+      path.join(state, "prompt-stash.jsonl"),
+      persisted.map((text, index) => JSON.stringify({ ...entry(text), timestamp: index + 1 }) + "\n").join(""),
+    )
+  let stash: ReturnType<typeof usePromptStash>
+
+  function Consumer() {
+    stash = usePromptStash()
+    return <box />
+  }
+
+  const app = await testRenderTimed(() => (
+    <TuiPathsProvider value={{ cwd: root, home: root, state, worktree: root }}>
+      <PromptStashProvider>
+        <Consumer />
+      </PromptStashProvider>
+    </TuiPathsProvider>
+  ))
+  await app.renderOnce()
+  return { app, stash: stash! }
+}
+
+// Waits, a turn of the event loop at a time, until the provider has read its file: until it lists `texts` when given,
+// or anything at all. The test's own time limit ends a wait that never ends.
+async function loaded(stash: ReturnType<typeof usePromptStash>, texts?: string[]) {
+  const done = () =>
+    texts
+      ? stash
+          .list()
+          .map((item) => item.prompt.text)
+          .join("\n") === texts.join("\n")
+      : stash.list().length > 0
+  while (!done()) await new Promise((resolve) => setImmediate(resolve))
+}

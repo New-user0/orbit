@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
 import {
@@ -40,6 +41,11 @@ function build(platform: NodeJS.Platform, input: { title: string; message: strin
   return systemCommand({ platform, ...input, find, home })
 }
 
+// What a notification daemon reads as markup, written out.
+function markup(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+}
+
 describe("systemCommand: the title and the message are data", () => {
   test.each(hostile)("linux keeps %p as its own argument after --", (text) => {
     for (const input of [
@@ -47,9 +53,9 @@ describe("systemCommand: the title and the message are data", () => {
       { title: "Title", message: text },
     ]) {
       const command = build("linux", input)!
-      const body = input.message.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-      expect(command.args).toEqual(["--app-name=Orbit", "--", input.title, body])
-      expect(command.args.indexOf("--")).toBeLessThan(command.args.indexOf(input.title, 2))
+      // FU-M3-090: daemons with full markup (dunst, mako) format the summary too, so the title is escaped as the body is.
+      expect(command.args).toEqual(["--app-name=Orbit", "--", markup(input.title), markup(input.message)])
+      expect(command.args.indexOf("--")).toBeLessThan(command.args.indexOf(markup(input.title), 2))
       expect(command.cwd).toBe(home)
     }
   })
@@ -65,7 +71,9 @@ describe("systemCommand: the title and the message are data", () => {
       expect(command.args.slice(0, -2)).toEqual(fixed)
       expect(command.args.slice(-3)).toEqual(["orbit", input.title, input.message])
       expect(command.cwd).toBe(home)
-      expect(command.args.filter((item) => item === "-e")).toHaveLength(MACOS_SCRIPT.length + (input.title === "-e" ? 1 : 0) + (input.message === "-e" ? 1 : 0))
+      expect(command.args.filter((item) => item === "-e")).toHaveLength(
+        MACOS_SCRIPT.length + (input.title === "-e" ? 1 : 0) + (input.message === "-e" ? 1 : 0),
+      )
       expect(command.args.indexOf("orbit")).toBe(MACOS_SCRIPT.length * 2)
     }
   })
@@ -79,7 +87,12 @@ describe("systemCommand: the title and the message are data", () => {
       const command = build("win32", input)!
       expect(command.args).toEqual(fixed)
       expect(command.args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-      expect(command.env).toEqual({ ORBIT_NOTIFY_TITLE: input.title, ORBIT_NOTIFY_MESSAGE: input.message })
+      // FU-M3-089: the dry-run switch is always set, empty, so a value the person's environment holds never reaches it.
+      expect(command.env).toEqual({
+        ORBIT_NOTIFY_TITLE: input.title,
+        ORBIT_NOTIFY_MESSAGE: input.message,
+        ORBIT_NOTIFY_DRY: "",
+      })
       expect(command.cwd).toBe(home)
       // Short texts such as -e occur in any script, so the constant script above is what pins them.
       if (text.length > 4) expect(Buffer.from(command.args[3], "base64").toString("utf16le")).not.toContain(text)
@@ -135,6 +148,15 @@ describe("systemCommand: the title and the message are data", () => {
       }),
     ).toBe(false)
   })
+
+  // FU-M3-089, class 7. An ORBIT_NOTIFY_DRY=1 that the person's environment held made the script print its XML and exit
+  // 0, which read as shown, so neither the toast nor the terminal fallback appeared. A dry run is asked for by name.
+  test("an inherited ORBIT_NOTIFY_DRY does not reach the script", () => {
+    expect(build("win32", benign)!.env?.ORBIT_NOTIFY_DRY).toBe("")
+    // `dry` is passed through a variable so the file compiles before the option exists.
+    const dry = { platform: "win32" as const, ...benign, find, home, dry: true }
+    expect(systemCommand(dry)!.env?.ORBIT_NOTIFY_DRY).toBe("1")
+  })
 })
 
 describe("live programs", () => {
@@ -146,28 +168,83 @@ describe("live programs", () => {
     await removeTree(dir)
   })
 
-  test.skipIf(process.platform !== "win32")("windows builds the toast from text nodes, so the message stays text", async () => {
-    const marker = path.join(dir, "marker")
-    const marker2 = path.join(dir, "marker2")
-    const input = {
-      title: `Orbit "quoted" & <title>`,
-      message: `$(New-Item ${marker}) "; New-Item ${marker2}; " ]]> </text><x/> Tschüß 🚀`,
-    }
-    const command = systemCommand({ platform: "win32", ...input, find: (name) => findProgram(name), home: os.homedir() })!
-    process.env.ORBIT_NOTIFY_DRY = "1"
-    try {
+  test.skipIf(process.platform !== "win32")(
+    "windows builds the toast from text nodes, so the message stays text",
+    async () => {
+      const marker = path.join(dir, "marker")
+      const marker2 = path.join(dir, "marker2")
+      const input = {
+        title: `Orbit "quoted" & <title>`,
+        message: `$(New-Item ${marker}) "; New-Item ${marker2}; " ]]> </text><x/> Tschüß 🚀`,
+      }
+      // The dry run is asked for by name (FU-M3-089); `dry` goes through a variable so the file compiles before it exists.
+      const request = {
+        platform: "win32" as const,
+        ...input,
+        find: (name: string) => findProgram(name),
+        home: os.homedir(),
+        dry: true,
+      }
+      const command = systemCommand(request)!
       const result = await runSystemCommand(command, 60_000)
       expect(result.exitCode).toBe(0)
       const texts = [...result.stdout.matchAll(/<text>([\s\S]*?)<\/text>/g)].map((match) =>
-        match[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"),
+        match[1]
+          .replaceAll("&lt;", "<")
+          .replaceAll("&gt;", ">")
+          .replaceAll("&quot;", '"')
+          .replaceAll("&apos;", "'")
+          .replaceAll("&amp;", "&"),
       )
       expect(texts).toEqual([input.title, input.message])
-    } finally {
-      delete process.env.ORBIT_NOTIFY_DRY
-    }
-    expect(await Bun.file(marker).exists()).toBe(false)
-    expect(await Bun.file(marker2).exists()).toBe(false)
-  }, 60_000)
+      expect(await Bun.file(marker).exists()).toBe(false)
+      expect(await Bun.file(marker2).exists()).toBe(false)
+    },
+    60_000,
+  )
+
+  // FU-M3-089, class 7. The runner starts the program with its own environment, so the inherited value is set on a child
+  // bun, as a person's shell would set it, and this process's environment is never written. The child runs the built
+  // command with a probe in place of the toast script, so no toast appears on the desktop, and the probe prints the
+  // value that reached PowerShell.
+  test.skipIf(process.platform !== "win32")(
+    "an inherited ORBIT_NOTIFY_DRY does not reach the script, and a dry run asked for by name does",
+    async () => {
+      const script = path.join(dir, "child.ts")
+      const probe = Buffer.from("[Console]::Out.Write('dry=[' + $env:ORBIT_NOTIFY_DRY + ']')", "utf16le").toString(
+        "base64",
+      )
+      await Bun.write(
+        script,
+        [
+          'import os from "node:os"',
+          `import { findProgram, runSystemCommand, systemCommand } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir, "..", "..", "src", "util", "os-notify.ts")).href)}`,
+          'const request = { platform: "win32", title: "t", message: "m", find: findProgram, home: os.homedir(), dry: process.argv[2] === "dry" }',
+          "const command = systemCommand(request)",
+          `const result = await runSystemCommand({ ...command, args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", ${JSON.stringify(probe)}] }, 60_000)`,
+          "process.stdout.write(result.stdout)",
+        ].join("\n"),
+      )
+      const child = async (env: Record<string, string | undefined>, mode: string) => {
+        const started = Bun.spawn([process.execPath, script, mode], { cwd: dir, env, stdout: "pipe", stderr: "pipe" })
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(started.stdout).text(),
+          new Response(started.stderr).text(),
+          started.exited,
+        ])
+        return { stdout, stderr, code }
+      }
+      const clean = { ...process.env }
+      delete clean.ORBIT_NOTIFY_DRY
+      expect(await child({ ...clean, ORBIT_NOTIFY_DRY: "1" }, "shown")).toEqual({
+        stdout: "dry=[]",
+        stderr: "",
+        code: 0,
+      })
+      expect(await child(clean, "dry")).toEqual({ stdout: "dry=[1]", stderr: "", code: 0 })
+    },
+    60_000,
+  )
 
   test.skipIf(process.platform === "win32")("linux hands exactly the built arguments to notify-send", async () => {
     const bin = path.join(dir, "bin")
@@ -187,9 +264,18 @@ describe("live programs", () => {
         "--app-name=Orbit",
         "--",
         input.title,
-        input.message.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+        markup(input.message),
       ])
       expect(await Bun.file(path.join(dir, "marker")).exists()).toBe(false)
+      // FU-M3-090: a daemon with full markup (dunst, mako) formats the summary too, so the title arrives escaped.
+      const marked = { title: "<b>x</b> & y", message: "m" }
+      expect(await notifySystem(marked)).toBe(true)
+      expect(JSON.parse(await Bun.file(out).text())).toEqual([
+        "--app-name=Orbit",
+        "--",
+        "&lt;b&gt;x&lt;/b&gt; &amp; y",
+        "m",
+      ])
     } finally {
       process.env.PATH = before
     }

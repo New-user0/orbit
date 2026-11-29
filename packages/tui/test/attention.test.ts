@@ -200,3 +200,44 @@ describe("system backend", () => {
     expect(harness.triggered).toEqual([])
   })
 })
+
+// FU-M3-090, class 9. A title or message from a plugin, a session title or a permission event could carry the controls
+// that reorder text, so a notification showed it in an order that was not the text's. Each one is in both the title and
+// the message, on both backends. The control is a zero-width joiner, a format character that holds an emoji sequence
+// together and is not a bidi control: it stays, and so does plain text.
+// Named by code point, so the test's own name carries no bidi control to a terminal or a report.
+test.each(
+  ["061C", "200E", "200F", "202A", "202B", "202C", "202D", "202E", "2066", "2067", "2068", "2069"].map((code) => [
+    code,
+    String.fromCodePoint(Number.parseInt(code, 16)),
+  ]),
+)("bidi controls never reach a notification: U+%s", async (_code, control) => {
+  const input = { title: `Demo${control}title`, message: `run ${control}txt.exe` }
+  const expected = { title: "Demotitle", message: "run txt.exe" }
+  const calls: Array<{ title: string; message: string }> = []
+  const system = setup({ bell: false, notifications: true, backend: "system" }, undefined, async (shown) => {
+    calls.push(shown)
+    return true
+  })
+  system.events.emit("blur")
+  await system.attention.notify(input)
+  const terminal = setup({ bell: false, notifications: true, backend: "terminal" })
+  terminal.events.emit("blur")
+  await terminal.attention.notify(input)
+  expect({ system: calls, terminal: terminal.triggered }).toEqual({ system: [expected], terminal: [expected] })
+})
+
+test("bidi controls never reach a notification: plain text and a zero-width joiner stay", async () => {
+  const input = { title: "Family \u{1F468}‍\u{1F469}", message: "Session done: مرحبا" }
+  const calls: Array<{ title: string; message: string }> = []
+  const system = setup({ bell: false, notifications: true, backend: "system" }, undefined, async (shown) => {
+    calls.push(shown)
+    return true
+  })
+  system.events.emit("blur")
+  await system.attention.notify(input)
+  const terminal = setup({ bell: false, notifications: true, backend: "terminal" })
+  terminal.events.emit("blur")
+  await terminal.attention.notify(input)
+  expect({ system: calls, terminal: terminal.triggered }).toEqual({ system: [input], terminal: [input] })
+})

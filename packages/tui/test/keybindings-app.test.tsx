@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { InputRenderable } from "@opentui/core"
-import { readFile, writeFile } from "node:fs/promises"
+import { readFile, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { canLinkFile } from "../../core/test/fixture/symlink"
 import { editKeybindings } from "../src/component/keybindings-toast"
 import { KeybindingsFile } from "../src/config/keybindings-file"
 import { createAppFixture, promptReady } from "./fixture/app"
@@ -238,23 +239,111 @@ function recordedToasts() {
   return { shown, toast: { show: (options: (typeof shown)[number]) => void shown.push(options) } as never }
 }
 
-test("editing the keybindings writes the template for a missing file and opens it without a note", async () => {
+// FU-M2-124, D2: opening the keybindings file says which file it opened, and whether Orbit wrote the template first. It
+// opens what is at the path, a link included; `create` only refuses to write through one.
+test("editing the keybindings says it created the file", async () => {
   await using config = await tmpdir()
   const file = path.join(config.path, "keybindings.json")
-  const opened: string[] = []
-  const toasts = recordedToasts()
 
-  await editKeybindings({
-    file,
-    renderer: {} as never,
-    toast: toasts.toast,
-    open: async (input) => void opened.push(input.file) as never,
-  })
+  const edited = await editFromPalette(config.path, "Created")
 
+  expect(edited.opened).toEqual([file])
   expect(await readFile(file, "utf8")).toBe(KeybindingsFile.template())
-  expect(opened).toEqual([file])
-  expect(toasts.shown).toEqual([])
+  expect(edited.toast).toContain(squeezed(`Created ${file} with the template`))
 })
+
+test("editing the keybindings says it opened the file that was there", async () => {
+  await using config = await tmpdir()
+  const file = path.join(config.path, "keybindings.json")
+  await writeFile(file, "{}")
+
+  const edited = await editFromPalette(config.path, "Opened")
+
+  expect(edited.opened).toEqual([file])
+  expect(await readFile(file, "utf8")).toBe("{}")
+  expect(edited.toast).toContain(squeezed(`Opened ${file}`))
+  expect(edited.toast).not.toContain("Created")
+})
+
+// A Windows account can make a link to a file only with a privilege or in developer mode, so this skips on one that
+// cannot; it runs on Linux CI.
+;(canLinkFile ? test : test.skip)(
+  "editing the keybindings says it opened the file that was there, when that is a link to nothing",
+  async () => {
+    await using config = await tmpdir()
+    const file = path.join(config.path, "keybindings.json")
+    const target = path.join(config.path, "elsewhere.json")
+    await symlink(target, file)
+
+    const edited = await editFromPalette(config.path, "Opened")
+
+    expect(edited.opened).toEqual([file])
+    expect(edited.toast).toContain(squeezed(`Opened ${file}`))
+    expect(edited.toast).not.toContain("Created")
+    // The template was not written through the link.
+    expect(await Bun.file(target).exists()).toBe(false)
+  },
+)
+
+// Runs "Edit keybindings" from the command palette of the real app, with an editor that only notes the files it was
+// given, and returns those files and the text of the toast that starts with `word`.
+async function editFromPalette(config: string, word: string) {
+  await using state = await tmpdir()
+  await using editor = await tmpdir()
+  const script = path.join(editor.path, "editor.ts")
+  const marker = path.join(editor.path, "started.json")
+  await writeFile(
+    script,
+    [
+      'import { writeFileSync } from "node:fs"',
+      "writeFileSync(process.env.ORBIT_TEST_EDITOR_MARKER!, JSON.stringify(process.argv.slice(2)))",
+    ].join("\n"),
+  )
+  const before = { visual: process.env.VISUAL, marker: process.env.ORBIT_TEST_EDITOR_MARKER }
+  process.env.VISUAL = `"${process.execPath}" "${script}"`
+  process.env.ORBIT_TEST_EDITOR_MARKER = marker
+  try {
+    await using setup = await createAppFixture({
+      state: state.path,
+      configPath: path.join(config, "cli.json"),
+      config: { animations: false },
+    })
+
+    await setup.ready
+    await setup.waitForFrame((frame) => promptReady(frame))
+    setup.mockInput.pressKey("p", { ctrl: true })
+    await setup.waitFor(() => setup.renderer.currentFocusedEditor instanceof InputRenderable)
+    await setup.mockInput.typeText("Edit keybindings")
+    await setup.waitForFrame((frame) => /Edit keybindings\s+System/.test(frame))
+    setup.mockInput.pressEnter()
+    await setup.waitFor(() => Bun.file(marker).exists())
+    const frame = await setup.waitForFrame((frame) => frame.includes(word))
+    return { opened: JSON.parse(await readFile(marker, "utf8")) as string[], toast: toastText(frame, word) }
+  } finally {
+    if (before.visual === undefined) delete process.env.VISUAL
+    else process.env.VISUAL = before.visual
+    if (before.marker === undefined) delete process.env.ORBIT_TEST_EDITOR_MARKER
+    else process.env.ORBIT_TEST_EDITOR_MARKER = before.marker
+  }
+}
+
+// A toast is 60 columns at most, so a long path wraps inside it. This reads the toast's text column from the line that
+// holds `word` down to the toast's last text line, without the toast's border, its close mark or any space, so a
+// wrapped path reads as one word.
+function toastText(frame: string, word: string) {
+  const lines = frame.split("\n")
+  const first = lines.findIndex((line) => line.includes(word))
+  const column = lines[first]?.indexOf(word) ?? 0
+  const rows = lines
+    .slice(first)
+    .map((line) => (line.slice(column).split("┃")[0] ?? "").replace(/\s{2,}(x|› .*)\s*$/, "").trim())
+  const end = rows.indexOf("")
+  return squeezed((end < 0 ? rows : rows.slice(0, end)).join(""))
+}
+
+function squeezed(text: string) {
+  return text.replace(/\s/g, "")
+}
 
 test("editing the keybindings opens a file that does not parse as it is", async () => {
   await using config = await tmpdir()
