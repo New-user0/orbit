@@ -14,9 +14,13 @@ const UNIX_DEVICES = new Set([
   "/dev/stderr",
   "/dev/console",
   "/dev/ptmx",
+  "/proc/kmsg",
 ])
 // `self`, `thread-self` or a process id, directly or through one of its tasks.
 const PROC_FD = /^\/proc\/(self|thread-self|[0-9]+)\/(task\/[0-9]+\/)?fd\//
+// The tracing pipes, whole or per CPU, under either mount. Like `/proc/kmsg`, `stat` calls them regular files, but a
+// read waits for the kernel to write.
+const TRACE_PIPE = /^\/sys\/kernel\/(debug\/)?tracing\/(per_cpu\/cpu[0-9]+\/)?trace_pipe(_raw)?$/
 const UNIX_PREFIXES = ["/dev/tty", "/dev/pts/", "/dev/fd/", "/dev/cu."]
 
 /**
@@ -38,7 +42,12 @@ const PLAIN_FILE_BUILD = 22000
 
 function unix(absolute: string) {
   const file = path.posix.normalize(absolute)
-  return UNIX_DEVICES.has(file) || UNIX_PREFIXES.some((prefix) => file.startsWith(prefix)) || PROC_FD.test(file)
+  return (
+    UNIX_DEVICES.has(file) ||
+    UNIX_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+    PROC_FD.test(file) ||
+    TRACE_PIPE.test(file)
+  )
 }
 
 function windows(absolute: string, release: string) {
