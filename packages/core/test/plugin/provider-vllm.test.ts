@@ -10,6 +10,7 @@ import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect } from "bun:test"
 import { Duration, Effect, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -288,6 +289,36 @@ describe("VLLMPlugin", () => {
         ({ initial, configured }) => Effect.promise(() => Promise.all([initial.stop(true), configured.stop(true)])),
       ),
     10_000,
+  )
+
+  // The first discovery is awaited at start, and the loop after it waits the interval before it asks again. The test
+  // clock is held, so that wait never ends here. The answer it keeps is dated in real time, so a loop that asked again
+  // without the wait would reach vLLM once 20 ms of real time had passed.
+  it.effect("asks once at start and waits the interval before it asks again", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { asked: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            const path = new URL(request.url).pathname
+            if (path === "/health") return new Response()
+            if (path === "/v1/models") state.asked++
+            return Response.json({ object: "list", data: [] })
+          },
+        })
+        return { state, server }
+      }),
+      ({ state, server }) =>
+        Effect.gen(function* () {
+          yield* addPlugin(server.url.origin, "20 millis")
+          expect(state.asked).toBe(1)
+
+          yield* TestClock.withLive(Effect.sleep("200 millis"))
+          expect(state.asked).toBe(1)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
   )
 })
 

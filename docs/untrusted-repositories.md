@@ -842,8 +842,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   an absolute entry that names it (a child handed a relative entry is in Known gaps). Proof:
   `packages/util/test/which.test.ts`, `test/ripgrep-binary.test.ts` (including a ripgrep that only a `.` entry reaches,
   which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
-  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` with the `bin` folder after
-  `PATH`, then the copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
+  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` over `PATH`, then the
+  copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
   program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
   ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
   Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows

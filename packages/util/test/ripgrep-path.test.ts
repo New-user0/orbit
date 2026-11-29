@@ -10,7 +10,7 @@ afterAll(() => fs.rm(root, { recursive: true, force: true }))
 const executable = process.platform === "win32" ? "rg.exe" : "rg"
 
 // The one lookup that the search tool (RipgrepBinary) and `orb doctor` share, so the doctor names the ripgrep that runs
-// (class 3, class 10): `which` over PATH with Orbit's bin folder after it, then the copy in the bin folder, else none.
+// (class 3, class 10): `which` over PATH, then the copy in Orbit's bin folder, else none.
 async function folders(name: string) {
   const dirs = { path: path.join(root, name, "path"), bin: path.join(root, name, "bin") }
   await Promise.all([dirs.path, dirs.bin].map((dir) => fs.mkdir(dir, { recursive: true })))
@@ -42,8 +42,8 @@ describe("findRipgrep", () => {
     await program(first.bin)
     expect(fold(await withPath(first.path, async () => findRipgrep(first.bin)))).toBe(fold(onPath))
 
-    // A copy in the bin folder that `which` passes over (on POSIX, one without the executable bit) is still the one the
-    // search tool takes, as RipgrepBinary did before the lookup moved here.
+    // With none on PATH, the copy in the bin folder is the one the search tool takes, even one without the executable bit
+    // on POSIX, as RipgrepBinary did before the lookup moved here.
     const second = await folders("bin-only")
     const inBin = await program(second.bin, { executable: false })
     expect(fold(await withPath(second.path, async () => findRipgrep(second.bin)))).toBe(fold(inBin))

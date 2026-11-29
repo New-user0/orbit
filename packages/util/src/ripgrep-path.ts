@@ -9,11 +9,10 @@ import { which } from "./which.js"
  */
 export function findRipgrep(bin: string) {
   const executable = process.platform === "win32" ? "rg.exe" : "rg"
-  const system = which(executable, undefined, bin)
-  if (system && isFile(system)) return system
+  // `which` answers only with a file it could start, and the copy in the bin folder is taken whenever it is a file, so the
+  // bin folder needs no place on the PATH that `which` searches.
+  const system = which(executable)
+  if (system) return system
   const target = path.join(bin, executable)
-  if (isFile(target)) return target
-  return undefined
+  return statSync(target, { throwIfNoEntry: false })?.isFile() ? target : undefined
 }
-
-const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true

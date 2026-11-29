@@ -10,6 +10,7 @@ import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect, test } from "bun:test"
 import { Duration, Effect, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -339,6 +340,34 @@ describe("LMStudioPlugin", () => {
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
           expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBe(Integration.ID.make("lmstudio"))
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  // The first discovery is awaited at start, and the loop after it waits the interval before it asks again. The test
+  // clock is held, so that wait never ends here. The answer it keeps is dated in real time, so a loop that asked again
+  // without the wait would reach LM Studio once 20 ms of real time had passed.
+  it.effect("asks once at start and waits the interval before it asks again", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { asked: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            if (new URL(request.url).pathname === "/api/v1/models") state.asked++
+            return Response.json({ models: [] })
+          },
+        })
+        return { state, server }
+      }),
+      ({ state, server }) =>
+        Effect.gen(function* () {
+          yield* addPlugin(server.url.origin, "20 millis")
+          expect(state.asked).toBe(1)
+
+          yield* TestClock.withLive(Effect.sleep("200 millis"))
+          expect(state.asked).toBe(1)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
