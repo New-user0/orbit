@@ -2777,7 +2777,9 @@ describe("Config global config re-entry", () => {
     )
 
   // The real loader over a project in a home of its own, with the global config folder given as `global` (the value
-  // ORBIT_CONFIG_DIR sets).
+  // ORBIT_CONFIG_DIR sets). The service is built without `Global.layerWith`, which creates the folder: creating it
+  // through a dangling link fails on Linux before discovery runs, and the rows test what discovery does with the folder
+  // as the person named it.
   const loaderLayer = (input: {
     readonly root: string
     readonly global: string
@@ -2797,7 +2799,12 @@ describe("Config global config re-entry", () => {
             ),
           ),
         ),
-        Global.node.replace(Global.layerWith({ config: input.global, home: path.join(input.root, "home") })),
+        Global.node.replace(
+          Layer.succeed(
+            Global.Service,
+            Global.Service.of(Global.make({ config: input.global, home: path.join(input.root, "home") })),
+          ),
+        ),
         Credential.node.replace(emptyCredentialNode),
         WellKnown.node.replace(emptyWellknownNode),
         Watcher.node.replace(Watcher.testLayer),
@@ -2934,7 +2941,10 @@ describe("Config global config re-entry", () => {
               Effect.provide(
                 Layer.mergeAll(
                   recorded.layer,
-                  Global.layerWith({ config: global, home: path.join(root, "home") }),
+                  Layer.succeed(
+                    Global.Service,
+                    Global.Service.of(Global.make({ config: global, home: path.join(root, "home") })),
+                  ),
                   Layer.succeed(
                     Location.Service,
                     Location.Service.of(
