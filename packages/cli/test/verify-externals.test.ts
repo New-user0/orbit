@@ -206,29 +206,31 @@ test("the cli build graph has no external outside the table", async () => {
 }, 150_000)
 
 // The Worker above bundles the graph of this platform only, and a Worker's lines are not in the coverage report, so this
-// runs the plugins of build-plugins.ts in the test's own thread on a small graph, for the target of each kind.
+// runs the plugins of build-plugins.ts in the test's own thread on a small graph, for the target of each kind. The TUI's
+// JSX must reach Solid's renderer: without the Solid transform Bun compiles it for React's JSX runtime.
 test.each([
   [{ os: "linux", arch: "x64" }, "@parcel/watcher-linux-x64-glibc"],
   [{ os: "linux", arch: "arm64", abi: "musl" as const }, "@parcel/watcher-linux-arm64-musl"],
   [{ os: "win32", arch: "x64" }, "@parcel/watcher-win32-x64"],
   [{ os: "darwin", arch: "arm64" }, "@parcel/watcher-darwin-arm64"],
-])("the build plugins for %o load the watcher package %s and record the simulation inputs", async (target, name) => {
+])("the build plugins for %o load %s, compile JSX for Solid and record the simulation inputs", async (target, name) => {
   const graph = buildPlugins(target)
   const directory = await fs.mkdtemp(path.join(root, "plugins-"))
   const server = path.join(directory, "packages", "simulation", "src", "control-server.ts")
   await Promise.all([
     Bun.write(path.join(directory, "filesystem", "watcher-binding.ts"), `export default () => undefined\n`),
     Bun.write(server, `console.log("control server")\n`),
+    Bun.write(path.join(directory, "view.tsx"), `export const view = () => <box title="x" />\n`),
     Bun.write(
       path.join(directory, "entry.ts"),
-      `import binding from "./filesystem/watcher-binding"\nimport "./packages/simulation/src/control-server"\nconsole.log(binding)\n`,
+      `import binding from "./filesystem/watcher-binding"\nimport "./packages/simulation/src/control-server"\nimport { view } from "./view"\nconsole.log(binding, view)\n`,
     ),
   ])
   const built = await Bun.build({
     entrypoints: [path.join(directory, "entry.ts")],
     outdir: path.join(directory, "out"),
     plugins: graph.plugins,
-    external: ["@parcel/*"],
+    external: ["@parcel/*", "@opentui/*", "react", "react/*"],
     target: "bun",
     format: "esm",
     metafile: true,
@@ -236,6 +238,8 @@ test.each([
   expect(built.success).toBe(true)
   const binding = Object.entries(built.metafile!.inputs).find(([input]) => input.endsWith("watcher-binding.ts"))
   expect(binding?.[1].imports.map((item) => item.path)).toEqual([name])
+  const view = Object.entries(built.metafile!.inputs).find(([input]) => input.endsWith("view.tsx"))
+  expect(new Set(view?.[1].imports.map((item) => item.path))).toEqual(new Set(["@opentui/solid"]))
   expect(await Promise.all([...graph.simulationInputs].map((input) => fs.realpath(input)))).toEqual([
     await fs.realpath(server),
   ])
