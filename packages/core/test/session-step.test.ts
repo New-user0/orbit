@@ -277,11 +277,11 @@ it.effect("drops a call rebuilt from partial input when the response finishes wi
 )
 
 // Each row drives one way the runner fails a tool call. The stored type is a name clients match on, so it must be
-// listed in `Tool.ErrorCode` and keep the value that rows already stored carry (class 13).
+// listed in `Tool.ErrorCode` under its name and keep the value that rows already stored carry (class 13).
 for (const row of [
   {
     name: "an output-limit cut-off call",
-    code: () => Tool.ErrorCode.InputTruncated,
+    code: "InputTruncated",
     value: "tool.input-truncated",
     response: TestLLM.complete(
       { reason: { normalized: "length", raw: "max_tokens" } },
@@ -292,7 +292,7 @@ for (const row of [
   },
   {
     name: "a provider-executed call with no result",
-    code: () => Tool.ErrorCode.ResultMissing,
+    code: "ResultMissing",
     value: "tool.result-missing",
     response: TestLLM.stop(
       LLMEvent.toolCall({ id: "call-row", name: "web_search", input: { query: "q" }, providerExecuted: true }),
@@ -301,7 +301,7 @@ for (const row of [
   },
   {
     name: "a malformed-JSON input",
-    code: () => Tool.ErrorCode.InputJson,
+    code: "InputJson",
     value: "tool.input-json",
     response: TestLLM.toolCalls(
       LLMEvent.toolInputStart({ id: "call-row", name: "test" }),
@@ -313,7 +313,7 @@ for (const row of [
   },
   {
     name: "a tool that fails without a code",
-    code: () => Tool.ErrorCode.Execution,
+    code: "Execution",
     value: "tool.execution",
     response: TestLLM.tool("call-row", "test", {}),
     failure: new Tool.Error({ message: "Tool broke" }),
@@ -321,7 +321,7 @@ for (const row of [
   {
     // Control: a code the catalog already lists.
     name: "an edit whose text is not in the file",
-    code: () => Tool.ErrorCode.EditNoMatch,
+    code: "EditNoMatch",
     value: "edit.no-match",
     response: TestLLM.tool("call-row", "test", {}),
     failure: new Tool.Error({ message: "No match", code: Tool.ErrorCode.EditNoMatch }),
@@ -383,8 +383,7 @@ for (const row of [
         .all()
       expect(failed).toHaveLength(1)
       expect(failed[0]?.data).toMatchObject({ error: { type: row.value } })
-      expect(row.code()).toBe(row.value)
-      expect(Object.values<string>(Tool.ErrorCode)).toContain(row.value)
+      expect(Object.entries<string>(Tool.ErrorCode)).toContainEqual([row.code, row.value])
     }),
   )
 }
