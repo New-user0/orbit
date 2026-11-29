@@ -434,3 +434,67 @@ test("the list of printed-run flags covers every flag the root command refuses w
   expect(PrintParamFlags).not.toContain("--model")
   expect(PrintParamFlags).not.toContain("--agent")
 })
+
+// The JSON that a command prints for programs from what the store holds: a set-title sequence, a C1 control sequence, DEL
+// and a right-to-left override, of which `JSON.stringify` writes out only the first two (class 9). The text that the
+// model sent is stored as it came, so a dump writes it out as `\uXXXX`, which `JSON.parse` reads back as the value. Each
+// dump also prints a plain value as it was, the control that shows the stored values reached it.
+const stored = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
+const storedDumps: Array<{
+  command: string
+  dump: (home: string, sessionID: string) => Promise<{ code: number; stdout: string }>
+}> = [
+  {
+    command: "orb session export",
+    dump: (home, sessionID) => orb(["session", "export", sessionID, "--standalone"], undefined, home),
+  },
+  { command: "orb stats", dump: (home) => orb(["stats", "--json", "--all", "--standalone"], undefined, home) },
+  {
+    command: "orb auth export",
+    dump: async (home) => {
+      const credential = (id: string, label: string) => ({
+        id,
+        integrationID: "dump",
+        label,
+        active: false,
+        value: { type: "key", key: "k" },
+      })
+      const imported = await orb(
+        ["auth", "import", "--standalone"],
+        JSON.stringify([credential("cred_stored", stored), credential("cred_plain", "plain_name")]),
+        home,
+      )
+      expect({ code: imported.code, stderr: imported.stderr }).toEqual({
+        code: 0,
+        stderr: expect.stringContaining("Imported 2 credentials"),
+      })
+      return orb(["auth", "export", "--standalone"], undefined, home)
+    },
+  },
+]
+
+// Every string that a JSON value holds, at any depth.
+const strings = (value: unknown): string[] => {
+  if (typeof value === "string") return [value]
+  if (value === null || typeof value !== "object") return []
+  return Object.values(value).flatMap(strings)
+}
+
+test.each(storedDumps)(
+  "$command prints a hostile stored value with no control character, as JSON that parses back to it",
+  async (row) => {
+    // A session that called a tool by the hostile name, then one by a plain name, and answered with the hostile text.
+    const replies = [{ tool: { name: stored, input: {} } }, { tool: { name: "plain_name", input: {} } }, stored]
+    const output = await scripted(replies, async (own, home) => {
+      const run = await print(own, home, ["say ok"], "stream-json")
+      expect(run.code).toBe(0)
+      return row.dump(home, String(parseLines(run.stdout).at(-1)?.sessionID))
+    })
+
+    expect(output.code).toBe(0)
+    expect(output.stdout.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+    expect(strings(JSON.parse(output.stdout))).toContain(stored)
+    expect(output.stdout).toContain('"plain_name"')
+  },
+  240_000,
+)

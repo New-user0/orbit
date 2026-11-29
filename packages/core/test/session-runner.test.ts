@@ -8372,6 +8372,22 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  // A provider ID comes from config that a person or a clone wrote, and the notice is stored and drawn by every client, so
+  // the description is escaped when it is written (class 9). The scenario above, with ordinary names, is the control.
+  scenario("stores a provider ID with control characters written out in the fallback notice", function* (s) {
+    const hostile = LanguageModel.make({ id: "fake-model", provider: "fake\u001b]0;x\u0007", route: OpenAIChat.route })
+    s.currentModel = hostile
+    yield* s.session.prompt({ sessionID, text: "Overloaded", turn: { fallbackModel }, resume: false })
+    yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
+    yield* s.llm.push(TestLLM.text("Recovered", "fallback-hostile"))
+    yield* retriesBefore(s, 2)
+
+    expect(s.requests.map((request) => request.model)).toEqual([hostile, hostile, hostile, replacementModel])
+    expect(yield* fallbackNotices(s)).toMatchObject([
+      { description: "Switched from fake\\x1b]0;x\\x07/fake-model to fake/replacement after repeated overloads" },
+    ])
+  })
+
   scenario("restarts the overload count after a response cut off by the output limit", function* (s) {
     yield* s.session.prompt({ sessionID, text: "Overloaded around a cut-off", turn: { fallbackModel }, resume: false })
     yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), lengthStop("cut-between", "Part"))
