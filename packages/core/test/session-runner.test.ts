@@ -1414,6 +1414,36 @@ describe("SessionRunnerLLM", () => {
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
   })
 
+  // Only a boundary that delivers input retries the title; a step that continues the turn with nothing new does not.
+  scenario("does not retry title generation at a step that delivers no input", function* (s) {
+    yield* prepareTitleGeneration
+
+    yield* s.admit("First prompt")
+    const titleFailed = yield* Deferred.make<void>()
+    yield* s.llm.push(
+      Stream.make(LLMEvent.providerError({ message: "Title provider unavailable" })).pipe(
+        Stream.ensuring(Deferred.succeed(titleFailed, undefined)),
+      ),
+      TestLLM.tool("call-untitled", "echo", { text: "x" }),
+      TestLLM.stop(),
+    )
+    const tools = yield* s.blockTools()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    // The first attempt has failed and ended before the second step's boundary, so nothing there holds a retry back.
+    yield* Deferred.await(titleFailed)
+    yield* Effect.yieldNow.pipe(Effect.repeat({ times: 20 }))
+    yield* tools.release
+    yield* Fiber.join(run)
+
+    const titles = s.requests.filter((request) =>
+      request.system.some((part) => part.text.includes("Generate a title.")),
+    )
+    expect(titles).toHaveLength(1)
+    expect(s.requests).toHaveLength(3)
+    expect((yield* s.session.get(sessionID)).title).toBeUndefined()
+  })
+
   scenario("advertises and executes a location registered tool", function* (s) {
     const registry = yield* Tool.Service
     const contexts: Tool.Context[] = []
