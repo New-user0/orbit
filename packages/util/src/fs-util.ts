@@ -283,6 +283,18 @@ export namespace FSUtil {
   }
 
   /**
+   * Whether a path names the same place whichever process reads it. On Linux and macOS that is a path that starts with
+   * `/`. On Windows it is a drive letter with a separator (`C:\x`, `C:/x`) or a share (`\\server\share`). Windows also
+   * calls a path that starts at the root of the reader's drive (`\x`) or at the reader's folder on a drive (`C:x`)
+   * absolute, and those are not. Neither are the `\\?\` and `\\.\` device forms, nor the Git Bash form `/c/x`, which the
+   * reader cannot tell from a path of another system.
+   */
+  export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
+    if (platform !== "win32") return input.startsWith("/")
+    return /^[a-zA-Z]:[\\/]/.test(input) || /^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]/.test(input)
+  }
+
+  /**
    * An absolute path as Windows opens it: a part that ends in one period loses it, and the last part loses every trailing
    * period and space. Bun's own file calls keep them, but a shell, ripgrep and `Bun.write` do not, so `cfg.` is `cfg` and
    * `.env.` is `.env`. A part of only periods and spaces is left alone. Elsewhere the path is returned as it is.

@@ -1,6 +1,7 @@
 import { Location } from "@orbit/schema/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
+import { InvalidRequestError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 export const DebugGroup = HttpApiGroup.make("server.debug")
@@ -19,6 +20,7 @@ export const DebugGroup = HttpApiGroup.make("server.debug")
     HttpApiEndpoint.delete("debug.location.evict", "/api/debug/location", {
       query: LocationQuery,
       success: HttpApiSchema.NoContent,
+      error: InvalidRequestError,
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(

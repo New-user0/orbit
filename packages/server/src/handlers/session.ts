@@ -30,9 +30,11 @@ import {
 import { AbsolutePath } from "@orbit/core/schema"
 import { Project } from "@orbit/core/project"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { FSUtil } from "@orbit/util/fs-util"
 import { plain } from "@orbit/util/plain"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession } from "./session-error"
 import { requireTrusted, requireTrustedAt, untrustedFolder } from "./trust-error"
+import { locationDirectory } from "../location"
 
 const DefaultSessionsLimit = 50
 
@@ -54,6 +56,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       if (info.sessionID !== sessionID) return yield* missingForm(formID)
       return { form, info }
     })
+    // The folder a created or imported session names, checked as a request's Location is, or the server's default
+    // Location, the folder it was started in, when it names none.
+    const fs = yield* FSUtil.Service
+    const named = (location: { readonly directory: string } | undefined) =>
+      location === undefined
+        ? Effect.succeed({ directory: AbsolutePath.make(process.cwd()) })
+        : locationDirectory(fs, location.directory).pipe(Effect.map((directory) => ({ ...location, directory })))
     const busySession = (error: Session.BusyError) =>
       new SessionBusyError({
         sessionID: error.sessionID,
@@ -140,7 +149,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           // A session is created where it will work: the folder the request names, or its parent's folder.
           const location =
             ctx.payload.parentID === undefined
-              ? (ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) })
+              ? yield* named(ctx.payload.location)
               : (yield* session.get(ctx.payload.parentID).pipe(Effect.catchTag("Session.NotFoundError", missingSession)))
                   .location
           yield* requireTrustedAt(folders, location.directory)
@@ -153,9 +162,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 model: ctx.payload.model,
                 metadata: ctx.payload.metadata,
                 permissions: ctx.payload.permissions,
-                ...(ctx.payload.parentID === undefined
-                  ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
-                  : { parentID: ctx.payload.parentID }),
+                ...(ctx.payload.parentID === undefined ? { location } : { parentID: ctx.payload.parentID }),
               })
               .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
           }
@@ -165,7 +172,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.import",
         Effect.fn(function* (ctx) {
           // An imported session works where it lands, as a created one does, so that folder has to be trusted (class 12).
-          const location = ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) }
+          const location = yield* named(ctx.payload.location)
           yield* requireTrustedAt(folders, location.directory)
           return {
             data: yield* transfer

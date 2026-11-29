@@ -126,7 +126,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   return {
     global: globalEnabled ? globalDirectory : undefined,
     home: homeVisible ? yield* level(homeVisible) : undefined,
-    explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
+    explicit: yield* explicit(options?.file),
     ...(yield* level(visible)),
     compat,
     compatSettings: CompatSettings.files(yield* Effect.filter(compat, (root) => fs.isDir(root.path))).map(
@@ -135,6 +135,18 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     compatMcp: mcp.find((candidate) => !reentersGlobal(candidate))?.item,
   } satisfies Sources
 })
+
+/**
+ * The explicit config file (ORBIT_CONFIG, or the file of `--settings`), when it is absolute. A relative name would be
+ * read from this process's working folder, which for a server or a host is not the folder the person meant, so it is not
+ * used, with one log line, and the rest of the config still loads (class 3, class 7). The CLI makes a person's value
+ * absolute against the folder they started `orb` in before any server reads it.
+ */
+function explicit(file: string | undefined) {
+  if (!file) return Effect.succeed(undefined)
+  if (FSUtil.fullyAbsolute(file)) return Effect.succeed(AbsolutePath.make(path.normalize(file)))
+  return Effect.logWarning("ignoring ORBIT_CONFIG: not an absolute path", { file }).pipe(Effect.as(undefined))
+}
 
 /**
  * The folders from `start` up to and including `top`, innermost first, when `top` is `start` or a folder above it, and

@@ -2,6 +2,7 @@ export * as WorkspaceTrust from "./workspace-trust.js"
 
 import path from "path"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import { Trust } from "@orbit/schema/trust"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -90,13 +91,28 @@ export function layer(options?: Options) {
       const session = new Set<string>()
       const home = key(yield* fs.resolve(global.home))
 
-      // A folder's shown path and its key, from the same real path, so the key never depends on how it was spelled.
+      // A folder's shown path and its key, from the same real path, so the key never depends on how it was spelled. A
+      // folder that is not there keeps its spelled path. A name the disk refuses for another reason, such as one longer
+      // than it takes or one below a part this user may not search, fails, and the operation answers `unnamed`.
       const identify = Effect.fnUntraced(function* (root: string) {
-        const directory = AbsolutePath.make(FSUtil.normalizePath(yield* fs.resolve(root)))
+        const resolved = path.resolve(FSUtil.windowsPath(root))
+        const real = yield* fs
+          .realPath(resolved)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(resolved)))
+        const directory = AbsolutePath.make(FSUtil.normalizePath(real))
         const id = key(directory)
         // The home directory and filesystem roots hold everything below them, so no stored grant ever covers them.
         return { directory, id, persistent: id !== home && path.dirname(id) !== id }
       })
+
+      // A folder whose name the disk refuses is untrusted, as the reference answers for a name it holds no grant for: the
+      // decision never stops with a defect, and nothing is stored or published for it (class 7).
+      const unnamed = (root: string) => {
+        const directory = AbsolutePath.make(FSUtil.normalizePath(path.resolve(FSUtil.windowsPath(root))))
+        return Effect.logWarning("folder not trusted: the file system does not take its name", { directory }).pipe(
+          Effect.as({ directory, trusted: false, persistent: false } satisfies State),
+        )
+      }
 
       // The grant a folder holds in its own right, by key: one stored on disk, or one for this process.
       const own = Effect.fnUntraced(function* (id: string, persistent: boolean) {
@@ -125,8 +141,9 @@ export function layer(options?: Options) {
       // Where the walk up the parents starts. `identify` keeps the spelled path of a part that is not there, and a walk up
       // that spelling would let a missing folder below a link be covered by the folder the link sits in (class 4). So the
       // longest part that exists is made real and the rest is added to it. A part that is there but leads nowhere, such
-      // as a dangling link, or that cannot be read, gives no start, and only the folder's own grant counts.
-      const real = (directory: string): Effect.Effect<string | undefined> =>
+      // as a dangling link, gives no start, and only the folder's own grant counts. A part the disk refuses fails, as in
+      // `identify`.
+      const real = (directory: string): Effect.Effect<string | undefined, PlatformError> =>
         fs.realPath(directory).pipe(
           Effect.catchReason("PlatformError", "NotFound", () =>
             fs.readLink(directory).pipe(
@@ -140,55 +157,60 @@ export function layer(options?: Options) {
               }),
             ),
           ),
-          Effect.orElseSucceed(() => undefined),
         )
 
-      const status = Effect.fn("WorkspaceTrust.status")(function* (root: string) {
-        const folder = yield* identify(root)
-        const mine = yield* own(folder.id, folder.persistent)
-        const implied = mine === undefined && implicit && folder.persistent ? ("implicit" as const) : undefined
-        const start = mine === undefined && implied === undefined ? yield* real(folder.directory) : undefined
-        const cover = start === undefined ? undefined : yield* covering(FSUtil.normalizePath(start))
-        const source = mine ?? implied ?? cover?.source
-        return {
-          directory: folder.directory,
-          trusted: source !== undefined,
-          persistent: folder.persistent,
-          ...(source === undefined ? {} : { source }),
-          ...(cover === undefined ? {} : { granted: cover.directory }),
-        } satisfies State
-      })
-
-      const grant = Effect.fn("WorkspaceTrust.grant")(function* (
-        root: string,
-        input: { readonly persist: boolean; readonly via: string },
-      ) {
-        const folder = yield* identify(root)
-        const stores = input.persist && folder.persistent
-        if (stores)
-          yield* kv.set(prefix + folder.id, {
+      const status = Effect.fn("WorkspaceTrust.status")(
+        function* (root: string) {
+          const folder = yield* identify(root)
+          const mine = yield* own(folder.id, folder.persistent)
+          const implied = mine === undefined && implicit && folder.persistent ? ("implicit" as const) : undefined
+          const start = mine === undefined && implied === undefined ? yield* real(folder.directory) : undefined
+          const cover = start === undefined ? undefined : yield* covering(FSUtil.normalizePath(start))
+          const source = mine ?? implied ?? cover?.source
+          return {
             directory: folder.directory,
-            time: yield* Clock.currentTimeMillis,
-            via: input.via,
-          })
-        if (stores) session.delete(folder.id)
-        if (!stores) session.add(folder.id)
-        yield* bus.publish(Trust.Event.Updated, { directory: folder.directory, trusted: true }, { global: true })
-        return yield* status(root)
-      })
+            trusted: source !== undefined,
+            persistent: folder.persistent,
+            ...(source === undefined ? {} : { source }),
+            ...(cover === undefined ? {} : { granted: cover.directory }),
+          } satisfies State
+        },
+        (effect, root) => effect.pipe(Effect.catchTag("PlatformError", () => unnamed(root))),
+      )
 
-      const revoke = Effect.fn("WorkspaceTrust.revoke")(function* (root: string) {
-        const folder = yield* identify(root)
-        yield* kv.remove(prefix + folder.id)
-        session.delete(folder.id)
-        const result = yield* status(root)
-        yield* bus.publish(
-          Trust.Event.Updated,
-          { directory: folder.directory, trusted: result.trusted },
-          { global: true },
-        )
-        return result
-      })
+      const grant = Effect.fn("WorkspaceTrust.grant")(
+        function* (root: string, input: { readonly persist: boolean; readonly via: string }) {
+          const folder = yield* identify(root)
+          const stores = input.persist && folder.persistent
+          if (stores)
+            yield* kv.set(prefix + folder.id, {
+              directory: folder.directory,
+              time: yield* Clock.currentTimeMillis,
+              via: input.via,
+            })
+          if (stores) session.delete(folder.id)
+          if (!stores) session.add(folder.id)
+          yield* bus.publish(Trust.Event.Updated, { directory: folder.directory, trusted: true }, { global: true })
+          return yield* status(root)
+        },
+        (effect, root) => effect.pipe(Effect.catchTag("PlatformError", () => unnamed(root))),
+      )
+
+      const revoke = Effect.fn("WorkspaceTrust.revoke")(
+        function* (root: string) {
+          const folder = yield* identify(root)
+          yield* kv.remove(prefix + folder.id)
+          session.delete(folder.id)
+          const result = yield* status(root)
+          yield* bus.publish(
+            Trust.Event.Updated,
+            { directory: folder.directory, trusted: result.trusted },
+            { global: true },
+          )
+          return result
+        },
+        (effect, root) => effect.pipe(Effect.catchTag("PlatformError", () => unnamed(root))),
+      )
 
       const page = (after?: string): Effect.Effect<readonly Trust.Grant[]> =>
         kv.scan({ prefix, after, limit: 1000 }).pipe(

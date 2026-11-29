@@ -1,3 +1,4 @@
+import path from "node:path"
 import { expect, test } from "bun:test"
 import { Env } from "../src/env"
 
@@ -54,4 +55,27 @@ test("session environment omits the editor bridge variables, and keeps other ORB
   expect(environment.ORBIT_EDITOR_SSE_PORT).toBeUndefined()
   expect(environment.ORBIT_EDITOR_OTHER).toBeUndefined()
   expect(environment.ORBIT_EDITORIAL).toBe("kept")
+})
+
+// A relative ORBIT_CONFIG is made absolute against the folder `orb` started in, once, so a server started in another
+// folder reads the file the person meant; `orb serve` leaves it for the server to refuse (class 3, FU-M4-376). The
+// processes behind these rows are in config-file-base.test.ts.
+test("a relative ORBIT_CONFIG is made absolute against the folder orb started in, except by the server itself", () => {
+  const start = path.resolve("start-dir")
+  const absolute = path.join(start, "cfg.json")
+  const rows = [
+    { value: "cfg.json", serves: false, expected: absolute },
+    { value: "./cfg.json", serves: false, expected: absolute },
+    { value: "~/cfg.json", serves: false, expected: path.join(start, "~", "cfg.json") },
+    { value: absolute, serves: false, expected: absolute },
+    { value: "cfg.json", serves: true, expected: "cfg.json" },
+    { value: "", serves: false, expected: "" },
+    { value: undefined, serves: false, expected: undefined },
+  ]
+  const answers = rows.map((row) => {
+    const env: NodeJS.ProcessEnv = row.value === undefined ? {} : { ORBIT_CONFIG: row.value }
+    Env.resolveConfigFile(env, start, row.serves)
+    return env.ORBIT_CONFIG
+  })
+  expect(answers).toEqual(rows.map((row) => row.expected))
 })

@@ -72,3 +72,39 @@ describe("FSUtil.resolveFrom with an injected platform", () => {
     expect(FSUtil.windowsTrim("/work/x. ", "linux")).toBe("/work/x. ")
   })
 })
+
+// A Location's folder and an explicit config file are taken only when absolute in this sense, because a server or a host
+// would read any other spelling from a folder of its own (class 3, FU-M4-376).
+describe("FSUtil.fullyAbsolute", () => {
+  const rows: [NodeJS.Platform, string, boolean][] = [
+    ["linux", "/work/repo", true],
+    ["linux", "repo", false],
+    ["linux", "./repo", false],
+    ["linux", "../repo", false],
+    ["linux", "~/repo", false],
+    ["linux", "", false],
+    ["darwin", "/", true],
+    ["win32", String.raw`C:\work\repo`, true],
+    ["win32", "c:/work/repo", true],
+    ["win32", String.raw`\\server\share\repo`, true],
+    ["win32", "//server/share", true],
+    ["win32", "repo", false],
+    ["win32", String.raw`..\repo`, false],
+    ["win32", String.raw`~\repo`, false],
+    ["win32", String.raw`\repo`, false],
+    ["win32", "/repo", false],
+    ["win32", "/c/repo", false],
+    ["win32", "C:repo", false],
+    ["win32", "C:", false],
+    ["win32", String.raw`\\?\C:\repo`, false],
+    ["win32", String.raw`\\.\C:\repo`, false],
+    ["win32", "//?/C:/repo", false],
+    ["win32", String.raw`\\server`, false],
+    ["win32", "\\\\server\\", false],
+    ["win32", "", false],
+  ]
+  for (const [platform, input, expected] of rows)
+    test(`${platform} ${JSON.stringify(input)} is ${expected ? "" : "not "}absolute`, () => {
+      expect(FSUtil.fullyAbsolute(input, platform)).toBe(expected)
+    })
+})
