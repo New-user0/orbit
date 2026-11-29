@@ -1989,8 +1989,8 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` 'refuses a Location that
   is not an absolute folder at every door, and never reads one from the server's own folder' (the server runs in
   `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts`,
-  `packages/sdk/test/host-location.test.ts`, `packages/server/test/debug-location.test.ts` and
-  `packages/core/test/location-directory.test.ts`. The explicit config file follows the same rule: the CLI makes a
+  `packages/core/test/plugin/host-agent-location.test.ts`, `packages/sdk/test/host-location.test.ts`,
+  `packages/server/test/debug-location.test.ts` and `packages/core/test/location-directory.test.ts`. The explicit config file follows the same rule: the CLI makes a
   relative `ORBIT_CONFIG` absolute against the folder it started in (`Env.resolveConfigFile`, except on a `serve` line,
   which is the server), and `ConfigDiscovery.discover` uses only an absolute one, with one log line for any other
   (`packages/cli/test/config-file-base.test.ts`, `packages/core/test/config/config-file-base.test.ts`).
