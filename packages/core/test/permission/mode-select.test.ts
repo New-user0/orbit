@@ -112,7 +112,7 @@ const modeEvents = Effect.fn("modeEvents")(function* (sessionID: Session.ID) {
   return rows.map((row) => row.data)
 })
 
-describe("PermissionMode.select", () => {
+describe("PermissionMode: select, resolve and state", () => {
   it.live("refuses bypass while policy turns it off, and selects it otherwise", () =>
     Effect.gen(function* () {
       const off = yield* server({ bypassDisabled: true })
@@ -191,6 +191,43 @@ describe("PermissionMode.select", () => {
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  it.live("state names the root, whether bypass is available and no notice for a session that started as asked", () =>
+    Effect.gen(function* () {
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const child = yield* sessions.create({ parentID: created.id })
+        const service = yield* modes(child.id)
+        expect(yield* service.state(child.id)).toEqual({ mode: "bypass", root: created.id, allow_bypass: true })
+        expect(yield* service.resolve(child.id)).toEqual({
+          root: created.id,
+          rootMode: "bypass",
+          chain: [child.id, created.id],
+        })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  it.live("a session deeper than the subagent depth limit reads as default", () =>
+    Effect.gen(function* () {
+      // The default limit admits a child and no grandchild.
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        const child = yield* sessions.create({ parentID: created.id })
+        const grandchild = yield* sessions.create({ parentID: child.id })
+        const service = yield* modes(created.id)
+        expect((yield* service.resolve(child.id)).rootMode).toBe("accept-edits")
+        expect(yield* service.resolve(grandchild.id)).toMatchObject({
+          rootMode: "default",
+          chain: [grandchild.id, child.id],
+        })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
 })
 
 describe("Session.create and the starting mode", () => {
@@ -231,24 +268,6 @@ describe("Session.create and the starting mode", () => {
         const created = yield* sessions.create({ location: setup.location, allowBypass: true })
         expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
         expect(yield* modeEvents(created.id)).toEqual([])
-      }).pipe(Effect.provide(setup.stack))
-    }),
-  )
-
-  it.live("state names the root, whether bypass is available and no notice for a session that started as asked", () =>
-    Effect.gen(function* () {
-      const setup = yield* server()
-      yield* Effect.gen(function* () {
-        const sessions = yield* Session.Service
-        const created = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
-        const child = yield* sessions.create({ parentID: created.id })
-        const service = yield* modes(child.id)
-        expect(yield* service.state(child.id)).toEqual({ mode: "bypass", root: created.id, allow_bypass: true })
-        expect(yield* service.resolve(child.id)).toEqual({
-          root: created.id,
-          rootMode: "bypass",
-          chain: [child.id, created.id],
-        })
       }).pipe(Effect.provide(setup.stack))
     }),
   )
