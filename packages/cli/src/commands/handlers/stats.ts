@@ -1,3 +1,4 @@
+import { json } from "@orbit/flow/plain"
 import { ClientError, Orbit, type SessionStatsInfo } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { TokenUsage } from "@orbit/schema/token-usage"
@@ -44,7 +45,7 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
     ),
   )
   const output = input.json
-    ? JSON.stringify(stats, null, 2)
+    ? json(stats)
     : renderStats(stats, {
         label: range.label,
         scope: project === undefined ? "all projects" : project === "." ? "current project" : "selected project",

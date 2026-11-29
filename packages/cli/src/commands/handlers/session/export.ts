@@ -1,3 +1,4 @@
+import { json } from "@orbit/flow/plain"
 import { autocomplete, cancel, intro, isCancel, log, outro } from "@clack/prompts"
 import { Orbit } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
@@ -74,7 +75,7 @@ export default Runtime.handler(
         try: () => client.session.export({ sessionID, sanitize: input.sanitize }),
         catch: (cause) => cause,
       })
-      process.stdout.write(JSON.stringify(data, null, 2) + EOL)
+      process.stdout.write(json(data) + EOL)
     }).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {

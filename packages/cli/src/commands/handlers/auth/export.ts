@@ -1,3 +1,4 @@
+import { json } from "@orbit/flow/plain"
 import { EOL } from "node:os"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
@@ -19,7 +20,7 @@ export default Runtime.handler(
         process.stderr.write(
           "Warning: the output contains secrets; redirect it to a file or pipe it to auth import" + EOL,
         )
-      process.stdout.write(JSON.stringify(credentials, null, 2) + EOL)
+      process.stdout.write(json(credentials) + EOL)
     },
     Effect.catch((error) =>
       Effect.sync(() => {
