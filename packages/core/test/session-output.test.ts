@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { LLMEvent } from "@orbit/ai"
+import { TestLLM } from "@orbit/ai/testing"
 import { Effect, Exit, Schema } from "effect"
 import path from "path"
 import { SessionOutput } from "@orbit/core/session/output"
+import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
+import { scenario, sessionID } from "./lib/runner"
 
 const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)
@@ -263,9 +267,9 @@ describe("SessionOutput.compile", () => {
 
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
   // process under a deadline, because a synchronous loop would also stop this runner's own timeout.
-  const inChild = async (script: string) => {
+  const inChild = async (script: string, deadline = 15_000) => {
     const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
-    const timer = setTimeout(() => child.kill(), 15_000)
+    const timer = setTimeout(() => child.kill(), deadline)
     const code = await child.exited
     clearTimeout(timer)
     return { code, out: await new Response(child.stdout).text() }
@@ -292,6 +296,66 @@ describe("SessionOutput.compile", () => {
 
       expect(result.code).toBe(0)
       expect(JSON.parse(result.out)).toEqual([0, ["/children/0/children/0/name"]])
+    },
+    30_000,
+  )
+
+  // A hop from one schema to the one it refers to reads none of the answer, so it must not spend the depth that bounds
+  // how far into the answer the check goes. The schemas are built in the child: the long ones would not fit a command
+  // line. A cycle that the loop does not stop would hang the child, so the deadline ends it.
+  test(
+    "validates through long reference chains without spending depth",
+    async () => {
+      const result = await inChild(
+        `
+        import { SessionOutput } from ${outputModule}
+        const chain = (length, link) => ({
+          type: "object",
+          $ref: "#/$defs/d0",
+          $defs: Object.fromEntries(
+            Array.from({ length }, (_, index) => [
+              "d" + index,
+              index === length - 1 ? { type: "object" } : link("#/$defs/d" + (index + 1)),
+            ]),
+          ),
+        })
+        const tree = {
+          type: "object",
+          properties: { name: { type: "string" }, children: { type: "array", items: { $ref: "#" } } },
+          required: ["name"],
+        }
+        const nest = (levels) => (levels === 1 ? { name: "leaf" } : { name: "node", children: [nest(levels - 1)] })
+        const rows = {
+          pure: [chain(450, (ref) => ({ $ref: ref })), {}],
+          annotated: [chain(450, (ref) => ({ $ref: ref, description: "hop" })), {}],
+          keyword: [chain(450, (ref) => ({ $ref: ref, type: "object" })), {}],
+          long: [chain(2100, (ref) => ({ $ref: ref, type: "object" })), {}],
+          self: [{ type: "object", $ref: "#" }, {}],
+          cycle: [{ type: "object", $ref: "#/$defs/a", $defs: { a: { $ref: "#/$defs/b" }, b: { $ref: "#/$defs/a" } } }, {}],
+          tree: [tree, nest(3)],
+          deep: [tree, nest(401)],
+        }
+        console.log(JSON.stringify(Object.fromEntries(Object.entries(rows).map(([name, [schema, answer]]) => {
+          const compiled = SessionOutput.compile(schema)
+          return [name, compiled.ok ? compiled.validator.validate(answer).map((failure) => failure.reason) : "refused: " + compiled.message]
+        }))))
+      `,
+        20_000,
+      )
+
+      expect(result.code).toBe(0)
+      const itself = "is checked by a schema that refers to itself without reading any of the answer"
+      expect(JSON.parse(result.out)).toEqual({
+        pure: [],
+        annotated: [],
+        keyword: [],
+        long: ["is checked through too many references"],
+        self: [itself],
+        cycle: [itself],
+        tree: [],
+        // Descending into the answer still counts: a recursive schema cannot follow an answer nested without bound.
+        deep: ["is nested too deeply to check"],
+      })
     },
     30_000,
   )
@@ -393,6 +457,43 @@ describe("SessionOutput.execute", () => {
 
     expect(message.length).toBeLessThanOrEqual(8_100)
     expect(message).toContain("more problems may follow")
+  })
+})
+
+describe("SessionOutput.progress", () => {
+  const schema = { type: "object", properties: { name: { type: "string" } }, required: ["name"] }
+
+  // Every row since the prompt was decoded before; only a row that holds a hand-in can change the outcome. The prose, the
+  // other tool's input and the prompt each carry the tool's name as text, so a filter on the raw JSON would keep them.
+  scenario("progress reads only the rows that hold a hand-in", function* (s) {
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({
+      sessionID,
+      text: `Answer through ${SessionOutput.NAME}`,
+      turn: { output: { schema } },
+      resume: false,
+    })
+    yield* s.llm.push(
+      TestLLM.text(`I will call ${SessionOutput.NAME} next.`, "rows-prose"),
+      TestLLM.tool("rows-echo", "echo", { text: SessionOutput.NAME }),
+      TestLLM.complete(
+        { reason: { normalized: "length", raw: "max_tokens" } },
+        LLMEvent.toolInputStart({ id: "rows-cut", name: SessionOutput.NAME }),
+        LLMEvent.toolInputDelta({ id: "rows-cut", name: SessionOutput.NAME, text: '{"name":"Ad' }),
+      ),
+      TestLLM.tool("rows-good", SessionOutput.NAME, { name: "Ada" }),
+      TestLLM.tool("rows-bad", SessionOutput.NAME, {}),
+      TestLLM.tool("rows-again", SessionOutput.NAME, { name: "Ada" }),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    const assistants = (yield* s.context).filter((message) => message.type === "assistant")
+    // prose, the other tool, the cut-off hand-in, accepted, rejected, accepted, and the closing reply.
+    expect(assistants).toHaveLength(7)
+    const rows = yield* SessionOutput.handInRows(s.db, sessionID, -1)
+    expect(rows.map((row) => row.id)).toEqual(assistants.slice(2, 6).map((message) => message.id))
+    expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
   })
 })
 

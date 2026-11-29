@@ -283,6 +283,71 @@ describe("the budget reminder of a turn with limits", () => {
     expect(budgets(s.requests[1])[0]).not.toContain(SessionOutput.NAME)
   })
 
+  // The hand-in's own result tells the model to end the turn, so the last step must not ask for the answer again.
+  const acceptedLine = "The answer has been accepted. Close the turn with a short reply and no tool calls."
+  const handInLine = `Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`
+  scenario("does not ask for the answer again on the last step once the hand-in is accepted", function* (s) {
+    withProducer(s)
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({
+      sessionID,
+      text: "Work",
+      turn: { maxSteps: 3, output: { schema: { type: "object" } } },
+      resume: false,
+    })
+    yield* s.llm.push(
+      toolStep(),
+      TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-accepted-out", name: SessionOutput.NAME, input: {} })),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(3)
+    expect(budgets(s.requests[2])[0]).toContain(acceptedLine)
+    expect(budgets(s.requests[2])[0]).not.toContain("must carry")
+    expect(budgets(s.requests[2])[0]).not.toContain(handInLine)
+  })
+
+  scenario("keeps asking for the answer in the last response of a turn without an output schema", function* (s) {
+    withProducer(s)
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 3 }, resume: false })
+    yield* s.llm.push(toolStep(), toolStep(), answer())
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(3)
+    expect(budgets(s.requests[2])[0]).toContain("so the response itself must carry your final answer.")
+    expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
+  })
+
+  for (const [name, second] of [
+    [
+      "rejected",
+      () =>
+        TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-rejected-out", name: SessionOutput.NAME, input: {} })),
+    ],
+    ["not made", () => toolStep()],
+  ] as const)
+    scenario(`keeps asking for the hand-in on the last step when it was ${name}`, function* (s) {
+      withProducer(s)
+      s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+      yield* s.session.prompt({
+        sessionID,
+        text: "Work",
+        turn: { maxSteps: 3, output: { schema: { type: "object", required: ["a"] } } },
+        resume: false,
+      })
+      yield* s.llm.push(toolStep(), second(), TestLLM.stop())
+      yield* s.resume.pipe(Effect.ignore)
+
+      expect(s.requests).toHaveLength(3)
+      expect(budgets(s.requests[2])[0]).toContain(handInLine)
+      expect(budgets(s.requests[2])[0]).toContain(
+        "This response is the last one of the turn. Tool calls made in it get no follow-up request.",
+      )
+      expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
+      expect(budgets(s.requests[2])[0]).not.toContain("must carry")
+    })
+
   scenario("never names the output tool on a turn without a structured answer", function* (s) {
     withProducer(s)
     yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
