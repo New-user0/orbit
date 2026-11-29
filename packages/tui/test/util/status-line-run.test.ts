@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createRoot } from "solid-js"
@@ -78,6 +78,39 @@ process.exit(0)
       await wait(2_500)
       expect(await Bun.file(marker).exists()).toBe(leave === "control")
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+// Class 10 (FU-M3-370). Off Windows the status line command runs in `/bin/sh` by its path. A bare `sh` is looked up on
+// PATH, and a relative PATH entry (`bin`) resolves against the folder the command runs in, which can be a repository that
+// is not trusted. The folder plants an `sh` there that leaves a marker; the control is the command's own output.
+test.skipIf(process.platform === "win32")(
+  "the status line starts /bin/sh, not an sh found on a relative PATH entry",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-sh-"))
+    const before = { cwd: process.cwd(), path: process.env.PATH }
+    try {
+      const marker = path.join(dir, "ran.txt")
+      await Bun.write(path.join(dir, "bin", "sh"), `#!/bin/sh\necho planted > '${marker}'\necho planted\n`)
+      await chmod(path.join(dir, "bin", "sh"), 0o755)
+      process.chdir(dir)
+      process.env.PATH = `bin${path.delimiter}${before.path}`
+      const status = createRoot((dispose) => ({
+        dispose,
+        line: createStatusLine({ command: () => "echo ok", interval: () => 60_000, payload: () => ({}), cwd: dir }),
+      }))
+      const deadline = Date.now() + 10_000
+      while (status.line.lines() === undefined && Date.now() < deadline) await wait(25)
+      status.dispose()
+
+      expect(await Bun.file(marker).exists()).toBe(false)
+      expect(status.line.lines()).toEqual(["ok"])
+    } finally {
+      process.chdir(before.cwd)
+      process.env.PATH = before.path
       await rm(dir, { recursive: true, force: true })
     }
   },

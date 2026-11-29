@@ -77,7 +77,7 @@ import { advance, drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { emptyCredentialNode, emptyWellknownNode } from "./fixture/config-nodes"
-import { decoyName, row } from "./fixture/decoy"
+import { decoyName, row, type DecoyKind } from "./fixture/decoy"
 import { trustedProject, untrustedProject } from "./fixture/project-trust"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { grantFolder } from "./fixture/grant"
@@ -1153,8 +1153,9 @@ test("joins concurrent stdio transport closes", async () => {
 // usually a bare name such as `node`, `uvx` or `docker`. Windows would start a .exe, .bat or .cmd of that name from the
 // folder (class 10). Each row runs the server with the program's name nowhere on PATH, where only a decoy could start,
 // and then with the real program on PATH, which must start exactly once. The second row leaves out the .exe decoy,
-// because an .exe is found before the batch files and would hide them.
-const mcpDecoyRow = (options: { readonly exe: boolean }) =>
+// because an .exe is found before the batch files and would hide them. The test after them plants a .cmd whose `#!` line
+// names an interpreter: cross-spawn found it in the folder before PATH and started the interpreter on it (FU-M4-001).
+const mcpDecoyRow = (options: { readonly exe?: boolean; readonly kinds?: ReadonlyArray<DecoyKind> }) =>
   row(
     tmpdirScoped().pipe(Effect.map((tmp) => tmp.path)),
     (directory) =>
@@ -1181,6 +1182,15 @@ testEffect(hostEnvironmentLayer).live(
     yield* mcpDecoyRow({ exe: false })
   }),
   // The test compiles its decoy program, which takes longer on a slow disk.
+  60_000,
+)
+
+testEffect(hostEnvironmentLayer).live(
+  "starts an MCP server that is given only a name from PATH and never a .cmd with a #! line of its working folder",
+  Effect.gen(function* () {
+    if (process.platform !== "win32") return
+    yield* mcpDecoyRow({ kinds: ["shebang-cmd"] })
+  }),
   60_000,
 )
 

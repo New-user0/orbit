@@ -57,9 +57,53 @@ describe("Provider", () => {
       await Effect.runPromise(Provider.loadPackage(pathToFileURL(file).href)),
     )
 
-    for (const relative of ["./provider-absolute.mjs", `.${path.sep}provider-absolute.mjs`, "../provider-absolute.mjs"]) {
+    for (const relative of [
+      "./provider-absolute.mjs",
+      `.${path.sep}provider-absolute.mjs`,
+      "../provider-absolute.mjs",
+    ]) {
       const refused = await Effect.runPromise(Provider.loadPackage(relative).pipe(Effect.flip))
       expect(refused._tag).toBe("Provider.LoadError")
+    }
+  })
+
+  // Class 4 (FU-M4-214). On Windows `\pkg\x.js` and `/pkg/x.js` are rooted but name no drive, so what they load depends
+  // on the drive of the working folder. The rows put a provider that writes a marker where that drive's root would put
+  // it, by working in the folder of the file. Only the error is asserted, not the import, because the dev runtime imports
+  // an absolute path itself; the marker shows that nothing of the file ran. The drive form of the same folder is the
+  // control.
+  test.skipIf(process.platform !== "win32")("a rooted provider path with no drive is refused on Windows", async () => {
+    await using directory = await tmpdir()
+    const marker = path.join(directory.path, "ran.txt")
+    const source = (name: string) =>
+      `import fs from "node:fs"\nfs.appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(`${name}\n`)})\nexport const model = () => ({})\n`
+    await Bun.write(path.join(directory.path, "rooted-back.mjs"), source("rooted-back"))
+    await Bun.write(path.join(directory.path, "rooted-forward.mjs"), source("rooted-forward"))
+    await Bun.write(path.join(directory.path, "control.mjs"), source("control"))
+    const rooted = directory.path.slice(path.parse(directory.path).root.length - 1)
+    const before = process.cwd()
+    process.chdir(directory.path)
+    try {
+      for (const specifier of [
+        path.join(rooted, "rooted-back.mjs"),
+        path.join(rooted, "rooted-forward.mjs").replaceAll("\\", "/"),
+      ]) {
+        const refused = await Effect.runPromise(Provider.loadPackage(specifier).pipe(Effect.flip))
+        expect({ specifier, tag: refused._tag, package: refused.package }).toEqual({
+          specifier,
+          tag: "Provider.LoadError",
+          package: specifier,
+        })
+        expect(String(refused.cause)).toContain(specifier)
+      }
+      expect(await Bun.file(marker).exists()).toBe(false)
+
+      expect(
+        (await Effect.runPromise(Provider.loadPackage(path.join(directory.path, "control.mjs")))).model,
+      ).toBeFunction()
+      expect(await Bun.file(marker).text()).toBe("control\n")
+    } finally {
+      process.chdir(before)
     }
   })
 

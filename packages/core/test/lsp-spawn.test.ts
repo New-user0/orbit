@@ -9,7 +9,7 @@ import { Location } from "@orbit/core/location"
 import { Lsp } from "@orbit/core/lsp/index"
 import { AbsolutePath } from "@orbit/core/schema"
 import { expectOneSpelling, filterSource, spellingEnv, withLookupVariable } from "./fixture/child-env"
-import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
+import { decoyKinds, decoys, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -64,30 +64,11 @@ describe("starting a language server", () => {
             Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ lsp, env }) })]),
           ),
           Location.node.replace(
-            Layer.succeed(
-              Location.Service,
-              Location.Service.of(location({ directory: AbsolutePath.make(directory) })),
-            ),
+            Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
           ),
         ]),
       ),
     )
-
-  // Decoys named like the server, of every kind that Windows runs, in the project folder. Each leaves a mark when run.
-  const decoys = (directory: string, name: string) =>
-    Effect.gen(function* () {
-      if (process.platform !== "win32") return async () => [] as string[]
-      const ran = yield* Effect.promise(() => plant(directory, name))
-      const marks = path.join(directory, "batch-ran.txt")
-      yield* Effect.promise(() =>
-        Promise.all(
-          [".bat", ".cmd"].map((extension) =>
-            fs.writeFile(path.join(directory, `${name}${extension}`), `@echo off\r\necho ran> "${marks}"\r\n`),
-          ),
-        ),
-      )
-      return async () => [...(await ran()), ...((await Bun.file(marks).exists()) ? ["batch"] : [])]
-    })
 
   const file = (directory: string, name: string) =>
     Effect.promise(async () => {
@@ -96,45 +77,48 @@ describe("starting a language server", () => {
       return target
     })
 
-  it.live(
-    "does not run a program of the project's folder for a configured bare name, and finds the one on PATH",
-    () =>
-      Effect.gen(function* () {
-        const directory = (yield* tmpdirScoped()).path
-        const ran = yield* decoys(directory, "orbit-fake-lsp")
-        const target = yield* file(directory, "main.fake")
-        // The config's env tries to remove the protection; the spawner sets it after the config's values.
-        const lsp = {
-          fake: {
-            command: ["orbit-fake-lsp", "--stdio"],
-            extensions: [".fake"],
-            env: { NoDefaultCurrentDirectoryInExePath: "" },
-          },
-        }
-        yield* withCurrentDirectoryOnPath(
-          withLsp(directory, lsp, (service) =>
-            service.diagnostics([target]).pipe(
-              Effect.tap((found) => Effect.sync(() => expect(found).toEqual({}))),
-            ),
-          ),
-        )
-        expect(yield* Effect.promise(ran)).toEqual([])
+  // Decoys named like the server in the project folder, each leaving a mark when run: every kind that Windows runs
+  // (.exe, .bat, .cmd); the batch files without the .exe, which would be found first and hide the lookup through cmd.exe
+  // (FU-M3-382); and each kind alone, among them the `#!` files that cross-spawn's own lookup found (FU-M4-001).
+  for (const [label, options] of [
+    ["", {}],
+    [" (no .exe decoy)", { exe: false }],
+    ...decoyKinds.map((kind) => [` (${kind} alone)`, { kinds: [kind] }] as const),
+  ] as const)
+    it.live(
+      `does not run a program of the project's folder for a configured bare name, and finds the one on PATH${label}`,
+      () =>
+        Effect.gen(function* () {
+          const directory = (yield* tmpdirScoped()).path
+          const ran =
+            process.platform === "win32"
+              ? yield* decoys(directory, { ...options, program: "orbit-fake-lsp" })
+              : async () => [] as string[]
+          const target = yield* file(directory, "main.fake")
+          // The config's env tries to remove the protection; the spawner sets it after the config's values.
+          const lsp = {
+            fake: {
+              command: ["orbit-fake-lsp", "--stdio"],
+              extensions: [".fake"],
+              env: { NoDefaultCurrentDirectoryInExePath: "" },
+            },
+          }
+          const absent = yield* withCurrentDirectoryOnPath(
+            withLsp(directory, lsp, (service) => service.diagnostics([target])),
+          )
+          expect(yield* Effect.promise(ran)).toEqual([])
+          expect(absent).toEqual({})
 
-        // The same name on PATH is the control: it starts and answers, and the decoys still do not run.
-        yield* onPath("orbit-fake-lsp", () =>
-          withCurrentDirectoryOnPath(
-            withLsp(directory, lsp, (service) =>
-              service.diagnostics([target]).pipe(
-                Effect.tap((found) => Effect.sync(() => expect(Object.keys(found)).toEqual([target]))),
-              ),
-            ),
-          ),
-        )
-        expect(yield* Effect.promise(ran)).toEqual([])
-      }),
-    // The test compiles its decoy program, which takes longer on a slow disk.
-    30_000,
-  )
+          // The same name on PATH is the control: it starts and answers, and the decoys still do not run.
+          const present = yield* onPath("orbit-fake-lsp", () =>
+            withCurrentDirectoryOnPath(withLsp(directory, lsp, (service) => service.diagnostics([target]))),
+          )
+          expect(yield* Effect.promise(ran)).toEqual([])
+          expect(Object.keys(present)).toEqual([target])
+        }),
+      // The test compiles its decoy program, which takes longer on a slow disk.
+      30_000,
+    )
 
   // Class 10, one spelling. A server never sees a lookup variable the config blanked, and it gets one PATH: the config's
   // `path` and the server's own `Path` reach it as a single variable, whatever order the spawner merges them in. (Decoys
@@ -204,14 +188,15 @@ process.exit(0)
     () =>
       Effect.gen(function* () {
         const directory = (yield* tmpdirScoped()).path
-        const ran = yield* decoys(directory, "gopls")
+        const ran =
+          process.platform === "win32" ? yield* decoys(directory, { program: "gopls" }) : async () => [] as string[]
         const target = yield* file(directory, "main.go")
         yield* onPath("gopls", () =>
           withCurrentDirectoryOnPath(
             withLsp(directory, {}, (service) =>
-              service.diagnostics([target]).pipe(
-                Effect.tap((found) => Effect.sync(() => expect(Object.keys(found)).toEqual([target]))),
-              ),
+              service
+                .diagnostics([target])
+                .pipe(Effect.tap((found) => Effect.sync(() => expect(Object.keys(found)).toEqual([target])))),
             ),
           ),
         )
