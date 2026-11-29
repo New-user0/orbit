@@ -5,6 +5,7 @@ import path from "node:path"
 import { Session } from "@orbit/schema/session"
 import { locationSpellings } from "../../core/test/fixture/location-spellings"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { runProgram } from "../../core/test/fixture/run-program"
 
 // A Location names a folder that is read and run in, so its name must mean one folder whoever reads it. The server's own
 // working folder is no base for it (owner, 2026-10-22: "one resolver, an explicit base, never `process.cwd()` on the
@@ -38,7 +39,7 @@ function spawnServer() {
 beforeAll(async () => {
   await fs.mkdir(repo, { recursive: true })
   await fs.mkdir(path.join(root, "config"))
-  const init = Bun.spawnSync(["git", "init", "-q"], { cwd: repo })
+  const init = await runProgram(["git", "init", "-q"], { cwd: repo })
   expect(init.exitCode).toBe(0)
   child = spawnServer()
   const reader = child.stdout.getReader()

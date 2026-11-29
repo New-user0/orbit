@@ -315,8 +315,8 @@ describe("WorkspaceTrust", () => {
       const open = path.join(outer, "open")
       yield* Effect.promise(() => fs.mkdir(inside, { recursive: true }).then(() => fs.mkdir(open)))
       yield* Effect.acquireRelease(
-        Effect.sync(() => expect(Bun.spawnSync(["chmod", "000", denied]).exitCode).toBe(0)),
-        () => Effect.sync(() => expect(Bun.spawnSync(["chmod", "755", denied]).exitCode).toBe(0)),
+        Effect.promise(() => fs.chmod(denied, 0o000)),
+        () => Effect.promise(() => fs.chmod(denied, 0o755)),
       )
       const holds = yield* Effect.promise(() =>
         fs.realpath(inside).then(
