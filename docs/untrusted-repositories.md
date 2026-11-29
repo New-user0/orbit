@@ -1694,9 +1694,10 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
-- Every name the bundle leaves to the runtime, which resolves it from that folder: `verifyExternals` and
-  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build. Proof:
-  `packages/cli/test/verify-externals.test.ts`.
+- Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
+  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
+  `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
+  external. Proof: `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -3075,8 +3076,13 @@ kind in turn.
   `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
   `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
   reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
-  fails until a replacement in `runtime-requires.ts` takes its place. The plugins and external names that the build
-  uses are in `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  fails until a replacement in `runtime-requires.ts` takes its place. A static import fails when an entry of
+  `external` covers it, read as Bun reads it: a name covers its package and every subpath, and a name with one `*`
+  covers each specifier that starts with the text before the `*` and ends with the text after it. The plugins and
+  external names that the build uses are in `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  `buildPlugins` passes every plugin through `refuseExternals`, which fails the build when a plugin's `onResolve`
+  returns a result marked `external` or a plugin changes `external` through `config` or `initialOptions`, because the
+  metafile records an import made external that way just as it records a dropped one.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3670,7 +3676,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   unless it is another output of the build, a module of the runtime or an entry of `leftToRuntime`: `verifyExternals`
   reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
   name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
-  CLI graph with the plugins of `build.ts` and checks it). An entry of the table passes only its exact specifier and
+  CLI graph with the plugins of `build.ts` and checks it). It reads a `*` in `external` as Bun does ("reads the external
+  entry %p as Bun does for %p", each row asking Bun first). A plugin that makes a name external fails the build where
+  it does so, through an `onResolve` result or a change to `config.external` or `initialOptions.external`, in `setup`
+  or in `onStart` ("refuses %s"); the metafile cannot tell such an import from a dropped one, so the check could not
+  fail it afterwards. A plugin with native code (`onBeforeParse`) is not covered, and the build uses none. An entry of
+  the table passes only its exact specifier and
   the import kinds its reason covers, so a `require` of node-gyp or of its script, a static import of it and an
   `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's reason does not cover"). `verifyArtifact` still scans the output text for a `#` name
   in the forms Bun writes in an unsplit build (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a
@@ -3682,7 +3693,9 @@ The program-wide register of every follow-up, these gaps included, with each one
   when a dependency changes. A caught `import()` of a name the bundle does not hold loads the package from the folder
   the binary starts in, unless Bun carries the name itself: "a name the table holds because Bun carries it loads
   nothing from the folder the binary starts in" pins both, the bare `node-fetch` and two controls that run the
-  folder's code, `node-fetch/lib/index.js` and a name that Bun does not carry.
+  folder's code, `node-fetch/lib/index.js` and a name that Bun does not carry. The same row pins that a guarded
+  `require` of a name Bun does not carry runs nothing from the folder on Bun 1.4.5; the check fails it all the same,
+  so that a change in Bun cannot open that lookup.
   The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
