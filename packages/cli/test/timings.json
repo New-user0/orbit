@@ -2,6 +2,7 @@
   "version": 1,
   "files": {
     "src/commands/handlers/api.test.ts": 100,
+    "test/config-file-base.test.ts": 17915,
     "test/ssh-askpass.test.ts": 923,
     "test/acp/additional-directories.subprocess.test.ts": 4455,
     "test/acp/additional-directories.test.ts": 319,
