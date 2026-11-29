@@ -3,7 +3,7 @@ import fs from "fs/promises"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Effect, Fiber, Layer, Logger, Stream } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Document, Event, type Entry } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
@@ -19,12 +19,14 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WellKnown } from "@orbit/core/wellknown"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { withEnv } from "../fixture/env"
 import { grantFolder } from "../fixture/grant"
 import { location } from "../fixture/location"
+import { recordedFileSystem } from "../fixture/recorded-fs"
 import { runProgram } from "../fixture/run-program"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -45,6 +47,8 @@ function loader(
     readonly directory?: string
     /** One trust store for several Locations, as a server has. */
     readonly shared?: WorkspaceTrust.Interface
+    /** The file system, for a row that records what was touched. */
+    readonly fs?: Layer.Layer<FSUtil.Service>
   } = {},
 ) {
   const here = location(
@@ -77,6 +81,7 @@ function loader(
     Credential.node.replace(emptyCredentialNode),
     WellKnown.node.replace(emptyWellknownNode),
     Watcher.node.replace(Watcher.testLayer),
+    ...(options.fs === undefined ? [] : [FSUtil.node.replace(options.fs)]),
   ])
 }
 
@@ -669,6 +674,10 @@ const hasLinks = (() => {
     return false // unelevated Windows cannot make links
   }
 })()
+// The loopback admin share of a local file (`\\localhost\C$\...`): reachable only where the Server service runs and the
+// account may open it.
+const adminShare = (host: string, file: string) => `\\\\${host}\\${file.slice(0, 1)}$${file.slice(2)}`
+const hasAdminShare = process.platform === "win32" && nodeFs.existsSync(adminShare("localhost", probeFile))
 nodeFs.rmSync(probe, { recursive: true, force: true })
 
 describe("Config explicit file", () => {
@@ -762,6 +771,85 @@ describe("Config explicit file", () => {
       }).pipe(Effect.provide(loader(folders, { file: user })))
     }),
   )
+
+  // Class 4 (FU-M3-130, D3, permissions-23): a share spelling of a local file cannot be matched to the file without
+  // connecting, so an explicit file (`--settings <file>` or ORBIT_CONFIG) whose path starts with two separators is
+  // refused before any disk access, with one warning, and the load goes on without it. Mutation: dropping the prefix
+  // check loads the file at flag scope (and, for the project's own file, outside its folder's trust).
+  describe("refuses an explicit file named by a share or device path", () => {
+    // The entries a load gives, and the refusal warnings it logged.
+    const refusals = <E>(load: Effect.Effect<readonly Entry[], E>) =>
+      Effect.gen(function* () {
+        const warnings: string[] = []
+        const entries = yield* load.pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make((entry) => {
+                const text = JSON.stringify(entry.message)
+                if (text.includes("explicit config file not read")) warnings.push(text)
+              }),
+            ]),
+          ),
+        )
+        return { entries, warnings }
+      })
+    const entriesOf = (folders: Folders, options: Parameters<typeof loader>[1]) =>
+      Config.Service.use((config) => config.entries()).pipe(Effect.provide(loader(folders, options)))
+
+    // The project's own file of an untrusted folder, typed as its loopback admin share: discovery never reached that
+    // spelling, so without the rule it loads as a flag document with the hooks the folder may not supply.
+    describe.skipIf(!hasAdminShare)("the loopback admin share of the project's own file (Windows)", () =>
+      ["localhost", "127.0.0.1"].forEach((host) =>
+        it.live(`is not loaded through \\\\${host}\\`, () =>
+          Effect.gen(function* () {
+            const folders = yield* layout
+            const file = adminShare(host, path.join(folders.repo, "orbit.json"))
+            const result = yield* refusals(entriesOf(folders, { file }))
+            expect(
+              documents(result.entries).filter((entry) => entry.scope === "flag" && entry.path !== undefined),
+            ).toEqual([])
+            expect(JSON.stringify(result.entries)).not.toContain("echo project")
+            expect(result.warnings).toHaveLength(1)
+            expect(result.warnings[0]).toContain("a network or device path")
+          }),
+        ),
+      ),
+    )
+
+    // A device or share spelling of a file no scope reached. The recording file system shows that nothing names the
+    // file: the refusal comes before identity and before the read. The control is the same file by its own path.
+    const spellings: ReadonlyArray<readonly [string, (file: string) => string]> = [
+      ["a \\\\?\\ device path", (file) => `\\\\?\\${file}`],
+      ["a \\\\.\\ device path", (file) => `\\\\.\\${file}`],
+      ["a // share path", () => "//127.0.0.1/orbit-no-such-share$/team.json"],
+    ]
+    spellings.forEach(([name, spell]) =>
+      it.live(`refuses ${name} before any disk access`, () =>
+        Effect.gen(function* () {
+          const folders = yield* layout
+          const other = path.join(folders.work, "team.json")
+          yield* Effect.promise(() => write(other, { model: "team/model" }))
+          const file = spell(other)
+          const recorded = recordedFileSystem()
+          const result = yield* refusals(entriesOf(folders, { file, fs: recorded.layer }))
+          expect(recorded.touched.filter((touched) => touched.includes("team.json"))).toEqual([])
+          expect(
+            documents(result.entries).filter((entry) => entry.scope === "flag" && entry.path !== undefined),
+          ).toEqual([])
+          expect(JSON.stringify(result.entries)).not.toContain("team/model")
+          expect(result.warnings).toHaveLength(1)
+          expect(result.warnings[0]).toContain("a network or device path")
+
+          // The control: the same file by its own path is read, and loads at flag scope without a warning.
+          const control = recordedFileSystem()
+          const loaded = yield* refusals(entriesOf(folders, { file: other, fs: control.layer }))
+          expect(control.touched.filter((touched) => touched.includes("team.json"))).not.toEqual([])
+          expect(named(loaded.entries, other)).toMatchObject({ scope: "flag" })
+          expect(loaded.warnings).toEqual([])
+        }),
+      ),
+    )
+  })
 })
 
 describe("attribution and the system prompt keys under workspace trust", () => {

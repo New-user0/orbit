@@ -5,6 +5,7 @@ import { Effect, Fiber, Layer, Logger, Schema, Stream } from "effect"
 import { FastCheck } from "effect/testing"
 import { CompatNames } from "@orbit/compat/names"
 import { Config } from "@orbit/core/config"
+import { ConfigDiscovery } from "@orbit/core/config/discovery"
 import { Directory, Document, Event, Info, type Entry } from "@orbit/schema/config"
 import { ConfigModel } from "@orbit/schema/config/model"
 import { ConfigProvider } from "@orbit/schema/config/provider"
@@ -27,6 +28,8 @@ import { Integration } from "@orbit/schema/integration"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
+import { recordedFileSystem } from "../fixture/recorded-fs"
+import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
@@ -2760,4 +2763,202 @@ describe.skipIf(process.platform !== "win32")("Config scopes with differently ca
       })
     }),
   )
+})
+
+// Class 4 (FU-M1-056, D2): the global config folder is recognised however the walk spells it, on real paths. Since the
+// walk ends at the project's root (D7), the walk reaches the folder only when it sits at or inside a trusted project (a
+// dotfiles repository, or `orb` started in the folder). Each row loads the folder's `orbit.json` once, at user scope.
+describe("Config global config re-entry", () => {
+  // The documents inside root, as "scope:name"; directories are left out so a spelling of the folder is not compared.
+  const documentLabels = (root: string, entries: readonly Entry[]) =>
+    labels(
+      root,
+      entries.filter((entry) => entry.type === "document"),
+    )
+
+  // The real loader over a project in a home of its own, with the global config folder given as `global` (the value
+  // ORBIT_CONFIG_DIR sets).
+  const loaderLayer = (input: {
+    readonly root: string
+    readonly global: string
+    readonly directory: string
+    readonly project: string
+  }) =>
+    Layer.mergeAll(
+      AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make(input.directory) },
+                { projectDirectory: AbsolutePath.make(input.project) },
+              ),
+            ),
+          ),
+        ),
+        Global.node.replace(Global.layerWith({ config: input.global, home: path.join(input.root, "home") })),
+        Credential.node.replace(emptyCredentialNode),
+        WellKnown.node.replace(emptyWellknownNode),
+        Watcher.node.replace(Watcher.testLayer),
+      ]),
+      Watcher.testLayer,
+    )
+
+  const entriesOf = (input: Parameters<typeof loaderLayer>[0]) =>
+    Config.Service.use((config) => config.entries()).pipe(Effect.provide(loaderLayer(input)))
+
+  describe.skipIf(process.platform !== "win32")("on Windows, where case does not name another folder", () => {
+    // Mutation: `===` in place of the real-path comparison in `reentersGlobal` and at the walk's start reads the
+    // folder's file a second time, as the project's `.orbit` root or as a direct file of the walk.
+    it.live("reads the global config once when the walk spells its folder in another case", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, ".orbit")
+        yield* write({ [path.join(folder, "orbit.json")]: marker("global") })
+        // ORBIT_CONFIG_DIR typed upper-cased, while the walk spells the folder as the disk and the location do.
+        const global = folder.toUpperCase()
+
+        // Started in the project: the walk meets the folder as the project's `.orbit` root.
+        expect(documentLabels(root, yield* entriesOf({ root, global, directory: project, project }))).toEqual([
+          "user:global",
+        ])
+        // Started in the folder itself: there is no project to walk, and its file is not a direct file of the walk.
+        expect(documentLabels(root, yield* entriesOf({ root, global, directory: folder, project }))).toEqual([
+          "user:global",
+        ])
+      }),
+    )
+
+    // The same comparison guards the roots of other products (`CompatRoots.discover`): a global config folder that is
+    // the project's `.agents` root, typed in another case, is the user's and is not listed as the project's.
+    // Mutation: `includes` in place of the real-path comparison for the reserved roots lists it as a project root.
+    it.live("does not list the global config folder as a project's root of another product in another case", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, CompatNames.agents)
+        yield* write({ [path.join(folder, "orbit.json")]: marker("global") })
+        const roots = yield* compatRoots(root).pipe(
+          Effect.provide(loaderLayer({ root, global: folder.toUpperCase(), directory: project, project })),
+        )
+        expect(roots.filter((item) => item.scope === "project").map((item) => item.path)).toEqual([])
+        // The control: with the global config folder elsewhere, the same folder is the project's root and is listed.
+        const elsewhere = yield* compatRoots(root).pipe(
+          Effect.provide(loaderLayer({ root, global: path.join(root, "config"), directory: project, project })),
+        )
+        expect(elsewhere.filter((item) => item.scope === "project").map((item) => item.path)).toEqual([
+          AbsolutePath.make(folder),
+        ])
+      }),
+    )
+  })
+
+  // The control: where case names another folder, a folder that differs from the global one only in case is the
+  // project's own, and loads at project scope beside the user's.
+  describe.skipIf(process.platform !== "linux")("on Linux, where case names another folder", () => {
+    it.live("loads a folder that differs from the global one only in case as the project's", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        yield* write({
+          [path.join(project, ".orbit", "orbit.json")]: marker("project"),
+          [path.join(project, ".ORBIT", "orbit.json")]: marker("global"),
+        })
+        const global = path.join(project, ".ORBIT")
+        expect(documentLabels(root, yield* entriesOf({ root, global, directory: project, project }))).toEqual([
+          "user:global",
+          "project:project",
+        ])
+      }),
+    )
+  })
+
+  describe("reads the global config once through a link, and survives a dangling one", () => {
+    // A junction needs no privilege on Windows, so this row runs on every platform.
+    it.live("reads the folder once when the project's `.orbit` is a link to it", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const global = path.join(root, "config")
+        yield* write({ [path.join(global, "orbit.json")]: marker("global"), [path.join(project, ".keep")]: "" })
+        yield* Effect.promise(() =>
+          fs.symlink(global, path.join(project, ".orbit"), process.platform === "win32" ? "junction" : undefined),
+        )
+        expect(documentLabels(root, yield* entriesOf({ root, global, directory: project, project }))).toEqual([
+          "user:global",
+        ])
+        // The folder named by the link's own spelling is the same folder.
+        expect(
+          documentLabels(
+            root,
+            yield* entriesOf({ root, global: path.join(project, ".orbit"), directory: project, project }),
+          ),
+        ).toEqual(["user:global"])
+      }),
+    )
+
+    it.live("loads nothing and does not fail when the global folder is a dangling link", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const global = path.join(project, ".orbit")
+        yield* write({ [path.join(project, "orbit.json")]: marker("project") })
+        yield* Effect.promise(() =>
+          fs.symlink(path.join(root, "missing"), global, process.platform === "win32" ? "junction" : undefined),
+        )
+        expect(documentLabels(root, yield* entriesOf({ root, global, directory: project, project }))).toEqual([
+          "project:project",
+        ])
+      }),
+    )
+
+    // A link to a share cannot be a junction, so the row needs the privilege to make a symbolic link (Developer Mode or
+    // an elevated account), and only Windows has shares. Resolving a path through the link connects to the host it
+    // names, so discovery leaves its spelling as it is (LinkShare). Discovery is asked directly: what the user-scope
+    // load then does with the person's own folder is not this rule's. Mutation: `fs.resolve` in place of the real path
+    // from `LinkShare.resolve` for the global folder resolves through the link.
+    describe.skipIf(process.platform !== "win32" || !canLinkFile)(
+      "a global folder spelled through a link to a share",
+      () =>
+        it.live("is not resolved through the link by discovery", () =>
+          Effect.gen(function* () {
+            const root = (yield* tmpdirScoped()).path
+            const project = path.join(root, "work", "repo")
+            const global = path.join(root, "share-config")
+            yield* write({ [path.join(project, "orbit.json")]: marker("project") })
+            yield* Effect.promise(() => fs.symlink("\\\\127.0.0.1\\orbit-no-such-share$\\config", global, "dir"))
+            const recorded = recordedFileSystem()
+            const sources = yield* ConfigDiscovery.discover().pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  recorded.layer,
+                  Global.layerWith({ config: global, home: path.join(root, "home") }),
+                  Layer.succeed(
+                    Location.Service,
+                    Location.Service.of(
+                      location(
+                        { directory: AbsolutePath.make(project) },
+                        { projectDirectory: AbsolutePath.make(project) },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+            // Discovery finishes: the project's files are listed, and the person's folder is kept as they named it.
+            expect(sources.direct).toContain(AbsolutePath.make(path.join(project, "orbit.json")))
+            expect(sources.global).toBe(AbsolutePath.make(global))
+            expect(
+              recorded.calls.filter(
+                (call) =>
+                  call.startsWith("resolve ") &&
+                  call.slice("resolve ".length).toLowerCase().startsWith(global.toLowerCase()),
+              ),
+            ).toEqual([])
+          }),
+        ),
+    )
+  })
 })
