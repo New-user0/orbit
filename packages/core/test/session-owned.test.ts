@@ -604,7 +604,7 @@ describe("Session-owned handles", () => {
         inputID: steer.id,
       })
 
-      expect(yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")).toBe(1)
+      expect(yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")).toMatchObject({ delivered: 1 })
       expect(yield* second.queueInbox(queued.id).pipe(Effect.flip)).toMatchObject({
         _tag: "Session.InboxConflictError",
         sessionID,
@@ -884,6 +884,45 @@ describe("Session-owned handles", () => {
       expect((yield* handle.get()).revert).toBeUndefined()
       expect(yield* handle.inbox()).toContainEqual(expect.objectContaining({ id: queued, type: "user" }))
       expect((yield* fixture.store.context(sessionID)).map((message) => message.id)).not.toContain(queued)
+    }),
+  )
+
+  // The runner refills the step allowance only for the person's own input, so a promotion that delivers a queued
+  // notice says so when a person's steer arrived with it.
+  it.live("reports a person's steer that arrives while a queued notice is delivered", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup({
+        snapshot: () => Layer.mock(Snapshot.Service, { capture: () => Effect.undefined }),
+      })
+      const admission = yield* SessionInbox.Service
+      yield* admission.admit({
+        id: notice,
+        sessionID,
+        item: { type: "synthetic", payload: { text: "Background job finished" }, delivery: "queue" },
+      })
+      const steering: Bus.Interface = {
+        ...fixture.bus,
+        publish: (definition, data, options) =>
+          fixture.bus.publish(definition, data, options).pipe(
+            Effect.tap(() =>
+              definition.type === SessionEvent.InboxDelivered.type
+                ? admission
+                    .admit({
+                      id: queued,
+                      sessionID,
+                      item: { type: "user", payload: { text: "Steered meanwhile" }, delivery: "steer" },
+                    })
+                    .pipe(Effect.orDie)
+                : Effect.void,
+            ),
+          ),
+      }
+
+      expect(yield* SessionInbox.promote(fixture.db, steering, sessionID, "input")).toEqual({
+        delivered: 2,
+        user: true,
+      })
+      expect((yield* fixture.store.context(sessionID)).map((message) => message.id)).toEqual([notice, queued])
     }),
   )
 

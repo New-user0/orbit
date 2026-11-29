@@ -176,7 +176,7 @@ export class Error extends Schema.TaggedError<Error>()("Tool.Error", {
   /**
    * Names the failure so that a client or a hook can tell failures apart without reading the message. It becomes the
    * `type` of the `SessionError` that the call fails with and wins over the type of `error`. A failure without a code is
-   * reported as `tool.execution`. Any string is accepted; `ErrorCode` lists the ones Orbit itself uses.
+   * reported as `ErrorCode.Execution`. Any string is accepted; `ErrorCode` lists the ones Orbit itself uses.
    */
   code: Schema.optional(Schema.String),
   error: Schema.optional(Schema.Defect()),
@@ -188,6 +188,14 @@ export class Error extends Schema.TaggedError<Error>()("Tool.Error", {
  * value here is a name that clients may match on and that stays as it is.
  */
 export const ErrorCode = {
+  /** The tool failed without naming a code of its own. */
+  Execution: "tool.execution",
+  /** The response reached its output limit before the call was complete, so the call did not run. */
+  InputTruncated: "tool.input-truncated",
+  /** The call's arguments are not valid JSON, so the call did not run. */
+  InputJson: "tool.input-json",
+  /** A call that the provider runs itself ended without a result. */
+  ResultMissing: "tool.result-missing",
   /** The input does not match the tool's schema. */
   InputInvalid: "tool.input-invalid",
   /** The tool's `validate` refused the call without naming a code of its own. */

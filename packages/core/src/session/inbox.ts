@@ -491,7 +491,7 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
     },
     { discard: true },
   )
-  return rows.length
+  return { delivered: rows.length, user: rows.some((row) => row.type === "user") }
 })
 
 /**
@@ -517,9 +517,9 @@ export const settleRevert = Effect.fn("SessionInbox.settleRevert")(function* (
 })
 
 /**
- * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control, or must load
- * the context again because delivering a person's item committed a staged revert.
+ * Promotes pending input into visible messages and returns how many it delivered and whether any of them is the
+ * person's own input (only that refills the agent's step allowance mid-turn), or undefined when the runner must first
+ * handle a pending control, or must load the context again because delivering a person's item committed a staged revert.
  * Steered compaction takes priority over pending prompts, without crossing a move.
  * Only the "input" scope may fall through to one queued input.
  */
@@ -547,7 +547,7 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
         .limit(1)
         .get()
         .pipe(Effect.orDie)
-      if (!queued) return 0
+      if (!queued) return { delivered: 0, user: false }
       if (queued.type === "compaction" || queued.type === "move") return undefined
       const promoted = yield* publish(db, bus, sessionID, [queued])
       if (promoted === undefined) return undefined
@@ -559,7 +559,8 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
         sessionID,
         control === -1 ? arrivedSteers : arrivedSteers.slice(0, control),
       )
-      return arrived === undefined ? undefined : promoted + arrived
+      if (arrived === undefined) return undefined
+      return { delivered: promoted.delivered + arrived.delivered, user: promoted.user || arrived.user }
     }),
   )
 })

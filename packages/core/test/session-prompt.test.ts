@@ -381,7 +381,7 @@ describe("Session.prompt", () => {
       })
       const completion = yield* session.synthetic({ sessionID, text: "stale completion" })
 
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(1)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toEqual({ delivered: 1, user: false })
 
       expect(yield* SessionInbox.find(db, completion.id)).toBeUndefined()
       expect((yield* session.get(sessionID)).revert?.messageID).toBe(boundary.id)
@@ -1115,9 +1115,9 @@ describe("Session.prompt", () => {
 
       expect(input.delivery).toBe("queue")
       expect(yield* SessionInbox.has(db, sessionID, "input")).toBe(true)
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toBe(0)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "steer")).toEqual({ delivered: 0, user: false })
       expect(yield* session.messages({ sessionID })).toEqual([])
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(1)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 1, user: false })
       expect(yield* SessionInbox.has(db, sessionID, "input")).toBe(false)
       expect(yield* session.messages({ sessionID })).toMatchObject([
         { id: input.id, type: "synthetic", text: "Queued completion" },
@@ -1348,11 +1348,12 @@ describe("Session.inbox", () => {
         { id: second.id, type: "user", delivery: "steer" },
       ])
 
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(2)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 2, user: true })
       expect(yield* session.inbox(sessionID)).toMatchObject([{ id: queued.id, type: "synthetic" }])
 
-      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(1)
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 1, user: false })
       expect(yield* session.inbox(sessionID)).toEqual([])
+      expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 0, user: false })
     }),
   )
 

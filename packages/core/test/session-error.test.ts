@@ -85,6 +85,11 @@ describe("toSessionError", () => {
       type: "tool.execution",
       message: "failed",
     })
+    // A wrapped error with no message of its own keeps the tool's message and the fallback code.
+    expect(toSessionError(new Tool.Error({ message: "failed", error: new Error("") }))).toEqual({
+      type: "tool.execution",
+      message: "failed",
+    })
   })
 
   test("names a tool failure by its code, whatever error it wraps", () => {

@@ -187,7 +187,7 @@ describe("SessionTurn.current after a history was cut short of an idle marker", 
 
         const steer = yield* session.prompt({ sessionID, text: "P", resume: false })
         expect(steer.delivery).toBe("steer")
-        expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(1)
+        expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 1, user: true })
 
         expect(yield* SessionTurn.current(db, sessionID)).toMatchObject({
           boundary: undefined,
@@ -207,7 +207,7 @@ describe("SessionTurn.current after a history was cut short of an idle marker", 
         const sessionID = yield* cut.make
 
         const queued = yield* session.prompt({ sessionID, text: "P", delivery: "queue", resume: false })
-        expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toBe(1)
+        expect(yield* SessionInbox.promote(db, bus, sessionID, "input")).toEqual({ delivered: 1, user: true })
         const row = yield* db
           .select({ seq: SessionMessageTable.seq })
           .from(SessionMessageTable)
@@ -256,7 +256,10 @@ describe("SessionTurn.current and a synthetic message that a caller admits", () 
           resume: false,
         })
         expect(fallback.delivery).toBe(delivery)
-        expect(yield* SessionInbox.promote(db, bus, created.id, delivery === "steer" ? "steer" : "input")).toBeGreaterThan(0)
+        expect(yield* SessionInbox.promote(db, bus, created.id, delivery === "steer" ? "steer" : "input")).toEqual({
+          delivered: delivery === "steer" ? 2 : 1,
+          user: false,
+        })
 
         expect(yield* SessionTurn.current(db, created.id)).toMatchObject({ fallback: undefined, notices: {} })
       }),

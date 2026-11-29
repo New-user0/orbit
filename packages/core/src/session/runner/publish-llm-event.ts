@@ -347,7 +347,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       assistantMessageID,
       id: event.id,
       error: {
-        type: "tool.input-json",
+        type: Tool.ErrorCode.InputJson,
         message: "Tool call arguments were malformed JSON and were not executed. Retry with valid JSON.",
       },
       ...failureSnapshot(tool),
@@ -514,7 +514,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
             sessionID: input.sessionID,
             assistantMessageID,
             id: event.id,
-            error: { type: "tool.execution", message: stringify(event.result.value) },
+            error: { type: Tool.ErrorCode.Execution, message: stringify(event.result.value) },
             ...failureSnapshot(tool),
             executed,
             resultState,
@@ -545,7 +545,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
           error:
             event.message === `Unknown tool: ${event.name}`
               ? { type: "tool.unknown", message: event.message }
-              : { type: "tool.execution", message: event.message },
+              : { type: Tool.ErrorCode.Execution, message: event.message },
           ...failureSnapshot(tool),
           executed: tool.providerExecuted,
           resultState: providerState(event.providerMetadata),

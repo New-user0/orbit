@@ -136,6 +136,25 @@ test("provider-executed success derives content and retains provider result stat
   })
 })
 
+test("a provider-executed error result fails the call with the fallback code", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true })))
+  await Effect.runPromise(
+    publisher.publish(
+      LLMEvent.toolResult({
+        id: call.id,
+        name: call.name,
+        result: { type: "error", value: { reason: "blocked" } },
+        providerExecuted: true,
+      }),
+    ),
+  )
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    error: { type: "tool.execution", message: '{"reason":"blocked"}' },
+    executed: true,
+  })
+})
+
 testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),

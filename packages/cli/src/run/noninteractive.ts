@@ -14,6 +14,7 @@ import { errorMessage } from "../util/error"
 import { waitForBackground } from "@orbit/flow/background"
 import { Event } from "@orbit/schema/event"
 import { SessionMessage } from "@orbit/schema/session-message"
+import { Tool } from "@orbit/schema/tool"
 import { EOL } from "node:os"
 import { Option, Schema } from "effect"
 import {
@@ -735,7 +736,7 @@ export async function runNonInteractivePrompt(input: Input) {
         renderedTools.add(key)
         if (input.compatibility === "v1" && (permissionRejected || formCancelled)) continue
         if (!emit("tool_use", time, { part })) {
-          if (event.data.error.type === "tool.input-truncated" && input.compatibility !== "v1") {
+          if (event.data.error.type === Tool.ErrorCode.InputTruncated && input.compatibility !== "v1") {
             noteTruncated(event.data.assistantMessageID, current.tool)
             continue
           }
@@ -957,7 +958,7 @@ export async function runNonInteractivePrompt(input: Input) {
         }
         renderedTools.add(key)
         if (emit("tool_use", timestamp, { part })) continue
-        if (item.state.status === "error" && item.state.error.type === "tool.input-truncated") {
+        if (item.state.status === "error" && item.state.error.type === Tool.ErrorCode.InputTruncated) {
           noteTruncated(message.id, item.name)
           continue
         }
