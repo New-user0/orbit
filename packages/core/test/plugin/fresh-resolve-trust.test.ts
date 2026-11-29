@@ -3,6 +3,7 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Directory, type Entry } from "@orbit/schema/config"
+// @ts-expect-error sweep-m6-b-plugins-2 adds this module; remove the directive with the build.
 import { folders } from "@orbit/plugin/fresh-resolve.bun"
 import { Config } from "@orbit/core/config"
 import { ConfigPluginSource } from "@orbit/core/config/plugin/source"
@@ -43,8 +44,10 @@ const loaded = (repo: string, entries: Entry[]) =>
     const plugins = yield* ConfigPluginSource.Service
     const operations = (yield* plugins.operations()).filter((item) => item.type === "add")
     const modules = yield* PluginModule.make()
-    const ids = yield* Effect.forEach(operations, (operation) => Effect.map(modules.load(operation), (item) => item.id))
-    return { ids, folders: folders().map((folder) => path.basename(folder)) }
+    const ids = yield* Effect.forEach(operations, (operation) =>
+      Effect.map(modules.load(operation), (item) => ("id" in item ? item.id : "pending")),
+    )
+    return { ids, folders: folders().map((folder: string) => path.basename(folder)) }
   }).pipe(Effect.scoped, Effect.provide(source(repo, entries)))
 
 describe("the fresh resolver of a local plugin", () => {
