@@ -5,6 +5,7 @@ import { Document, Info } from "@orbit/schema/config"
 import { Context, Effect, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Config } from "@orbit/core/config"
+import { DevicePath } from "@orbit/core/device-path"
 import { Formatter } from "@orbit/core/formatter"
 import { Location } from "@orbit/core/location"
 import { Lsp } from "@orbit/core/lsp/index"
@@ -12,7 +13,9 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { LinkShare } from "@orbit/util/link-share"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
@@ -28,8 +31,47 @@ const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 // `~`, the Git Bash, Cygwin and WSL drive forms and a trailing dot or space are spellings that the tool resolves before
 // the file reaches these services; lsp-diagnostics.test.ts pins them through the plugin. UNC and device paths are
 // refused earlier still, by FileAccess (file-access.test.ts).
+// The file system every service in the layout uses, recording the string arguments of each call. A call that names a
+// share or a device is recorded and then answered as for a missing file, so it never reaches a host or opens a device;
+// `links` answers `readLink` for the paths it names, as a link to a share would.
+const recording = () => {
+  const state = { calls: [] as string[][], links: new Map<string, string>(), missing: "" }
+  const layer = Layer.effect(
+    FSUtil.Service,
+    FSUtil.Service.pipe(
+      Effect.map((real) =>
+        FSUtil.Service.of(
+          Object.fromEntries(
+            Object.entries(real).map(([name, value]) => [
+              name,
+              typeof value !== "function"
+                ? value
+                : (...args: unknown[]) => {
+                    state.calls.push(args.filter((arg): arg is string => typeof arg === "string"))
+                    const link = name === "readLink" && typeof args[0] === "string" ? state.links.get(args[0]) : undefined
+                    if (link !== undefined) return Effect.succeed(link)
+                    return value.apply(
+                      real,
+                      args.map((arg) => (typeof arg === "string" && reaches(arg) ? state.missing : arg)),
+                    )
+                  },
+            ]),
+          ) as unknown as FSUtil.Interface,
+        ),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+  return { state, layer }
+}
+
+// A share or device spelling, and on POSIX anything in `/dev`.
+const reaches = (file: string) =>
+  LinkShare.isShare(file) ||
+  (path.isAbsolute(file) && DevicePath.blocked(file)) ||
+  (process.platform !== "win32" && (file === "/dev" || file.startsWith("/dev/")))
+
 describe("language servers and formatters for a file outside the project", () => {
-  const layout = Effect.gen(function* () {
+  const layoutWith = (filesystem?: Layer.Layer<FSUtil.Service>) => Effect.gen(function* () {
     const root = (yield* tmpdirScoped()).path
     const marker = path.join(root, "opened.txt")
     const project = path.join(root, "project")
@@ -55,6 +97,7 @@ describe("language servers and formatters for a file outside the project", () =>
     const context = yield* Layer.build(
       AppNodeBuilder.build(LayerNode.group([Lsp.node, Formatter.node, ProjectTrust.node, WorkspaceTrust.node]), [
         Config.node.replace(config),
+        ...(filesystem === undefined ? [] : [FSUtil.node.replace(filesystem)]),
         Global.node.replace(tempGlobalLayer),
         WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
         Location.node.replace(
@@ -80,6 +123,7 @@ describe("language servers and formatters for a file outside the project", () =>
       services: Layer.succeedContext(context),
     }
   })
+  const layout = layoutWith()
 
   const opened = (marker: string) => Effect.promise(() => Bun.file(marker).text())
 
@@ -161,6 +205,54 @@ describe("language servers and formatters for a file outside the project", () =>
     }),
   )
 
+  // FU-M3-112 (c), classes 4 and 6: a file that is a share or device spelling, or that a link in the trusted project
+  // leads to one, is refused before any file system call names the share or the device: no stat of `\\host\share\.git`
+  // while looking for its owner. The links to a share are answered by the recording file system (making one needs a
+  // host); the POSIX link to a device is a real one. Mutation: drop the share and device check in `trustedAt`.
+  it.live("a link to a share or device is refused before any file system call", () =>
+    Effect.gen(function* () {
+      const fsCalls = recording()
+      const { root, project, services } = yield* layoutWith(fsCalls.layer)
+      fsCalls.state.missing = path.join(root, "no-such-target")
+      yield* Effect.promise(() => fs.symlink(path.join(project, "sub"), path.join(project, "inlink"), "junction"))
+      const share = "\\\\orbit.invalid\\share"
+      const windows = process.platform === "win32"
+      if (windows) {
+        fsCalls.state.links.set(path.join(project, "to-share"), share)
+        fsCalls.state.links.set(path.join(project, "to-unc"), "\\\\?\\UNC\\orbit.invalid\\share")
+        fsCalls.state.links.set(path.join(project, "to-pipe"), "\\\\.\\pipe\\orbit-x")
+      }
+      if (!windows) yield* Effect.promise(() => fs.symlink("/dev/zero", path.join(project, "to-device")))
+      const rows: ReadonlyArray<readonly [string, string]> = windows
+        ? [
+            ["a link in the project to a share", path.join(project, "to-share", "f.fake")],
+            ["a link in the project to a \\\\?\\UNC share", path.join(project, "to-unc", "f.fake")],
+            ["a link in the project to a pipe", path.join(project, "to-pipe")],
+            ["a share", `${share}\\f.fake`],
+            ["a \\\\?\\UNC share", "\\\\?\\UNC\\orbit.invalid\\share\\f.fake"],
+            ["a pipe", "\\\\.\\pipe\\orbit-x"],
+            ["a device name in the project", path.join(project, "CON")],
+          ]
+        : [
+            ["a link in the project to a device", path.join(project, "to-device")],
+            ["a device", "/dev/zero"],
+          ]
+      const ask = (file: string) =>
+        Effect.gen(function* () {
+          const trust = yield* ProjectTrust.Service
+          fsCalls.state.calls.length = 0
+          const allowed = yield* trust.trustedAt(file)
+          return { allowed, calls: fsCalls.state.calls.filter((args) => args.some(reaches)) }
+        }).pipe(Effect.provide(services))
+      const found = yield* Effect.forEach(rows, ([name, file]) => ask(file).pipe(Effect.map((answer) => ({ name, ...answer }))))
+      expect(found).toEqual(rows.map(([name]) => ({ name, allowed: false, calls: [] })))
+      // The control: a link inside the project is trusted, and the recording file system saw the question's calls.
+      const control = yield* ask(path.join(project, "inlink", "a.fake"))
+      expect(control).toEqual({ allowed: true, calls: [] })
+      expect(fsCalls.state.calls.length).toBeGreaterThan(0)
+    }),
+  )
+
   // A linked worktree has a `.git` file, not a folder, and is a folder of its own: trusting the repository it was made
   // from does not trust it, and a grant of its own does.
   it.live("a linked worktree of a trusted repository needs a grant of its own", () =>
@@ -235,6 +327,26 @@ describe("language servers and formatters for a file outside the project", () =>
       expect(text).toContain("in.fake")
       expect(text).toContain("ok.fake")
       expect(text).not.toContain("out.fake")
+    }),
+  )
+
+  // FU-M4-138 (a): the reminder drain asks the file's own folder again, so a folder revoked after its file was synced
+  // gives nothing at the next drain. The file in the project, still trusted, is the control. Mutation: drop `allowed`
+  // in `current`.
+  it.live("a file whose outside folder was revoked is not drained", () =>
+    Effect.gen(function* () {
+      const { project, trusted, trust, services } = yield* layout
+      const inside = path.join(project, "sub", "in.fake")
+      const outside = path.join(trusted, "ok.fake")
+      yield* Effect.promise(() => Promise.all([inside, outside].map((file) => Bun.write(file, "an ERROR\n"))))
+      yield* Effect.gen(function* () {
+        const lsp = yield* Lsp.Service
+        const synced = yield* lsp.diagnostics([inside, outside])
+        expect(Object.keys(synced).sort()).toEqual([inside, outside].sort())
+        expect(Object.keys(yield* lsp.current([inside, outside])).sort()).toEqual([inside, outside].sort())
+        yield* trust.revoke(trusted)
+        expect(Object.keys(yield* lsp.current([inside, outside]))).toEqual([inside])
+      }).pipe(Effect.provide(services))
     }),
   )
 

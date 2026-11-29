@@ -44,7 +44,13 @@ const SOURCE = ["plain", "multi", "impl here", "fn here", "list", "single", "out
  * folder is a git repository when `repo` is set.
  */
 const project = <A, E>(
-  options: { readonly flags?: readonly string[]; readonly repo?: boolean; readonly untrusted?: boolean },
+  // `granted` trusts only the project's folder, so a file in another folder has an untrusted owner.
+  options: {
+    readonly flags?: readonly string[]
+    readonly repo?: boolean
+    readonly untrusted?: boolean
+    readonly granted?: boolean
+  },
   body: (fixture: {
     readonly directory: string
     readonly file: string
@@ -74,6 +80,8 @@ const project = <A, E>(
       }),
     ])
     return yield* Effect.gen(function* () {
+      const workspace = yield* WorkspaceTrust.Service
+      if (options.granted) yield* workspace.grant(directory, { persist: false, via: "test" })
       const registry = yield* Tool.Service
       const call = (input: Record<string, unknown>) =>
         executeTool(registry, {
@@ -95,10 +103,10 @@ const project = <A, E>(
       return yield* body({ directory, file, log, marker, call })
     }).pipe(
       Effect.provide(
-        AppNodeBuilder.build(LayerNode.group([Tool.node, lspToolNode]), [
+        AppNodeBuilder.build(LayerNode.group([Tool.node, lspToolNode, WorkspaceTrust.node]), [
           Config.node.replace(config),
           Permission.node.replace(allowAllPermission),
-          ...(options.untrusted
+          ...(options.untrusted || options.granted
             ? [
                 Global.node.replace(tempGlobalLayer),
                 WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
@@ -471,6 +479,45 @@ describe("LSP tool", () => {
         expect(yield* Effect.promise(() => Bun.file(log).text())).toBe("")
       }),
     ),
+  )
+
+  // FU-M3-112 (b): the diagnostics action says why language servers stay off for a file, in the words `request` uses,
+  // and keeps "No language server is available" for a trusted file that has no server. Mutation: restore the single
+  // message for an empty answer.
+  it.live("diagnostics of a refused file say why language servers stay off", () =>
+    Effect.gen(function* () {
+      const untrusted = yield* project({ untrusted: true }, ({ call, marker }) =>
+        Effect.gen(function* () {
+          const found = yield* call({ action: "diagnostics" })
+          expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("")
+          return found.text
+        }),
+      )
+      expect(untrusted).toContain("Language servers stay off until this folder is trusted.")
+      expect(untrusted).not.toContain("No language server is available")
+      // A folder with no marker owns itself, and only the project's folder is granted.
+      const elsewhere = (yield* tmpdirScoped()).path
+      const outside = yield* project({ granted: true }, ({ call, marker }) =>
+        Effect.gen(function* () {
+          const file = path.join(elsewhere, "outside.fake")
+          yield* Effect.promise(() => Bun.write(file, "an ERROR\n"))
+          const found = yield* call({ action: "diagnostics", path: file })
+          expect(yield* Effect.promise(() => Bun.file(marker).text())).not.toContain("outside.fake")
+          return found.text
+        }),
+      )
+      expect(outside).toContain("Language servers stay off for a file whose folder is not trusted.")
+      expect(outside).not.toContain("No language server is available")
+      // The trusted control: a file in the granted project whose extension no server handles.
+      const control = yield* project({ granted: true }, ({ call, directory }) =>
+        Effect.gen(function* () {
+          const file = path.join(directory, "notes.none")
+          yield* Effect.promise(() => Bun.write(file, "text\n"))
+          return (yield* call({ action: "diagnostics", path: file })).text
+        }),
+      )
+      expect(control).toBe("No language server is available for notes.none.")
+    }),
   )
 })
 

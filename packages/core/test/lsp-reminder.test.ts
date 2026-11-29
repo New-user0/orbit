@@ -1,4 +1,6 @@
 import { describe, expect } from "bun:test"
+import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Document, Info } from "@orbit/schema/config"
 import { Tool } from "@orbit/schema/tool"
@@ -24,6 +26,8 @@ import type { SessionReminders } from "@orbit/core/session/reminders"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import { runProgram } from "./fixture/run-program"
+import { shortName } from "./fixture/short-name"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -619,3 +623,140 @@ describe("language-server requests", () => {
     }),
   )
 })
+
+const alive = (pid: number) =>
+  Effect.sync(() => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  })
+
+// What `read` gives once `done` holds, or after three seconds what it gives then, so a failure shows the value.
+const settled = <A>(read: () => Effect.Effect<A>, done: (value: A) => boolean) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const value = yield* read()
+      if (done(value)) return value
+      yield* Effect.sleep("100 millis")
+    }
+    return yield* read()
+  })
+
+// FU-M4-138 (b), forced timing: the fake server exits on a text the test sends (EXIT), right after it publishes, so the
+// drain always comes after the exit. A dead client must not answer `current` from what it published, and the next touch
+// starts a new server, as a first touch does. Mutation: keep the client in `running` (and its `published` map).
+describe("a language server that exits", () => {
+  it.live("a server that exits right after publishing leaves no diagnostics behind", () =>
+    Effect.gen(function* () {
+      const pidFile = path.join((yield* tmpdirScoped()).path, "pid.txt")
+      const h = yield* setup([`--pid=${pidFile}`])
+      const first = Number(yield* Effect.promise(() => Bun.file(pidFile).text()))
+      const file = path.join(h.place.directory, "exit.fake")
+      yield* Effect.promise(() => Bun.write(file, "an ERROR\nEXIT\n"))
+      yield* h.lsp.diagnostics([file])
+      // The process is gone before the drain reads what it published.
+      expect(yield* settled(() => alive(first), (up) => !up)).toBe(false)
+      expect(yield* settled(() => h.lsp.current([file]), (found) => found[file] === undefined)).toEqual({})
+      const next = path.join(h.place.directory, "next.fake")
+      yield* Effect.promise(() => Bun.write(next, "an ERROR\n"))
+      const found = yield* h.lsp.diagnostics([next])
+      expect(found[next]?.map((item) => item.message)).toContain("found ERROR")
+      expect(Number(yield* Effect.promise(() => Bun.file(pidFile).text()))).not.toBe(first)
+    }), 20_000,
+  )
+
+  it.live("control: a live server keeps what it published", () =>
+    Effect.gen(function* () {
+      const pidFile = path.join((yield* tmpdirScoped()).path, "pid.txt")
+      const h = yield* setup([`--pid=${pidFile}`])
+      const pid = Number(yield* Effect.promise(() => Bun.file(pidFile).text()))
+      const file = path.join(h.place.directory, "live.fake")
+      yield* Effect.promise(() => Bun.write(file, "an ERROR\n"))
+      yield* h.lsp.diagnostics([file])
+      expect(yield* alive(pid)).toBe(true)
+      expect((yield* h.lsp.current([file]))[file]?.map((item) => item.message)).toContain("found ERROR")
+    }), 10_000,
+  )
+
+  // The server exits while a request waits for its answer: the request fails with the exit, and does not wait forever.
+  it.live("a request that waits when the server exits fails with the exit error", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      const file = path.join(h.place.directory, "wait.fake")
+      yield* Effect.promise(() => Bun.write(file, "text\n"))
+      const outcome = yield* h.lsp.send("orbit/exit", file, {}).pipe(Effect.flip, Effect.timeoutOption("3 seconds"))
+      expect(outcome._tag).toBe("Some")
+      expect(outcome._tag === "Some" ? outcome.value.message : "").toContain("exited")
+    }), 10_000,
+  )
+})
+
+// FU-M4-138 (c): the server publishes under the file's real long path, and the drain is asked by another spelling of
+// the same file: a junction (a symlink on POSIX), a subst drive and an 8.3 short name. The same spelling is the control.
+// Mutation: a lexical `keyOf`.
+const LONG = "a long folder name"
+// Decided once at load, so a row that cannot run is reported as skipped and not as a pass.
+const hasShortNames = await (async () => {
+  if (process.platform !== "win32") return false
+  const probe = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-probe-"))
+  await fs.mkdir(path.join(probe, LONG))
+  const found = await shortName(probe, LONG)
+  await fs.rm(probe, { recursive: true, force: true })
+  return found !== undefined
+})()
+
+describe("a touched file spelled another way", () => {
+  const spellings: ReadonlyArray<readonly [string, boolean]> = [
+    ["the same spelling", true],
+    ["a junction", true],
+    ["a subst drive", process.platform === "win32"],
+    ["an 8.3 short name", hasShortNames],
+  ]
+  for (const [name, available] of spellings)
+    (available ? it.live : it.live.skip)(`a touched file found by another spelling drains its diagnostics: ${name}`, () =>
+      Effect.gen(function* () {
+        const h = yield* setup()
+        const folder = path.join(h.place.directory, LONG)
+        const file = path.join(folder, "x.fake")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(folder, { recursive: true })
+          await Bun.write(file, "an ERROR\n")
+        })
+        const published = yield* h.lsp.diagnostics([file])
+        expect(published[file]?.map((item) => item.message)).toContain("found ERROR")
+        const spelled = yield* spell(name, h.place.directory, folder)
+        const session = yield* h.create()
+        yield* h.collector.touch(session.id, [path.join(spelled, "x.fake")], {})
+        expect(JSON.stringify(content(yield* reminder(h, session)))).toContain("found ERROR")
+      }), 15_000,
+    )
+})
+
+// The folder by the named spelling. A subst drive is removed when the test ends.
+const spell = (name: string, directory: string, folder: string) =>
+  Effect.gen(function* () {
+    if (name === "the same spelling") return folder
+    if (name === "a junction") {
+      const link = path.join(directory, "jn")
+      yield* Effect.promise(() => fs.symlink(folder, link, "junction"))
+      return link
+    }
+    if (name === "an 8.3 short name") {
+      const short = yield* Effect.promise(() => shortName(directory, LONG))
+      if (short === undefined) return yield* Effect.die(new Error("no 8.3 name"))
+      return path.join(directory, short)
+    }
+    const free = yield* Effect.promise(async () => {
+      for (const letter of "QRSTUVWXYZ")
+        if (await fs.stat(`${letter}:\\`).then(() => false, () => true)) return letter
+      return undefined
+    })
+    if (free === undefined) return yield* Effect.die(new Error("no free drive letter for subst"))
+    const drive = `${free}:`
+    expect((yield* Effect.promise(() => runProgram(["subst", drive, directory]))).exitCode).toBe(0)
+    yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["subst", drive, "/D"])))
+    return path.join(`${drive}\\`, LONG)
+  })

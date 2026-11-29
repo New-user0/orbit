@@ -58,6 +58,8 @@ const publish = (uri: string, diagnostics: ReturnType<typeof found>) =>
 const remember = (uri: string, text: string) => {
   texts.set(uri, text)
   lateReady.delete(uri)
+  // A text with EXIT in it is published and then the server exits, so a test decides the moment by the text it sends.
+  if (text.includes("EXIT")) return publish(uri, found(text, uri)).then(() => process.exit(0))
   if (text.includes("LATE"))
     setTimeout(
       () => {
@@ -95,6 +97,8 @@ connection.onRequest("initialize", async (params: { rootUri: string }) => {
   }
 })
 connection.onRequest("shutdown", () => null)
+// `orbit/exit` is never answered: the server exits while the request waits.
+connection.onRequest("orbit/exit", () => process.exit(0))
 connection.onNotification("exit", () => process.exit(0))
 // `--marker=<file>` appends a line to the file for every document the server is told to open, so a test can tell that
 // a server read a file at all.

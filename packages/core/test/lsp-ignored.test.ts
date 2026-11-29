@@ -161,6 +161,38 @@ describe("Lsp.ignored", () => {
     }),
   )
 
+  // FU-M3-154 (a), D1: paths are asked about in batches of 50, as the reference does, and a batch that git refuses costs
+  // only its own paths. A path in a nested repository makes `check-ignore` exit 128 for its whole batch. 120 results:
+  // three ignored ones in the first batch, the nested path in the second, two ignored ones in the third. The control has
+  // a clean second batch. Mutation: one batch for all paths.
+  it.live("a failing batch hides nothing only for its own 50 paths", () =>
+    Effect.gen(function* () {
+      const { real } = yield* repository
+      yield* Effect.promise(async () => {
+        const nested = path.join(real, "nested")
+        await fs.mkdir(nested, { recursive: true })
+        await initRepo(nested)
+        await Bun.write(path.join(nested, "x.fake"), "x")
+        const add = Bun.spawn(["git", "add", "nested"], { cwd: real, stdout: "ignore", stderr: "ignore" })
+        expect(await add.exited).toBe(0)
+      })
+      const service = yield* lsp(real)
+      const ignoredAt = new Set([0, 1, 2, 105, 110])
+      const results = (second: string) =>
+        Array.from({ length: 120 }, (_, index) =>
+          index === 60
+            ? second
+            : ignoredAt.has(index)
+              ? path.join(real, "ignored", `i${index}.fake`)
+              : path.join(real, "src", `p${index}.fake`),
+        )
+      const expected = [...ignoredAt].map((index) => path.join(real, "ignored", `i${index}.fake`)).sort()
+      // The control: every batch is clean.
+      expect([...(yield* service.ignored(results(path.join(real, "src", "p60.fake"))))].sort()).toEqual(expected)
+      expect([...(yield* service.ignored(results(path.join(real, "nested", "x.fake"))))].sort()).toEqual(expected)
+    }), 20_000,
+  )
+
   it.live("asks nothing while the folder is untrusted", () =>
     Effect.gen(function* () {
       const { root, real } = yield* repository

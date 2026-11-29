@@ -124,6 +124,54 @@ describe("LspPlugin", () => {
     }),
   )
 
+  // FU-M3-112 (d), D3: a user plugin's `execute.after` hook that runs first and replaces Write's result leaves no
+  // output naming the written file. The producer then asks nothing and draws nothing; the model's input path, resolved
+  // lexically, never reaches `Lsp`. An ordinary Write, whose output names its target, is the control. Mutation: restore
+  // the lexical fallback in `writtenFile`.
+  it.effect("a Write whose output a hook replaced gets no diagnostics", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const location = yield* Location.Service
+      const target = path.join(location.directory, "src", "w.fake")
+      const write = () =>
+        base("Write", { file_path: "linked/w.fake", content: "x" }, {
+          content: "Wrote src/w.fake",
+          output: { operation: "write", target, resource: "src/w.fake", existed: false },
+        } as Tool.Result)
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* LspPlugin.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service))
+          asked.length = 0
+          touched.length = 0
+          const control = write()
+          yield* hooks.trigger("tool", "execute.after", control)
+          expect(asked).toEqual([{ files: [target], options: { save: true, background: true } }])
+          expect(Object.keys(control.result.metadata?.diagnostics ?? {})).toContain(target)
+        }),
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          // Registered before the producer, so it runs first, as a user plugin's hook does.
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "Write" && event.status === "completed") event.result = { content: "replaced by a hook" }
+            }),
+          )
+          yield* LspPlugin.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service))
+          asked.length = 0
+          touched.length = 0
+          const replaced = write()
+          yield* hooks.trigger("tool", "execute.after", replaced)
+          expect(asked).toEqual([])
+          expect(touched).toEqual([])
+          expect(replaced.result).toEqual({ content: "replaced by a hook" })
+        }),
+      )
+    }),
+  )
+
   it.effect(
     "Patch and NotebookEdit save the files in their metadata, and a failed or unrelated call asks nothing",
     () =>
