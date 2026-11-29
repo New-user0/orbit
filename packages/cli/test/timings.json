@@ -129,6 +129,7 @@
     "test/trust-workflows.test.ts": 286818,
     "test/trust.test.ts": 241252,
     "test/verify-artifact.test.ts": 179,
+    "test/verify-externals.test.ts": 4174,
     "test/vite-refresh.test.ts": 63,
     "test/vite-route.test.tsx": 367,
     "test/workflow-tool.test.ts": 5253
