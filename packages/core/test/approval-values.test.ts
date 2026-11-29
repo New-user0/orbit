@@ -140,7 +140,18 @@ const spellings: {
   },
 ]
 
-const tools = ["Edit", "Write", "NotebookEdit", "Patch", "Patch (move)", "Patch (move onto)", "Patch (add over)", "Read", "LSP"] as const
+const tools = [
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "Patch",
+  "Patch (move)",
+  "Patch (move onto)",
+  "Patch (move then update)",
+  "Patch (add over)",
+  "Read",
+  "LSP",
+] as const
 
 describe("approval values: the request carries what the tool acts on", () => {
   for (const trusted of [false, true])
@@ -169,7 +180,8 @@ describe("approval values: the request carries what the tool acts on", () => {
                   if (spelling.link) await fs.symlink(outside.path, path.join(project.path, "linked"), "junction")
                   if (tool !== "Write") await fs.writeFile(real, tool === "NotebookEdit" ? notebook : "alpha\n")
                   // The destination a move replaces.
-                  if (tool === "Patch (move onto)") await fs.writeFile(path.join(folder, "file-moved.txt"), "omega\n")
+                  if (tool === "Patch (move onto)" || tool === "Patch (move then update)")
+                    await fs.writeFile(path.join(folder, "file-moved.txt"), "omega\n")
                 })
                 const input: Record<string, unknown> =
                   tool === "Edit"
@@ -186,12 +198,18 @@ describe("approval values: the request carries what the tool acts on", () => {
                             ? {
                                 patchText: `*** Begin Patch\n*** Update File: ${spelled}\n*** Move to: ${moved}\n@@\n-alpha\n+beta\n*** End Patch`,
                               }
-                            : tool === "Patch (add over)"
-                              ? { patchText: `*** Begin Patch\n*** Add File: ${spelled}\n+beta\n*** End Patch` }
-                              : tool === "LSP"
-                          ? { action: "diagnostics", path: spelled }
-                          : { file_path: spelled }
-                const moves = tool === "Patch (move)" || tool === "Patch (move onto)"
+                            : tool === "Patch (move then update)"
+                              ? {
+                                  // FU-M3-140: the second hunk changes what the move left, not the file it replaced.
+                                  patchText: `*** Begin Patch\n*** Update File: ${spelled}\n*** Move to: ${moved}\n@@\n-alpha\n+beta\n*** Update File: ${moved}\n@@\n-beta\n+gamma\n*** End Patch`,
+                                }
+                              : tool === "Patch (add over)"
+                                ? { patchText: `*** Begin Patch\n*** Add File: ${spelled}\n+beta\n*** End Patch` }
+                                : tool === "LSP"
+                                  ? { action: "diagnostics", path: spelled }
+                                  : { file_path: spelled }
+                const moves =
+                  tool === "Patch (move)" || tool === "Patch (move onto)" || tool === "Patch (move then update)"
                 const call = withAdded(input)
                 const assertions: Permission.AssertInput[] = []
                 // The places the tool reports as its first act, for a client to name when no rule asks about the call.
@@ -244,19 +262,34 @@ describe("approval values: the request carries what the tool acts on", () => {
                           ? content(path.join(folder, "file-moved.txt"))
                           : "",
                 )
-                if (tool === "Edit" || tool === "Patch" || tool === "Patch (add over)" || moves)
+                if (tool === "Patch (move then update)") expect(acted).toBe("gamma\n")
+                if (
+                  tool === "Edit" ||
+                  tool === "Patch" ||
+                  tool === "Patch (add over)" ||
+                  (moves && tool !== "Patch (move then update)")
+                )
                   expect(acted).toBe("beta\n")
                 if (tool === "Write") expect(acted).toBe("written\n")
                 if (tool === "NotebookEdit") expect(acted).toContain("print(2)")
 
                 // Each diff names the place it will be written to, and a moved file the place it comes from.
-                const files = (request!.metadata?.files ?? []) as { file: string; place?: string; from?: string }[]
+                const files = (request!.metadata?.files ?? []) as {
+                  file: string
+                  patch: string
+                  place?: string
+                  from?: string
+                }[]
                 if (tool !== "Read" && tool !== "LSP") {
                   // A move onto an existing file also shows what it replaces, at the destination.
-                  expect(files).toHaveLength(tool === "Patch (move onto)" ? 2 : 1)
+                  expect(files).toHaveLength(
+                    tool === "Patch (move then update)" ? 3 : tool === "Patch (move onto)" ? 2 : 1,
+                  )
                   for (const file of files) expect(same([file.place!])).toEqual(same([places.at(-1)!]))
                   if (moves) expect(same([files[0]!.from!])).toEqual(same([places[0]!]))
                 }
+                // The last change a patch shows leaves exactly the bytes the runner wrote (FU-M3-140).
+                if (tool.startsWith("Patch")) expect(after(files.at(-1)!.patch)).toBe(acted)
                 // Where a link leads, on every entry of a file change and on both ends of a move, and on nothing else
                 // (m5-link-warning, class 8).
                 const leads = spelling.link ? outside.path : spelling.alias ? path.join(project.path, "src") : undefined
@@ -370,6 +403,16 @@ const withTools = <A, E, R>(
       ]),
     ),
   )
+
+// The text a diff of a file of a few lines leaves: every line is context or added.
+function after(diff: string) {
+  const lines = diff.split("\n")
+  return lines
+    .slice(lines.findIndex((line) => line.startsWith("@@")))
+    .filter((line) => line.startsWith(" ") || line.startsWith("+"))
+    .map((line) => `${line.slice(1)}\n`)
+    .join("")
+}
 
 // The recorded rows name no temporary folder: the project and the outside folder are tokens, in whichever slash style
 // the tool wrote them, and the folders' own names are tokens too.

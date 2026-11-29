@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
@@ -59,9 +59,10 @@ const readToolNode = makeLocationNode({
   ],
 })
 
-// The real read, ledger, bus and file system: only the permission prompt is replaced.
+// The real read, ledger, bus and file system: only the permission prompt is replaced, and, where a test says so, the
+// instruction-file loader.
 const config = Config.testLayer()
-const it = testEffect(
+const stack = (triggers?: Layer.Layer<InstructionTriggers.Service>) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -92,9 +93,10 @@ const it = testEffect(
       Config.node.replace(config),
       Image.node.replace(AppNodeBuilder.build(Image.node, [Config.node.replace(config)])),
       WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
+      ...(triggers ? [InstructionTriggers.node.replace(triggers)] : []),
     ],
-  ),
-)
+  )
+const it = testEffect(stack())
 
 const readCall = (
   sessionID: Session.ID,
@@ -267,4 +269,59 @@ describe("Read repeat stubs", () => {
       expect(text(second)).toContain("notes.txt")
     }),
   )
+
+  // FU-M3-080 (a), forced: Read is cancelled when the person steers, and the instruction files near a file load inside
+  // the call. A read stopped while they load returns nothing to the model, so it must leave no repeat-read mark: the next
+  // identical read shows the text, not the stub. The loader waits on a Deferred, so the interrupt lands inside it every
+  // time.
+  const pages: ReadonlyArray<readonly [string, ReadToolFileSystem.PageInput, string]> = [
+    ["the whole file", {}, "1: one"],
+    ["a page", { offset: 2, limit: 1 }, "2: two"],
+  ]
+  // Its own runner: the layers of the suite's runner would be shared with the stack built here, real loader included.
+  const alone = testEffect(Layer.empty)
+  for (const [name, page, shown] of pages)
+    for (const interrupted of [true, false])
+      alone.live(
+        interrupted
+          ? `a read cancelled while its instruction files load leaves no mark, so the same read shows the text again (${name})`
+          : `a read that completes leaves its mark, so the same read is the stub (${name}, control)`,
+        () =>
+          Effect.gen(function* () {
+            const entered = yield* Deferred.make<void>()
+            const release = yield* Deferred.make<void>()
+            const hold = { blocking: interrupted }
+            const triggers = Layer.succeed(
+              InstructionTriggers.Service,
+              InstructionTriggers.Service.of({
+                touched: () =>
+                  hold.blocking
+                    ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                    : Effect.void,
+              }),
+            )
+            yield* Effect.gen(function* () {
+              const { sessionID, registry } = yield* setup
+              const first = yield* executeTool(registry, readCall(sessionID, "a", "notes.txt", page)).pipe(
+                Effect.forkChild,
+              )
+              if (interrupted) {
+                yield* Deferred.await(entered)
+                yield* Fiber.interrupt(first)
+                yield* Deferred.succeed(release, undefined)
+                hold.blocking = false
+              }
+              if (!interrupted) expect(yield* Fiber.join(first)).toMatchObject({ status: "completed" })
+
+              const second = yield* executeTool(registry, readCall(sessionID, "b", "notes.txt", page))
+              expect(second).toMatchObject({ status: "completed" })
+              if (interrupted) {
+                expect(text(second)).toContain(shown)
+                expect(second.metadata?.unchanged).not.toBe(true)
+                expect(JSON.stringify(second.content)).not.toContain(ReadTool.unchangedStub("notes.txt"))
+              }
+              if (!interrupted) expect(second).toMatchObject({ content: unchanged, metadata: { unchanged: true } })
+            }).pipe(Effect.provide(stack(triggers)))
+          }),
+      )
 })

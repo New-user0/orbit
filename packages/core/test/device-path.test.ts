@@ -77,6 +77,32 @@ const cases: ReadonlyArray<readonly [NodeJS.Platform, string, boolean]> = [
   ["darwin", "/work/COM1", false],
   // The Unix devices are not Windows paths.
   ["win32", "/dev/zero", false],
+  // FU-M3-078: the kernel log and the tracing pipes block a read until the kernel writes, though `stat` calls them
+  // regular files, so only the list refuses them.
+  ["linux", "/proc/kmsg", true],
+  ["linux", "/proc/./kmsg", true],
+  ["linux", "/tmp/../proc/kmsg", true],
+  ["linux", "/sys/kernel/tracing/trace_pipe", true],
+  ["linux", "/sys/kernel/debug/tracing/trace_pipe", true],
+  ["linux", "/sys/kernel/tracing/trace_pipe_raw", true],
+  ["linux", "/sys/kernel/debug/tracing/trace_pipe_raw", true],
+  ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace_pipe", true],
+  ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace_pipe_raw", true],
+  ["linux", "/sys/kernel/debug/tracing/per_cpu/cpu12/trace_pipe_raw", true],
+  ["darwin", "/proc/kmsg", true],
+  // A plain tracing file ends, and names that only look like the devices are files.
+  ["linux", "/sys/kernel/tracing/trace", false],
+  ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace", false],
+  ["linux", "/sys/kernel/tracing/per_cpu/cpux/trace_pipe", false],
+  ["linux", "/sys/kernel/tracing/trace_pipe.bak", false],
+  ["linux", "/home/me/sys/kernel/tracing/trace_pipe", false],
+  ["linux", "/proc/kmsg.bak", false],
+  ["linux", "/proc/kmsg/x", false],
+  ["linux", "/home/me/proc/kmsg", false],
+  // Not devices on Windows.
+  ["win32", "/proc/kmsg", false],
+  ["win32", "/sys/kernel/tracing/trace_pipe", false],
+  ["win32", "/sys/kernel/debug/tracing/per_cpu/cpu0/trace_pipe_raw", false],
 ]
 
 describe("DevicePath.blocked", () => {

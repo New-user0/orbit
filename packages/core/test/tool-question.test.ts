@@ -448,3 +448,87 @@ describe("QuestionTool", () => {
     }),
   )
 })
+
+// FU-M3-173: the field is `multiSelect`, as the reference names it, and `multiple` is still read as its old spelling, with
+// `multiSelect` winning. The decoded value alone decides the form that is drawn and how its answer is read, so a key the
+// model adds cannot show a person one question while another runs (classes 7 and 8).
+describe("QuestionTool multiSelect", () => {
+  const asked: Form.CreateInput[] = []
+  // A form answers as the field it drew: a list for a multi-select field, one value otherwise.
+  const answering = Layer.mock(Form.Service, {
+    ask: (input: Form.CreateInput) =>
+      Effect.sync((): Form.TerminalState => {
+        asked.push(input)
+        return {
+          status: "answered",
+          answer: { q0: input.fields[0]!.type === "multiselect" ? ["Dev", "Prod"] : "Dev" },
+        }
+      }),
+  })
+  const own = testEffect(
+    AppNodeBuilder.build(LayerNode.group([Tool.node, questionToolNode]), [
+      Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+      Form.node.replace(answering),
+      Image.node.replace(imagePassthrough),
+    ]),
+  )
+  const options = [
+    { label: "Dev", description: "Development", preview: "DEV-PREVIEW" },
+    { label: "Prod", description: "Production" },
+  ]
+  const rows: ReadonlyArray<readonly [string, Record<string, unknown>, "multiselect" | "string"]> = [
+    ["multiSelect: true, with a preview", { multiSelect: true }, "multiselect"],
+    ["the old multiple: true", { multiple: true }, "multiselect"],
+    ["multiSelect: false beside multiple: true", { multiSelect: false, multiple: true }, "string"],
+    ["neither (control)", {}, "string"],
+  ]
+
+  for (const [name, fields, type] of rows)
+    own.effect(
+      `reads multiSelect, and the old multiple, into one decoded value that decides the form and the answer: ${name}`,
+      () =>
+        Effect.gen(function* () {
+          asked.length = 0
+          const registry = yield* Tool.Service
+          const result = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-question-multi",
+              name: QuestionTool.name,
+              input: { questions: [{ question: "Where?", header: "Where", options, ...fields }] },
+            },
+          })
+          expect(asked.map((input) => input.fields[0]!.type)).toEqual([type])
+          // Previews are single-select only: a multi-select form drops them.
+          expect(
+            (asked[0]!.fields[0] as { options: ReadonlyArray<{ preview?: string }> }).options.map(
+              (option) => option.preview,
+            ),
+          ).toEqual(type === "multiselect" ? [undefined, undefined] : ["DEV-PREVIEW", undefined])
+          expect(result.status).toBe("completed")
+          const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
+          if (type === "multiselect") {
+            expect(result.output).toEqual({ answers: [["Dev", "Prod"]] })
+            expect(text).toBe('The user\'s answers: "Where?"="Dev, Prod". Carry on with the work using them.')
+          }
+          if (type === "string") {
+            expect(result.output).toEqual({ answers: [["Dev"]] })
+            // The chosen option's preview goes back with a single answer.
+            expect(text).toContain('"Where?"="Dev" (preview of the chosen option:\nDEV-PREVIEW\n)')
+          }
+        }),
+    )
+
+  own.effect("advertises multiSelect in the input schema", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const schema = (yield* toolDefinitions(registry)).find((tool) => tool.name === QuestionTool.name)?.inputSchema
+      expect(schema).toHaveProperty("properties.questions.items.properties.multiSelect.type", "boolean")
+      expect(schema).not.toHaveProperty("properties.questions.items.properties.multiple")
+      expect(JSON.stringify(schema)).not.toContain('"multiple"')
+      expect(QuestionTool.description).toContain("multiSelect: true")
+    }),
+  )
+})

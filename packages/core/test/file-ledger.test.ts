@@ -133,6 +133,25 @@ describe("FileLedger", () => {
     }).pipe(Effect.provide(ledgerLayer)),
   )
 
+  // FU-M3-080 (a): asking whether a read repeats the last one must store nothing, so a read whose result is dropped after
+  // it asked leaves no mark behind; only `markRead`, the read's last step, stores one.
+  it.live("repeat answers without storing; markRead stores", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const file = path.join("some", "asked.ts")
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBeUndefined()
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "b")).toBe(false)
+      // Asking about another digest did not replace the mark.
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "5:10", "a")).toBe(false)
+      expect(yield* ledger.repeat(other, file, "1:default", "a")).toBe(false)
+    }).pipe(Effect.provide(ledgerLayer)),
+  )
+
   it.live("marks one slot per file: a read of another range replaces the first, so A, B, A is never a repeat", () =>
     Effect.gen(function* () {
       const ledger = yield* FileLedger.Service

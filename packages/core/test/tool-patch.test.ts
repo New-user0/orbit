@@ -1699,3 +1699,133 @@ describe("PatchTool records every file it changed, for code rewind", () => {
     ),
   )
 })
+
+// FU-M3-140: the hunks of one patch apply in order, each to what the earlier ones left. A later hunk on a file an earlier
+// hunk moved away or deleted is refused before anyone is asked, and the approval shows each hunk's change from the text
+// the earlier hunks leave, which is what is written (classes 7 and 8).
+describe("PatchTool hunk order", () => {
+  const patch = (...hunks: string[]) => `*** Begin Patch\n${hunks.join("\n")}\n*** End Patch`
+  const moveCD = "*** Update File: c.txt\n*** Move to: d.txt\n@@\n-c1\n+C1"
+  // The text a diff takes away and the text it leaves: a file of a few lines is all context.
+  const sides = (diff: string) => {
+    const lines = diff.split("\n")
+    const body = lines.slice(lines.findIndex((line) => line.startsWith("@@"))).filter((line) => /^[-+ ]/.test(line))
+    const side = (mark: string) =>
+      body
+        .filter((line) => line[0] === " " || line[0] === mark)
+        .map((line) => `${line.slice(1)}\n`)
+        .join("")
+    return { before: side("-"), after: side("+") }
+  }
+  const rows: ReadonlyArray<{
+    name: string
+    files: Record<string, string>
+    patch: string
+    // What each file holds after the call; undefined means it is not there.
+    expected: Record<string, string | undefined>
+    // For an accepted row, the text each approval entry, in order, shows as the file before its hunk.
+    before?: ReadonlyArray<string>
+    // For a refused row, the path the refusal names.
+    refused?: string
+  }> = [
+    {
+      name: "a move onto d, then an update of d, updates the moved text",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: d.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": undefined, "d.txt": "C1\nC2\n" },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+    },
+    {
+      name: "a move from c, then an update of c, is refused",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: c.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": "c1\nc2\n", "d.txt": undefined },
+      refused: "c.txt",
+    },
+    {
+      name: "a move from c, then a delete of c, is refused",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Delete File: c.txt"),
+      expected: { "c.txt": "c1\nc2\n", "d.txt": undefined },
+      refused: "c.txt",
+    },
+    {
+      name: "a move onto d, then a delete of d, removes both and shows the moved text removed",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Delete File: d.txt"),
+      expected: { "c.txt": undefined, "d.txt": undefined },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+    },
+    {
+      name: "an add of a, then an update of a, updates the added text",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "a1\nA2\n" },
+      before: ["", "a1\na2\n"],
+    },
+    {
+      name: "a delete of a, then an update of a, is refused",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Delete File: a.txt", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "a1\na2\n" },
+      refused: "a.txt",
+    },
+    {
+      name: "a delete of a, then an add of a, leaves the new text",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Delete File: a.txt", "*** Add File: a.txt\n+new"),
+      expected: { "a.txt": "new\n" },
+    },
+    {
+      name: "two updates of a apply in order (control)",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "A1\nA2\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+    },
+  ]
+
+  for (const row of rows)
+    it.live(row.name, () =>
+      withTempTool((directory, registry) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Promise.all(
+              Object.entries(row.files).map(([name, text]) => fs.writeFile(path.join(directory, name), text)),
+            ),
+          )
+          const result = yield* executeTool(registry, call(row.patch))
+          const held = yield* Effect.promise(() =>
+            Promise.all(
+              Object.keys(row.expected).map((name) =>
+                fs.readFile(path.join(directory, name), "utf8").then(
+                  (text) => [name, text] as const,
+                  () => [name, undefined] as const,
+                ),
+              ),
+            ),
+          )
+          const edit = assertions.find((item) => item.action === "Edit")
+          if (row.refused) {
+            expect(result).toMatchObject({
+              status: "error",
+              error: {
+                message: expect.stringContaining(
+                  `patch verification failed: ${row.refused} was moved or deleted by an earlier hunk of this patch`,
+                ),
+              },
+            })
+            // Refused before anyone is asked, and nothing was written.
+            expect(edit).toBeUndefined()
+            expect(Object.fromEntries(held)).toEqual(row.expected)
+            return
+          }
+          expect(result.status).toBe("completed")
+          expect(Object.fromEntries(held)).toEqual(row.expected)
+          if (!row.before) return
+          const shown = (edit?.metadata?.files ?? []) as ReadonlyArray<{ readonly patch: string }>
+          expect(shown.map((file) => sides(file.patch).before)).toEqual([...row.before])
+        }),
+      ),
+    )
+})
