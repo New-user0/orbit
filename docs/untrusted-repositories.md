@@ -490,7 +490,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   update, and `MCP tools`), `core/test/session-runner.test.ts` (`does not authorize itself`, `registry gate is declined`),
   `plugin-browser/test/tools.test.ts` (the browser tools ask on `browser`), and the `expectRegistryAsks` line in the suite
   of each built-in the registry asks about.
-- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `%ProgramFiles%\Orbit`, or `ORBIT_MANAGED_DIR`):
+- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `C:\Program Files\Orbit`, or `ORBIT_MANAGED_DIR`):
   `ManagedSettings.read` reads a fixed folder, never one a repository supplies, so it has no trust gate. The default
   folders are ones only an administrator (root, or on Windows a member of Administrators) can create or add a file to;
   Windows uses Program Files, not ProgramData, because a standard user can create and write under ProgramData and
@@ -501,7 +501,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   organization there (`packages/cli/script/managed-define.ts`, `packages/cli/test/managed-define.test.ts`); a config `env` cannot set `ORBIT_MANAGED_DIR` or the other `ORBIT_*` control names
   for the programs Orbit starts either (`EnvConfig.isReserved`, pinned in `env.test.ts`). A repository file cannot write the `managed` key: `ConfigNormalize` drops it
   with a diagnostic. An empty or relative override is refused with one log line and the per-OS default applies
-  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. Each file and each entry decodes
+  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. `ManagedPath.absolute` decides
+  it: on Windows only a drive path passes, so a root-relative (`\managed`), drive-relative (`C:managed`), share or
+  device spelling is refused too, and elsewhere a path that starts with `//` (class 4). Each file and each entry decodes
   on its own (class 7): a file or folder that exists but cannot be read or listed, an unknown key in `managed` or its
   sections, an unknown key at any depth of the other settings (one walk of the config schema: struct fields, record
   values, union members and list items; the legacy top-level spellings are not walked, and a key that a sibling union
@@ -511,7 +513,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `10.json.bak` and sub-folders are ignored), and a later file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and
-  `agents` merge by key; a later agent entry without `disabled` is enabled again). A relative `ProgramFiles` falls back to `C:\Program Files`. Proof: `core/test/managed-settings.test.ts`,
+  `agents` merge by key; a later agent entry without `disabled` is enabled again). The Windows default is the literal
+  `C:\Program Files\Orbit`, as the reference names it: `ProgramFiles` is not read, so no environment moves it. Proof: `core/test/managed-settings.test.ts`,
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
@@ -1343,7 +1346,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   before opening it (a device, pipe or directory is refused unopened), reads it the way core does (UTF-8, not UTF-16),
   and passes the real path in a version 2 envelope, never in `ORBIT_CONFIG`, which the private server's tools inherit.
   A flag document is the person's own and is never trust-stamped; core loads a file once, by real path (a link, case and a Windows 8.3 short name included), so naming the project's own
-  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). The values are the
+  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). A share spelling of a local
+  file cannot be matched to it without connecting, so an explicit file (`--settings <file>` or `ORBIT_CONFIG`) whose
+  path is a share or device spelling by `LinkShare.isShare` (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`)
+  is refused as typed, before any disk access: core skips it with one warning (`ConfigDiscovery.discover`, pinned in
+  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path'), and the
+  `--settings` door stops with one error line before its stat (`cli/test/settings-flag.test.ts`, 'a network or device
+  path is refused before it is opened'). The values are the
   person's own, so they are read and checked in the folder the person typed them in, before `orb <directory>` changes
   folder (a clone at that directory may ship a file of the same name) and before any server starts. The overlay does not
   trust the folder: the private server keeps `ORBIT_TRUST_PROJECT` as it was, and `orb -p` still stops in an untrusted
