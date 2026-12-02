@@ -2019,6 +2019,33 @@ describe("runNonInteractivePrompt output channels", () => {
     expect(output.stderr).toContain(shown)
   })
 
+  // Each way that model text reaches the person in the default format: a pipe gets it on stdout, and a terminal through
+  // the run's own lines on stderr (`UI.println`). The text is a message body, so its line breaks stay and the rest of
+  // what acts on a terminal is written out (`body`): the matrix spelling, a set-title sequence, a C1 control sequence, a
+  // right-to-left override and DEL. A plain answer is the control, which reaches the person as it was.
+  const bodyHostile = "\u001b]0;pwned\u0007\u001b[2K\u009b31m\u009d0;x\u007f\r\u{202e}two\nlines"
+  const bodyShown = "\\x1b]0;pwned\\x07\\x1b[2K\\x9b31m\\x9d0;x\\x7f\\x0d\\u{202e}two\nlines"
+  // The italic of a thinking line on a terminal is the run's own, like the colors of `UI.Style`.
+  const own = (text: string) => acting(text.replaceAll("\u001b[3m", ""))
+  const toStdout: Array<[string, boolean, (text: string) => V2Event[]]> = [
+    ["a part of the answer", false, (text) => [textEnded("msg_one", text), settled()]],
+    ["a thinking line", true, (text) => [reasoningEnded("msg_one", text), textEnded("msg_one", "done"), settled()]],
+  ]
+
+  test.each(toStdout)(
+    "writes out %s in the default format, on a pipe and on a terminal",
+    async (_, thinking, events) => {
+      for (const tty of [false, true]) {
+        const output = await capture({ tty, thinking, turn: (id) => [prompted(id), ...events(bodyHostile)] })
+        const shown = tty ? output.stderr : output.stdout
+        expect(own(shown)).toEqual([])
+        expect(shown).toContain(bodyShown)
+        const control = await capture({ tty, thinking, turn: (id) => [prompted(id), ...events("plain\ntext")] })
+        expect(tty ? control.stderr : control.stdout).toContain("plain\ntext")
+      }
+    },
+  )
+
   // Each way that text reaches stdout as a line of JSON: what to read the text from, and what it has to equal.
   const toJson: Array<[string, Parameters<typeof capture>[0]["turn"], (lines: ReturnType<typeof events>) => unknown]> =
     [

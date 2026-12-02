@@ -1,4 +1,4 @@
-import { cancel, isCancel, log, outro } from "@clack/prompts"
+import { cancel, isCancel, log, outro } from "./clack"
 import { Effect } from "effect"
 import { errorMessage } from "../util/error"
 
