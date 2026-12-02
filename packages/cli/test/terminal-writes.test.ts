@@ -111,6 +111,7 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "typed: a setting the person gave the background service",
   ],
   ["commands/handlers/service/restart.ts", "transport.url", "Orbit: the address it listens on"],
+  ["commands/handlers/service/status.ts", "found?.url", "Orbit: the address of its own background service"],
   ["commands/handlers/service/start.ts", "JSON.stringify(transport)", "Orbit: the address it listens on"],
   ["commands/handlers/service/start.ts", "transport.url", "Orbit: the address it listens on"],
   ["commands/handlers/session/delete.ts", "input.sessionID", "typed: an argument"],
@@ -257,6 +258,8 @@ test.each([
     source: "process.stderr.write(errorMessage(error) + EOL)",
     values: ["errorMessage(error)"],
   },
+  { name: "a raw value before ??", source: 'process.stdout.write(`x ${x ?? "-"}`)', values: ["x"] },
+  { name: "an optional chain before ??", source: 'process.stdout.write(`x ${(a?.b ?? "c")}`)', values: ["a?.b"] },
   { name: "a call inside a comment", source: "// process.stdout.write(x)\nprocess.stdout.write(y)", values: ["y"] },
 ])("the guard keeps $name", (row) => {
   expect(writes(row.source).flatMap((write) => write.values)).toEqual([...row.values])
@@ -344,7 +347,7 @@ function writes(source: string) {
   return [...source.matchAll(sink)]
     .filter((match) => map.code[match.index])
     .map((match) => {
-      const parts = split(argument(source.slice(match.index + match[0].length - 1)), /^,/)
+      const parts = split(argument(source.slice(match.index + match[0].length - 1)), /,/)
       // A write's other arguments are an encoding or a callback, and `print`'s is the stream it writes to.
       const written = /write\($|print\($/.test(match[0]) ? parts.slice(0, 1) : parts
       return { line: source.slice(0, match.index).split("\n").length, values: written.flatMap(unescaped) }
@@ -356,13 +359,13 @@ function unescaped(expression: string): string[] {
   const text = expression.trim().replace(/,$/, "").trim()
   if (!text) return []
   if (text.startsWith("(") && whole(text)) return unescaped(text.slice(1, -1))
-  const condition = split(text, /^\?(?![.?])/)
-  if (condition.length > 1) return split(condition.slice(1).join("?"), /^:/).flatMap(unescaped)
-  const operands = split(text, /^(?:\+|\?\?|\|\||&&)/)
+  const condition = split(text, /(?<!\?)\?(?![.?])/)
+  if (condition.length > 1) return split(condition.slice(1).join("?"), /:/).flatMap(unescaped)
+  const operands = split(text, /(?:\+|\?\?|\|\||&&)/)
   if (operands.length > 1) return operands.flatMap(unescaped)
   if (text.startsWith("...")) return unescaped(text.slice(3))
   if (/^["'`]/.test(text) && whole(text)) return text.startsWith("`") ? interpolations(text).flatMap(unescaped) : []
-  if (text.startsWith("[") && whole(text)) return split(text.slice(1, -1), /^,/).flatMap(unescaped)
+  if (text.startsWith("[") && whole(text)) return split(text.slice(1, -1), /,/).flatMap(unescaped)
   if (/^(?:\d+|EOL|(?:UI\.)?Style\.\w+)$/.test(text)) return []
   // A count, a rounded amount or a date has no text that a file or a server chose.
   if (/^[\w.]+\.length$|^Math\.\w+\(|^new Date\(.*\)\.to\w*String\(\)$/s.test(text)) return []
@@ -409,8 +412,11 @@ function split(text: string, separator: RegExp) {
   const map = levels(text)
   const cuts = map.depth.flatMap((depth, index) => {
     if (!map.code[index] || depth !== 0) return []
-    const match = separator.exec(text.slice(index))
-    return match?.index === 0 ? [[index, index + match[0].length] as const] : []
+    // Sticky, so that a lookbehind sees the character before the separator (the first ? of ??).
+    const match = new RegExp(separator.source, "y")
+    match.lastIndex = index
+    const found = match.exec(text)
+    return found ? [[index, index + found[0].length] as const] : []
   })
   // A separator longer than one character, such as `??`, is cut once, at its first character.
   const kept = cuts.filter((cut, index) => index === 0 || cut[0] >= cuts[index - 1]![1])
