@@ -851,8 +851,9 @@ applications that name the folder without a drive.
 
 When your global config folder (`ORBIT_CONFIG_DIR`) sits inside a trusted project, such as a dotfiles repository, Orbit
 now recognizes it on its real path. Its `orbit.json` is read once, as your config, when the project reaches it through
-a link or, on Windows, spells it in another case. Before, it loaded a second time as project config. The same holds
-for the `.agents` folder and other products' folders kept in it, which were listed as the project's too.
+a link or, on Windows, spells it in another case. Before, it loaded a second time as project config. A global config
+folder that a project uses as its `.agents` folder, spelled in another case on Windows, is no longer listed as the
+project's `.agents` folder too.
 
 **Affects:** people whose global config folder is inside a project they open.
 
@@ -862,13 +863,16 @@ for the `.agents` folder and other products' folders kept in it, which were list
 
 A config file given by `ORBIT_CONFIG` or `--settings` is no longer read from a network or device path: a path that
 starts with two slashes or backslashes (`\\server\share\team.json`, `//server/share/team.json`, `\\?\C:\team.json` or
-`\\.\C:\team.json`), or with the NT prefix `\??\`, is not opened. From `ORBIT_CONFIG` it is skipped with one warning,
-`explicit config file not read`, and the rest of the config loads without it. `--settings` stops with one error line,
-`is a network or device path; copy the file to a local drive`, before any server starts, as it does for a file it
-cannot read. Such a spelling can name a project's own `orbit.json`, which then loaded as your config, outside the
-folder's trust. An inline `--settings '{...}'` is unaffected.
+`\\.\C:\team.json`), or with the NT prefix `\??\`, is not opened. Nor is a relative name given in a working folder
+on a share, or a Windows path with a link on the way that leads to a share: the links are read, never
+followed. A file on a mapped network drive, whose real path is the share, is not read either. From `ORBIT_CONFIG` each
+is skipped with one warning, `explicit config file not read`, and the rest of the config loads without it.
+`--settings` stops with one error line, `is a network or device path; copy the file to a local drive`, before any
+server starts, as it does for a file it cannot read. Such a spelling can name a project's own `orbit.json`, which then
+loaded as your config, outside the folder's trust. An inline `--settings '{...}'` is unaffected.
 
-**Affects:** people who keep a shared config file on a network share and point `ORBIT_CONFIG` or `--settings` at it.
+**Affects:** people who keep a shared config file on a network share or a mapped network drive and point `ORBIT_CONFIG`
+or `--settings` at it.
 
 **What to do:** Copy the file to a local drive and name that copy.
 

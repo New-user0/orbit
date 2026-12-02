@@ -1356,10 +1356,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). A share spelling of a local
   file cannot be matched to it without connecting, so an explicit file (`--settings <file>` or `ORBIT_CONFIG`) whose
   path is a share or device spelling by `LinkShare.isShare` (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`)
-  is refused as typed, before any disk access: core skips it with one warning (`ConfigDiscovery.discover`, pinned in
-  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path'), and the
-  `--settings` door stops with one error line before its stat (`cli/test/settings-flag.test.ts`, 'a network or device
-  path is refused before it is opened'). The values are the
+  is refused before any disk access, as typed and as resolved from the working folder. So is a local spelling that
+  reaches a share: a Windows path with a link on the way to a share (found by `LinkShare.blocked` or
+  `ofSync`, which read the links and follow none), and, after them, a file whose native real path is a share (a mapped
+  network drive). Core skips each with one warning (`ConfigDiscovery.discover`, pinned in
+  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path', with the rows
+  'through a local file link to a share that is not there', 'through a local file link to the admin share of the
+  project's file', 'through a local link to the admin share of the project's folder', 'through a mapped network drive
+  on the admin share' and 'a relative name in a working folder on a share'), and the `--settings` door stops with the
+  same one error line before its stat, or, for the mapped drive, before its read, so it never hands the server a path
+  the server would drop (`cli/test/settings-flag.test.ts`, 'a network or device path is refused before it is opened'
+  and the rows 'a local file link to a share', 'a local link to a folder on a share' and 'a file on a mapped network
+  drive', each 'is refused in one line'). The values are the
   person's own, so they are read and checked in the folder the person typed them in, before `orb <directory>` changes
   folder (a clone at that directory may ship a file of the same name) and before any server starts. The overlay does not
   trust the folder: the private server keeps `ORBIT_TRUST_PROJECT` as it was, and `orb -p` still stops in an untrusted
