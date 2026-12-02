@@ -187,9 +187,12 @@ const layer = Layer.effect(
             // run's is armed is written too, so that it disarms the undo and the run's end does not overwrite it.
             const write = input.scope === "run" || armed
             if ((inPlan ? "plan" : kept) === input.mode && !write) return
-            const previous = row.agent === null ? undefined : Agent.ID.make(row.agent)
             const enter = input.mode === "plan" && !inPlan
             const leave = inPlan && input.mode !== "plan"
+            // The agent a switch comes from, named even when the session has none of its own, so that the undo of a run
+            // whose selection crosses plan can go back to it.
+            const previous =
+              enter || leave ? (row.agent === null ? (yield* agents.select()).id : Agent.ID.make(row.agent)) : undefined
             // Leaving plan goes back to the agent the session planned from, as approving a plan does, and the kept mode
             // changes in the same commit.
             const switches: Bus.PublishInput[] = enter
@@ -215,7 +218,7 @@ const layer = Layer.effect(
                 ? {
                     mode: kept,
                     allow_bypass: row.allow_bypass === true,
-                    ...(enter ? { agent: previous ?? (yield* agents.select()).id } : {}),
+                    ...(enter ? { agent: previous } : {}),
                     ...(leave ? { agent: PlanMode.agent } : {}),
                   }
                 : undefined

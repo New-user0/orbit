@@ -1,6 +1,6 @@
 export * as PermissionMode from "./mode.js"
 
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm"
+import { eq, isNotNull, sql } from "drizzle-orm"
 import { Context, Effect, Exit, Option, Schema } from "effect"
 import { Agent } from "@orbit/schema/agent"
 import type { Document } from "@orbit/schema/config"
@@ -17,7 +17,7 @@ import { PlanMode } from "../plan-mode.js"
 import type { NotFoundError } from "../session/error.js"
 import { SessionEvent } from "../session/event.js"
 import { SessionSchema } from "../session/schema.js"
-import { SessionMessageTable, SessionTable } from "../session/sql.js"
+import { SessionTable } from "../session/sql.js"
 
 /**
  * The permission mode is a durable fact of a top-level session: `session.permission.mode.selected` keeps it, so a
@@ -90,12 +90,13 @@ const notices = new Map<SessionSchema.ID, string>()
 export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
 /**
- * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when that
- * selection entered or left plan, then to the mode and bypass availability it had before. The agent goes back only while
- * the session still runs as the agent the run's selection left it in, so that another client's agent switch outlives
- * the run; the mode is undone either way. Bypass is put back only while organization policy still allows it: policy that
- * turned it off during the run undoes a target of bypass to default, and bypass availability to off, as starting a
- * session does.
+ * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when the run
+ * armed, then to the mode and bypass availability it had before. A run's selections change the agent only by entering or
+ * leaving plan, so the agent goes back only when the session is now on the other side of plan from it, whichever of the
+ * run's selections crossed. It goes back only while no agent switch came after the run's latest selection, so that
+ * another client's or a plan tool's switch outlives the run; the mode is undone either way. Bypass is put back only
+ * while organization policy still allows it: policy that turned it off during the run undoes a target of bypass to
+ * default, and bypass availability to off, as starting a session does.
  */
 export const revert = Effect.fn("PermissionMode.revert")(function* (
   bus: Bus.Interface,
@@ -134,52 +135,36 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (
           source: "revert",
         },
       ] as const
-      const agent = restore.value.agent
-      if (agent === undefined || !(yield* leftByRun(db, sessionID, row.agent, agent)))
+      // No agent to go back to when nothing crossed plan, or when the first switch after the arming named none. A session
+      // with one has switched since, so it has an agent of its own; that check only narrows the type.
+      const back = restore.value.back
+      if (
+        restore.value.moved ||
+        back === undefined ||
+        back === null ||
+        row.agent === null ||
+        (row.agent === PlanMode.agent) === (back === PlanMode.agent)
+      )
         return yield* bus.publishAll([undo])
       yield* bus.publishAll([
-        [
-          SessionEvent.AgentSelected,
-          { sessionID, agent, previous: row.agent === null ? undefined : Agent.ID.make(row.agent) },
-        ],
+        [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
         undo,
       ])
     }),
   )
 })
 
-// What the projector writes to `permission_run` from an arming's `restore`.
+// What the projector keeps in `permission_run` while a run is armed (`SessionTable.permission_run`).
 const decodeRestore = Schema.decodeUnknownOption(
   Schema.fromJsonString(
-    Schema.Struct({ mode: Schema.String, allow_bypass: Schema.Boolean, agent: Schema.optional(Agent.ID) }),
+    Schema.Struct({
+      mode: Schema.String,
+      allow_bypass: Schema.Boolean,
+      back: Schema.optional(Schema.NullOr(Schema.String)),
+      moved: Schema.Boolean,
+    }),
   ),
 )
-
-/**
- * Whether the session still runs as the agent the run's selection left it in, which undoing that selection's agent
- * switch to `target` replaces. A selection that entered plan left it in plan. One that left plan (its `target` is plan)
- * left it in the agent leaving switched to, so the session's latest agent switch is still that one, from plan, or from
- * no agent of its own when plan was the configured default. Any later switch, through `Session.switchAgent` or a plan
- * tool, comes from the agent the run left.
- */
-const leftByRun = Effect.fnUntraced(function* (
-  db: Database.Interface["db"],
-  sessionID: SessionSchema.ID,
-  agent: string | null,
-  target: Agent.ID,
-) {
-  if (target !== PlanMode.agent) return agent === PlanMode.agent
-  const previous =
-    (yield* db
-      .select({ previous: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.previous')` })
-      .from(SessionMessageTable)
-      .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "agent-switched")))
-      .orderBy(desc(SessionMessageTable.seq))
-      .limit(1)
-      .get()
-      .pipe(Effect.orDie))?.previous ?? null
-  return previous === null || previous === PlanMode.agent
-})
 
 /**
  * Undoes every run's selection still armed. A server does this when it starts, before it resumes any execution: the

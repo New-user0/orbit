@@ -331,7 +331,11 @@ describe("another client's selection during the run wins", () => {
           yield* s.llm.push(s.step("first", held))
           yield* s.select({ sessionID: s.sessionID, mode: row.run, source: "api", scope: "run" })
           // The run's selection is armed before anyone else selects.
-          expect((yield* s.armed())?.run).toEqual({ mode: "default", allow_bypass: row.allowBypass === true })
+          expect((yield* s.armed())?.run).toEqual({
+            mode: "default",
+            allow_bypass: row.allowBypass === true,
+            moved: false,
+          })
           yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
           yield* s.ran
 
@@ -413,7 +417,7 @@ describe("policy that turns bypass off during the run", () => {
           yield* s.llm.push(s.step("first", held))
           if (row.from === "bypass") yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" })
           yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
-          expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true })
+          expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true, moved: false })
           yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
           yield* s.ran
 
@@ -422,7 +426,7 @@ describe("policy that turns bypass off during the run", () => {
             // A selection of bypass at this moment is refused, and leaves the run's undo armed.
             const refused = yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" }).pipe(Effect.flip)
             expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
-            expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true })
+            expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true, moved: false })
           }
           if (row.end === "interrupted") yield* s.sessions.interrupt(s.sessionID)
           else yield* Deferred.succeed(held, undefined)
@@ -527,6 +531,177 @@ describe("another client's agent switch during the run wins", () => {
             expect.objectContaining({ mode: "default", source: "revert" }),
           ])
           expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+          expect((yield* s.modes.state(s.sessionID)).mode).toBe(row.after)
+        }),
+      ROW_LIMIT,
+    )
+})
+
+// Class 8, round 3: whichever of the run's selections enters or leaves plan, the arming or a re-send in the same busy
+// period, the undo returns the session to the side of plan it was on when the run armed, as the agent it ran as then.
+// The rows cross the session's agent spellings (its own agent, plan as its own agent, none of its own with a default
+// that is or is not plan) with what the run's selections do, and pin that a switch after the run's latest selection
+// still wins. Every run selection after the first is a re-send made while the busy period's step is held.
+// Mutations, each failing the rows named:
+// - take no agent to go back to from an arming that entered or left plan: "an arming that enters plan and a re-send that
+//   leaves it", "an arming that leaves plan and a re-send that enters it";
+// - take no agent to go back to from the first switch after an arming that named none: the four rows "a re-send that
+//   enters plan" and "a re-send that leaves plan", with or without an agent of its own;
+// - name no agent on a selection's switch from a session without one: both "without an agent of its own" rows;
+// - do not clear the switch mark on a re-send: the same four rows;
+// - do not set the switch mark on a switch, or ignore it in the undo: "a re-send that leaves plan, then another client's
+//   switch";
+// - compare agents instead of sides of plan: "another client's switch before a re-send that does not cross";
+// - undo with no agent to go back to: "an arming in plan that does not cross it" (none recorded) and "another client's
+//   switch into plan first, without an agent of its own" (one recorded as unknown).
+const crossings: ReadonlyArray<{
+  readonly name: string
+  readonly start: { readonly agent?: string; readonly withoutAgent?: boolean; readonly defaultAgent?: string }
+  /** A selection without the scope made before the run, which the undo must not touch. */
+  readonly before?: Permission.Mode
+  /** The run's first selection, made before its prompt. */
+  readonly arm: Permission.Mode
+  /** What happens while the busy period's step is held, in order: a re-send of the run, or another client's switch. */
+  readonly during: ReadonlyArray<{ readonly resend: Permission.Mode } | { readonly switchTo: string }>
+  /** Every agent switch of the session from the run's first selection on, the undo's included. */
+  readonly agents: readonly string[]
+  /** The session's agent once the busy period ends. */
+  readonly agent: string
+  /** The mode in force once the busy period ends. */
+  readonly after: Permission.Mode
+}> = [
+  {
+    name: "a re-send that enters plan",
+    start: {},
+    arm: "accept-edits",
+    during: [{ resend: "plan" }],
+    agents: ["plan", "build"],
+    agent: "build",
+    after: "default",
+  },
+  {
+    name: "a re-send that leaves plan",
+    start: { agent: "plan" },
+    arm: "plan",
+    during: [{ resend: "accept-edits" }],
+    agents: ["build", "plan"],
+    agent: "plan",
+    after: "plan",
+  },
+  {
+    name: "a re-send that enters plan, without an agent of its own",
+    start: { withoutAgent: true },
+    arm: "accept-edits",
+    during: [{ resend: "plan" }],
+    agents: ["plan", "build"],
+    agent: "build",
+    after: "default",
+  },
+  {
+    name: "a re-send that leaves plan, without an agent of its own and plan the configured default",
+    start: { withoutAgent: true, defaultAgent: "plan" },
+    arm: "plan",
+    during: [{ resend: "accept-edits" }],
+    agents: ["build", "plan"],
+    agent: "plan",
+    after: "plan",
+  },
+  // The run's own selections already brought the session back to its side of plan, so the undo switches nothing.
+  {
+    name: "an arming that enters plan and a re-send that leaves it",
+    start: {},
+    arm: "plan",
+    during: [{ resend: "accept-edits" }],
+    agents: ["plan", "build"],
+    agent: "build",
+    after: "default",
+  },
+  {
+    name: "an arming that leaves plan and a re-send that enters it",
+    start: {},
+    before: "plan",
+    arm: "accept-edits",
+    during: [{ resend: "plan" }],
+    agents: ["build", "plan"],
+    agent: "plan",
+    after: "plan",
+  },
+  // Nothing crossed plan, so the undo has no agent to go back to and switches nothing.
+  {
+    name: "an arming in plan that does not cross it",
+    start: { agent: "plan" },
+    arm: "plan",
+    during: [],
+    agents: [],
+    agent: "plan",
+    after: "plan",
+  },
+  // A switch that names no agent it came from leaves the undo without one, so it switches nothing; the session stays in
+  // the plan another client chose, which is never wider than where it was.
+  {
+    name: "another client's switch into plan first, without an agent of its own",
+    start: { withoutAgent: true },
+    arm: "accept-edits",
+    during: [{ switchTo: "plan" }, { resend: "plan" }],
+    agents: ["plan"],
+    agent: "plan",
+    after: "plan",
+  },
+  // A switch after the run's latest selection outlives the run, though it leaves the session out of the plan it was in.
+  {
+    name: "a re-send that leaves plan, then another client's switch",
+    start: { agent: "plan" },
+    arm: "plan",
+    during: [{ resend: "accept-edits" }, { switchTo: "reviewer" }],
+    agents: ["build", "reviewer"],
+    agent: "reviewer",
+    after: "default",
+  },
+  // A switch that stays on the session's side of plan is not the run's to undo, even when a re-send follows it.
+  {
+    name: "another client's switch before a re-send that does not cross",
+    start: {},
+    arm: "accept-edits",
+    during: [{ switchTo: "reviewer" }, { resend: "accept-edits" }],
+    agents: ["reviewer"],
+    agent: "reviewer",
+    after: "default",
+  },
+]
+
+describe("the undo of a run whose selections cross plan", () => {
+  for (const row of crossings)
+    it.live(
+      `the undo of a run whose selections cross plan: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start({
+            agent: row.start.agent,
+            withoutAgent: row.start.withoutAgent,
+            config: {
+              agents: { reviewer: { mode: "primary", description: "Reviews" } },
+              ...(row.start.defaultAgent === undefined ? {} : { default_agent: row.start.defaultAgent }),
+            },
+          })
+          const held = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", held))
+          if (row.before !== undefined) yield* s.select({ sessionID: s.sessionID, mode: row.before, source: "api" })
+          const switchesBefore = (yield* s.agents()).length
+          yield* s.select({ sessionID: s.sessionID, mode: row.arm, source: "api", scope: "run" })
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+          for (const step of row.during)
+            yield* "resend" in step
+              ? s.select({ sessionID: s.sessionID, mode: step.resend, source: "api", scope: "run" })
+              : s.sessions.switchAgent({ sessionID: s.sessionID, agent: Agent.ID.make(step.switchTo) })
+          yield* Deferred.succeed(held, undefined)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+          expect(s.observed).toEqual([row.arm])
+          expect((yield* s.agents()).slice(switchesBefore)).toEqual([...row.agents])
+          expect((yield* s.sessions.get(s.sessionID)).agent).toBe(Agent.ID.make(row.agent))
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
+          expect((yield* s.armed())?.run).toBeNull()
           expect((yield* s.modes.state(s.sessionID)).mode).toBe(row.after)
         }),
       ROW_LIMIT,

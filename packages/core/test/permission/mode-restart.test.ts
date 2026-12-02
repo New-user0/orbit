@@ -16,7 +16,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { MODE_EVENT, STARTED_EVENT, SYNTHETIC_EVENT, armed, eventRows } from "../lib/permission-run"
+import { AGENT_EVENT, MODE_EVENT, STARTED_EVENT, SYNTHETIC_EVENT, armed, eventRows } from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -253,7 +253,7 @@ describe("a run's selection across a restart", () => {
           // A shutdown keeps the claim and the run's selection with it; only recovery undoes it. Mutation: undo it when
           // a shutdown interrupts the busy period too.
           expect((yield* armed(db, created.id))?.run).toEqual(
-            row.scope === "run" ? { mode: "default", allow_bypass: true } : null,
+            row.scope === "run" ? { mode: "default", allow_bypass: true, moved: false } : null,
           )
 
           yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
@@ -303,6 +303,76 @@ describe("a run's selection across a restart", () => {
     )
 })
 
+// Class 8, round 3, the restart column of the crossing table in mode-run-scope.test.ts: a run whose re-send entered plan
+// mid-turn is undone at startup recovery, agent first, before the claimed execution resumes, so the recovered step runs
+// as the session's own agent in its own mode. Mutations: take no agent to go back to from the first switch after the
+// arming, or keep the switch mark on a re-send; the session then resumes in plan.
+describe("a run's re-send that entered plan, across a restart", () => {
+  it.live(
+    "is undone at startup recovery, agent first, before the execution resumes",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const location = yield* modeServerFiles(root, {})
+
+        const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const held = yield* Deferred.make<void>()
+        yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+        const before = yield* Scope.make()
+        const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+        const sessions = Context.get(running, Session.Service)
+        const created = yield* sessions.create({ location, title: "run scope", agent: Agent.ID.make("build") })
+        const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+        yield* selecting.select({ sessionID: created.id, mode: "accept-edits", source: "api", scope: "run" })
+        yield* sessions.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+        yield* first.wait(1)
+        yield* selecting.select({ sessionID: created.id, mode: "plan", source: "api", scope: "run" })
+        yield* Scope.close(before, Exit.void)
+
+        const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const after = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+        const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+        const again = Context.get(restarted, Session.Service)
+        const db = Context.get(restarted, Database.Service).db
+        const modes = yield* Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+        const observed: Permission.Mode[] = []
+        yield* second.push(
+          Stream.fromEffect(
+            modes.resolve(created.id).pipe(
+              Effect.orDie,
+              Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+            ),
+          ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+        )
+        yield* second.always(TestLLM.text("Done.", "text-done"))
+        const startedBefore = (yield* eventRows(db, created.id)).filter((event) => event.type === STARTED_EVENT)
+        expect((yield* again.get(created.id)).agent).toBe(Agent.ID.make("plan"))
+
+        yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+        yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+        yield* again.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+        expect(observed).toEqual(["default"])
+        expect((yield* again.get(created.id)).agent).toBe(Agent.ID.make("build"))
+        const events = yield* eventRows(db, created.id)
+        const resumed = events.filter((event) => event.type === STARTED_EVENT).at(-1)
+        expect(resumed?.seq).toBeGreaterThan(startedBefore.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER)
+        const back = events.filter((event) => event.type === AGENT_EVENT).at(-1)
+        const revert = events.find((event) => event.type === MODE_EVENT && event.data.source === "revert")
+        expect(back?.data).toEqual({ sessionID: created.id, agent: "build", previous: "plan" })
+        expect(back?.seq).toBeLessThan(revert?.seq ?? -1)
+        expect(revert?.seq).toBeLessThan(resumed?.seq ?? -1)
+        expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
+      }),
+    60_000,
+  )
+})
+
 // Class 8, another client's change without a selection on this session: the organization's managed settings turn
 // bypass off while the server is stopped. Startup recovery decides the restore target's availability when it undoes the
 // run, before it resumes the claimed execution, so the resumed step never runs in bypass that policy turned off.
@@ -318,7 +388,12 @@ const revokedRows: ReadonlyArray<{
   /** What the undo writes, which the resumed step then runs under. */
   readonly revert: { readonly mode: Permission.Mode; readonly allow_bypass: boolean }
 }> = [
-  { name: "a restore target of bypass", from: "bypass", policy: true, revert: { mode: "default", allow_bypass: false } },
+  {
+    name: "a restore target of bypass",
+    from: "bypass",
+    policy: true,
+    revert: { mode: "default", allow_bypass: false },
+  },
   {
     name: "bypass availability, from default",
     from: "default",
@@ -391,7 +466,11 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
             ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
           )
           yield* second.always(TestLLM.text("Done.", "text-done"))
-          expect((yield* armed(db, created.id))?.run).toEqual({ mode: row.from, allow_bypass: true })
+          expect((yield* armed(db, created.id))?.run).toEqual({
+            mode: row.from,
+            allow_bypass: true,
+            moved: false,
+          })
 
           yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
           yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
@@ -408,7 +487,9 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
           expect([state.mode, state.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
           if (!row.policy) return
           // The second server read the policy: a selection of bypass is refused there too.
-          const refused = yield* modes.select({ sessionID: created.id, mode: "bypass", source: "api" }).pipe(Effect.flip)
+          const refused = yield* modes
+            .select({ sessionID: created.id, mode: "bypass", source: "api" })
+            .pipe(Effect.flip)
           expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
         }),
       60_000,

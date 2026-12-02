@@ -497,7 +497,8 @@ describe("PermissionMode: the agent in force decides plan", () => {
           yield* service.select({ sessionID: created.id, mode: "accept-edits", source: "api" })
           expect(yield* running()).toBe(Agent.ID.make("build"))
           expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual(
-            row.running === "plan" ? [{ sessionID: created.id, agent: "build" }] : [],
+            // The switch names the agent the session ran as, the configured default, though it has none of its own.
+            row.running === "plan" ? [{ sessionID: created.id, agent: "build", previous: "plan" }] : [],
           )
           expect(yield* sessions.get(created.id)).toMatchObject({ permissionMode: "accept-edits" })
           expect(yield* service.state(created.id)).toMatchObject({ mode: "accept-edits" })
@@ -536,7 +537,9 @@ describe("PermissionMode: the agent in force decides plan", () => {
         yield* release
         expect(yield* Fiber.join(before)).toMatchObject({ mode: "plan", root: created.id })
         yield* Fiber.join(selecting)
-        expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual([{ sessionID: created.id, agent: "build" }])
+        expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual([
+          { sessionID: created.id, agent: "build", previous: "plan" },
+        ])
         expect(yield* service.state(child.id)).toMatchObject({ mode: "accept-edits" })
       }).pipe(Effect.provide(setup.stack))
     }),
@@ -1201,9 +1204,10 @@ describe("the projection of a run's selection", () => {
           bus.publish(SessionEvent.PermissionModeSelected, { sessionID: created.id, ...data })
 
         yield* select({ mode: "accept-edits", source: "api", scope: "run", restore })
-        expect(yield* armed()).toEqual({ run: restore, mode: "accept-edits" })
+        // The arming neither entered nor left plan, so it names no agent to go back to.
+        expect(yield* armed()).toEqual({ run: { ...restore, moved: false }, mode: "accept-edits" })
         yield* select({ mode: "bypass", source: "api", scope: "run" })
-        expect(yield* armed()).toEqual({ run: restore, mode: "bypass" })
+        expect(yield* armed()).toEqual({ run: { ...restore, moved: false }, mode: "bypass" })
         yield* select({ mode: "default", source: "revert", scope: "run" })
         expect(yield* armed()).toEqual({ run: null, mode: "default" })
 
