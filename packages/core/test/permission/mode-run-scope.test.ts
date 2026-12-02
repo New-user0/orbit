@@ -938,34 +938,59 @@ describe("the undo of a run that entered plan", () => {
 })
 
 // Class 7: an arming this build cannot read is undone to default with one log line, and the busy period still ends.
+// Each row leaves out or mistypes one field of an arming the control shows is readable, so each field's check is pinned
+// alone. The restore target, dont-ask, is neither the run's mode nor default, so a row the undo reads as its target fails.
 // Mutations: read the arming without decoding it, and the undo dies inside the step that releases the claim, before the
-// busy period's success is written; skip an unreadable arming, and it stays armed.
-describe("an arming this build cannot read", () => {
-  it.live(
-    "is undone to default, and the busy period still ends",
-    () =>
-      Effect.gen(function* () {
-        const s = yield* start()
-        const held = yield* Deferred.make<void>()
-        yield* s.llm.push(s.step("first", held))
-        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
-        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
-        yield* s.ran
-        // A restore target without its mode, which no build writes.
-        yield* s.db
-          .update(SessionTable)
-          .set({ permission_run: sql`'{"allow_bypass":false}'` })
-          .where(eq(SessionTable.id, s.sessionID))
-          .run()
-          .pipe(Effect.orDie)
-        yield* Deferred.succeed(held, undefined)
-        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+// busy period's success is written; skip an unreadable arming, and it stays armed; make any one field optional, or let
+// `back` be any value, and that field's row is undone to dont-ask.
+const unreadable: ReadonlyArray<{ readonly name: string; readonly arming: string; readonly after: Permission.Mode }> = [
+  {
+    name: "control: a readable arming",
+    arming: `{"mode":"dont-ask","allow_bypass":false,"moved":false}`,
+    after: "dont-ask",
+  },
+  { name: "without its mode", arming: `{"allow_bypass":false,"moved":false}`, after: "default" },
+  { name: "without bypass availability", arming: `{"mode":"dont-ask","moved":false}`, after: "default" },
+  // As the build before the agent half of the undo wrote it.
+  { name: "without moved", arming: `{"mode":"dont-ask","allow_bypass":false}`, after: "default" },
+  {
+    name: "with an agent to go back to that is not a name",
+    arming: `{"mode":"dont-ask","allow_bypass":false,"moved":false,"back":5}`,
+    after: "default",
+  },
+]
 
-        expect(yield* s.log()).toContain(SUCCEEDED_EVENT)
-        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
-        expect((yield* s.events()).at(-1)).toEqual({ sessionID: s.sessionID, mode: "default", source: "revert" })
-        expect(yield* s.agents()).toEqual([])
-      }),
-    ROW_LIMIT,
-  )
+describe("an arming this build cannot read", () => {
+  for (const row of unreadable)
+    it.live(
+      `is undone to default, and the busy period still ends: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start()
+          const held = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", held))
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+          yield* s.db
+            .update(SessionTable)
+            .set({ permission_run: sql`${row.arming}` })
+            .where(eq(SessionTable.id, s.sessionID))
+            .run()
+            .pipe(Effect.orDie)
+          yield* Deferred.succeed(held, undefined)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+          expect(yield* s.log()).toContain(SUCCEEDED_EVENT)
+          expect(yield* s.armed()).toEqual({ run: null, mode: row.after })
+          expect((yield* s.events()).at(-1)).toEqual({
+            sessionID: s.sessionID,
+            mode: row.after,
+            ...(row.after === "default" ? {} : { allow_bypass: false }),
+            source: "revert",
+          })
+          expect(yield* s.agents()).toEqual([])
+        }),
+      ROW_LIMIT,
+    )
 })
