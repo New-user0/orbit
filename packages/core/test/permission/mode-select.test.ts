@@ -323,6 +323,25 @@ describe("Session.create and the Location's services", () => {
     }),
   )
 
+  // The config is borrowed for each creation and closed when the last borrow ends, so creations that start while another
+  // one's borrow is closing share it or build it again, and every one reads the folder's mode.
+  it.live("reads the configured mode for sessions created together in one folder", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ config: { permission_mode: "accept-edits" } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        for (const round of [3, 3]) {
+          const created = yield* Effect.forEach(
+            Array.from({ length: round }),
+            () => sessions.create({ location: setup.location }),
+            { concurrency: "unbounded" },
+          )
+          expect(created.map((session) => session.permissionMode)).toEqual(created.map(() => "accept-edits"))
+        }
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // A folder that is gone still has a config to read (the user's), so a requested mode is kept.
   it.live("keeps the requested mode of a session whose folder is gone", () =>
     Effect.gen(function* () {
