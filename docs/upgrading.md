@@ -3201,6 +3201,24 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 
 **What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
 
+### A mode selected for one run is undone by the server when the run's work ends
+
+`PermissionMode.select` takes `scope: "run"`: the selection holds for the session's busy period that is running when
+it is made, or else the next one to start, and the server puts back the mode, bypass availability and, when the
+selection entered or left plan, the agent the session had before. The undo is written when that busy period ends,
+whether it finished, failed or the person stopped it, and before the session can be seen idle, so a client that waits
+for idle and then selects the run's mode again before its next prompt sets it for that prompt's busy period. Prompts
+queued while the busy period runs stay inside it. Sending the run's selection again while one is waiting to be undone
+keeps the first target. If the server stops before the busy period ends, the next server start undoes every such
+selection before it resumes any work. Any selection made without the scope while one is waiting, by another client or
+by organization policy, cancels the undo, so it is never overwritten, even when it selects the mode the run already
+set; selecting plan then also records the kept mode again. A run that selects a mode and is stopped before it sends any
+prompt leaves the selection in place until the session's next busy period ends.
+
+**Affects:** code built on `@orbit/core` that selects a mode for a headless run.
+
+**What to do:** Nothing. Clients that change a session's mode for one run can pass `scope: "run"`.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

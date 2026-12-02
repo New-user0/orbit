@@ -12,7 +12,7 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { AGENT_EVENT, armed, eventRows, isRevert, modeEvents, runSelect } from "../lib/permission-run"
+import { AGENT_EVENT, SUCCEEDED_EVENT, armed, eventRows, isRevert, modeEvents } from "../lib/permission-run"
 
 // permissions-5b-p3 (§2.11, owner answer of 29 Nov, clients-ux-18 C9): a selection made with `scope: "run"` is undone
 // by the server when the busy period that follows it ends, inside the step that releases the execution claim, so the
@@ -26,8 +26,10 @@ const it = testEffect(Layer.empty)
 
 const ROW_LIMIT = 60_000
 
-/** A server with one top-level session that runs as `build`. */
-const start = Effect.fn("start")(function* (options: { readonly allowBypass?: boolean } = {}) {
+/** A server with one top-level session that runs as `build`, its own agent unless `withoutAgent` leaves it the default. */
+const start = Effect.fn("start")(function* (
+  options: { readonly allowBypass?: boolean; readonly withoutAgent?: boolean } = {},
+) {
   const root = (yield* tmpdirScoped()).path
   const location = yield* modeServerFiles(root, {})
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
@@ -41,7 +43,7 @@ const start = Effect.fn("start")(function* (options: { readonly allowBypass?: bo
   const created = yield* sessions.create({
     location,
     title: "run scope",
-    agent: Agent.ID.make("build"),
+    ...(options.withoutAgent ? {} : { agent: Agent.ID.make("build") }),
     allowBypass: options.allowBypass,
   })
   const modes = yield* Context.get(context, Instance.Service).provide(created)(
@@ -59,7 +61,7 @@ const start = Effect.fn("start")(function* (options: { readonly allowBypass?: bo
     observed,
     /** Waits until the next scripted step has recorded its mode, which a request's arrival alone does not mean. */
     ran: Queue.take(ran).pipe(Effect.timeout("30 seconds")),
-    select: runSelect(modes),
+    select: modes.select,
     /** A model step that records the mode in force when it runs, then waits for `hold` when given, then answers. */
     step: (id: string, hold?: Deferred.Deferred<void>) =>
       Stream.fromEffect(
@@ -71,6 +73,8 @@ const start = Effect.fn("start")(function* (options: { readonly allowBypass?: bo
         ),
       ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", id)))),
     events: () => modeEvents(db, sessionID),
+    /** The types of the session's durable events, in order. */
+    log: () => eventRows(db, sessionID).pipe(Effect.map((rows) => rows.map((row) => row.type))),
     agents: () =>
       eventRows(db, sessionID).pipe(
         Effect.map((rows) => rows.filter((row) => row.type === AGENT_EVENT).map((row) => row.data.agent)),
@@ -108,6 +112,9 @@ describe("a run's selection is undone when its busy period ends", () => {
         expect(first).toBe("reverted")
         yield* Effect.yieldNow
         expect(idle.pollUnsafe()).toBeUndefined()
+        // The busy period's end, which the session's idle status is projected from, is not written yet either.
+        // Mutation: undo the run's selection after the end is published.
+        expect(yield* s.log()).not.toContain(SUCCEEDED_EVENT)
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(idle).pipe(Effect.timeout("30 seconds"))
         expect((yield* s.armed())?.mode).toBe("default")
@@ -198,6 +205,43 @@ describe("a run's selection is undone when its busy period ends", () => {
       }),
     ROW_LIMIT,
   )
+
+  // The undo and every selection, from whichever Location's service, take the same lock per session, so a selection
+  // never lands between the undo's read of what to restore and its write. Mutation: give the service a lock of its own
+  // again; the selection then ends while the undo is held.
+  it.live(
+    "a selection made while the undo is in flight waits for it, then stays",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start()
+        const reverting = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        yield* s.bus.listen((event) =>
+          isRevert(event)
+            ? Deferred.succeed(reverting, undefined).pipe(Effect.andThen(Deferred.await(release)))
+            : Effect.void,
+        )
+        yield* s.llm.push(s.step("first"))
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* Deferred.await(reverting).pipe(Effect.timeout("30 seconds"))
+        const selecting = yield* s.modes
+          .select({ sessionID: s.sessionID, mode: "dont-ask", source: "api" })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.sleep("500 millis")
+        expect(selecting.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(selecting).pipe(Effect.timeout("30 seconds"))
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(yield* s.armed()).toEqual({ run: null, mode: "dont-ask" })
+        expect((yield* s.events()).slice(-2)).toEqual([
+          expect.objectContaining({ mode: "default", source: "revert" }),
+          { sessionID: s.sessionID, mode: "dont-ask", source: "api" },
+        ])
+      }),
+    ROW_LIMIT,
+  )
 })
 
 const others: ReadonlyArray<{
@@ -205,13 +249,15 @@ const others: ReadonlyArray<{
   readonly run: Permission.Mode
   readonly allowBypass?: boolean
   /** What happens during the run's busy period. */
-  readonly other: "plan" | "dont-ask" | "policy"
+  readonly other: "plan" | "dont-ask" | "accept-edits" | "policy"
   /** The mode in force once the busy period ends. */
   readonly after: Permission.Mode
 }> = [
   // Plan is an agent switch: the selection must still disarm the run's undo, or the revert would overwrite it.
   { name: "plan", run: "accept-edits", other: "plan", after: "plan" },
   { name: "dont-ask", run: "accept-edits", other: "dont-ask", after: "dont-ask" },
+  // The mode the run already set: nothing changes, and the person's choice still outlives the run.
+  { name: "the run's own mode", run: "accept-edits", other: "accept-edits", after: "accept-edits" },
   // permissions-5c's revocation, which publishes this selection with source policy.
   { name: "policy", run: "bypass", allowBypass: true, other: "policy", after: "default" },
 ]
@@ -322,6 +368,71 @@ describe("a re-send while armed keeps the first restore target", () => {
         expect((yield* s.sessions.get(s.sessionID)).agent).toBe(Agent.ID.make("build"))
         expect(yield* s.armed()).toEqual({ run: null, mode: "accept-edits" })
         expect((yield* s.modes.state(s.sessionID)).mode).toBe("accept-edits")
+      }),
+    ROW_LIMIT,
+  )
+
+  // A session with no agent of its own runs as the configured default, so that is the agent the undo returns to.
+  // Mutation: record only the session's own agent. The undo then leaves the session in plan.
+  it.live(
+    "a re-send while armed keeps the first restore target: plan, from a session without an agent of its own",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start({ withoutAgent: true })
+        yield* s.llm.push(s.step("first"))
+        yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api", scope: "run" })
+        // A re-send of plan while in plan neither enters nor leaves it. Mutation: decide entering or leaving plan by
+        // the selected mode alone; the re-send then switches the agent again.
+        yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Plan the edit" })
+        yield* s.ran
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(s.observed).toEqual(["plan"])
+        expect(yield* s.events()).toEqual([
+          {
+            sessionID: s.sessionID,
+            mode: "default",
+            source: "api",
+            scope: "run",
+            restore: { mode: "default", allow_bypass: false, agent: "build" },
+          },
+          { sessionID: s.sessionID, mode: "default", source: "api", scope: "run" },
+          expect.objectContaining({ mode: "default", source: "revert" }),
+        ])
+        expect(yield* s.agents()).toEqual(["plan", "build"])
+        expect((yield* s.modes.state(s.sessionID)).mode).toBe("default")
+      }),
+    ROW_LIMIT,
+  )
+
+  // Mutation: record no agent when the run's selection leaves plan. The undo then leaves the session out of plan.
+  it.live(
+    "a re-send while armed keeps the first restore target: a run that leaves plan returns to it",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start()
+        yield* s.llm.push(s.step("first"))
+        yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api" })
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* s.ran
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(s.observed).toEqual(["accept-edits"])
+        expect(yield* s.events()).toEqual([
+          {
+            sessionID: s.sessionID,
+            mode: "accept-edits",
+            source: "api",
+            scope: "run",
+            restore: { mode: "default", allow_bypass: false, agent: "plan" },
+          },
+          expect.objectContaining({ mode: "default", source: "revert" }),
+        ])
+        expect(yield* s.agents()).toEqual(["plan", "build", "plan"])
+        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+        expect((yield* s.modes.state(s.sessionID)).mode).toBe("plan")
       }),
     ROW_LIMIT,
   )

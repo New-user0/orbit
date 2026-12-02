@@ -14,7 +14,7 @@ import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { MODE_EVENT, STARTED_EVENT, armed, eventRows, runSelect } from "../lib/permission-run"
+import { MODE_EVENT, STARTED_EVENT, armed, eventRows } from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -203,7 +203,7 @@ describe("a run's selection across a restart", () => {
           const selecting = yield* Context.get(running, Instance.Service).provide(created)(
             PermissionMode.Service.use(Effect.succeed),
           )
-          yield* runSelect(selecting)({ sessionID: created.id, mode: "bypass", source: "api", scope: row.scope })
+          yield* selecting.select({ sessionID: created.id, mode: "bypass", source: "api", scope: row.scope })
           if (row.midTurn) {
             yield* sessions.prompt({ sessionID: created.id, text: "Write notes.txt" })
             yield* first.wait(1)
@@ -247,6 +247,11 @@ describe("a run's selection across a restart", () => {
             Effect.forkScoped({ startImmediately: true }),
           )
           const startedBefore = (yield* eventRows(db, created.id)).filter((event) => event.type === STARTED_EVENT)
+          // A shutdown keeps the claim and the run's selection with it; only recovery undoes it. Mutation: undo it when
+          // a shutdown interrupts the busy period too.
+          expect((yield* armed(db, created.id))?.run).toEqual(
+            row.scope === "run" ? { mode: "default", allow_bypass: true } : null,
+          )
 
           yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
           if (row.midTurn && write) {

@@ -1,15 +1,22 @@
 export * as PermissionMode from "./mode.js"
 
+import { eq, isNotNull } from "drizzle-orm"
 import { Context, Effect, Exit, Schema } from "effect"
+import { Agent } from "@orbit/schema/agent"
 import type { Document } from "@orbit/schema/config"
 import type { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
 import { plain } from "@orbit/util/plain"
+import type { Bus } from "../bus.js"
 import { Config } from "../config.js"
+import type { Database } from "../database/database.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { LocationServiceMap } from "../location-service-map.js"
 import type { ManagedPolicy } from "../managed-policy.js"
 import type { NotFoundError } from "../session/error.js"
+import { SessionEvent } from "../session/event.js"
 import { SessionSchema } from "../session/schema.js"
+import { SessionTable } from "../session/sql.js"
 
 /**
  * The permission mode is a durable fact of a top-level session: `session.permission.mode.selected` keeps it, so a
@@ -51,11 +58,15 @@ export interface Resolved {
 }
 
 export interface Interface {
-  /** Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. */
+  /**
+   * Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. With scope
+   * "run" the selection lasts until the end of the session's busy period that follows it, when the server undoes it.
+   */
   readonly select: (input: {
     readonly sessionID: SessionSchema.ID
     readonly mode: Permission.Mode
     readonly source: Permission.ModeSource
+    readonly scope?: "run"
   }) => Effect.Effect<void, NotFoundError | ChildError | UnavailableError>
   /** The mode in force for any session, read now: its top-level session's. */
   readonly resolve: (sessionID: SessionSchema.ID) => Effect.Effect<Resolved, NotFoundError>
@@ -70,6 +81,63 @@ const reported = new Set<string>()
 // The configured mode a session could not start in, for its client to show once. Kept for the life of the process, and
 // outside the Location's services, since a session's start is decided before they run.
 const notices = new Map<SessionSchema.ID, string>()
+
+/**
+ * One lock per session for every change of its mode: a selection from any Location, the undo of a run's selection, and
+ * policy's revocation. It belongs to the process, because the undo runs outside every Location.
+ */
+export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+
+/**
+ * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when that
+ * selection entered or left plan, then to the mode and bypass availability it had before.
+ */
+export const revert = Effect.fn("PermissionMode.revert")(function* (
+  bus: Bus.Interface,
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+) {
+  yield* locks.withLock(sessionID)(
+    Effect.gen(function* () {
+      const row = yield* db
+        .select({ agent: SessionTable.agent, restore: SessionTable.permission_run })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      if (row?.restore === undefined || row.restore === null) return
+      const undo = [
+        SessionEvent.PermissionModeSelected,
+        { sessionID, mode: row.restore.mode, allow_bypass: row.restore.allow_bypass, source: "revert" },
+      ] as const
+      if (row.restore.agent === undefined) return yield* bus.publishAll([undo])
+      yield* bus.publishAll([
+        [
+          SessionEvent.AgentSelected,
+          { sessionID, agent: row.restore.agent, previous: row.agent === null ? undefined : Agent.ID.make(row.agent) },
+        ],
+        undo,
+      ])
+    }),
+  )
+})
+
+/**
+ * Undoes every run's selection still armed. A server does this when it starts, before it resumes any execution: the
+ * runs that made them ended with the server that stopped.
+ */
+export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (
+  bus: Bus.Interface,
+  db: Database.Interface["db"],
+) {
+  const armed = yield* db
+    .select({ id: SessionTable.id })
+    .from(SessionTable)
+    .where(isNotNull(SessionTable.permission_run))
+    .all()
+    .pipe(Effect.orDie)
+  yield* Effect.forEach(armed, (row) => revert(bus, db, row.id), { discard: true })
+})
 
 /** Why a top-level session started in default instead of its configured mode, when it did. */
 export const notice = (sessionID: SessionSchema.ID) => notices.get(sessionID)

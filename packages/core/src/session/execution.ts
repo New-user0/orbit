@@ -5,6 +5,7 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { PermissionMode } from "../permission/mode.js"
 import { ProjectTrust } from "../project-trust.js"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { SessionEvent } from "./event.js"
@@ -145,6 +146,11 @@ export const layer = Layer.effect(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
+            // A run's selection of the mode lasts for the busy period that releases the claim, and is undone before its
+            // end is published, so a client that waits for idle and then selects again arms the next busy period. A
+            // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work.
+            if (outcome.type !== "interrupted" || outcome.reason !== "shutdown")
+              yield* PermissionMode.revert(bus, db, sessionID)
             if (outcome.type === "succeeded") {
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
               return

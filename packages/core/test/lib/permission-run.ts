@@ -1,32 +1,16 @@
 import { asc, eq } from "drizzle-orm"
 import { Effect, Schema } from "effect"
 import { Event } from "@orbit/schema/event"
-import type { Permission } from "@orbit/schema/permission"
 import type { Database } from "@orbit/core/database/database"
 import { EventTable } from "@orbit/core/event/sql"
-import type { PermissionMode } from "@orbit/core/permission/mode"
 import type { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionTable } from "@orbit/core/session/sql"
 
-// permissions-5b-p3 adds `scope: "run"` to `PermissionMode.select`. Until then `runSelect` types what the tests call, so
-// that the package typechecks on the test branch while every test still fails there: on the base `select` drops the
-// scope, so nothing is armed and nothing is undone. The builder replaces `runSelect(modes)` with `modes.select` once the
-// field exists.
-
-export type RunSelect = (input: {
-  readonly sessionID: Session.ID
-  readonly mode: Permission.Mode
-  readonly source: Permission.ModeSource
-  readonly scope?: "run"
-}) => Effect.Effect<void, unknown>
-
-/** `select`, with the run scope. */
-export const runSelect = (modes: PermissionMode.Interface): RunSelect => modes.select
-
 export const MODE_EVENT = Event.versionedType(SessionEvent.PermissionModeSelected.type, 1)
 export const AGENT_EVENT = Event.versionedType(SessionEvent.AgentSelected.type, 1)
 export const STARTED_EVENT = Event.versionedType(SessionEvent.Execution.Started.type, 1)
+export const SUCCEEDED_EVENT = Event.versionedType(SessionEvent.Execution.Succeeded.type, 1)
 
 const isModeData = Schema.is(SessionEvent.PermissionModeSelected.data)
 
