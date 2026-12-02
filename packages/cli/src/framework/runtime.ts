@@ -87,7 +87,8 @@ export function run(
   args: ReadonlyArray<string>,
 ) {
   // Class 8: an argument can be a message or the text of a command, and ORBIT_LOG_LEVEL defaults to INFO, whose lines
-  // also reach a configured OTLP endpoint, so orb's own arguments are logged here, at Debug, and nowhere above it.
+  // also reach a configured OTLP endpoint, so orb's own arguments are logged here, at Debug. The start and failure lines
+  // in index.ts carry no `args` field; the failure line's cause is the error, which can name a folder or file passed.
   return Effect.logDebug("cli arguments", { args }).pipe(
     Effect.andThen(
       Command.runWith(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options)(args),

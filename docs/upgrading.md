@@ -2391,7 +2391,9 @@ No line above Debug holds those arguments now, nor the text of a command from yo
   its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
   fails to run no longer show the command, and neither does any other line that logs such an error.
 - The lines for a formatter and a terminal give the number of arguments. Orbit's own start and failure lines (`cli
-  starting`, `cli process failed`) no longer hold its arguments; a `cli arguments` line at Debug does.
+  starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
+  The failure line still holds the error that ended the command, and that error can name a value you passed, such as a
+  project folder or a session file to import that does not exist.
 - A custom command that fails is logged with its name and the kind of failure.
 
 The arguments and the command text are logged at Debug only. A configured OTLP endpoint gets the same lines as the local
