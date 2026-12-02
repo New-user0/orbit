@@ -130,20 +130,22 @@ Effect.gen(function* () {
       process.off("unhandledRejection", unhandledRejection)
     }),
   )
+  // Class 8: an argument can be a message or the text of a command, so the line above Debug counts them, and the
+  // arguments are logged at Debug.
   yield* Effect.logInfo("cli starting", {
     version: ORBIT_VERSION,
     channel: ORBIT_CHANNEL,
     local: ORBIT_LOCAL,
-    args: process.argv.slice(2),
+    argc: process.argv.length - 2,
   })
+  yield* Effect.logDebug("cli arguments", { args: process.argv.slice(2) })
   if (line.mode === "print") return yield* Runtime.run(Print, PrintHandlers, { version: ORBIT_VERSION }, line.args)
   return yield* Runtime.run(Commands, Handlers, { version: ORBIT_VERSION }, line.args)
 }).pipe(
   Effect.catchCause((cause) =>
-    Effect.logError("cli process failed", {
-      cause,
-      args: process.argv.slice(2),
-    }).pipe(Effect.andThen(Effect.failCause(cause))),
+    Effect.logError("cli process failed", { cause, argc: process.argv.length - 2 }).pipe(
+      Effect.andThen(Effect.failCause(cause)),
+    ),
   ),
   Effect.annotateLogs({ role: "cli" }),
   Effect.provide(Config.layer),

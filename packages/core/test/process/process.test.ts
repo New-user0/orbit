@@ -148,11 +148,11 @@ describe("AppProcess", () => {
     )
 
     it.effect(
-      "result includes command description",
+      "result names the program and the number of its arguments, not the arguments",
       Effect.gen(function* () {
         const svc = yield* AppProcess.Service
         const result = yield* svc.run(cmd("-e", "process.stdout.write('hi')"))
-        expect(result.command).toBe(`${NODE} -e process.stdout.write('hi')`)
+        expect(result.command).toBe(`${NODE} (2 arguments)`)
       }),
     )
 

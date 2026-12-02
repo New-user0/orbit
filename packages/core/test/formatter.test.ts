@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Logger, References } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -147,50 +147,6 @@ describe("Formatter", () => {
         ),
       ),
     )
-
-    // Class 8: a formatter's arguments come from the folder's config, and ORBIT_LOG_LEVEL defaults to INFO, so at INFO the
-    // log names the program and how many arguments it had, and the arguments themselves are logged only at Debug.
-  ;(["Info", "Debug"] as const).forEach((level) =>
-    it.live(`logs the formatter's arguments ${level === "Info" ? "not at INFO" : "at Debug"}`, () => {
-      const marker = `orbit-formatter-marker-${crypto.randomUUID()}`
-      const entries: Array<{ readonly level: string; readonly text: string }> = []
-      return withFormatter(
-        { logged: { command: [process.execPath, "-e", "process.exit(0)", marker, "$FILE"], extensions: [".logged"] } },
-        (formatter, directory) =>
-          Effect.gen(function* () {
-            const file = path.join(directory, "test.logged")
-            yield* Effect.promise(() => fs.writeFile(file, "x"))
-            expect(yield* formatter.file(file)).toBe(true)
-          }).pipe(
-            Effect.provide(
-              Logger.layer([
-                Logger.make((options) =>
-                  entries.push({ level: options.logLevel, text: JSON.stringify(options.message) }),
-                ),
-              ]),
-            ),
-            Effect.provideService(References.MinimumLogLevel, level),
-          ),
-      ).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            const formatting = entries.find((entry) => entry.text.includes("formatting file"))
-            expect(formatting?.level).toBe("Info")
-            expect(JSON.parse(formatting?.text ?? "[]")).toContainEqual(
-              expect.objectContaining({ command: process.execPath, argc: 4 }),
-            )
-            if (level === "Info") {
-              expect(entries.filter((entry) => entry.text.includes(marker))).toEqual([])
-              return
-            }
-            const debug = entries.find((entry) => entry.text.includes("formatting file arguments"))
-            expect(debug?.level).toBe("Debug")
-            expect(debug?.text).toContain(marker)
-          }),
-        ),
-      )
-    }),
-  )
 
   it.live("does not run formatters marked as disabled in config", () =>
     withFormatter(

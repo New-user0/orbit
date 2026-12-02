@@ -72,9 +72,10 @@ const layer = Layer.effect(
         const enabled = yield* command(formatter)
         if (enabled === false) continue
         const cmd = enabled.map((argument) => argument.replace("$FILE", filepath))
-        // Class 8: the arguments come from the folder's config and are logged only at Debug, as the spawner does.
-        yield* Effect.logInfo("formatting file", { file: filepath, command: cmd[0], argc: cmd.length - 1 })
-        yield* Effect.logDebug("formatting file arguments", { command: cmd[0], args: cmd.slice(1) })
+        // Class 8: the arguments come from the folder's config, so each line here names only the program and how many
+        // arguments it had. The spawner logs the arguments at Debug.
+        const program = { command: cmd[0], argc: cmd.length - 1 }
+        yield* Effect.logInfo("formatting file", { file: filepath, ...program })
         const result = yield* processes
           .run(
             ChildProcess.make(cmd[0], cmd.slice(1), {
@@ -97,7 +98,7 @@ const layer = Layer.effect(
             Effect.catch((error) =>
               Effect.logError("failed to format file", {
                 file: filepath,
-                command: cmd,
+                ...program,
                 error: error.message,
               }).pipe(Effect.as(undefined)),
             ),
@@ -106,7 +107,7 @@ const layer = Layer.effect(
         if (result.exitCode === 0) return true
         yield* Effect.logError("formatter exited unsuccessfully", {
           file: filepath,
-          command: cmd,
+          ...program,
           exitCode: result.exitCode,
         })
       }
