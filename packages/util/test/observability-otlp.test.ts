@@ -2,6 +2,17 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { Otlp } from "../src/observability/otlp.js"
 
+// `tracingLayer` loads the OpenTelemetry packages when it first runs. A busy Windows runner took over 5 s for those
+// imports alone and ended the test at its default limit, so they are loaded before the test starts and its limit
+// covers the export only.
+await Promise.all([
+  import("@effect/opentelemetry/NodeSdk"),
+  import("@opentelemetry/exporter-trace-otlp-http"),
+  import("@opentelemetry/sdk-trace-base"),
+  import("@opentelemetry/context-async-hooks"),
+  import("@opentelemetry/api"),
+])
+
 test("exports a span through the configured OTLP trace endpoint", async () => {
   const requests: unknown[] = []
   const headers: string[] = []
@@ -42,4 +53,4 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
   } finally {
     server.stop(true)
   }
-})
+}, 15_000)
