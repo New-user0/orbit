@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Layer, Logger, References } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, References, Schema } from "effect"
 import { Event } from "@orbit/schema/event"
 import type { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
@@ -53,8 +53,14 @@ const MODE_EVENT = Event.versionedType("session.permission.mode.selected", 1)
 interface Setup {
   /** What the repository's `orbit.json` says. */
   readonly config?: Record<string, unknown>
+  /** What the user's own `orbit.json` says. */
+  readonly userConfig?: Record<string, unknown>
   /** Whether the organization's managed settings file sets `disable_bypass_permissions`. */
   readonly bypassDisabled?: boolean
+  /** The `managed` restrictions the managed settings file sets beside the bypass flag. */
+  readonly managed?: Record<string, unknown>
+  /** The managed settings file is there and cannot be read: a folder stands in its place. */
+  readonly managedUnreadable?: boolean
 }
 
 /** A repository with its config and the managed settings folder, and the server stack over them. */
@@ -64,11 +70,18 @@ const project = Effect.fn("project")(function* (setup: Setup = {}) {
   yield* repository(repo)
   yield* Effect.promise(async () => {
     await fs.mkdir(path.join(root, "managed"))
-    if (setup.bypassDisabled)
+    if (setup.bypassDisabled || setup.managed)
       await fs.writeFile(
         path.join(root, "managed", "managed-settings.json"),
-        JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+        JSON.stringify({
+          managed: { ...setup.managed, ...(setup.bypassDisabled ? { disable_bypass_permissions: true } : {}) },
+        }),
       )
+    if (setup.managedUnreadable) await fs.mkdir(path.join(root, "managed", "managed-settings.json"))
+    if (setup.userConfig) {
+      await fs.mkdir(path.join(root, "config"), { recursive: true })
+      await fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(setup.userConfig))
+    }
     if (setup.config) await fs.writeFile(path.join(repo, "orbit.json"), JSON.stringify(setup.config))
   })
   const stack = AppNodeBuilder.build(
@@ -567,6 +580,271 @@ describe("PermissionMode: fork and plan", () => {
           ],
         )
       }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})
+
+// permissions-5c: which modes are available, and why not. One availability decides every door (Session.create with a
+// requested or a configured mode, and select), in the order environment, managed, not_allowed, unsupported. The root
+// guard (environment) has its own file, mode-root.test.ts, and a policy change while sessions run has
+// mode-revoke.test.ts.
+
+/** A `permission.mode` statement, as a person or an organization writes it in `experimental.policies`. */
+const statement = (effect: "allow" | "deny", resource: string) => ({ action: "permission.mode", resource, effect })
+const policies = (...statements: ReadonlyArray<ReturnType<typeof statement>>) => ({
+  experimental: { policies: statements },
+})
+
+describe("PermissionMode: availability (permissions-5c)", () => {
+  // T1, the plan's "denied bypass degrades" test: an explicit request (create or select) that is unavailable fails with
+  // the reason, and nothing is written. Mutation per row: drop that row's condition from availability (the managed flag,
+  // the user's statement, the scope rank, the unread managed file, the allow_bypass check, the order of the checks,
+  // auto's unsupported, `disable_auto_mode`), and its row is created or selected, or reports another reason.
+  const refused: ReadonlyArray<{
+    readonly name: string
+    readonly setup: Setup
+    /** `create` requests the mode on Session.create; `select` selects it on a root created in default. */
+    readonly door: "create" | "select"
+    readonly mode: Permission.Mode
+    /** For `select`: whether the root was created with `allowBypass`. */
+    readonly allowBypass?: boolean
+    readonly reason: string
+    /** Text the message must name. */
+    readonly names?: string
+  }> = [
+    {
+      name: "managed disable_bypass_permissions refuses a requested bypass, naming the organization",
+      setup: { bypassDisabled: true, managed: { organization: "Acme Corp" } },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+      names: "Acme Corp",
+    },
+    {
+      name: "a user-scope permission.mode deny refuses a requested bypass",
+      setup: { userConfig: policies(statement("deny", "bypass")) },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+    },
+    {
+      name: "a project-scope allow after a user-scope deny still refuses a requested bypass",
+      setup: {
+        userConfig: policies(statement("deny", "bypass")),
+        config: policies(statement("allow", "bypass")),
+      },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+    },
+    {
+      // Class 7, policy unknown: the file is the organization's policy, and what it says was lost.
+      name: "managed settings that are there and cannot be read refuse a requested bypass",
+      setup: { managedUnreadable: true },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+    },
+    {
+      name: "select bypass on a root created without allow_bypass is not allowed",
+      setup: {},
+      door: "select",
+      mode: "bypass",
+      reason: "not_allowed",
+    },
+    {
+      name: "managed outranks not_allowed on a root created without allow_bypass",
+      setup: { bypassDisabled: true },
+      door: "select",
+      mode: "bypass",
+      reason: "managed",
+    },
+    {
+      name: "a user-scope deny refuses select bypass on a root that may use bypass",
+      setup: { userConfig: policies(statement("deny", "bypass")) },
+      door: "select",
+      mode: "bypass",
+      allowBypass: true,
+      reason: "managed",
+    },
+    { name: "a requested auto is unsupported", setup: {}, door: "create", mode: "auto", reason: "unsupported" },
+    {
+      name: "a selected auto is unsupported",
+      setup: {},
+      door: "select",
+      mode: "auto",
+      allowBypass: true,
+      reason: "unsupported",
+    },
+    {
+      name: "managed disable_auto_mode outranks unsupported for a requested auto",
+      setup: { managed: { disable_auto_mode: true } },
+      door: "create",
+      mode: "auto",
+      reason: "managed",
+    },
+    {
+      name: "a user-scope deny of auto outranks unsupported for a selected auto",
+      setup: { userConfig: policies(statement("deny", "auto")) },
+      door: "select",
+      mode: "auto",
+      reason: "managed",
+    },
+  ]
+  for (const row of refused)
+    it.live(`an unavailable mode fails and writes nothing: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project(row.setup)
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const store = yield* SessionStore.Service
+          const { db } = yield* Database.Service
+          if (row.door === "create") {
+            const id = Session.ID.create()
+            const error = yield* sessions
+              .create({ id, location: setup.location, permissionMode: row.mode })
+              .pipe(Effect.flip)
+            expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
+            expect(error).toMatchObject({ mode: row.mode, reason: row.reason })
+            expect(typeof error.message).toBe("string")
+            if (row.names) expect(error.message).toContain(row.names)
+            // No session, and no event of any kind.
+            expect(yield* store.get(id)).toBeUndefined()
+            expect(
+              yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, id)).all().pipe(Effect.orDie),
+            ).toEqual([])
+            return
+          }
+          const created = yield* sessions.create({ location: setup.location, allowBypass: row.allowBypass })
+          const before = yield* modeEvents(created.id)
+          const error = yield* select(created.id, row.mode).pipe(Effect.flip)
+          expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
+          expect(error).toMatchObject({ mode: row.mode, reason: row.reason })
+          if (row.names) expect(error.message).toContain(row.names)
+          // No mode event, and the stored and effective modes are what they were.
+          expect(yield* modeEvents(created.id)).toEqual(before)
+          expect((yield* sessions.get(created.id)).permissionMode).toBe("default")
+          expect(yield* rootMode(created.id)).toBe("default")
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // T1's degrade rows: a configured mode that is unavailable starts the session in default with a notice, and writes
+  // no mode event. Mutation per row: fail the configured row as the requested one does, or drop its condition.
+  const degraded: ReadonlyArray<{ readonly name: string; readonly setup: Setup }> = [
+    {
+      name: "a configured bypass under managed disable_bypass_permissions",
+      setup: { bypassDisabled: true, config: { permission_mode: "bypass" } },
+    },
+    {
+      name: "a configured bypass under a user-scope permission.mode deny",
+      setup: { userConfig: policies(statement("deny", "bypass")), config: { permission_mode: "bypass" } },
+    },
+    { name: "a configured auto, which nothing can run yet", setup: { config: { permission_mode: "auto" } } },
+    {
+      name: "a configured auto under managed disable_auto_mode",
+      setup: { managed: { disable_auto_mode: true }, config: { permission_mode: "auto" } },
+    },
+  ]
+  for (const row of degraded)
+    it.live(`an unavailable configured mode starts the session in default with a notice: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project(row.setup)
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location })
+          expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
+          expect(yield* rootMode(created.id)).toBe("default")
+          expect(yield* modeEvents(created.id)).toEqual([])
+          const service = yield* modes(created.id)
+          const state = yield* service.state(created.id)
+          expect(state.mode).toBe("default")
+          expect(typeof state.notice).toBe("string")
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // T1's controls (class 14): the same doors with nothing that refuses, and statements that name another mode or another
+  // action.
+  const available: ReadonlyArray<{
+    readonly name: string
+    readonly setup: Setup
+    readonly door: "create" | "select"
+    readonly mode: Permission.Mode
+    readonly allowBypass?: boolean
+  }> = [
+    { name: "no policy, a requested bypass", setup: {}, door: "create", mode: "bypass" },
+    {
+      name: "no policy, select bypass on a root created with allow_bypass",
+      setup: {},
+      door: "select",
+      mode: "bypass",
+      allowBypass: true,
+    },
+    {
+      name: "a deny of auto leaves a requested bypass",
+      setup: { userConfig: policies(statement("deny", "auto")) },
+      door: "create",
+      mode: "bypass",
+    },
+    {
+      name: "a deny of the permission action is not a deny of the mode",
+      setup: {
+        userConfig: { experimental: { policies: [{ action: "permission", resource: "bypass", effect: "deny" }] } },
+      },
+      door: "create",
+      mode: "bypass",
+    },
+    {
+      name: "managed disable_auto_mode leaves a requested bypass",
+      setup: { managed: { disable_auto_mode: true } },
+      door: "create",
+      mode: "bypass",
+    },
+  ]
+  for (const row of available)
+    it.live(`an available mode is created or selected: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project(row.setup)
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          if (row.door === "create") {
+            const created = yield* sessions.create({ location: setup.location, permissionMode: row.mode })
+            expect(yield* rootMode(created.id)).toBe(row.mode)
+            expect(yield* modeEvents(created.id)).toMatchObject([
+              { mode: row.mode, source: "create", ...(row.mode === "bypass" ? { allow_bypass: true } : {}) },
+            ])
+            return
+          }
+          const created = yield* sessions.create({ location: setup.location, allowBypass: row.allowBypass })
+          yield* select(created.id, row.mode)
+          expect(yield* rootMode(created.id)).toBe(row.mode)
+          expect((yield* modeEvents(created.id)).at(-1)).toMatchObject({ mode: row.mode, source: "api" })
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // T6, class 13: the refusal leaves core typed, with its reason and message as fields, so every client gets them; and a
+  // reason this build does not know (from a newer core) still decodes. Mutations: drop `reason` or `message` from the
+  // error's fields; decode `reason` as the four known literals.
+  it.live("the refusal is typed and keeps an unknown reason", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({ bypassDisabled: true })
+      const error = yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        return yield* sessions.create({ location: setup.location, permissionMode: "bypass" }).pipe(Effect.flip)
+      }).pipe(Effect.provide(setup.stack))
+      expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
+      const encoded = Schema.encodeUnknownSync(PermissionMode.UnavailableError)(error)
+      expect(encoded).toEqual({
+        _tag: "PermissionMode.UnavailableError",
+        mode: "bypass",
+        reason: "managed",
+        message: error.message,
+      })
+      const future = Schema.decodeUnknownSync(PermissionMode.UnavailableError)({ ...encoded, reason: "future" })
+      expect(future).toBeInstanceOf(PermissionMode.UnavailableError)
+      expect(future).toMatchObject({ mode: "bypass", reason: "future", message: error.message })
     }),
   )
 })

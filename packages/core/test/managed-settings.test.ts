@@ -652,6 +652,41 @@ describe("ManagedSettings.read unknown input", () => {
   )
 })
 
+// permissions-5c T5: `managed.disable_auto_mode` turns auto off, as `disable_bypass_permissions` turns bypass off. A
+// value that is not a boolean costs only itself (class 7). Mutations: leave the key out of the flags (the true row reads
+// nothing and the "yes" row is reported as an unknown key); drop the file's restrictions on a bad value (the sibling
+// flag is lost).
+describe("ManagedSettings.read disable_auto_mode", () => {
+  it.live("decodes disable_auto_mode: true", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "managed-settings.json": { managed: { disable_auto_mode: true } } })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(field(snapshot.restrictions, "disable_auto_mode")).toBe(true)
+      expect(snapshot.diagnostics).toEqual([])
+    }),
+  )
+
+  it.live('reports disable_auto_mode: "yes" once at its path and keeps the sibling bypass flag', () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed-settings.json": { managed: { disable_auto_mode: "yes", disable_bypass_permissions: true } },
+      })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(snapshot.diagnostics.map((item) => [item.path, item.kind])).toEqual([
+        ["$.managed.disable_auto_mode", "invalid"],
+      ])
+      expect(field(snapshot.restrictions, "disable_auto_mode")).toBeUndefined()
+      expect(snapshot.restrictions.disable_bypass_permissions).toBe(true)
+    }),
+  )
+})
+
 describe("ManagedSettings.read merge and names", () => {
   it.live("replaces a model selection as one value, so a later file keeps no variant of an earlier one", () =>
     Effect.gen(function* () {

@@ -1,0 +1,330 @@
+import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
+import path from "path"
+import { and, asc, eq } from "drizzle-orm"
+import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
+import { Event } from "@orbit/schema/config"
+import type { Permission } from "@orbit/schema/permission"
+import { Agent } from "@orbit/core/agent"
+import { Bus } from "@orbit/core/bus"
+import { Database } from "@orbit/core/database/database"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { EventTable } from "@orbit/core/event/sql"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { Form } from "@orbit/core/form"
+import { Instance } from "@orbit/core/instance"
+import { Location } from "@orbit/core/location"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { ManagedSettings } from "@orbit/core/managed-settings"
+import { PermissionMode } from "@orbit/core/permission/mode"
+import { AbsolutePath } from "@orbit/core/schema"
+import { Session } from "@orbit/core/session"
+import { SessionEvent } from "@orbit/core/session/event"
+import { SessionExecution } from "@orbit/core/session/execution"
+import { SessionProjector } from "@orbit/core/session/projector"
+import { SessionStore } from "@orbit/core/session/store"
+import { Tool } from "@orbit/core/tool"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Global } from "@orbit/util/global"
+import { repository } from "../fixture/git"
+import { offlineModels } from "../fixture/models"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { testEffect } from "../lib/effect"
+import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
+
+// permissions-5c T2, live revocation (FU-M3-332's server half, FU-M3-062 B4): when policy turns bypass off, every root
+// session of the Location kept in bypass moves to default at once, by one `policy` selection each, the plan session that
+// keeps bypass beside the plan agent among them. A stored auto, which nothing can run yet, moves at any change. Each test
+// runs the real Session and Location services over a real repository. The policy flip is the managed policy's own
+// `set`, as a reload of the managed settings file makes it, and the change reaches the Location as the `config.updated`
+// its Config publishes after such a reload; the test publishes it itself so that it can hold the delivery and pick the
+// moment. Only the person approving a plan is stood in for.
+
+const it = testEffect(Layer.empty)
+
+// Each test starts a server over a new git repository and waits on durable rows, as mode.test.ts does.
+setDefaultTimeout(25_000)
+
+const plan = Agent.ID.make("plan")
+const build = Agent.ID.make("build")
+const APPROVE = "Approve the plan and start"
+const MODE_EVENT = Bus.versionedType("session.permission.mode.selected", 1)
+
+const project = Effect.fn("project")(function* () {
+  const root = (yield* tmpdirScoped()).path
+  const repo = path.join(root, "repo")
+  yield* repository(repo)
+  yield* Effect.promise(() => fs.mkdir(path.join(root, "managed")))
+  const stack = AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionStore.node,
+      Session.node,
+      ManagedSettings.node,
+      ManagedPolicy.node,
+      Instance.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      Global.node.replace(
+        Global.layerWith({
+          home: path.join(root, "home"),
+          config: path.join(root, "config"),
+          data: path.join(root, "data"),
+          state: path.join(root, "state"),
+          cache: path.join(root, "cache"),
+        }),
+      ),
+      ManagedSettings.node.replace(ManagedSettings.configured({ directory: path.join(root, "managed") })),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      // The managed folder is never watched: the test makes each change itself.
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
+      offlineModels,
+      // The person who reviews a plan approves it.
+      Form.node.replace(
+        Layer.mock(Form.Service, {
+          ask: () => Effect.succeed({ status: "answered" as const, answer: { decision: APPROVE } }),
+        }),
+      ),
+    ],
+  )
+  return { location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack }
+})
+
+/** The Location-scoped mode service of the session's Location. Building it starts its listening. */
+const modes = Effect.fn("modes")(function* (sessionID: Session.ID) {
+  const sessions = yield* Session.Service
+  const instances = yield* Instance.Service
+  return yield* instances.provide(yield* sessions.get(sessionID))(PermissionMode.Service.use(Effect.succeed))
+})
+
+const rootMode = Effect.fn("rootMode")(function* (sessionID: Session.ID) {
+  const service = yield* modes(sessionID)
+  return (yield* service.resolve(sessionID)).rootMode
+})
+
+const select = Effect.fn("select")(function* (sessionID: Session.ID, mode: Permission.Mode) {
+  const service = yield* modes(sessionID)
+  return yield* service.select({ sessionID, mode, source: "api" })
+})
+
+/** The selections that policy made for a session, in order. */
+const revocations = Effect.fn("revocations")(function* (sessionID: Session.ID) {
+  const { db } = yield* Database.Service
+  const rows = yield* db
+    .select({ data: EventTable.data })
+    .from(EventTable)
+    .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, MODE_EVENT)))
+    .orderBy(asc(EventTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  return rows.map((row) => row.data).filter((data) => data.source === "policy")
+})
+
+/** Reads again every 20 ms until `check` holds; the test's own timeout bounds the wait. */
+const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+  check.pipe(Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("20 millis") }), Effect.asVoid)
+
+/** Turns the managed `disable_bypass_permissions` on or off, as a reload of the managed settings file does. */
+const bypassOff = (off: boolean) =>
+  Effect.gen(function* () {
+    const policy = yield* ManagedPolicy.Service
+    yield* policy.set("file", { statements: [], restrictions: off ? { disable_bypass_permissions: true } : {} })
+  })
+
+/** Delivers a config change to the session's Location, as its Config does after a reload that changed something. */
+const configUpdated = Effect.fn("configUpdated")(function* (sessionID: Session.ID) {
+  const sessions = yield* Session.Service
+  const instances = yield* Instance.Service
+  const bus = yield* Bus.Service
+  yield* instances.provide(yield* sessions.get(sessionID))(bus.publish(Event.Updated, {}))
+})
+
+/**
+ * A root whose kept mode is auto, as a history from a build that could select it leaves it. Auto is unavailable at every
+ * change, so its revocation shows that a change was handled: the barrier for "nothing else moved".
+ */
+const storedAuto = Effect.fn("storedAuto")(function* (location: Location.Ref) {
+  const sessions = yield* Session.Service
+  const bus = yield* Bus.Service
+  const created = yield* sessions.create({ location })
+  yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID: created.id, mode: "auto", source: "api" })
+  return created
+})
+
+/** Runs ExitPlanMode as the plan agent, the way the runner does, and the person approves. */
+const approvePlan = Effect.fn("approvePlan")(function* (sessionID: Session.ID) {
+  const sessions = yield* Session.Service
+  const instances = yield* Instance.Service
+  return yield* instances.provide(yield* sessions.get(sessionID))(
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      yield* waitForTool(registry, "ExitPlanMode").pipe(Effect.orDie)
+      return yield* executeTool(registry, {
+        ...toolIdentity,
+        agent: plan,
+        sessionID,
+        call: { type: "tool-call" as const, id: "call-exit", name: "ExitPlanMode", input: { plan: "# Plan" } },
+      })
+    }),
+  )
+})
+
+describe("PermissionMode: a policy change while sessions run (permissions-5c T2)", () => {
+  // Forced timing: the change is delivered only once the flag has flipped, at the moment the test picks, right after the
+  // Location's mode service was built. Mutations: skip roots whose agent is plan (row "plan stash": the plan session
+  // keeps bypass and leaving plan lands in bypass); revoke on every change without asking availability again (a second
+  // event each); restore bypass when the policy lifts (a's mode reads bypass before it is selected).
+  it.live("a policy change moves every bypass session to default once", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const a = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const b = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const c = yield* sessions.create({ location: setup.location, permissionMode: "bypass", agent: build })
+        yield* select(c.id, "plan")
+        const d = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        const child = yield* sessions.create({ parentID: a.id })
+        expect(yield* rootMode(c.id)).toBe("plan")
+        expect((yield* sessions.get(c.id)).permissionMode).toBe("bypass")
+        expect(yield* rootMode(child.id)).toBe("bypass")
+
+        const held = yield* Deferred.make<void>()
+        const delivery = yield* Deferred.await(held).pipe(
+          Effect.andThen(configUpdated(a.id)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* bypassOff(true)
+        yield* Deferred.succeed(held, undefined)
+        yield* Fiber.join(delivery)
+        yield* until(
+          Effect.forEach([a, b, c], (session) => revocations(session.id)).pipe(
+            Effect.map((found) => found.every((rows) => rows.length > 0)),
+          ),
+        )
+
+        for (const session of [a, b, c])
+          expect(yield* revocations(session.id)).toMatchObject([{ mode: "default", source: "policy" }])
+        expect(yield* revocations(d.id)).toEqual([])
+        expect(yield* rootMode(a.id)).toBe("default")
+        expect(yield* rootMode(b.id)).toBe("default")
+        expect(yield* rootMode(d.id)).toBe("accept-edits")
+        // A child has no mode of its own and no event: it reads its root's at its next check.
+        expect(yield* revocations(child.id)).toEqual([])
+        expect(yield* rootMode(child.id)).toBe("default")
+        // Row "plan stash": the plan session's kept mode is default, so leaving plan cannot bring bypass back.
+        expect((yield* sessions.get(c.id)).permissionMode).toBe("default")
+        expect(yield* rootMode(c.id)).toBe("plan")
+        expect((yield* approvePlan(c.id)).output).toEqual({ approved: true })
+        expect(yield* rootMode(c.id)).toBe("default")
+
+        // A second change, with bypass still off, moves nothing. The stored auto moves at the change after it, so once it
+        // has, the second was handled.
+        yield* configUpdated(a.id)
+        const auto = yield* storedAuto(setup.location)
+        yield* configUpdated(a.id)
+        yield* until(revocations(auto.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* revocations(auto.id)).toMatchObject([{ mode: "default", source: "policy" }])
+        for (const session of [a, b, c]) expect(yield* revocations(session.id)).toHaveLength(1)
+        expect(yield* revocations(d.id)).toEqual([])
+
+        // Lifting the policy restores no mode, and bypass can be selected again on a root that may use it.
+        yield* bypassOff(false)
+        const later = yield* storedAuto(setup.location)
+        yield* configUpdated(a.id)
+        yield* until(revocations(later.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* rootMode(a.id)).toBe("default")
+        yield* select(a.id, "bypass")
+        expect(yield* rootMode(a.id)).toBe("bypass")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Control (class 14): a change that leaves bypass available moves no bypass session. The stored auto beside it is the
+  // barrier that shows the change was handled. Mutation: revoke bypass at every change without asking availability.
+  it.live("a config change that leaves bypass available moves nothing in bypass", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const kept = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const auto = yield* storedAuto(setup.location)
+        expect(yield* rootMode(kept.id)).toBe("bypass")
+        yield* configUpdated(kept.id)
+        yield* until(revocations(auto.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* revocations(kept.id)).toEqual([])
+        expect(yield* rootMode(kept.id)).toBe("bypass")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Forced timing, row "a select racing the flip". The deterministic halves first: a select after the flip and before
+  // its delivery is refused, as select asks the policy at that moment; a select made before the flip is moved by the
+  // delivery after it. Then rounds in which the select and the flip with its delivery start at the same moment: either
+  // the select fails, or a revocation follows it, and the session ends in default every round. Mutations: let select
+  // read availability from the last delivered change (the first half selects bypass); list the bypass roots outside the
+  // per-session lock that orders selections and revocations (a round ends in bypass and waits out the test's timeout).
+  it.live("a select racing the flip ends in default", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+
+        const early = yield* sessions.create({ location: setup.location, allowBypass: true })
+        const held = yield* Deferred.make<void>()
+        const delivery = yield* Deferred.await(held).pipe(
+          Effect.andThen(configUpdated(early.id)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* bypassOff(true)
+        const refused = yield* select(early.id, "bypass").pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+        expect(refused).toMatchObject({ mode: "bypass", reason: "managed" })
+        expect((yield* sessions.get(early.id)).permissionMode).toBe("default")
+        yield* Deferred.succeed(held, undefined)
+        yield* Fiber.join(delivery)
+
+        yield* bypassOff(false)
+        const before = yield* sessions.create({ location: setup.location, allowBypass: true })
+        yield* select(before.id, "bypass")
+        const gate = yield* Deferred.make<void>()
+        const late = yield* Deferred.await(gate).pipe(
+          Effect.andThen(configUpdated(before.id)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* bypassOff(true)
+        expect(yield* revocations(before.id)).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(late)
+        yield* until(revocations(before.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* rootMode(before.id)).toBe("default")
+
+        for (let round = 0; round < 10; round++) {
+          yield* bypassOff(false)
+          const racing = yield* sessions.create({ location: setup.location, allowBypass: true })
+          const barrier = yield* Deferred.make<void>()
+          const selecting = yield* Deferred.await(barrier).pipe(
+            Effect.andThen(select(racing.id, "bypass")),
+            Effect.as(true),
+            Effect.catchTag("PermissionMode.UnavailableError", () => Effect.succeed(false)),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const flipping = yield* Deferred.await(barrier).pipe(
+            Effect.andThen(bypassOff(true)),
+            Effect.andThen(configUpdated(racing.id)),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          yield* Deferred.succeed(barrier, undefined)
+          const selected = yield* Fiber.join(selecting)
+          yield* Fiber.join(flipping)
+          if (selected) yield* until(revocations(racing.id).pipe(Effect.map((rows) => rows.length > 0)))
+          expect((yield* sessions.get(racing.id)).permissionMode).toBe("default")
+          expect(yield* rootMode(racing.id)).toBe("default")
+        }
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})

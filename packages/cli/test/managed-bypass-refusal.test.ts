@@ -80,6 +80,28 @@ test.each([
   if (stream === "out") expect(JSON.parse(written.out[0]!)).toMatchObject({ type: "warning", message: "A notice." })
 })
 
+// permissions-5c T7 (FU-M4-320, class 9): the notice names the error the server gave, which is not Orbit's text. On
+// stream-json it is one line that a reader written in JavaScript reads as one line, and no character in it acts on a
+// terminal. Mutation: write the line with `JSON.stringify` (U+2028 and U+2029 stay raw, and the line splits).
+test("the notice on stream-json is one line", async () => {
+  const hostile = "offline\u2028second\u2029third\u009b31mred\u202eevil"
+  const decision = await decide(server(() => Promise.reject(new Error(hostile))))
+  const written = printed()
+  printBypassNotice(decision.notice, "stream-json")
+
+  expect(written.err).toEqual([])
+  expect(written.out).toHaveLength(1)
+  const line = written.out[0]!
+  expect(line.endsWith("\n")).toBe(true)
+  const text = line.slice(0, -1)
+  for (const raw of ["\n", "\r", "\u2028", "\u2029", "\u009b", "\u202e"])
+    expect({ raw: raw.codePointAt(0), found: text.includes(raw) }).toEqual({ raw: raw.codePointAt(0), found: false })
+  expect(text.split(/\r\n|\r|\n|\u2028|\u2029/)).toHaveLength(1)
+  const parsed = JSON.parse(text)
+  expect(parsed).toMatchObject({ type: "warning" })
+  for (const part of ["offline", "second", "third", "red", "evil"]) expect(parsed.message).toContain(part)
+})
+
 test("prints nothing when there is no notice", () => {
   const written = printed()
   printBypassNotice(undefined, "json")
