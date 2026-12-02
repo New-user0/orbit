@@ -9,7 +9,7 @@ import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect, test } from "bun:test"
-import { Duration, Effect, Layer, Schema } from "effect"
+import { Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -231,6 +231,65 @@ describe("LMStudioPlugin", () => {
         ({ initial, configured }) => Effect.promise(() => Promise.all([initial.stop(true), configured.stop(true)])),
       ),
     10_000,
+  )
+
+  // Forced: the first server holds the first discovery, and the config change is published while it is held, before the
+  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server.
+  it.live("uses a config change published while the first discovery is held", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const asked = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const model = (key: string) => ({
+          type: "llm",
+          key,
+          display_name: key,
+          loaded_instances: [],
+          max_context_length: 32_768,
+        })
+        return {
+          asked,
+          release,
+          first: Bun.serve({
+            port: 0,
+            fetch: async () => {
+              asked.resolve()
+              await release.promise
+              return Response.json({ models: [model("first-model")] })
+            },
+          }),
+          next: Bun.serve({ port: 0, fetch: () => Response.json({ models: [model("configured-model")] }) }),
+        }
+      }),
+      (state) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const config = yield* Config.Test
+          const providerID = Provider.ID.make("lmstudio")
+          const start = yield* addPlugin(state.first.url.origin).pipe(Effect.forkChild)
+          yield* Effect.promise(() => state.asked.promise)
+
+          const baseURL = `${state.next.url.origin}/v1`
+          yield* config.setEntries([configuration(baseURL, null)])
+          yield* bus.publish(Event.Updated, {})
+          state.release.resolve()
+          yield* Fiber.join(start)
+
+          yield* eventually(
+            modelState.get(providerID, Model.ID.make("configured-model")),
+            (model) => model !== undefined,
+          )
+          expect(yield* modelState.get(providerID, Model.ID.make("first-model"))).toBeUndefined()
+          expect((yield* providers.get(providerID))?.settings?.baseURL).toBe(baseURL)
+        }),
+      (state) =>
+        Effect.promise(() => {
+          state.release.resolve()
+          return Promise.all([state.first.stop(true), state.next.stop(true)])
+        }),
+    ),
   )
 
   it.live("shares discovery requests across plugin instances", () =>

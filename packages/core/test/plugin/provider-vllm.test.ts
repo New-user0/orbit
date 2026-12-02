@@ -9,7 +9,7 @@ import { make, VLLMPlugin } from "@orbit/core/plugin/provider/vllm"
 import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, Schema } from "effect"
+import { Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -289,6 +289,66 @@ describe("VLLMPlugin", () => {
         ({ initial, configured }) => Effect.promise(() => Promise.all([initial.stop(true), configured.stop(true)])),
       ),
     10_000,
+  )
+
+  // Forced: the first server holds the first discovery, and the config change is published while it is held, before the
+  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server.
+  it.live("uses a config change published while the first discovery is held", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const asked = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        return {
+          asked,
+          release,
+          first: Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              if (new URL(request.url).pathname !== "/health")
+                return Response.json({ object: "list", data: [remoteModel("first-model")] })
+              asked.resolve()
+              await release.promise
+              return new Response()
+            },
+          }),
+          next: Bun.serve({
+            port: 0,
+            fetch: (request) =>
+              new URL(request.url).pathname === "/health"
+                ? new Response()
+                : Response.json({ object: "list", data: [remoteModel("configured-model")] }),
+          }),
+        }
+      }),
+      (state) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const config = yield* Config.Test
+          const providerID = Provider.ID.make("vllm")
+          const start = yield* addPlugin(state.first.url.origin).pipe(Effect.forkChild)
+          yield* Effect.promise(() => state.asked.promise)
+
+          const baseURL = `${state.next.url.origin}/v1`
+          yield* config.setEntries([configuration({ baseURL })])
+          yield* bus.publish(Event.Updated, {})
+          state.release.resolve()
+          yield* Fiber.join(start)
+
+          yield* eventually(
+            modelState.get(providerID, Model.ID.make("configured-model")),
+            (model) => model !== undefined,
+          )
+          expect(yield* modelState.get(providerID, Model.ID.make("first-model"))).toBeUndefined()
+          expect((yield* providers.get(providerID))?.settings?.baseURL).toBe(baseURL)
+        }),
+      (state) =>
+        Effect.promise(() => {
+          state.release.resolve()
+          return Promise.all([state.first.stop(true), state.next.stop(true)])
+        }),
+    ),
   )
 
   // The first discovery is awaited at start, and the loop after it waits the interval before it asks again. The test
