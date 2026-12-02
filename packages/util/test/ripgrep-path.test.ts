@@ -50,5 +50,10 @@ describe("findRipgrep", () => {
 
     const third = await folders("none")
     expect(await withPath(third.path, async () => findRipgrep(third.bin))).toBeUndefined()
+
+    // Only a file in the bin folder is taken: a folder of that name is not a program the search tool could start.
+    const fourth = await folders("folder-in-bin")
+    await fs.mkdir(path.join(fourth.bin, executable))
+    expect(await withPath(fourth.path, async () => findRipgrep(fourth.bin))).toBeUndefined()
   })
 })
