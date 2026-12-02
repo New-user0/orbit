@@ -29,6 +29,7 @@ import { Slug } from "../util/slug.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionProjector } from "./projector.js"
+import { SessionProviderContext } from "./provider-context.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
 export const Data = SessionTransfer.Data
@@ -128,7 +129,16 @@ const layer = Layer.effect(
         const project = yield* projects.resolve(input.location.directory)
         yield* upsertProject(db, project).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
-        const settled = yield* Effect.forEach(input.data.messages.filter(isSettled), checkpoints)
+        // A native compaction window is replayed to the model as stored, system messages and all, when the route it
+        // names matches, and the file's author can name any public route (classes 5 and 8). It is dropped, and the
+        // transcript it stands for is replayed instead, as it is for a model that cannot replay the window.
+        const windows = input.data.messages.filter(SessionProviderContext.isCheckpoint)
+        if (windows.length > 0)
+          yield* Effect.logWarning("import dropped native compaction windows", { count: windows.length })
+        const settled = yield* Effect.forEach(
+          input.data.messages.filter((message) => isSettled(message) && !SessionProviderContext.isCheckpoint(message)),
+          checkpoints,
+        )
         const messages = settled.map((message, index) => {
           const encoded = encodeMessage(escapeImported(message))
           const { id: _, type, ...data } = encoded
@@ -222,12 +232,38 @@ export const node = makeGlobalNode({
 // An imported file is as untrusted as a clone, so the import writes the text that the live publishers escape through
 // the same escapers: a tool part's display name through `plain`, and a recap's text through `body`, as SessionRecap
 // stores it. The stored text never holds a control or bidi character, and `body` leaves text it already escaped as it
-// is, since it does not touch a backslash. Synthetic and system rows are lowered as stored, most of them as Orbit's own
-// envelopes, so their text loses every envelope look-alike, escaped as a live shell or subagent row is when lowered.
-// The escape leaves no `<` of a tag behind, so a row escaped again when lowered reads the same.
+// is, since it does not touch a backslash. Every string that lowering sends to the model as user text without escaping
+// it loses every envelope look-alike (class 5), escaped as a live shell or subagent row is when lowered: a synthetic
+// row's text, most of which Orbit lowers as its own envelopes, a prompt's text and its skills' text, a skill row's text,
+// a shell row's command and a moved session's directory. The escape leaves no `<` of a tag behind, so a row escaped
+// again when lowered reads the same.
 function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
   if (message.type === "recap") return { ...message, text: body(message.text) }
-  if (message.type === "synthetic" || message.type === "system") return { ...message, text: neutralize(message.text) }
+  if (message.type === "synthetic" || message.type === "skill") return { ...message, text: neutralize(message.text) }
+  // A live system row is an instruction update that Orbit wrote, and it reaches the model as a system message. An
+  // imported one is the file's text, so it is stored as a synthetic row and reaches the model as user text (class 8).
+  if (message.type === "system")
+    return {
+      id: message.id,
+      type: "synthetic",
+      text: neutralize(message.text),
+      description: message.description,
+      time: message.time,
+    }
+  if (message.type === "user")
+    return {
+      ...message,
+      text: neutralize(message.text),
+      skills: message.skills?.map((skill) =>
+        skill.text === undefined ? skill : { ...skill, text: neutralize(skill.text) },
+      ),
+    }
+  if (message.type === "shell") return { ...message, command: neutralize(message.command) }
+  if (message.type === "location-switched")
+    return {
+      ...message,
+      location: { ...message.location, directory: AbsolutePath.make(neutralize(message.location.directory)) },
+    }
   if (message.type !== "assistant") return message
   return {
     ...message,
