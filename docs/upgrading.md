@@ -833,6 +833,50 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
+### The Windows managed settings folder is always `C:\Program Files\Orbit`
+
+On Windows the managed settings folder is always `C:\Program Files\Orbit`. The `ProgramFiles` variable no longer moves
+it: before, a `ProgramFiles` of `D:\Apps` moved it to `D:\Apps\Orbit`, even in the released `orb`. `ORBIT_MANAGED_DIR`
+(read in a run from source only) and `ServerOptions.managed.directory` must now be a full drive path such as
+`D:\managed` on Windows. A path without a drive (`\managed`, `/tmp/managed`), a drive without a root (`C:managed`) or a
+network or device path (`\\host\share`, `\\?\C:\m`) is refused with one log line, and the default folder applies. On
+Linux and macOS a path that starts with `//` is refused the same way. `orb debug paths managed` prints the folder in use.
+
+**Affects:** organizations whose Windows machines keep Program Files on another drive, and source runs or embedding
+applications that name the folder without a drive.
+
+**What to do:** On Windows put managed settings in `C:\Program Files\Orbit`, and give an override as a full drive path.
+
+### The global config folder is read once however a project spells it
+
+When your global config folder (`ORBIT_CONFIG_DIR`) sits inside a trusted project, such as a dotfiles repository, Orbit
+now recognizes it on its real path. Its `orbit.json` is read once, as your config, when the project reaches it through
+a link or, on Windows, when the folder and the project spell it in another case or one of them by its 8.3 short name
+(such as `REPOSI~1`). Before, it loaded a second time as project config. A global config folder that a project uses as
+its `.agents` folder, spelled in another case or by its short name on Windows, is no longer listed as the project's
+`.agents` folder too.
+
+**Affects:** people whose global config folder is inside a project they open.
+
+**What to do:** Nothing.
+
+### A config file named by a network or device path is not read
+
+A config file given by `ORBIT_CONFIG` or `--settings` is no longer read from a network or device path: a path that
+starts with two slashes or backslashes (`\\server\share\team.json`, `//server/share/team.json`, `\\?\C:\team.json` or
+`\\.\C:\team.json`), or with the NT prefix `\??\`, is not opened. Nor is a relative name given in a working folder
+on a share, or a Windows path with a link on the way that leads to a share: the links are read, never
+followed. A file on a mapped network drive, whose real path is the share, is not read either. From `ORBIT_CONFIG` each
+is skipped with one warning, `explicit config file not read`, and the rest of the config loads without it.
+`--settings` stops with one error line, `is a network or device path; copy the file to a local drive`, before any
+server starts, as it does for a file it cannot read. Such a spelling can name a project's own `orbit.json`, which then
+loaded as your config, outside the folder's trust. An inline `--settings '{...}'` is unaffected.
+
+**Affects:** people who keep a shared config file on a network share or a mapped network drive and point `ORBIT_CONFIG`
+or `--settings` at it.
+
+**What to do:** Copy the file to a local drive and name that copy.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.

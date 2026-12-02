@@ -3,6 +3,7 @@ export * as ConfigOverlay from "./config-overlay"
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigMCP } from "@orbit/schema/config/mcp"
 import { Global } from "@orbit/util/global"
+import { LinkShare } from "@orbit/util/link-share"
 import { plain } from "@orbit/util/plain"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit, type OrbitClient } from "@orbit/client/promise"
@@ -430,38 +431,43 @@ async function settingsFile(value: string, cwd: string) {
   const flag = "--settings"
   const typed = path.resolve(cwd, value)
   const refuse = (why: string) => new Error(`${flag}: ${shown(value)} ${why}`)
+  // A share or device spelling (two separators or the NT `\??\`, as typed or once a share working folder is put in
+  // front) is refused before anything opens it, as core refuses it for ORBIT_CONFIG: opening it connects to the host it
+  // names, and core cannot match it to the local file it may name without connecting (class 4). The value is checked as
+  // typed, since on POSIX path.resolve makes `//host/x` a local `/host/x`. On Windows `ofSync` answers for the resolved
+  // path: its own share or device spelling, a local link on the way to a share or a device, or a chain of links not
+  // followed to its end, found by reading the links alone, as core finds it, and refused before the stat that would
+  // follow it.
+  const share = "is a network or device path; copy the file to a local drive"
+  if (LinkShare.isShare(value) || LinkShare.ofSync(typed) !== undefined) throw refuse(share)
   const device =
     process.platform === "win32"
-      ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, "")) || /^[\\/]{2}[.?][\\/]/.test(typed)
+      ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, ""))
       : /^\/(dev|proc)\//.test(typed)
   if (device) throw refuse("is not a regular file; pass the JSON itself instead")
   const stat = await fs.stat(typed).catch(() => undefined)
   if (!stat?.isFile()) throw refuse("is not a file that exists and is not JSON")
   if (stat.size > MAX_BYTES) throw refuse(`is ${stat.size} bytes; the most one run takes is ${MAX_BYTES}`)
-  // A UNC path stays as typed: resolving a link would reach the network a second time.
-  // A failure after the stat (permission denied, a file another program holds open) names the flag, like the rest.
-  const unreadable = (error: unknown) => refuse(`could not be read: ${errorMessage(error)}`)
-  const file =
-    process.platform === "win32" && /^[\\/]{2}[^\\/]/.test(typed)
-      ? typed
-      : await fs.realpath(typed).catch((error) => {
-          throw unreadable(error)
-        })
-  const bytes = await Bun.file(file)
-    .arrayBuffer()
-    .then(
-      (buffer) => new Uint8Array(buffer),
-      (error) => {
-        throw unreadable(error)
-      },
-    )
-  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))
+  // A failure after the stat (permission denied, a file another program holds open, a file removed since) names the
+  // flag, like the rest, whether resolving the file or reading it fails. A real path that is a share (a file on a mapped
+  // network drive) is not read: core would refuse it as the explicit file, so the run would start without it.
+  const read = await fs
+    .realpath(typed)
+    .then(async (file) => ({
+      file,
+      bytes: LinkShare.isShare(file) ? undefined : new Uint8Array(await Bun.file(file).arrayBuffer()),
+    }))
+    .catch((error) => {
+      throw refuse(`could not be read: ${errorMessage(error)}`)
+    })
+  if (read.bytes === undefined) throw refuse(share)
+  if ((read.bytes[0] === 0xff && read.bytes[1] === 0xfe) || (read.bytes[0] === 0xfe && read.bytes[1] === 0xff))
     throw refuse("is UTF-16; save it as UTF-8")
-  const text = new TextDecoder().decode(bytes)
+  const text = new TextDecoder().decode(read.bytes)
   // An empty file is an empty document, as in any other config file, and there is nothing for the server to load.
   if (text.trim() === "") return { path: undefined, servers: 0 }
   const document = object(`${flag} ${shown(value)}`, parseJsonc(`${flag} ${shown(value)}`, text))
-  return { path: file, servers: serverCount(document) }
+  return { path: read.file, servers: serverCount(document) }
 }
 
 // What a value says about itself in an error: short, and without characters that act on a terminal.
