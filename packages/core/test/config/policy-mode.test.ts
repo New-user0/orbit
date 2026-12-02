@@ -57,6 +57,8 @@ describe("permission.mode statements (permissions-5c T4)", () => {
     readonly name: string
     readonly entries: () => Entry[]
     readonly organization?: ReadonlyArray<ReturnType<typeof mode>>
+    /** The organization's name, when it is not "Acme". */
+    readonly organizationName?: string
     readonly refused: { readonly bypass: boolean; readonly auto: boolean }
     /** Text the refusal of bypass must name. */
     readonly names?: string
@@ -88,6 +90,16 @@ describe("permission.mode statements (permissions-5c T4)", () => {
       refused: { bypass: true, auto: false },
       names: "Acme",
     },
+    // Class 9: the organization's name reaches a person in the refusal, so it is written on one line with its controls
+    // written out. Mutation: put the name in the message as it is (the escape sequence and the line break are there raw).
+    {
+      name: "an organization statement names the organization on one line, with its controls written out",
+      entries: () => [],
+      organization: [mode("deny", "bypass")],
+      organizationName: "Acme\u001b[2J\nCorp",
+      refused: { bypass: true, auto: false },
+      names: "Acme\\x1b[2J\\nCorp's policy",
+    },
     {
       name: "a user-scope deny of the permission action is not a deny of the mode",
       entries: () => [
@@ -117,7 +129,7 @@ describe("permission.mode statements (permissions-5c T4)", () => {
             if (row.organization)
               yield* managed.set("connection", {
                 statements: row.organization.map((item) => Schema.decodeUnknownSync(ConfigPolicy.Info)(item)),
-                organization: "Acme",
+                organization: row.organizationName ?? "Acme",
               })
             yield* addPlugin(row.entries())
 
@@ -158,6 +170,55 @@ describe("permission.mode statements (permissions-5c T4)", () => {
         ),
       ).toEqual([1, 1, 1])
       expect(reported).toHaveLength(3)
+    }),
+  )
+
+  // A managed settings document's statements reach the plugin through the managed policy, as the organization's, so its
+  // own entry is not reported a second time. Mutation: report a managed document's statements from its entry as well
+  // (the plan statement is reported twice, once at the managed file).
+  it.effect("a managed document's statement is reported once, as the organization's", () =>
+    Effect.gen(function* () {
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const managed = yield* ManagedPolicy.Service
+          yield* managed.set("file", {
+            statements: [Schema.decodeUnknownSync(ConfigPolicy.Info)(mode("deny", "plan"))],
+            restrictions: {},
+          })
+          yield* addPlugin([scoped("managed", mode("deny", "plan"))])
+        }),
+      )
+      const reported = lines.filter((line) => line.includes("not enforced"))
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toContain("organization policy")
+    }),
+  )
+
+  // Class 9: the report names the statement's resource and the file it was written in, both from a file, so each is
+  // written on one line with its controls written out. Mutations: log the resource as it is; log the file as it is (the
+  // log line holds the raw escape or bell, which JSON writes as \u001b or \u0007).
+  it.effect("a statement that is not enforced is reported with its resource and file written out", () =>
+    Effect.gen(function* () {
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        addPlugin([
+          new Document({
+            type: "document",
+            scope: "user",
+            path: AbsolutePath.make(path.resolve("user\u0007policy", "orbit.json")),
+            info: Schema.decodeUnknownSync(Info)({ experimental: { policies: [mode("deny", "pl\u001b[2Jan")] } }),
+          }),
+        ]),
+      )
+      const reported = lines.filter((line) => line.includes("not enforced"))
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toContain(JSON.stringify("pl\\x1b[2Jan"))
+      expect(reported[0]).toContain("user\\\\x07policy")
+      expect(reported[0]).not.toContain("\\u001b")
+      expect(reported[0]).not.toContain("\\u0007")
     }),
   )
 

@@ -61,6 +61,8 @@ interface Setup {
   readonly managed?: Record<string, unknown>
   /** The managed settings file is there and cannot be read: a folder stands in its place. */
   readonly managedUnreadable?: boolean
+  /** The managed drop-in folder holds a file that is skipped for its name (`*.jsonc`), with bypass turned off in it. */
+  readonly managedSkipped?: boolean
 }
 
 /** A repository with its config and the managed settings folder, and the server stack over them. */
@@ -78,6 +80,13 @@ const project = Effect.fn("project")(function* (setup: Setup = {}) {
         }),
       )
     if (setup.managedUnreadable) await fs.mkdir(path.join(root, "managed", "managed-settings.json"))
+    if (setup.managedSkipped) {
+      await fs.mkdir(path.join(root, "managed", "managed-settings.d"))
+      await fs.writeFile(
+        path.join(root, "managed", "managed-settings.d", "10-a.jsonc"),
+        JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+      )
+    }
     if (setup.userConfig) {
       await fs.mkdir(path.join(root, "config"), { recursive: true })
       await fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(setup.userConfig))
@@ -620,6 +629,16 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       reason: "managed",
       names: "Acme Corp",
     },
+    // Class 9: the organization's name is written on one line with its controls written out. Mutation: put the name in
+    // the message as it is (the escape sequence and the line break are there raw).
+    {
+      name: "managed disable_bypass_permissions names an organization whose name holds controls on one line",
+      setup: { bypassDisabled: true, managed: { organization: "Acme\u001b[2J\nCorp" } },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+      names: "Acme\\x1b[2J\\nCorp's policy",
+    },
     {
       name: "a user-scope permission.mode deny refuses a requested bypass",
       setup: { userConfig: policies(statement("deny", "bypass")) },
@@ -806,6 +825,14 @@ describe("PermissionMode: availability (permissions-5c)", () => {
     {
       name: "a malformed managed field leaves a requested bypass",
       setup: { managed: { disable_auto_mode: "yes" } },
+      door: "create",
+      mode: "bypass",
+    },
+    // A drop-in file skipped for its name is reported as unsupported, not read as a managed file that could not be read.
+    // Mutation: read any diagnostic of a whole file as unreadable (bypass is refused as managed).
+    {
+      name: "a managed drop-in skipped for its name leaves a requested bypass",
+      setup: { managedSkipped: true },
       door: "create",
       mode: "bypass",
     },

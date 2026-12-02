@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { eq } from "drizzle-orm"
-import { Effect, Layer } from "effect"
+import { Context, Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -250,5 +250,28 @@ describe("PermissionMode: the root guard (permissions-5c T3)", () => {
           }).pipe(Effect.provide(setup.stack))
         }
       }),
+  )
+
+  // Every row above injects the process. The server's own probe reads its platform, its user ID and ORBIT_SANDBOXED from
+  // the process it runs in, once, when it is built, so a later change to its environment decides nothing. Mutations:
+  // read no ORBIT_SANDBOXED, or a fixed platform or user ID (the probe differs from the process).
+  it.live("the server's probe reads its own platform, user ID and ORBIT_SANDBOXED once, when it is built", () =>
+    Effect.gen(function* () {
+      const saved = process.env.ORBIT_SANDBOXED
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (saved === undefined) return void delete process.env.ORBIT_SANDBOXED
+          process.env.ORBIT_SANDBOXED = saved
+        }),
+      )
+      process.env.ORBIT_SANDBOXED = "1"
+      const built = yield* Layer.build(AppNodeBuilder.build(PermissionMode.probeNode))
+      process.env.ORBIT_SANDBOXED = "0"
+      expect(Context.get(built, PermissionMode.Probe)).toEqual({
+        platform: process.platform,
+        uid: process.getuid?.(),
+        env: { ORBIT_SANDBOXED: "1" },
+      })
+    }),
   )
 })

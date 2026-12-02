@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schedule, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
 import { Workspace } from "@orbit/schema/workspace"
@@ -204,6 +204,15 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
         expect((yield* sessions.get(c.id)).permissionMode).toBe("bypass")
         expect(yield* rootMode(child.id)).toBe("bypass")
 
+        // The roots are moved in the order they were created. Mutation: list the newest root first (c is moved first).
+        const bus = yield* Bus.Service
+        const order = yield* bus.subscribe(SessionEvent.PermissionModeSelected).pipe(
+          Stream.filter((event) => event.data.source === "policy"),
+          Stream.map((event) => event.data.sessionID),
+          Stream.take(3),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        )
         const held = yield* Deferred.make<void>()
         const delivery = yield* Deferred.await(held).pipe(
           Effect.andThen(configUpdated(a.id)),
@@ -217,6 +226,7 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
             Effect.map((found) => found.every((rows) => rows.length > 0)),
           ),
         )
+        expect(Array.from(yield* Fiber.join(order))).toEqual([a.id, b.id, c.id])
 
         for (const session of [a, b, c])
           expect(yield* revocations(session.id)).toMatchObject([{ mode: "default", source: "policy" }])
@@ -301,6 +311,54 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
         expect(yield* rootMode(kept.id)).toBe("default")
         expect(yield* rootMode(edits.id)).toBe("accept-edits")
         expect(yield* revocations(edits.id)).toEqual([])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A pass that fails costs only itself: it is logged, and the next change still moves the session. Here the first
+  // selection written after the flip cannot be written, as a database error would leave it. Mutation: let a failed pass
+  // end the listening (the second change is never handled, and the wait runs out the test's timeout).
+  it.live("a revocation pass that fails does not stop the next change from moving a session", () =>
+    Effect.gen(function* () {
+      const failing = { armed: false }
+      const setup = yield* project([
+        Bus.node.replace(
+          Bus.configured({ persist: true }).mapLayer((layer) =>
+            Layer.effect(
+              Bus.Service,
+              Effect.gen(function* () {
+                const bus = yield* Bus.Service
+                return Bus.Service.of({
+                  ...bus,
+                  publish: (definition, data, options) => {
+                    if (!failing.armed || definition.type !== SessionEvent.PermissionModeSelected.type)
+                      return bus.publish(definition, data, options)
+                    failing.armed = false
+                    return Effect.die(new Error("the selection could not be written"))
+                  },
+                })
+              }),
+            ).pipe(Layer.provide(layer)),
+          ),
+        ),
+      ])
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const kept = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        // The pass that runs when the Location's mode service starts is over once the stored auto, created after the
+        // bypass root, has moved.
+        const auto = yield* storedAuto(setup.location)
+        yield* modes(kept.id)
+        yield* until(revocations(auto.id).pipe(Effect.map((rows) => rows.length > 0)))
+        failing.armed = true
+        yield* bypassOff(true)
+        yield* configUpdated(kept.id)
+        yield* until(Effect.sync(() => !failing.armed))
+        expect(yield* revocations(kept.id)).toEqual([])
+        yield* configUpdated(kept.id)
+        yield* until(revocations(kept.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* revocations(kept.id)).toMatchObject([{ mode: "default", source: "policy" }])
+        expect(yield* rootMode(kept.id)).toBe("default")
       }).pipe(Effect.provide(setup.stack))
     }),
   )
