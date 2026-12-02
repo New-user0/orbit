@@ -41,18 +41,24 @@ export const discover = Effect.fn("CompatRoots.discover")(function* (input: {
 }) {
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
-  const home = yield* fs.resolve(global.home)
+  const home = FSUtil.normalizePath(yield* fs.resolve(global.home))
   // A run that isolates its home (ORBIT_TEST_HOME) is still on a machine that has a real one, with foreign settings in
   // it. The walk of such a run stops one folder above the isolated home it named, where the test folders live, so it
   // never reads files the person keeps for their own work.
   const ceiling =
-    process.env.ORBIT_TEST_HOME === undefined ? undefined : path.dirname(yield* fs.resolve(process.env.ORBIT_TEST_HOME))
-  // Real paths, so a walk that spells a reserved root through a link, or in another case on Windows, still meets it
-  // (class 4). A root that a link leads to a share is not resolved, which would connect: it keeps its lexical spelling,
-  // which no candidate can resolve to.
+    process.env.ORBIT_TEST_HOME === undefined
+      ? undefined
+      : path.dirname(FSUtil.normalizePath(yield* fs.resolve(process.env.ORBIT_TEST_HOME)))
+  // Native real paths, so a walk that spells home or a reserved root through a link, in another case or by an 8.3 short
+  // name on Windows still meets it (class 4): the runtime's own link resolution keeps a short name as typed. A root that
+  // a link leads to a share is not resolved, which would connect: it keeps its lexical spelling, which no candidate can
+  // resolve to.
   const reserved = yield* Effect.forEach(
     [global.config, ...conventions.map((convention) => path.join(global.home, convention.name))],
-    (item) => LinkShare.resolve(fs, item).pipe(Effect.map((resolved) => resolved ?? path.resolve(item))),
+    (item) =>
+      LinkShare.resolve(fs, item).pipe(
+        Effect.map((resolved) => (resolved === undefined ? path.resolve(item) : FSUtil.normalizePath(resolved))),
+      ),
   )
 
   const candidates = (yield* Effect.forEach(input.directories, (directory) =>
@@ -66,7 +72,13 @@ export const discover = Effect.fn("CompatRoots.discover")(function* (input: {
           Effect.map((resolved) =>
             resolved === undefined
               ? undefined
-              : { kind: convention.kind, path: path.join(directory, convention.name), resolved, parent },
+              : {
+                  kind: convention.kind,
+                  path: path.join(directory, convention.name),
+                  // LinkShare.resolve found no share on either, so their native real paths connect nowhere new.
+                  resolved: FSUtil.normalizePath(resolved),
+                  parent: FSUtil.normalizePath(parent),
+                },
           ),
         ),
       )

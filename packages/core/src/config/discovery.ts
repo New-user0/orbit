@@ -48,17 +48,20 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const global = yield* Global.Service
   const location = yield* Location.Service
   const globalDirectory = AbsolutePath.make(global.config)
-  // The global folder is compared as a real path, so the walk recognises it however it spells it: through a link, or in
-  // another case on Windows (class 4). A folder that does not resolve (a link to a share, which resolving would connect
-  // to) keeps its lexical spelling, read from no disk: nothing in a project can resolve to it.
-  const globalRoot = (yield* LinkShare.resolve(fs, globalDirectory)) ?? path.resolve(globalDirectory)
-  const homeDirectory = yield* fs.resolve(global.home)
+  // The global folder and home are compared by their native real paths, so the walk recognises them when it spells them
+  // through a link, in another case or by an 8.3 short name on Windows (class 4): the runtime's own link resolution
+  // keeps a short name as typed, and only the native real path expands it. A folder that does not resolve (a link to a
+  // share, which resolving would connect to) keeps its lexical spelling, read from no disk: nothing in a project can
+  // resolve to it.
+  const linkedRoot = yield* LinkShare.resolve(fs, globalDirectory)
+  const globalRoot = linkedRoot === undefined ? path.resolve(globalDirectory) : FSUtil.normalizePath(linkedRoot)
+  const homeDirectory = FSUtil.normalizePath(yield* fs.resolve(global.home))
   const start = yield* fs.resolve(location.directory)
   // As the reference reads a project's settings only from the project it starts in, the walk ends at the project's root
   // (D7): a folder above it supplies nothing, even one whose grant covers the project. Both ends are real paths, so a
   // start folder reached through a link walks where it really is, and the case Windows ignores does not count (class 4).
   const directories =
-    same(start, globalRoot) || options?.project === false
+    same(FSUtil.normalizePath(start), globalRoot) || options?.project === false
       ? []
       : projectWalk(start, yield* fs.resolve(location.project.directory))
 
@@ -89,19 +92,27 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const globalEnabled = options?.global !== false
   const globalFiles = (yield* Effect.forEach([...names, ...localNames], (name) =>
     LinkShare.resolve(fs, path.join(globalDirectory, name)),
-  )).filter((file) => file !== undefined)
+  ))
+    .filter((file) => file !== undefined)
+    .map(FSUtil.normalizePath)
   // Enabled, only the folder and its own files are the user's: a project kept inside the global folder is still a
-  // project. Disabled, nothing at or below the folder is read.
-  const reentersGlobal = ({ resolved }: { readonly resolved: string }) =>
-    globalEnabled
+  // project. Disabled, nothing at or below the folder is read. A candidate's path is one LinkShare.resolve found no share
+  // on, so asking for its native real path connects nowhere new.
+  const reentersGlobal = (candidate: { readonly resolved: string }) => {
+    const resolved = FSUtil.normalizePath(candidate.resolved)
+    return globalEnabled
       ? same(resolved, globalRoot) || globalFiles.some((file) => same(resolved, file))
       : FSUtil.contains(globalRoot, resolved)
+  }
   // Global sources must not re-enter through the project walk. The home directory is the user's own config, not a
   // project's, so the walk leaves its Orbit files to the home source below. realpath keeps the spelling it is given
   // while Windows ignores case, and a lowercase cwd then names home differently from Global.home: path.relative
   // compares case-insensitively there, where === would send home's files through the walk as project config.
   const visible = discovered
-    .filter((candidate) => path.relative(candidate.parent, homeDirectory) !== "" && !reentersGlobal(candidate))
+    .filter(
+      (candidate) =>
+        path.relative(FSUtil.normalizePath(candidate.parent), homeDirectory) !== "" && !reentersGlobal(candidate),
+    )
     .map(({ item }) => item)
 
   // Home-level files are probed directly so they apply wherever the project sits, and under --bare.

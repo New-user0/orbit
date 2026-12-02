@@ -29,6 +29,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
 import { recordedFileSystem } from "../fixture/recorded-fs"
+import { shortName } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -2924,6 +2925,199 @@ describe("Config global config re-entry", () => {
         expect(roots.map((item) => item.path)).toEqual([])
       }),
     )
+  })
+
+  // ORBIT_CONFIG_DIR, home or the working folder can name a folder by its 8.3 short name, which the runtime's own link
+  // resolution keeps as typed. Each row is run twice: with the configured folder (ORBIT_CONFIG_DIR or home) short and
+  // the walk long, and with the configured folder long and the walk started from a short spelling of the same folders.
+  // A row fails, rather than passing vacuously, on a volume that makes no short names. Mutation: dropping any one
+  // `FSUtil.normalizePath` from the global folder, its files, home, the walk's start or a candidate's path or parent in
+  // discovery, or from the reserved roots, home, a candidate's path or parent or the test ceiling in
+  // `CompatRoots.discover`, fails a row: the folder's file loads again as the project's, or a root is listed again.
+  describe.skipIf(process.platform !== "win32")("on Windows, where an 8.3 short name spells the folder", () => {
+    // The folder named by the short names of it and of its parent.
+    const short = (folder: string) =>
+      Effect.promise(async () => {
+        const parent = path.dirname(folder)
+        const names = [
+          await shortName(path.dirname(parent), path.basename(parent)),
+          await shortName(parent, path.basename(folder)),
+        ]
+        if (names[0] === undefined || names[1] === undefined)
+          throw new Error(`this volume makes no 8.3 short names for ${folder}`)
+        return path.join(path.dirname(parent), names[0], names[1])
+      })
+    // Which side the short name is on: the configured folder, or the folders the walk starts from.
+    const spellings = ["configured", "walked"] as const
+    // The configured and the walked spelling of `folder`, one of them short.
+    const spell = (spelled: (typeof spellings)[number], folder: string) =>
+      short(folder).pipe(
+        Effect.map((name) =>
+          spelled === "configured" ? { configured: name, walked: folder } : { configured: folder, walked: name },
+        ),
+      )
+
+    const walks = [
+      { name: "the walk starts in the project", nested: false, directory: (folder: string) => path.dirname(folder) },
+      { name: "the walk starts in the folder", nested: false, directory: (folder: string) => folder },
+      {
+        name: "the walk starts in the folder, which keeps a .orbit of its own",
+        nested: true,
+        directory: (folder: string) => folder,
+      },
+      {
+        name: "the walk passes through the folder",
+        nested: false,
+        directory: (folder: string) => path.join(folder, "below"),
+      },
+    ]
+    for (const spelled of spellings)
+      describe(`with the ${spelled} folder short`, () => {
+        for (const row of walks)
+          it.live(`reads the global config once when ${row.name}`, () =>
+            Effect.gen(function* () {
+              const root = (yield* tmpdirScoped()).path
+              const folder = path.join(root, "work", "repositoryfolder", ".orbit")
+              yield* write({
+                [path.join(folder, "orbit.json")]: marker("global"),
+                [path.join(folder, "below", ".keep")]: "",
+                ...(row.nested ? { [path.join(folder, ".orbit", "orbit.json")]: marker("nested") } : {}),
+              })
+              const names = yield* spell(spelled, folder)
+              expect(
+                documentLabels(
+                  root,
+                  yield* entriesOf({
+                    root,
+                    global: names.configured,
+                    directory: row.directory(names.walked),
+                    project: path.dirname(names.walked),
+                  }),
+                ),
+              ).toEqual(["user:global"])
+            }),
+          )
+
+        it.live("does not list the global config folder as a project's root of another product", () =>
+          Effect.gen(function* () {
+            const root = (yield* tmpdirScoped()).path
+            const folder = path.join(root, "work", "repositoryfolder", CompatNames.agents)
+            yield* write({ [path.join(folder, "orbit.json")]: marker("global") })
+            const names = yield* spell(spelled, folder)
+            const project = path.dirname(names.walked)
+            const projectRoots = (global: string) =>
+              compatRoots(root).pipe(
+                Effect.provide(loaderLayer({ root, global, directory: project, project })),
+                Effect.map((roots) => roots.filter((item) => item.scope === "project").map((item) => item.path)),
+              )
+            expect(yield* projectRoots(names.configured)).toEqual([])
+            // The control: with the global config folder elsewhere, the same folder is the project's root and is listed.
+            expect(yield* projectRoots(path.join(root, "config"))).toEqual([
+              AbsolutePath.make(path.join(project, CompatNames.agents)),
+            ])
+          }),
+        )
+
+        it.live("reads nothing below the global config folder with global config off", () =>
+          Effect.gen(function* () {
+            const root = (yield* tmpdirScoped()).path
+            const folder = path.join(root, "workfolder", "configfolder")
+            yield* write({
+              [path.join(folder, "repo", "orbit.json")]: marker("project"),
+              [path.join(folder, "repo", CompatNames.agents, "orbit.json")]: marker("agents"),
+            })
+            const names = yield* spell(spelled, folder)
+            const project = path.join(names.walked, "repo")
+            const layer = testLayer(
+              project,
+              names.configured,
+              project,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              { global: false },
+              path.join(root, "home"),
+            )
+            expect(
+              documentLabels(root, yield* Config.Service.use((config) => config.entries()).pipe(Effect.provide(layer))),
+            ).toEqual([])
+            expect((yield* compatRoots(root).pipe(Effect.provide(layer))).map((item) => item.path)).toEqual([])
+          }),
+        )
+
+        // Home is reserved the same way: a walk that starts in home reads its files and roots as the user's alone. The
+        // trust of the folder also keeps home's files from loading as a project's, so discovery is asked directly too:
+        // it lists none of them as the project's.
+        it.live("reads home's files and roots once when the walk starts in home", () =>
+          Effect.gen(function* () {
+            const root = (yield* tmpdirScoped()).path
+            const home = path.join(root, "workfolder", "homefolder")
+            yield* write({
+              [path.join(home, "orbit.json")]: marker("home"),
+              ...Object.fromEntries(compatNames.map((name) => [path.join(home, name, "settings.json"), {}])),
+            })
+            const names = yield* spell(spelled, home)
+            const layer = scopeLayer(names.configured, names.walked, {}, undefined, path.join(root, "config"))
+            expect(
+              documentLabels(root, yield* Config.Service.use((config) => config.entries()).pipe(Effect.provide(layer))),
+            ).toEqual(["user:home"])
+            expect(
+              (yield* compatRoots(root).pipe(Effect.provide(layer))).map((item) => `${item.scope}:${item.path}`),
+            ).toEqual(compatNames.map((name) => `user:${path.join(names.configured, name)}`))
+            const sources = yield* ConfigDiscovery.discover().pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  recordedFileSystem().layer,
+                  Layer.succeed(
+                    Global.Service,
+                    Global.Service.of(Global.make({ config: path.join(root, "config"), home: names.configured })),
+                  ),
+                  Layer.succeed(
+                    Location.Service,
+                    Location.Service.of(
+                      location(
+                        { directory: AbsolutePath.make(names.walked) },
+                        { projectDirectory: AbsolutePath.make(names.walked) },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+            expect({
+              direct: sources.direct,
+              local: sources.local,
+              project: sources.project,
+              compat: sources.compat.filter((item) => item.scope === "project"),
+            }).toEqual({ direct: [], local: [], project: [], compat: [] })
+          }),
+        )
+      })
+
+    // A run that isolates its home stops the walk for roots of other products one folder above that home. However that
+    // folder is spelled, by the test home or by the walk, it still holds the project, whose root is listed.
+    for (const spelled of spellings)
+      it.live(`lists a project's root of another product beside a test home with the ${spelled} folder short`, () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const home = path.join(root, "workfolder", "homefolder")
+          yield* write({
+            [path.join(root, "workfolder", "project", CompatNames.agents, "settings.json")]: {},
+            [path.join(home, ".keep")]: "",
+          })
+          const names = yield* spell(spelled, home)
+          const project = path.join(path.dirname(names.walked), "project")
+          const roots = yield* withEnv({ ORBIT_TEST_HOME: names.configured }, () =>
+            compatRoots(root).pipe(
+              Effect.provide(loaderLayer({ root, global: path.join(root, "config"), directory: project, project })),
+            ),
+          )
+          expect(roots.filter((item) => item.scope === "project").map((item) => item.path)).toEqual([
+            AbsolutePath.make(path.join(project, CompatNames.agents)),
+          ])
+        }),
+      )
   })
 
   // The control: where case names another folder, a folder that differs from the global one only in case is the
