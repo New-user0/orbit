@@ -23,7 +23,7 @@ import { FileAccess } from "./file-access.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Mcp } from "./mcp/index.js"
 import { Permission } from "./permission.js"
-import { PermissionMode } from "./permission/mode.js"
+import { PermissionModeNode } from "./permission/mode-node.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { Plugin } from "./plugin.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -105,7 +105,7 @@ const nodes = [
   Mcp.node,
   Permission.node,
   PermissionPolicy.node,
-  PermissionMode.node,
+  PermissionModeNode.node,
   Tool.node,
   ToolOutput.node,
   Image.node,

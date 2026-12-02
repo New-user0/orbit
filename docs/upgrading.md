@@ -3072,7 +3072,10 @@ also starts from a fresh parser, so a slow earlier command no longer changes how
 The permission mode (default, accept-edits, plan, bypass, dont-ask or auto) is now kept with each top-level session on
 the server, so it survives a server restart, and a session the server recovers after a restart goes on in the mode it
 was left in. A subagent session has no mode of its own: it follows its top-level session's mode, read again at each
-check. Plan is still the plan agent, and the mode kept beside it is what leaving plan returns to.
+check. Plan is still the plan agent, and the mode kept beside it is what leaving plan returns to. A session without an
+agent of its own runs as the configured default agent, so when that default is plan (`default_agent: "plan"`) the
+session is in plan, and selecting another mode switches it to build, as approving a plan does. The mode is read once the folder's plugins are
+active, as the session's runner reads its agent.
 
 A new top-level session starts in the mode its client asks for, else in the new `permission_mode` key of the folder's
 config, else in default. Requested bypass that organization policy turns off (`disable_bypass_permissions`) refuses

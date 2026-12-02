@@ -20,6 +20,7 @@ import type { LocationServices } from "@orbit/core/location-services"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { Plugin } from "@orbit/core/plugin/service"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
@@ -409,6 +410,127 @@ describe("PermissionMode: select, resolve and state", () => {
           rootMode: "default",
           chain: [grandchild.id, child.id],
         })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})
+
+// Class 8: the mode reported or resolved is never wider than the one in force. Plan is the agent a session runs as, and
+// a session without an agent of its own runs as the configured default, so each way of making plan the agent in force
+// is a row, with a control beside it. Mutation: decide plan by the session's own agent alone; the rows that run as plan
+// by default then report and resolve their kept mode, and selecting another mode leaves the agent where it was.
+describe("PermissionMode: the agent in force decides plan", () => {
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly config?: Record<string, unknown>
+    readonly globalConfig?: Record<string, unknown>
+    /** The session's own agent; none leaves it to the configured default. */
+    readonly agent?: string
+    /** The agent the session runs as, as the runner picks it through `Agent.select`. */
+    readonly running: string
+    /** Whether the row also selects modes; leaving plan needs an agent to go back to. */
+    readonly selects?: false
+  }> = [
+    { name: "the project's default agent is plan", config: { default_agent: "plan" }, running: "plan" },
+    { name: "the user's default agent is plan", globalConfig: { default_agent: "plan" }, running: "plan" },
+    {
+      name: "build is turned off and plan is the next primary agent",
+      config: { agents: { build: { disabled: true } } },
+      running: "plan",
+      selects: false,
+    },
+    {
+      name: "the user's default is plan and the project's is build",
+      globalConfig: { default_agent: "plan" },
+      config: { default_agent: "build" },
+      running: "build",
+    },
+    { name: "no default agent is configured", running: "build" },
+    { name: "the session has an agent of its own", config: { default_agent: "plan" }, agent: "build", running: "build" },
+  ]
+
+  for (const row of rows)
+    it.live(`a session that runs as ${row.running} because ${row.name} reports and leaves plan as it runs`, () =>
+      Effect.gen(function* () {
+        const setup = yield* server({ config: row.config, globalConfig: row.globalConfig })
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const instances = yield* Instance.Service
+          const created = yield* sessions.create({
+            location: setup.location,
+            ...(row.agent === undefined ? {} : { agent: Agent.ID.make(row.agent) }),
+          })
+          const child = yield* sessions.create({ parentID: created.id })
+          const service = yield* modes(created.id)
+          const running = () =>
+            instances.provide(created)(
+              Effect.gen(function* () {
+                const agents = yield* Agent.Service
+                const session = yield* sessions.get(created.id)
+                yield* Plugin.awaitActivation
+                return (yield* agents.select(session.agent)).id
+              }),
+            )
+          // The fixture: the row's config makes the runner pick the agent the row names.
+          expect(yield* running()).toBe(Agent.ID.make(row.running))
+          const inForce = row.running === "plan" ? "plan" : "default"
+
+          expect(yield* service.state(created.id)).toMatchObject({ mode: inForce, root: created.id })
+          expect(yield* service.state(child.id)).toMatchObject({ mode: inForce, root: created.id })
+          expect((yield* service.resolve(created.id)).rootMode).toBe(inForce)
+          expect((yield* service.resolve(child.id)).rootMode).toBe(inForce)
+          if (row.selects === false) return
+
+          // Selecting the mode in force changes nothing.
+          yield* service.select({ sessionID: created.id, mode: inForce, source: "api" })
+          expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual([])
+          expect(yield* modeEvents(created.id)).toEqual([])
+
+          // Selecting another mode leaves plan for the agent the runner falls back to, never plan itself.
+          yield* service.select({ sessionID: created.id, mode: "accept-edits", source: "api" })
+          expect(yield* running()).toBe(Agent.ID.make("build"))
+          expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual(
+            row.running === "plan" ? [{ sessionID: created.id, agent: "build" }] : [],
+          )
+          expect(yield* sessions.get(created.id)).toMatchObject({ permissionMode: "accept-edits" })
+          expect(yield* service.state(created.id)).toMatchObject({ mode: "accept-edits" })
+          expect((yield* service.resolve(child.id)).rootMode).toBe("accept-edits")
+
+          // Selecting plan enters it again, whatever the default.
+          yield* service.select({ sessionID: created.id, mode: "plan", source: "api" })
+          expect(yield* running()).toBe(Agent.ID.make("plan"))
+          expect((yield* service.resolve(child.id)).rootMode).toBe("plan")
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // Forced timing: the plan agent is a plugin's, and a Location activates its plugins after it starts, so until then a
+  // default of plan is not an agent that exists and the default falls to build. The runner waits for the plugins before
+  // it picks the agent, and so do these. The test holds activation open from before the first read, so every read and
+  // selection lands in that window. Mutation: decide plan without waiting; both fibers finish while activation is held.
+  it.live("a read and a selection made before the plugins are active wait for them", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ config: { default_agent: "plan" } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const instances = yield* Instance.Service
+        const created = yield* sessions.create({ location: setup.location })
+        const child = yield* sessions.create({ parentID: created.id })
+        const release = yield* instances.provide(created)(Plugin.Service.use((plugins) => plugins.hold()))
+        const service = yield* modes(created.id)
+        const before = yield* service.state(child.id).pipe(Effect.forkChild({ startImmediately: true }))
+        const selecting = yield* service
+          .select({ sessionID: created.id, mode: "accept-edits", source: "api" })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        // Long enough for either to finish many times over if it did not wait: each is a few database reads.
+        yield* Effect.sleep("200 millis")
+        expect(before.pollUnsafe()).toBeUndefined()
+        expect(selecting.pollUnsafe()).toBeUndefined()
+        yield* release
+        expect(yield* Fiber.join(before)).toMatchObject({ mode: "plan", root: created.id })
+        yield* Fiber.join(selecting)
+        expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual([{ sessionID: created.id, agent: "build" }])
+        expect(yield* service.state(child.id)).toMatchObject({ mode: "accept-edits" })
       }).pipe(Effect.provide(setup.stack))
     }),
   )

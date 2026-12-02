@@ -1,25 +1,15 @@
 export * as PermissionMode from "./mode.js"
 
-import { eq } from "drizzle-orm"
-import { Context, Effect, Exit, Layer, Schema } from "effect"
+import { Context, Effect, Exit, Schema } from "effect"
 import type { Document } from "@orbit/schema/config"
 import type { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
-import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { plain } from "@orbit/util/plain"
-import { Agent } from "../agent.js"
-import { Bus } from "../bus.js"
 import { Config } from "../config.js"
-import { Database } from "../database/database.js"
-import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { LocationServiceMap } from "../location-service-map.js"
-import { ManagedPolicy } from "../managed-policy.js"
-import { PlanMode } from "../plan-mode.js"
-import { NotFoundError } from "../session/error.js"
-import { SessionEvent } from "../session/event.js"
+import type { ManagedPolicy } from "../managed-policy.js"
+import type { NotFoundError } from "../session/error.js"
 import { SessionSchema } from "../session/schema.js"
-import { SessionTable } from "../session/sql.js"
-import { SessionStore } from "../session/store.js"
 
 /**
  * The permission mode is a durable fact of a top-level session: `session.permission.mode.selected` keeps it, so a
@@ -75,13 +65,14 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@orbit/PermissionMode") {}
 
 const isMode = Schema.is(Permission.Mode)
-// One line per bad value, and per session whose chain is broken, for the life of the process, so that a long history
-// read again, or a check at every tool call, does not flood the log.
+// One line per bad value for the life of the process, so that a long history read again does not flood the log.
 const reported = new Set<string>()
-const broken = new Set<string>()
 // The configured mode a session could not start in, for its client to show once. Kept for the life of the process, and
 // outside the Location's services, since a session's start is decided before they run.
 const notices = new Map<SessionSchema.ID, string>()
+
+/** Why a top-level session started in default instead of its configured mode, when it did. */
+export const notice = (sessionID: SessionSchema.ID) => notices.get(sessionID)
 
 /** A known mode gives itself, and anything else default, with one log line naming the value and where it was found. */
 export const parse = (value: string, origin: string): Effect.Effect<Permission.Mode> => {
@@ -156,138 +147,3 @@ const configured = Effect.fn("PermissionMode.configured")(function* (
   )
 })
 
-type Row = {
-  readonly id: SessionSchema.ID
-  readonly parent_id: SessionSchema.ID | null
-  readonly agent: string | null
-  readonly permission_mode: string | null
-  readonly allow_bypass: boolean | null
-}
-
-const layer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const bus = yield* Bus.Service
-    const db = (yield* Database.Service).db
-    const config = yield* Config.Service
-    const agents = yield* Agent.Service
-    const policy = yield* ManagedPolicy.Service
-    const store = yield* SessionStore.Service
-    const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
-
-    const bypassOff = () => policy.current().restrictions.disable_bypass_permissions === true
-    const find = (sessionID: SessionSchema.ID) =>
-      db
-        .select({
-          id: SessionTable.id,
-          parent_id: SessionTable.parent_id,
-          agent: SessionTable.agent,
-          permission_mode: SessionTable.permission_mode,
-          allow_bypass: SessionTable.allow_bypass,
-        })
-        .from(SessionTable)
-        .where(eq(SessionTable.id, sessionID))
-        .get()
-        .pipe(Effect.orDie)
-    const require = Effect.fn("PermissionMode.require")(function* (sessionID: SessionSchema.ID) {
-      const row = yield* find(sessionID)
-      if (row === undefined) return yield* new NotFoundError({ sessionID })
-      return row
-    })
-    const stored = (row: Row) => parse(row.permission_mode ?? "default", `session ${row.id}`)
-    const effective = (row: Row) => (row.agent === PlanMode.agent ? Effect.succeed("plan" as const) : stored(row))
-
-    // The bound is the depth that subagents are admitted to, so a chain longer than that, or one that loops, was not
-    // written by Orbit and reads as default.
-    const climb = (
-      row: Row,
-      chain: ReadonlyArray<SessionSchema.ID>,
-      limit: number,
-    ): Effect.Effect<{ readonly root: Row; readonly mode: Permission.Mode; readonly chain: typeof chain }> =>
-      Effect.gen(function* () {
-        if (row.parent_id === null) return { root: row, mode: yield* effective(row), chain }
-        const parent = chain.length > limit ? undefined : yield* find(row.parent_id)
-        if (parent !== undefined) return yield* climb(parent, [...chain, parent.id], limit)
-        if (!broken.has(chain[0])) {
-          broken.add(chain[0])
-          yield* Effect.logWarning("session parent chain does not reach a top-level session, read as default", {
-            chain: chain.join(" > "),
-            parent: row.parent_id,
-          })
-        }
-        return { root: row, mode: "default" as const, chain }
-      })
-    const walk = Effect.fn("PermissionMode.walk")(function* (sessionID: SessionSchema.ID) {
-      const row = yield* require(sessionID)
-      return yield* climb(row, [row.id], Config.experimental(yield* config.entries(), "subagent_depth") ?? 1)
-    })
-
-    return Service.of({
-      select: Effect.fn("PermissionMode.select")((input) =>
-        locks.withLock(input.sessionID)(
-          Effect.gen(function* () {
-            const row = yield* require(input.sessionID)
-            if (row.parent_id !== null) return yield* new ChildError({ sessionID: input.sessionID })
-            if (input.mode === "bypass" && bypassOff()) return yield* new UnavailableError({ mode: "bypass" })
-            if ((yield* effective(row)) === input.mode) return
-            const previous = row.agent === null ? undefined : Agent.ID.make(row.agent)
-            if (input.mode === "plan") {
-              yield* bus.publish(SessionEvent.AgentSelected, {
-                sessionID: input.sessionID,
-                agent: PlanMode.agent,
-                previous,
-              })
-              return
-            }
-            // Leaving plan goes back to the agent the session planned from, as approving a plan does, and the kept mode
-            // changes in the same commit.
-            const leave: Bus.PublishInput[] =
-              row.agent === PlanMode.agent
-                ? [
-                    [
-                      SessionEvent.AgentSelected,
-                      {
-                        sessionID: input.sessionID,
-                        agent: yield* PlanMode.exitAgent(store, agents, input.sessionID).pipe(Effect.orDie),
-                        previous,
-                      },
-                    ],
-                  ]
-                : []
-            const change: Bus.PublishInput[] =
-              (yield* stored(row)) === input.mode
-                ? []
-                : [
-                    [
-                      SessionEvent.PermissionModeSelected,
-                      { sessionID: input.sessionID, mode: input.mode, source: input.source },
-                    ],
-                  ]
-            const [first, ...rest] = [...leave, ...change]
-            if (first !== undefined) yield* bus.publishAll([first, ...rest])
-          }),
-        ),
-      ),
-      resolve: Effect.fn("PermissionMode.resolve")(function* (sessionID) {
-        const walked = yield* walk(sessionID)
-        return { root: walked.root.id, rootMode: walked.mode, chain: walked.chain }
-      }),
-      state: Effect.fn("PermissionMode.state")(function* (sessionID) {
-        const walked = yield* walk(sessionID)
-        const notice = notices.get(walked.root.id)
-        return {
-          mode: walked.mode,
-          root: walked.root.id,
-          allow_bypass: walked.root.allow_bypass === true,
-          ...(notice === undefined ? {} : { notice }),
-        }
-      }),
-    })
-  }),
-)
-
-export const node = makeLocationNode({
-  service: Service,
-  layer,
-  deps: [Bus.node, Database.node, Config.node, Agent.node, ManagedPolicy.node, SessionStore.node],
-})

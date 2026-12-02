@@ -94,6 +94,8 @@ const rows: ReadonlyArray<{
   readonly selections: readonly Permission.Mode[]
   /** The person's own rule for edits, in their user config. */
   readonly editRule?: Permission.Effect
+  /** The person's default agent; when set, the session has no agent of its own and runs as that default. */
+  readonly defaultAgent?: string
   readonly stored: Permission.Mode
   readonly effective: Permission.Mode
   /** How the recovered execution's Write is decided, when the row asserts it. */
@@ -101,6 +103,16 @@ const rows: ReadonlyArray<{
 }> = [
   // Plan is the plan agent, whose rules refuse an edit outside the plan folder.
   { name: "plan", selections: ["plan"], stored: "default", effective: "plan", write: "denied" },
+  // Class 8: a session without an agent of its own runs as the configured default. Mutation: decide plan by the
+  // session's own agent alone; the mode then resolves as default while the recovered execution still runs as plan.
+  {
+    name: "plan, as the default agent",
+    selections: [],
+    defaultAgent: "plan",
+    stored: "default",
+    effective: "plan",
+    write: "denied",
+  },
   {
     name: "default, after leaving plan",
     selections: ["plan", "default"],
@@ -127,11 +139,12 @@ describe("PermissionMode across a restart", () => {
             await fs.mkdir(path.join(root, "config"))
             await fs.writeFile(
               path.join(root, "config", "orbit.json"),
-              JSON.stringify(
-                row.editRule === undefined
+              JSON.stringify({
+                ...(row.editRule === undefined
                   ? {}
-                  : { permissions: [{ action: "Edit", resource: "*", effect: row.editRule }] },
-              ),
+                  : { permissions: [{ action: "Edit", resource: "*", effect: row.editRule }] }),
+                ...(row.defaultAgent === undefined ? {} : { default_agent: row.defaultAgent }),
+              }),
             )
           })
           const location = Location.Ref.make({ directory: AbsolutePath.make(repo) })
@@ -145,7 +158,10 @@ describe("PermissionMode across a restart", () => {
           const running = yield* Layer.buildWithScope(server(root, first), before)
           const sessions = Context.get(running, Session.Service)
           const instances = Context.get(running, Instance.Service)
-          const created = yield* sessions.create({ location, agent: Agent.ID.make("build") })
+          const created = yield* sessions.create({
+            location,
+            ...(row.defaultAgent === undefined ? { agent: Agent.ID.make("build") } : {}),
+          })
           const selecting = yield* instances.provide(created)(PermissionMode.Service.use(Effect.succeed))
           for (const mode of row.selections) yield* selecting.select({ sessionID: created.id, mode, source: "api" })
           yield* sessions.prompt({ sessionID: created.id, text: "Write notes.txt" })
