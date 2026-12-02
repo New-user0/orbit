@@ -419,7 +419,7 @@ it:
   The row starts no child and nothing in `packages/util` changed; it ran 50 times under load on Windows (4 CPUs,
   coverage on) with no failure, so the row was closed on that count. It then timed out once on a busy Windows runner
   (5.6 s, limit 5 s) at the five dynamic imports of the OpenTelemetry packages that `tracingLayer` makes; the test now loads
-  them before it starts and has a 15 s limit for the export.
+  them before it starts, and the export runs under the default 5 s limit (at most 0.37 s under load).
 - The rows of the side builders of this task (cli children through the start gate and measured limits, the TUI waits,
   the sdk first-request row) are named with their causes in their own commits on PR #195.
 
