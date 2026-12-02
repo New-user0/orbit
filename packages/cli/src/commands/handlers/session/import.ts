@@ -1,4 +1,3 @@
-import { plain } from "@orbit/flow/plain"
 import { Orbit } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { Session } from "@orbit/schema/session"
