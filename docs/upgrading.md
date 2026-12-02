@@ -3204,8 +3204,14 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 ### A mode selected for one run is undone by the server when the run's work ends
 
 `PermissionMode.select` takes `scope: "run"`: the selection holds for the session's busy period that is running when
-it is made, or else the next one to start, and the server puts back the mode, bypass availability and, when the
-selection entered or left plan, the agent the session had before. The undo is written when that busy period ends,
+it is made, or else the next one to start, and the server puts back the mode and bypass availability the session had
+before. When the run's selections, the first or one sent again during the busy period, left the session on the other
+side of plan from where it was, the undo first switches back to the agent the session ran as when the run first
+selected. It does not when an agent switch by another client or a plan tool came after the run's latest selection, or
+when such a switch was the first one after the run selected and the session had no agent of its own, since that switch
+does not say which agent the session ran as.
+A selection that enters or leaves plan now names in its agent switch the agent the session ran as, even when the
+session had no agent of its own and ran as the configured default. The undo is written when that busy period ends,
 whether it finished, failed or the person stopped it, and before the session can be seen idle, so a client that waits
 for idle and then selects the run's mode again before its next prompt sets it for that prompt's busy period. Prompts
 that the busy period's work delivers before it ends stay inside it. Sending the run's selection again while one is
