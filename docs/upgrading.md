@@ -3201,6 +3201,24 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 
 **What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
 
+### An imported session runs under your own rules, mode, model and agents
+
+`orb session import` and `POST /api/experimental/session/import` used to copy a session file's permission rules, agent
+and model into the imported session, and kept any session ID that began with `ses`. An imported session now takes none
+of them from the file: its rules come from your config, it starts in your folder's configured `permission_mode` (or
+default), as a new session does, and it runs on your configured model. The file's agent is kept only when the folder
+has an agent of that name that is not hidden, and is otherwise dropped with one log line, so the session runs as your
+default agent. A session ID that does not have the exact shape Orbit gives one is refused before anything is written:
+the route answers 400 with an `InvalidRequestError` whose `field` is `info.id`. The
+text of the file's synthetic and system messages is stored with any `<system-reminder>` or `<system-update>` tag
+escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit.
+
+**Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
+built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`.
+
+**What to do:** Give an imported session an ID made by Orbit (`Session.ID.create()`, or the ID of an exported
+session). To use the imported session in another mode or with another model or agent, select it after the import.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

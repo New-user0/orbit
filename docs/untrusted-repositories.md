@@ -479,6 +479,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   too, so every reader gets it with its control and bidi characters written out. Proof: `core/test/session-recap.test.ts`
   ("the stored recap has its control and bidi characters written out...") and `core/test/session-create.test.ts` ("an
   imported away summary's text is stored with its control and bidi characters written out").
+- A session file brought in by `SessionTransfer.import` (`orb session import`, `POST /api/experimental/session/import`)
+  is as untrusted as a clone, and the route needs the folder it lands in to be trusted. The import keeps the file's
+  history and none of what decides how the session runs (classes 5 and 8): the file's permission rules, mode,
+  `allow_bypass` and model are dropped, so the session starts in its folder's configured mode or default, as a new one
+  does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
+  otherwise is dropped with one log line. A session ID that does not have the exact shape Orbit makes is refused with
+  `SessionTransfer.InvalidError` (a 400 that names `info.id` on the route) before anything is written, so it never
+  reaches the plan file path or reminder text. Synthetic and system text is escaped with the envelope escaper
+  (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows, so no imported row reads
+  as one of Orbit's envelopes. Proof: `core/test/session-transfer.test.ts` (each part, with controls: a known agent kept,
+  an ID Orbit made accepted, a live shell notice escaped the same way) and `server/test/session-import.test.ts` ("refuses
+  an imported session ID Orbit could not have made, as an invalid request").
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
@@ -833,8 +845,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `external_directory` deny, an ask rule in both columns, an ask rule on where a link leads in both columns; an outside file written, only read, and with its folder
   swapped for a junction; imported names outside the project and a previous row's forged list; the plan file as a link
   out, a link below the plan folder, a dangling link and on a share home with no share touched; imported session IDs
-  with `/../`, `..`, a path tail and one that comes back to another session's plan, with a plain imported ID as the
-  control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
+  with `/../`, `..`, a path tail and one that comes back to another session's plan, which the import now refuses, with
+  an imported ID Orbit made as the control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
   file, a file only history names that links into a folder linked to a share, and the plan file as a link to a share,
   each reached by readlink alone and not replaced by an older file, beside a dangling link, a link to an outside secret,
   a plain control, and skill and subagent text that names a share, which touches no disk). The link rows run on Linux or
