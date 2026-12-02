@@ -12,6 +12,7 @@ import type { Workspace } from "@orbit/schema/workspace"
 import { Timestamps } from "../database/schema.sql.js"
 import type { Instruction } from "@orbit/schema/instruction"
 import type { Session } from "@orbit/schema/session"
+import type { SessionEvent } from "@orbit/schema/session-event"
 import type { CompactionPayload, MovePayload, SyntheticPayload, UserPayload } from "@orbit/schema/session-inbox"
 import type { RevertV1 } from "@orbit/schema/session-revert"
 import type { Schema } from "effect"
@@ -53,6 +54,12 @@ export const SessionTable = sqliteTable(
     tokens_cache_write: integer().notNull().default(0),
     revert: text({ mode: "json" }).$type<Session.Revert | RevertV1>(),
     permission: text({ mode: "json" }).$type<Permission.Ruleset>(),
+    /** The selected mode as written, which may be one this build does not know; null is default. */
+    permission_mode: text(),
+    /** Whether bypass may be selected; null is false. */
+    allow_bypass: integer({ mode: "boolean" }),
+    /** What undoing a run's selection returns to, while one is armed. */
+    permission_run: text({ mode: "json" }).$type<NonNullable<SessionEvent.PermissionModeSelected["data"]["restore"]>>(),
     agent: text(),
     model: text({ mode: "json" }).$type<{
       id: string

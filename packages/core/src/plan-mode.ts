@@ -1,7 +1,7 @@
 export * as PlanMode from "./plan-mode.js"
 
-import { Agent } from "@orbit/schema/agent"
 import { Effect } from "effect"
+import { Agent } from "./agent.js"
 import path from "path"
 import type { SessionMessage } from "./session/message.js"
 import type { SessionSchema } from "./session/schema.js"
@@ -50,4 +50,17 @@ export const previousAgent = Effect.fn("PlanMode.previousAgent")(function* <E>(
     (message): message is SessionMessage.AgentSelected =>
       message.type === "agent-switched" && message.agent === agent && message.previous !== agent,
   )?.previous
+})
+
+/**
+ * The agent a session switches to when it leaves Plan mode: the one it planned from, else the one the runner picks for
+ * a session without one (the configured default). Never Plan itself, which a configured default of Plan would give.
+ */
+export const exitAgent = Effect.fn("PlanMode.exitAgent")(function* <E>(
+  store: { readonly messages: (input: SessionStore.MessagesInput) => Effect.Effect<SessionMessage.Info[], E> },
+  agents: Pick<Agent.Interface, "select">,
+  sessionID: SessionSchema.ID,
+) {
+  const target = (yield* previousAgent(store, sessionID)) ?? (yield* agents.select()).id
+  return target === agent ? Agent.defaultID : target
 })

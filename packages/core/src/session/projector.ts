@@ -749,6 +749,25 @@ const layer = Layer.effectDiscard(
         .run()
         .pipe(Effect.orDie),
     )
+    yield* bus.project(SessionEvent.PermissionModeSelected, (event) =>
+      db
+        .update(SessionTable)
+        .set({
+          // Kept as written: a mode this build does not know costs only itself when it is read.
+          permission_mode: event.data.mode,
+          ...(event.data.allow_bypass === undefined ? {} : { allow_bypass: event.data.allow_bypass }),
+          // A run's selection arms its undo once, and a re-send keeps the first target; any other selection, the undo
+          // itself included, disarms it.
+          permission_run:
+            event.data.scope === "run" && event.data.source !== "revert"
+              ? (event.data.restore ?? sql`${SessionTable.permission_run}`)
+              : null,
+          time_updated: event.created,
+        })
+        .where(eq(SessionTable.id, event.data.sessionID))
+        .run()
+        .pipe(Effect.orDie),
+    )
     yield* bus.project(SessionEvent.Viewed, (event) => {
       const idle = event.data.idle
       return db

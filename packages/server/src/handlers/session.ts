@@ -157,7 +157,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
                   : { parentID: ctx.payload.parentID }),
               })
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                // The route asks for no starting mode yet, and only a requested mode can be refused.
+                Effect.catchTag("PermissionMode.UnavailableError", Effect.die),
+              ),
           }
         }),
       )

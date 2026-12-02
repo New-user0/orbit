@@ -3169,6 +3169,38 @@ also starts from a fresh parser, so a slow earlier command no longer changes how
 
 **What to do:** Nothing.
 
+### A session keeps its permission mode, and `permission_mode` sets the mode a new one starts in
+
+The permission mode (default, accept-edits, plan, bypass, dont-ask or auto) is now kept with each top-level session on
+the server, so it survives a server restart, and a session the server recovers after a restart goes on in the mode it
+was left in. A subagent session has no mode of its own: it follows its top-level session's mode, read again at each
+check. Plan is still the plan agent, and the mode kept beside it is what leaving plan returns to. A session without an
+agent of its own runs as the configured default agent, so when that default is plan (`default_agent: "plan"`) the
+session is in plan, and selecting another mode switches it to build, as approving a plan does. The mode is read once the folder's plugins are
+active, as the session's runner reads its agent. When a top-level session has moved to a folder whose services cannot
+start (a worktree that was removed, say), a subagent session left behind reads what the top-level session records,
+never wider than default: plan when it runs as the plan agent, dont-ask when that is its mode, and default otherwise,
+with one log line.
+
+A new top-level session starts in the mode its client asks for, else in the new `permission_mode` key of the folder's
+config, else in default. Requested bypass that organization policy turns off (`disable_bypass_permissions`) refuses
+the session. Configured bypass that policy turns off starts the session in default, with one log line. A value Orbit
+does not know reads as default, with one log line. A project's `orbit.json`, `.orbit/orbit.json` or `orbit.local.json`
+in a folder that is not trusted cannot set the key. A fork starts in default, even when its source is in bypass, and
+keeps plan only through the agent it copies. A folder's config is read for this without starting the folder's
+services, so creating a session still starts none of the folder's plugins or MCP servers and watches none of its
+files. A session that asks for no mode in a folder whose config cannot be read starts in default, with one log line; a
+session that asks for a mode starts in it there too, and a requested bypass that policy turns off is still refused.
+
+Apart from plan, whose agent has its own rules, a mode does not yet change how a request is answered; a later change
+does that. `Session.Info` now carries
+`permissionMode` and `allowBypass`, which a server from before this change leaves out.
+
+**Affects:** people who want their sessions to start in another mode, and code built on `@orbit/core`: `Session.create`
+takes `permissionMode` and `allowBypass` for a top-level session and can fail with `PermissionMode.UnavailableError`.
+
+**What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

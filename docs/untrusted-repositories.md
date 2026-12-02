@@ -2462,6 +2462,12 @@ runs" is a permission.
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
+- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass
+  and accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
+  `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
+  in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
+  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
+  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
 - A field that picks a model, a provider or a budget is withheld too, as `providers`, so that an untrusted folder
   cannot choose the most expensive of the models that you configured, another provider that you configured, or a larger
   step allowance. The owner decided this: `model` (top-level, in every agent, so also `title`, which
