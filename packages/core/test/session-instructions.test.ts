@@ -471,6 +471,31 @@ describe("SessionInstructions", () => {
     }),
   )
 
+  it.live("stores a nested folder name with a bidi control written out in the description", () =>
+    Effect.gen(function* () {
+      const location = yield* Location.Service
+      const dir = location.directory
+      const hostile = path.resolve(dir, "ev‮il", "AGENTS.md")
+      const ordinary = path.resolve(dir, "sub", "AGENTS.md")
+      yield* mkdir(path.dirname(hostile))
+      yield* mkdir(path.dirname(ordinary))
+      yield* writeAgents(hostile, "hostile-instructions")
+      yield* writeAgents(ordinary, "ordinary-instructions")
+
+      const session = yield* Session.Service
+      const sessionInstructions = yield* SessionInstructions.Service
+      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+
+      yield* sessionInstructions.load({ sessionID, entries: [project(hostile)] })
+      yield* sessionInstructions.load({ sessionID, entries: [project(ordinary)] })
+
+      const injected = yield* synthetics(sessionID)
+      expect(injected[0]!.description).toBe("Loaded ev\\u{202e}il" + path.sep + "AGENTS.md")
+      expect(injected[0]!.description).not.toContain("‮")
+      expect(injected[1]!.description).toBe(`Loaded ${path.relative(dir, ordinary)}`)
+    }),
+  )
+
   it.live("loads instructions directly without a read", () =>
     Effect.gen(function* () {
       const location = yield* Location.Service
