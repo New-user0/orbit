@@ -51,52 +51,75 @@ const create = (started: { readonly base: string; readonly headers: Record<strin
     return { status: response.status, mode: body.data?.permissionMode, allowBypass: body.data?.allowBypass ?? false }
   })
 
+/** What the server tells a client about bypass in the repository before it creates a session there, as `orb` asks. */
+const bypass = (started: { readonly base: string; readonly headers: Record<string, string>; readonly repo: string }) =>
+  Effect.promise(async () => {
+    const url = new URL("/api/config/effective", started.base)
+    url.searchParams.set("location[directory]", started.repo)
+    const response = await fetch(url, { headers: started.headers })
+    const body = (await response.json()) as { permissions?: { bypass?: boolean } }
+    return { status: response.status, bypass: body.permissions?.bypass }
+  })
+
 describe("every door that sets a mode refuses an unavailable one", () => {
   // Door: config `permission_mode`, through session creation over HTTP (permissions-5b step 2, degrade). Mutation per row:
-  // drop its condition from availability, and the session starts in the configured mode.
+  // drop its condition from availability, and the session starts in the configured mode. Each row also reads
+  // `config.effective`, which the client doors (`orb`, `run`, `loop`, flow, eval, the TUI ring) ask before they answer
+  // asks themselves: it reports bypass as usable exactly when the same server would create a session in it. Mutation:
+  // report only managed `disable_bypass_permissions` there, and the user-statement row reads true.
   const configured: ReadonlyArray<{
     readonly name: string
     readonly project: Record<string, unknown>
     readonly user?: Record<string, unknown>
     readonly managed?: Record<string, unknown>
     readonly expected: string
+    readonly bypass: boolean
   }> = [
     {
       name: "a configured bypass under managed disable_bypass_permissions starts in default",
       project: { permission_mode: "bypass" },
       managed: { disable_bypass_permissions: true },
       expected: "default",
+      bypass: false,
     },
     {
       name: "a configured bypass under the user's permission.mode deny starts in default",
       project: { permission_mode: "bypass" },
       user: { experimental: { policies: [deny("bypass")] } },
       expected: "default",
+      bypass: false,
     },
     {
       name: "a configured auto, which nothing can run yet, starts in default",
       project: { permission_mode: "auto" },
       expected: "default",
+      bypass: true,
     },
     {
       name: "a configured auto under managed disable_auto_mode starts in default",
       project: { permission_mode: "auto" },
       managed: { disable_auto_mode: true },
       expected: "default",
+      bypass: true,
     },
     // Control (class 14): nothing refuses, and the configured bypass applies.
     {
       name: "a configured bypass with no policy starts in bypass",
       project: { permission_mode: "bypass" },
       expected: "bypass",
+      bypass: true,
     },
   ]
   for (const row of configured)
     it.live(`config permission_mode over HTTP: ${row.name}`, () =>
       Effect.gen(function* () {
         const started = yield* server(row)
+        const reported = yield* bypass(started)
         const created = yield* create(started)
-        expect(created).toEqual({ status: 200, mode: row.expected, allowBypass: row.expected === "bypass" })
+        expect({ created, reported }).toEqual({
+          created: { status: 200, mode: row.expected, allowBypass: row.expected === "bypass" },
+          reported: { status: 200, bypass: row.bypass },
+        })
       }).pipe(Effect.scoped),
     )
 
