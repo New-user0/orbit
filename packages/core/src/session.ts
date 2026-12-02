@@ -73,6 +73,7 @@ import { Job } from "./job.js"
 import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import { ManagedPolicy } from "./managed-policy.js"
 import { PermissionMode } from "./permission/mode.js"
 import { PlanMode } from "./plan-mode.js"
 
@@ -304,6 +305,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const policy = yield* ManagedPolicy.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
 
@@ -320,7 +322,7 @@ const layer = Layer.effect(
         // Decided before anything is written, so a requested mode that policy turns off leaves no session behind.
         const start =
           input.parentID === undefined
-            ? yield* PermissionMode.starting(locations, location, {
+            ? yield* PermissionMode.starting(locations, policy, location, {
                 sessionID,
                 requested: input.permissionMode,
                 allowBypass: input.allowBypass,
@@ -631,6 +633,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionMove.node,
     SessionProjector.node,
     LocationServiceMap.node,
+    ManagedPolicy.node,
     FSUtil.node,
     App.node,
   ],

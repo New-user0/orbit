@@ -2,8 +2,10 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Effect, Layer, Logger, References } from "effect"
+import { Effect, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
+import { Document, Info } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
+import { Config } from "@orbit/core/config"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -12,6 +14,8 @@ import { EventTable } from "@orbit/core/event/sql"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
+import type { LocationServices } from "@orbit/core/location-services"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { PermissionMode } from "@orbit/core/permission/mode"
@@ -41,10 +45,15 @@ setDefaultTimeout(15_000)
 const MODE_EVENT = Event.versionedType("session.permission.mode.selected", 1)
 
 const server = Effect.fn("server")(function* (
-  options: { readonly bypassDisabled?: boolean; readonly config?: Record<string, unknown> } = {},
+  options: {
+    readonly bypassDisabled?: boolean
+    readonly config?: Record<string, unknown>
+    readonly locations?: Layer.Layer<LocationServiceMap.Service>
+  } = {},
 ) {
   const root = (yield* tmpdirScoped()).path
   const repo = path.join(root, "repo")
+  const watched: unknown[] = []
   yield* repository(repo)
   yield* Effect.promise(async () => {
     await fs.mkdir(path.join(root, "managed"))
@@ -65,6 +74,7 @@ const server = Effect.fn("server")(function* (
       ManagedSettings.node,
       ManagedPolicy.node,
       Instance.node,
+      LocationServiceMap.node,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -79,11 +89,17 @@ const server = Effect.fn("server")(function* (
       ),
       ManagedSettings.node.replace(ManagedSettings.configured({ directory: path.join(root, "managed") })),
       SessionExecution.node.replace(SessionExecution.noopLayer),
-      Watcher.node.replace(Watcher.configured({ enabled: false })),
+      // Watches are recorded and never made.
+      Watcher.node.replace(
+        Layer.succeed(Watcher.Service, {
+          subscribe: (input) => Effect.sync(() => watched.push(input)).pipe(Effect.as(Stream.empty)),
+        }),
+      ),
       offlineModels,
+      ...(options.locations === undefined ? [] : [LocationServiceMap.node.replace(options.locations)]),
     ],
   )
-  return { root, location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack }
+  return { root, location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack, watched }
 })
 
 /** Every log line written while `body` runs, with its annotations, as text. */
@@ -277,28 +293,85 @@ describe("Session.create and the starting mode", () => {
   )
 })
 
-describe("Session.create where the Location cannot start", () => {
-  it.live("starts the session in default with one log line, whatever was asked", () =>
+describe("Session.create and the Location's services", () => {
+  // Mutations: read the config through the Location's services (`locations.contextEffect`), which creating a session
+  // then starts, with their plugins, MCP servers and git probes; or let the read's config watch its files.
+  it.live("reads the configured mode without starting the Location's services or watching its files", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ config: { permission_mode: "accept-edits" } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const locations = yield* LocationServiceMap.Service
+        // What the host watches for itself, such as the managed settings folder.
+        setup.watched.length = 0
+        const created = yield* sessions.create({ location: setup.location })
+        expect(created.permissionMode).toBe("accept-edits")
+        expect(Array.from(yield* RcMap.keys(locations.rcMap))).toEqual([])
+        expect(setup.watched).toEqual([])
+        // Control: the session's own services start when something needs them, read the same config and watch it.
+        expect((yield* (yield* modes(created.id)).state(created.id)).mode).toBe("accept-edits")
+        expect(Array.from(yield* RcMap.keys(locations.rcMap))).toHaveLength(1)
+        expect(setup.watched).not.toEqual([])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A folder that is gone still has a config to read (the user's), so a requested mode is kept.
+  it.live("keeps the requested mode of a session whose folder is gone", () =>
     Effect.gen(function* () {
       const setup = yield* server()
-      // The folder is gone, so its services cannot start and its config cannot be read.
       const missing = Location.Ref.make({ directory: AbsolutePath.make(path.join(setup.root, "missing")) })
+      const created = yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        return yield* sessions.create({ location: missing, permissionMode: "accept-edits" })
+      }).pipe(Effect.provide(setup.stack))
+      expect(created.permissionMode).toBe("accept-edits")
+    }),
+  )
+
+  // Mutation: start the session in default when the map cannot read a Location's config alone.
+  it.live(
+    "reads the configured mode through the Location's services from a map that cannot read the config alone",
+    () =>
+      Effect.gen(function* () {
+        const document = new Document({
+          type: "document",
+          info: Schema.decodeUnknownSync(Info)({ permission_mode: "accept-edits" }),
+        })
+        const services = Layer.effect(
+          LocationServiceMap.Service,
+          LayerMap.make(() => Config.testLayer([document]) as unknown as Layer.Layer<LocationServices>),
+        )
+        const setup = yield* server({ locations: services })
+        const created = yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          return yield* sessions.create({ location: setup.location })
+        }).pipe(Effect.provide(setup.stack))
+        expect(created.permissionMode).toBe("accept-edits")
+      }),
+  )
+
+  // Mutation: let a failed read fail the creation, or start the session in the requested mode without a log line.
+  it.live("starts the session in default with one log line when the Location's config cannot be read", () =>
+    Effect.gen(function* () {
+      const broken = Layer.effect(
+        LocationServiceMap.Service,
+        LayerMap.make(
+          () =>
+            Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<LocationServices>,
+        ),
+      )
+      const setup = yield* server({ locations: broken })
       const lines: string[] = []
       const created = yield* logged(
         lines,
         Effect.gen(function* () {
           const sessions = yield* Session.Service
-          return yield* sessions.create({ location: missing, permissionMode: "accept-edits" })
+          return yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
         }).pipe(Effect.provide(setup.stack)),
       )
       expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
       expect(lines.filter((line) => line.includes("did not start") && line.includes(created.id))).toHaveLength(1)
-      // Control: the same request in a folder whose services start.
-      const started = yield* Effect.gen(function* () {
-        const sessions = yield* Session.Service
-        return yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
-      }).pipe(Effect.provide(setup.stack))
-      expect(started.permissionMode).toBe("accept-edits")
     }),
   )
 })

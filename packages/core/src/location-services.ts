@@ -1,5 +1,8 @@
-import { Context, Duration, Effect, Exit, Layer, LayerMap, MutableHashMap, Option } from "effect"
+import { Context, Duration, Effect, Exit, Layer, LayerMap, MutableHashMap, Option, Stream } from "effect"
+import { Node } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Config } from "./config.js"
+import { Watcher } from "./filesystem/watcher.js"
 import { Instance } from "./instance.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -55,8 +58,30 @@ export function buildLocationServiceMap(
         // decide whether a location (including workspace placement) can retry.
         { idleTimeToLive: Duration.infinity },
       )
+      // A Location's config alone, built as its services build it but without starting them (plugins, MCP servers, git
+      // probes). It watches nothing, since it is read once for the scope that borrows it.
+      const configs: LayerMap.LayerMap<Location.Ref, Config.Service> = yield* LayerMap.make(
+        (ref: Location.Ref) =>
+          Layer.fromBuild((memoMap, scope) =>
+            Layer.buildWithMemoMap(
+              LayerNode.compile(Config.node, {
+                replacements: [
+                  ...bindings,
+                  Location.node.replace(Location.boundNode(ref)),
+                  Watcher.node.replace(unwatched),
+                ],
+                shared: Node.tags.values.global,
+              }).pipe(Layer.orDie),
+              memoMap,
+              scope,
+            ),
+          ),
+        { idleTimeToLive: Duration.zero },
+      )
       const map = {
         ...inner,
+        config: (ref: Location.Ref) =>
+          configs.contextEffect(LocationServiceMap.canonical(ref)).pipe(Effect.map(Context.get(Config.Service))),
         get: (ref: Location.Ref) => inner.get(LocationServiceMap.canonical(ref)),
         contextEffect: (ref: Location.Ref) => inner.contextEffect(LocationServiceMap.canonical(ref)),
         contextEffectOption: (ref: Location.Ref) => inner.contextEffectOption(LocationServiceMap.canonical(ref)),
@@ -85,3 +110,5 @@ export function buildLocationServiceMap(
     }),
   )
 }
+
+const unwatched = Layer.succeed(Watcher.Service, Watcher.Service.of({ subscribe: () => Effect.succeed(Stream.empty) }))
