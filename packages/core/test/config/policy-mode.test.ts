@@ -1,8 +1,9 @@
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Logger, References, Schema } from "effect"
-import { Document, Info, type Entry, type Scope } from "@orbit/schema/config"
+import { Effect, Logger, References, Schedule, Schema } from "effect"
+import { Document, Event, Info, type Entry, type Scope } from "@orbit/schema/config"
 import { ConfigPolicy } from "@orbit/schema/config/policy"
+import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { ConfigPolicyPlugin } from "@orbit/core/config/plugin/policy"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
@@ -11,7 +12,6 @@ import { Plugin } from "@orbit/core/plugin"
 import { PluginHost } from "@orbit/core/plugin/host"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
-import { refusesMode } from "../lib/permission-mode-availability"
 import { PluginTestLayer } from "../plugin/fixture"
 
 // permissions-5c T4: the policy action `permission.mode`. A statement `{ action: "permission.mode", resource: "<mode>",
@@ -115,13 +115,13 @@ describe("permission.mode statements (permissions-5c T4)", () => {
           })
         yield* addPlugin(row.entries())
 
-        const bypass = refusesMode(policy, "bypass")
+        const bypass = policy.refusesMode("bypass")
         expect(typeof bypass === "string").toBe(row.refused.bypass)
-        expect(typeof refusesMode(policy, "auto") === "string").toBe(row.refused.auto)
+        expect(typeof policy.refusesMode("auto") === "string").toBe(row.refused.auto)
         if (row.names) expect(bypass).toContain(row.names)
         // The other modes can never be turned off.
         for (const other of ["default", "accept-edits", "plan", "dont-ask"] as const)
-          expect(refusesMode(policy, other)).toBeUndefined()
+          expect(policy.refusesMode(other)).toBeUndefined()
       }),
     )
 
@@ -138,9 +138,9 @@ describe("permission.mode statements (permissions-5c T4)", () => {
           yield* addPlugin([scoped("user", mode("deny", "accept-edits"), mode("deny", "b*"), mode("deny", "auto"))])
           // Asked twice, as every check asks.
           const asked = [policy, policy].map((current) => ({
-            bypass: refusesMode(current, "bypass"),
-            edits: refusesMode(current, "accept-edits"),
-            auto: typeof refusesMode(current, "auto"),
+            bypass: current.refusesMode("bypass"),
+            edits: current.refusesMode("accept-edits"),
+            auto: typeof current.refusesMode("auto"),
           }))
           expect(asked).toEqual([
             { bypass: undefined, edits: undefined, auto: "string" },
@@ -153,6 +153,48 @@ describe("permission.mode statements (permissions-5c T4)", () => {
         expect({ resource, lines: reported.length }).toEqual({ resource, lines: 1 })
         expect(reported[0]).toContain("experimental.policies")
       }
+    }),
+  )
+
+  // A statement that a reload adds is reported when the reload is delivered, and one reported before is not reported
+  // again. Deliveries are handled in order, so once the second marker is reported the first delivery was handled too.
+  // Mutations: report only when the plugin starts (marker-one is never reported, and the wait runs out the test's
+  // timeout); report at every delivery (the plan statement is reported three times).
+  it.live("a statement a reload adds is reported once, and none is reported twice", () =>
+    Effect.gen(function* () {
+      const lines: string[] = []
+      const seen = (marker: string) =>
+        Effect.sync(() => lines.some((line) => line.includes(marker))).pipe(
+          Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("20 millis") }),
+        )
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const test = yield* Config.Test
+          const plugin = yield* Plugin.Service
+          const host = yield* PluginHost.make(plugin)
+          yield* ConfigPolicyPlugin.Plugin.effect(host)
+          yield* test.setEntries([scoped("user", mode("deny", "plan"), mode("deny", "marker-one"))])
+          yield* bus.publish(Event.Updated, {})
+          yield* seen("marker-one")
+          yield* test.setEntries([
+            scoped("user", mode("deny", "plan"), mode("deny", "marker-one"), mode("deny", "marker-two")),
+          ])
+          yield* bus.publish(Event.Updated, {})
+          yield* seen("marker-two")
+        }).pipe(Effect.provide(Config.testLayer([scoped("user", mode("deny", "plan"))]))),
+      )
+      expect(
+        ["plan", "marker-one", "marker-two"].map((resource) => ({
+          resource,
+          lines: lines.filter((line) => line.includes(`"resource":"${resource}"`)).length,
+        })),
+      ).toEqual([
+        { resource: "plan", lines: 1 },
+        { resource: "marker-one", lines: 1 },
+        { resource: "marker-two", lines: 1 },
+      ])
     }),
   )
 })

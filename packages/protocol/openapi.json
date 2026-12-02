@@ -16599,7 +16599,7 @@
                   "properties": {
                     "action": {
                       "type": "string",
-                      "enum": ["provider.use", "permission"]
+                      "enum": ["provider.use", "permission", "permission.mode"]
                     },
                     "resource": {
                       "type": "string"

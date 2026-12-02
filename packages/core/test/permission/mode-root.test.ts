@@ -25,7 +25,6 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { probed, reason, type Probe } from "../lib/permission-mode-availability"
 
 // permissions-5c T3, the root guard: bypass on a process that runs as user 0 off Windows is unavailable for the reason
 // `environment`, unless the server's own environment says it is a sandbox (`ORBIT_SANDBOXED`, `1` or `true` in any case).
@@ -39,7 +38,7 @@ setDefaultTimeout(25_000)
 
 /** A repository with the given config, and a server stack over it that reads `probe` as its own process. */
 const server = Effect.fn("server")(function* (
-  probe: Probe,
+  probe: PermissionMode.Process,
   options: { readonly config?: Record<string, unknown>; readonly bypassDisabled?: boolean } = {},
 ) {
   const root = (yield* tmpdirScoped()).path
@@ -80,7 +79,7 @@ const server = Effect.fn("server")(function* (
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
-      probed(probe),
+      PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(probe))),
     ],
   )
   return { location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack }
@@ -94,7 +93,7 @@ const request = Effect.fn("request")(function* (location: Location.Ref, mode: Pe
   const id = Session.ID.create()
   const created = yield* sessions.create({ id, location, permissionMode: mode }).pipe(
     Effect.map((session) => ({ created: session.permissionMode })),
-    Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed({ refused: reason(error) })),
+    Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed({ refused: error.reason })),
   )
   if ("refused" in created) {
     // A refusal writes nothing: no session, and no event of any kind.
@@ -106,7 +105,11 @@ const request = Effect.fn("request")(function* (location: Location.Ref, mode: Pe
   return created
 })
 
-const linuxRoot = (env: Record<string, string | undefined> = {}): Probe => ({ platform: "linux", uid: 0, env })
+const linuxRoot = (env: Record<string, string | undefined> = {}): PermissionMode.Process => ({
+  platform: "linux",
+  uid: 0,
+  env,
+})
 
 describe("PermissionMode: the root guard (permissions-5c T3)", () => {
   // Mutations: drop the platform check (the win32 row is refused); drop the uid check (the uid 1000 row is refused);
@@ -114,7 +117,7 @@ describe("PermissionMode: the root guard (permissions-5c T3)", () => {
   // folding (the TRUE row is refused).
   const rows: ReadonlyArray<{
     readonly name: string
-    readonly probe: Probe
+    readonly probe: PermissionMode.Process
     readonly expected: { readonly refused: string } | { readonly created: Permission.Mode }
   }> = [
     { name: "linux, uid 0, no ORBIT_SANDBOXED", probe: linuxRoot(), expected: { refused: "environment" } },
@@ -213,7 +216,7 @@ describe("PermissionMode: the root guard (permissions-5c T3)", () => {
           const service = yield* instances.provide(created)(PermissionMode.Service.use(Effect.succeed))
           const outcome = yield* service.select({ sessionID: created.id, mode: "bypass", source: "api" }).pipe(
             Effect.as(undefined),
-            Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed(reason(error))),
+            Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed(error.reason)),
           )
           expect(outcome).toBe(expected)
           expect((yield* sessions.get(created.id)).permissionMode).toBe(expected === undefined ? "bypass" : "default")

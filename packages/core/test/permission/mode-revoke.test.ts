@@ -261,6 +261,29 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
     }),
   )
 
+  // A policy that changed while no service of the Location ran (a restart under new managed settings) reaches no
+  // `config.updated`, so the pass also runs when the Location's mode service starts. The sessions are created before
+  // that service exists, the flag flips, and only then is the service built. Mutation: run the pass only on
+  // `config.updated` (the bypass session is never moved, and the wait runs out the test's timeout).
+  it.live("a bypass session kept while policy changed moves to default when its Location starts", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const kept = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const edits = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        yield* bypassOff(true)
+        expect(yield* revocations(kept.id)).toEqual([])
+        yield* modes(kept.id)
+        yield* until(revocations(kept.id).pipe(Effect.map((rows) => rows.length > 0)))
+        expect(yield* revocations(kept.id)).toMatchObject([{ mode: "default", source: "policy" }])
+        expect(yield* rootMode(kept.id)).toBe("default")
+        expect(yield* rootMode(edits.id)).toBe("accept-edits")
+        expect(yield* revocations(edits.id)).toEqual([])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // Forced timing, row "a select racing the flip". The deterministic halves first: a select after the flip and before
   // its delivery is refused, as select asks the policy at that moment; a select made before the flip is moved by the
   // delivery after it. Then rounds in which the select and the flip with its delivery start at the same moment: either

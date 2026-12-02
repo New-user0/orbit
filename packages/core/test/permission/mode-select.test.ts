@@ -211,14 +211,17 @@ describe("PermissionMode: select, resolve and state", () => {
         expect((yield* sessions.get(created.id)).permissionMode).toBe("accept-edits")
       }).pipe(Effect.provide(off.stack))
 
-      // Control: the same selection with the managed flag off.
+      // Control: the same selection with the managed flag off, on a root that may use bypass (permissions-5c).
       const open = yield* server()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const created = yield* sessions.create({ location: open.location })
+        const created = yield* sessions.create({ location: open.location, allowBypass: true })
         const service = yield* modes(created.id)
         yield* service.select({ sessionID: created.id, mode: "bypass", source: "api" })
-        expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "bypass", source: "api" }])
+        expect(yield* modeEvents(created.id)).toMatchObject([
+          { mode: "default", source: "create", allow_bypass: true },
+          { mode: "bypass", source: "api" },
+        ])
         expect((yield* service.state(created.id)).mode).toBe("bypass")
       }).pipe(Effect.provide(open.stack))
     }),
@@ -604,7 +607,7 @@ describe("PermissionMode: the agent in force decides plan", () => {
   // event); log at every check (more than one line).
   const unstartable: ReadonlyArray<{
     readonly name: string
-    readonly create?: "plan"
+    readonly create?: "plan" | "bypass"
     readonly select: ReadonlyArray<Permission.Mode>
     /** A kept mode written to the row as a history from another build would leave it. */
     readonly forge?: string
@@ -629,16 +632,21 @@ describe("PermissionMode: the agent in force decides plan", () => {
       selecting: "default",
       writes: { agent: 0, mode: 1 },
     },
+    // Auto cannot be selected (permissions-5c), so it is kept as a history from another build leaves it, and the
+    // selection after the move compares default with it.
     {
       name: "a kept auto",
-      select: ["auto"],
+      select: ["accept-edits"],
+      forge: "auto",
       before: "auto",
       after: "default",
-      selecting: "auto",
-      writes: { agent: 0, mode: 0 },
+      selecting: "default",
+      writes: { agent: 0, mode: 1 },
     },
+    // Bypass is selected only on a root that may use it (permissions-5c), so this one is created in bypass.
     {
       name: "a kept bypass",
+      create: "bypass",
       select: ["bypass"],
       before: "bypass",
       after: "default",

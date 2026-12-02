@@ -1,7 +1,8 @@
 export * as PermissionModeNode from "./mode-node.js"
 
-import { eq } from "drizzle-orm"
-import { Effect, Layer } from "effect"
+import { and, eq, isNull } from "drizzle-orm"
+import { Effect, Layer, Stream } from "effect"
+import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
 import { AbsolutePath } from "@orbit/schema/schema"
 import type { Workspace } from "@orbit/schema/workspace"
@@ -69,8 +70,18 @@ const layer = Layer.effect(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
     const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+    const host = yield* PermissionMode.Probe
 
-    const bypassOff = () => policy.current().restrictions.disable_bypass_permissions === true
+    // Read at the moment of each check, so a select made after policy changed is decided by the new policy even before
+    // the change is delivered here.
+    const unavailable = Effect.fnUntraced(function* (mode: Permission.Mode, row: Row) {
+      return PermissionMode.availability(mode, {
+        process: host,
+        policy: policy.current(),
+        entries: yield* config.entries(),
+        allowBypass: row.allow_bypass === true,
+      })
+    })
     const find = (sessionID: SessionSchema.ID) =>
       db
         .select({
@@ -171,14 +182,68 @@ const layer = Layer.effect(
       return yield* climb(row, [row.id], Config.experimental(yield* config.entries(), "subagent_depth") ?? 1)
     })
 
+    // A change of policy reaches this Location as `config.updated` (a managed settings reload publishes it too). Each
+    // top-level session here whose kept mode is now unavailable moves to default, once: bypass when the environment or
+    // policy turns it off (a session that was never given bypass is not in it), and auto for any reason. The kept mode
+    // is what leaving plan returns to, so a plan session is moved too. Each session is checked under the lock that
+    // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
+    // runs when the services start, for a policy that changed while the server was down. Lifting the policy restores
+    // nothing.
+    const revoke = Effect.gen(function* () {
+      const roots = yield* db
+        .select({ id: SessionTable.id, directory: SessionTable.directory })
+        .from(SessionTable)
+        .where(
+          and(
+            isNull(SessionTable.parent_id),
+            here.workspaceID === undefined
+              ? isNull(SessionTable.workspace_id)
+              : eq(SessionTable.workspace_id, here.workspaceID),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      yield* Effect.forEach(
+        roots.filter(
+          (root) =>
+            LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(root.directory) }))
+              .directory === here.directory,
+        ),
+        (root) =>
+          locks.withLock(root.id)(
+            Effect.gen(function* () {
+              const row = yield* find(root.id)
+              if (row === undefined || row.parent_id !== null) return
+              const kept = yield* stored(row)
+              if (kept !== "bypass" && kept !== "auto") return
+              const refused = yield* unavailable(kept, row)
+              if (refused === undefined || (kept === "bypass" && refused.reason === "not_allowed")) return
+              yield* bus.publish(SessionEvent.PermissionModeSelected, {
+                sessionID: row.id,
+                mode: "default",
+                source: "policy",
+              })
+            }),
+          ),
+        { discard: true },
+      )
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logError("failed to move sessions out of an unavailable mode", { cause })),
+    )
+    yield* bus.subscribe(Event.Updated).pipe(
+      Stream.runForEach(() => revoke),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* revoke.pipe(Effect.forkScoped({ startImmediately: true }))
+
     return PermissionMode.Service.of({
       select: Effect.fn("PermissionMode.select")((input) =>
         locks.withLock(input.sessionID)(
           Effect.gen(function* () {
             const row = yield* require(input.sessionID)
             if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
-            if (input.mode === "bypass" && bypassOff())
-              return yield* new PermissionMode.UnavailableError({ mode: "bypass" })
+            const refused = yield* unavailable(input.mode, row)
+            if (refused !== undefined) return yield* refused
             // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
             // while the root's folder cannot start still writes default.
             const inPlan = (yield* inForce(row)).plan
@@ -247,6 +312,7 @@ export const node: LayerNode.Provider<
   service: PermissionMode.Service,
   layer,
   deps: [
+    PermissionMode.probeNode,
     Bus.node,
     Database.node,
     Config.node,

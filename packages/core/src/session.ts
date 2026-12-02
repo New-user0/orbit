@@ -74,6 +74,7 @@ import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
 import { ManagedPolicy } from "./managed-policy.js"
+import { ManagedSettings } from "./managed-settings.js"
 import { PermissionMode } from "./permission/mode.js"
 import { PlanMode } from "./plan-mode.js"
 
@@ -306,6 +307,10 @@ const layer = Layer.effect(
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
+    const host = yield* PermissionMode.Probe
+    // Read now, so the first session's starting mode already sees the managed settings: the managed policy is filled
+    // when they are read, which a Location's config would otherwise do only once a Location starts.
+    yield* ManagedSettings.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
 
@@ -322,7 +327,7 @@ const layer = Layer.effect(
         // Decided before anything is written, so a requested mode that policy turns off leaves no session behind.
         const start =
           input.parentID === undefined
-            ? yield* PermissionMode.starting(locations, policy, location, {
+            ? yield* PermissionMode.starting(locations, policy, host, location, {
                 sessionID,
                 requested: input.permissionMode,
                 allowBypass: input.allowBypass,
@@ -634,6 +639,8 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionProjector.node,
     LocationServiceMap.node,
     ManagedPolicy.node,
+    ManagedSettings.node,
+    PermissionMode.probeNode,
     FSUtil.node,
     App.node,
   ],

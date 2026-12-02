@@ -1,5 +1,5 @@
 import type { OrbitClient } from "@orbit/client/promise"
-import { plain } from "@orbit/flow/plain"
+import { jsonLine, plain } from "@orbit/flow/plain"
 import { Effect } from "effect"
 import { errorMessage } from "./error"
 
@@ -43,13 +43,14 @@ export const bypassDecision = Effect.fn("cli.managedBypass")(function* (
 
 /**
  * Prints the notice once. A run that prints event lines (`--format json` or `stream-json`) gets a `warning` line on
- * stdout, in the same stream as its other lines. Every other door writes to stderr, and so does a run with the result
+ * stdout, in the same stream as its other lines, written as `jsonLine` writes one: the notice can carry a server's error
+ * text, so nothing in it may split the line (class 9). Every other door writes to stderr, and so does a run with the result
  * envelope, so the lines that a script reads from stdout keep their fixed shapes.
  */
 export function printBypassNotice(notice: string | undefined, format?: string, envelope = false) {
   if (notice === undefined) return
   if ((format === "json" || format === "stream-json") && !envelope) {
-    process.stdout.write(JSON.stringify({ type: "warning", timestamp: Date.now(), message: notice }) + "\n")
+    process.stdout.write(jsonLine({ type: "warning", timestamp: Date.now(), message: notice }) + "\n")
     return
   }
   process.stderr.write(`${notice}\n`)
