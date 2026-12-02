@@ -85,11 +85,11 @@ export function buildLocationServiceMap(
         config: (ref: Location.Ref) =>
           Effect.gen(function* () {
             const key = LocationServiceMap.canonical(ref)
-            // A boot that finished set its `close`; one invalidated since gives none or a failure, read as not running.
+            // A boot that finished set its `close`; one invalidated since gives none, read as not running.
             const live =
               Option.getOrUndefined(MutableHashMap.get(builds, key))?.close === undefined
                 ? Option.none()
-                : yield* inner.contextEffectOption(key).pipe(Effect.orElseSucceed(Option.none))
+                : yield* inner.contextEffectOption(key)
             if (Option.isSome(live)) return Context.get(live.value, Config.Service)
             return Context.get(yield* configs.contextEffect(key), Config.Service)
           }),
