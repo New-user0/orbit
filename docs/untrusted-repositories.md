@@ -3128,12 +3128,14 @@ kind in turn.
   - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
     terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
     logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
-    own "cli starting" and "cli process failed" lines with the number of its arguments. The command text and the
+    own "cli starting" and "cli process failed" lines hold none of its arguments, which `Runtime.run`
+    (`packages/cli/src/framework/runtime.ts`) logs on a "cli arguments" line at Debug. The command text and the
     arguments are on Debug lines.
   - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
     written through the real file logger; at Info no line holds the marker and the row's line names the program or the
     number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
-    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug).
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug, through `Runtime.run` in
+    the test's process and through an `orb` child).
   - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
     arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
     to execute command") still names the command.
