@@ -434,12 +434,12 @@ async function settingsFile(value: string, cwd: string) {
   // A share or device spelling (two separators or the NT `\??\`, as typed or once a share working folder is put in
   // front) is refused before anything opens it, as core refuses it for ORBIT_CONFIG: opening it connects to the host it
   // names, and core cannot match it to the local file it may name without connecting (class 4). The value is checked as
-  // typed too, since on POSIX path.resolve makes `//host/x` a local `/host/x`. A local link on the way to a share or a
-  // device, or a chain of links not followed to its end, is found by reading the links alone, as core finds it, and is
-  // refused before the stat that would follow it.
+  // typed, since on POSIX path.resolve makes `//host/x` a local `/host/x`. On Windows `ofSync` answers for the resolved
+  // path: its own share or device spelling, a local link on the way to a share or a device, or a chain of links not
+  // followed to its end, found by reading the links alone, as core finds it, and refused before the stat that would
+  // follow it.
   const share = "is a network or device path; copy the file to a local drive"
-  if ([value, typed].some((spelling) => LinkShare.isShare(spelling)) || LinkShare.ofSync(typed) !== undefined)
-    throw refuse(share)
+  if (LinkShare.isShare(value) || LinkShare.ofSync(typed) !== undefined) throw refuse(share)
   const device =
     process.platform === "win32"
       ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, ""))
