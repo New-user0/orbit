@@ -8,11 +8,18 @@ import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
 import { body, plain } from "@orbit/util/plain"
+import { neutralize } from "@orbit/util/reminder-text"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { Agent } from "../agent.js"
 import { App } from "../app.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Location } from "../location.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { ManagedPolicy } from "../managed-policy.js"
+import { PermissionMode } from "../permission/mode.js"
+import { PlanMode } from "../plan-mode.js"
+import { Plugin } from "../plugin/service.js"
 import { Project } from "../project.js"
 import { upsertProject } from "../project/sql.js"
 import { AbsolutePath, RelativePath } from "../schema.js"
@@ -32,6 +39,16 @@ export class ImportConflictError extends Schema.TaggedError<ImportConflictError>
   { sessionID: Session.ID },
 ) {}
 
+/** The file's session ID is not one Orbit makes. It is not repeated here, since it is never trusted as text. */
+export class InvalidError extends Schema.TaggedError<InvalidError>()("SessionTransfer.InvalidError", {}) {
+  override get message() {
+    return "The imported session ID does not have the shape of an Orbit session ID"
+  }
+}
+
+// The exact shape of `Session.ID.create()`: the prefix, twelve hex digits of time, then fourteen base62 characters.
+const SESSION_ID = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/
+
 export interface Interface {
   readonly export: (input: {
     sessionID: Session.ID
@@ -40,7 +57,7 @@ export interface Interface {
   readonly import: (input: {
     data: Data
     location: Location.Ref
-  }) => Effect.Effect<Session.Info, ImportConflictError | Session.NotFoundError>
+  }) => Effect.Effect<Session.Info, ImportConflictError | InvalidError | Session.NotFoundError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/SessionTransfer") {}
@@ -53,7 +70,28 @@ const layer = Layer.effect(
     const { db } = yield* Database.Service
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
+    const locations = yield* LocationServiceMap.Service
+    const policy = yield* ManagedPolicy.Service
     const encodeMessage = Schema.encodeSync(SessionMessage.Info)
+
+    // The file's agent is kept only when the person has it once the Location's plugins are applied, and it is not
+    // hidden: a hidden agent is one of Orbit's own. Otherwise the session runs as the default agent. A Location whose
+    // services cannot start cannot tell, so the agent is dropped then too.
+    const knownAgent = Effect.fnUntraced(function* (location: Location.Ref, id: Agent.ID | undefined) {
+      if (id === undefined) return undefined
+      const found = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const agents = yield* Agent.Service
+        yield* plugins.awaitActivation
+        return yield* agents.resolve(id)
+      }).pipe(
+        Effect.provide(locations.get(LocationServiceMap.canonical(location))),
+        Effect.catchCause(() => Effect.succeed(undefined)),
+      )
+      if (found !== undefined && !found.hidden) return id
+      yield* Effect.logWarning("import dropped an agent the person does not have", { agent: plain(id) })
+      return undefined
+    })
 
     return Service.of({
       export: Effect.fn("SessionTransfer.export")(function* (input) {
@@ -63,8 +101,12 @@ const layer = Layer.effect(
         }
         return input.sanitize ? sanitize(data) : data
       }),
+      // A session file is as untrusted as a clone (classes 5 and 8). The import keeps its history and takes none of what
+      // decides how the session runs: its rules, mode and model come from the person's config, as a new session's do.
       import: Effect.fn("SessionTransfer.import")(function* (input) {
         const sessionID = input.data.info.id
+        // The ID names the plan file and appears in reminders, so a wrong shape is refused before anything is written.
+        if (!SESSION_ID.test(sessionID)) return yield* new InvalidError()
         const recorded = yield* db
           .select({ id: SessionTable.id })
           .from(SessionTable)
@@ -73,6 +115,16 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (recorded) return yield* new ImportConflictError({ sessionID })
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
+        // A child follows its top-level session's mode, so only a top-level session starts in one.
+        const start =
+          input.data.info.parentID === undefined
+            ? yield* PermissionMode.starting(locations, policy, input.location, { sessionID }).pipe(
+                // Only a requested mode can be refused, and an import requests none.
+                Effect.catchTag("PermissionMode.UnavailableError", Effect.die),
+              )
+            : undefined
+        const selected = start === undefined ? undefined : PermissionMode.startSelection(sessionID, start)
+        const agent = yield* knownAgent(input.location, input.data.info.agent)
         const project = yield* projects.resolve(input.location.directory)
         yield* upsertProject(db, project).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
@@ -103,10 +155,8 @@ const layer = Layer.effect(
                 path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
               ),
               title: input.data.info.title,
-              agent: input.data.info.agent,
-              model: input.data.info.model,
+              agent: start?.mode === "plan" ? PlanMode.agent : agent,
               metadata: input.data.info.metadata,
-              permissions: input.data.info.permissions,
             },
             {
               location: input.location,
@@ -153,6 +203,10 @@ const layer = Layer.effect(
                 : Effect.die(defect),
             ),
           )
+        // After the messages, so that it takes a sequence they leave free. A failure before it leaves the session in
+        // default, which asks more, never less.
+        if (selected !== undefined)
+          yield* bus.publish(SessionEvent.PermissionModeSelected, selected, { location: input.location })
         return yield* sessions.get(sessionID).pipe(Effect.orDie)
       }),
     })
@@ -162,15 +216,18 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [App.node, Bus.node, Database.node, Project.node, Session.node],
+  deps: [App.node, Bus.node, Database.node, LocationServiceMap.node, ManagedPolicy.node, Project.node, Session.node],
 })
 
 // An imported file is as untrusted as a clone, so the import writes the text that the live publishers escape through
 // the same escapers: a tool part's display name through `plain`, and a recap's text through `body`, as SessionRecap
 // stores it. The stored text never holds a control or bidi character, and `body` leaves text it already escaped as it
-// is, since it does not touch a backslash.
+// is, since it does not touch a backslash. Synthetic and system rows are lowered as stored, most of them as Orbit's own
+// envelopes, so their text loses every envelope look-alike, escaped as a live shell or subagent row is when lowered.
+// The escape leaves no `<` of a tag behind, so a row escaped again when lowered reads the same.
 function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
   if (message.type === "recap") return { ...message, text: body(message.text) }
+  if (message.type === "synthetic" || message.type === "system") return { ...message, text: neutralize(message.text) }
   if (message.type !== "assistant") return message
   return {
     ...message,

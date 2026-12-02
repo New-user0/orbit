@@ -16,6 +16,7 @@ import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Model } from "@orbit/core/model"
 import { Permission } from "@orbit/core/permission"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { PlanMode } from "@orbit/core/plan-mode"
 import { Plugin } from "@orbit/core/plugin/service"
 import { Provider } from "@orbit/core/provider"
@@ -50,7 +51,10 @@ setDefaultTimeout(25_000)
 const EDIT_ASKS = { permissions: [{ action: "Edit", resource: "*", effect: "ask" }] }
 
 /** A repository, the person's user config, and the server stack over them. */
-const project = Effect.fn("project")(function* (config: Record<string, unknown> = {}) {
+const project = Effect.fn("project")(function* (
+  config: Record<string, unknown> = {},
+  replacements: LayerNode.Replacements = [],
+) {
   const root = (yield* tmpdirScoped()).path
   const repo = path.join(root, "repo")
   yield* repository(repo)
@@ -87,6 +91,7 @@ const project = Effect.fn("project")(function* (config: Record<string, unknown> 
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
+      ...replacements,
     ],
   )
   return { repo, home, location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack }
@@ -204,6 +209,76 @@ describe("SessionTransfer.import: what decides how the session runs", () => {
         expect(imported.agent).toBeUndefined()
       }).pipe(Effect.provide(setup.stack))
       expect(lines.filter((line) => line.includes("compaction"))).toHaveLength(1)
+    }),
+  )
+})
+
+describe("SessionTransfer.import: the mode it starts in", () => {
+  // §2.9: an imported session starts as a new one does in its Location, in the configured `permission_mode` (§2.7 step
+  // 2), and the file's own mode is never read. Plan is the plan agent, so it replaces the file's agent. Mutations: skip
+  // the start on import (every row reads default); write the configured plan as a mode instead of the agent (the plan
+  // row keeps build).
+  const rows = [
+    { configured: "accept-edits", mode: "accept-edits", agent: "build" },
+    { configured: "plan", mode: "plan", agent: "plan" },
+  ] as const
+  for (const row of rows)
+    it.live(`an import starts in the configured mode, not the file's: ${row.configured}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project({ permission_mode: row.configured })
+        yield* Effect.gen(function* () {
+          const transfer = yield* SessionTransfer.Service
+          const instances = yield* Instance.Service
+          const data = yield* sessionFile(setup.location, {
+            permissionMode: "bypass",
+            allowBypass: true,
+            agent: Agent.ID.make("build"),
+          })
+          const imported = yield* transfer.import({ data, location: setup.location })
+          // Plan is kept as the plan agent beside the mode it leaves to.
+          expect([imported.permissionMode, imported.allowBypass, imported.agent]).toEqual([
+            row.mode === "plan" ? "default" : row.mode,
+            false,
+            Agent.ID.make(row.agent),
+          ])
+          const modes = yield* instances.provide(imported)(PermissionMode.Service.use(Effect.succeed))
+          expect((yield* modes.state(imported.id)).mode).toBe(row.mode)
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // A file's session that is a child follows its parent's mode, so the import writes it none of its own. Mutation: start
+  // every imported session in the configured mode; the child then records accept-edits.
+  it.live("an imported child records no mode of its own", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({ permission_mode: "accept-edits" })
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const sessions = yield* Session.Service
+        const parent = yield* sessions.create({ location: setup.location })
+        const data = yield* sessionFile(setup.location, { parentID: parent.id })
+        const imported = yield* transfer.import({ data, location: setup.location })
+        expect([parent.permissionMode, imported.permissionMode]).toEqual(["accept-edits", "default"])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A Location whose services cannot start cannot say which agents the person has, so the file's agent is dropped, with
+  // the same log line, and the session is still imported. Mutation: keep the agent when the services fail; build is
+  // then kept.
+  it.live("an import drops the agent when its Location's services cannot start", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({}, [
+        Agent.node.replace(Layer.effect(Agent.Service, Effect.die(new Error("the agents cannot load")))),
+      ])
+      const lines: string[] = []
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const data = yield* sessionFile(setup.location, { agent: Agent.ID.make("build") })
+        const imported = yield* logged(lines, transfer.import({ data, location: setup.location }))
+        expect(imported.agent).toBeUndefined()
+      }).pipe(Effect.provide(setup.stack))
+      expect(lines.filter((line) => line.includes("dropped an agent") && line.includes("build"))).toHaveLength(1)
     }),
   )
 })

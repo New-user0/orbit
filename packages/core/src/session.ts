@@ -328,22 +328,9 @@ const layer = Layer.effect(
                 allowBypass: input.allowBypass,
               })
             : undefined
-        // Plan is the plan agent. A session in default with bypass unavailable needs no selection event.
+        const selected = start === undefined ? undefined : PermissionMode.startSelection(sessionID, start)
         const selection: Bus.PublishInput[] =
-          start !== undefined && ((start.mode !== "default" && start.mode !== "plan") || start.allowBypass)
-            ? [
-                [
-                  SessionEvent.PermissionModeSelected,
-                  {
-                    sessionID,
-                    mode: start.mode === "plan" ? "default" : start.mode,
-                    source: start.source,
-                    ...(start.allowBypass ? { allow_bypass: true } : {}),
-                  },
-                  { location },
-                ],
-              ]
-            : []
+          selected === undefined ? [] : [[SessionEvent.PermissionModeSelected, selected, { location }]]
         const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
           .publishAll([

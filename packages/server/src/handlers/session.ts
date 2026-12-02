@@ -180,6 +180,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag(
+                  "SessionTransfer.InvalidError",
+                  (error) => new InvalidRequestError({ message: error.message, field: "info.id" }),
+                ),
+                Effect.catchTag(
                   "SessionTransfer.ImportConflictError",
                   (error) =>
                     new ConflictError({

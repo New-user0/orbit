@@ -255,13 +255,13 @@ export const makeSessionGroup = <
           location: Location.PublicRef.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [ConflictError, SessionNotFoundError, UntrustedFolderError],
+        error: [ConflictError, InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.import",
           summary: "Import session",
           description:
-            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children.",
+            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children. The session ID must have the shape of an ID Orbit makes. The transcript's permission rules, permission mode and model are not imported, and its agent is kept only when one of the location's visible agents has that name.",
         }),
       ),
     )

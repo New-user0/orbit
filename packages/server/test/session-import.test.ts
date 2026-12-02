@@ -110,3 +110,21 @@ it.live("refuses an imported checkpoint whose retain is not a message ID and wri
     expect(JSON.stringify(messages)).toContain('"retain":"msg_retain_second"')
   }).pipe(Effect.scoped),
 )
+
+// The session ID names the plan file and appears in reminders (class 5), so the route refuses an ID Orbit could not have
+// made with a typed 400 that names the field, and writes nothing (class 13). Mutation: map the core refusal to a defect;
+// the client then gets a 500 with no field.
+it.live("refuses an imported session ID Orbit could not have made, as an invalid request", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const forged = `${Session.ID.create()}a`
+    const refused = yield* request(
+      "/api/experimental/session/import",
+      { info: { ...template.data, id: forged }, messages: [] },
+      400,
+    )
+    expect(refused).toMatchObject({ _tag: "InvalidRequestError", field: "info.id" })
+    yield* request(`/api/session/${forged}`, undefined, 404)
+  }).pipe(Effect.scoped),
+)
