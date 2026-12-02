@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Global } from "@orbit/util/global"
+import { expect, spyOn, test } from "bun:test"
+import { Cause, Effect, Exit, Option } from "effect"
 import os from "node:os"
 import path from "node:path"
+import importSession from "../src/commands/handlers/session/import"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
 import { tmpdir } from "./fixture/tmpdir"
@@ -74,52 +78,67 @@ const answers = [
   ],
 ] as const
 
-// Limit 30 s: one start of `orb`. Locally under four busy loops a row took at most 5.6 s; one plain start took at most
-// 13.4 s over 50 loaded runs (import-export.test.ts), and twice that, rounded up to 5 s, is 30 s.
-test.each(answers)(
-  "orb session import prints %s from a refusing server",
-  async (_, answer, printed) => {
-    await using home = await tmpdir()
-    const file = path.join(home.path, "session.json")
-    await Bun.write(file, JSON.stringify(session("ses_0123456789abImportRefusals", home.path)))
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        const url = new URL(request.url)
-        if (url.pathname === "/api/info")
-          return Response.json({ version: ORBIT_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/orbit" } })
-        if (url.pathname === "/api/location/trust")
-          return Response.json({
-            directory: url.searchParams.get("location[directory]") ?? "",
-            trusted: true,
-            persistent: true,
-            source: "saved",
-            withheld: [],
-            changed: [],
-          })
-        if (url.pathname === "/api/location")
-          return Response.json({
-            directory: home.path,
-            project: { id: "global", directory: home.path, canonical: home.path },
-          })
-        if (url.pathname === "/api/experimental/session/import") return answer()
-        return new Response("Not found", { status: 404 })
-      },
-    })
-
-    try {
-      const result = await runOrb(
-        ["session", "import", file, "--directory", home.path, "--server", server.url.toString()],
-        { home: home.path },
-      )
-      expect({ code: result.exitCode, stdout: result.stdout, stderr: result.stderr }).toEqual({
-        code: 1,
-        stdout: "",
-        stderr: `${printed}${os.EOL}`,
-      })
-    } finally {
-      await server.stop(true)
-    }
-  },
-  30_000,
-)
+// Each row runs the handler in this process against a server that answers as told, so the reason it prints is seen
+// with its exit code and nothing else written.
+test.each(answers)("orb session import prints %s from a refusing server", async (_, answer, printed) => {
+  await using home = await tmpdir()
+  const file = path.join(home.path, "session.json")
+  await Bun.write(file, JSON.stringify(session("ses_0123456789abImportRefusals", home.path)))
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/info") return Response.json({ version: ORBIT_VERSION })
+      if (url.pathname === "/api/location/trust")
+        return Response.json({
+          directory: url.searchParams.get("location[directory]") ?? "",
+          trusted: true,
+          persistent: true,
+          source: "saved",
+          withheld: [],
+          changed: [],
+        })
+      if (url.pathname === "/api/location")
+        return Response.json({
+          directory: home.path,
+          project: { id: "global", directory: home.path, canonical: home.path },
+        })
+      if (url.pathname === "/api/experimental/session/import") return answer()
+      return new Response("Not found", { status: 404 })
+    },
+  })
+  const out: string[] = []
+  const err: string[] = []
+  const stdout = spyOn(process.stdout, "write").mockImplementation(
+    ((text: string) => (out.push(String(text)), true)) as never,
+  )
+  const stderr = spyOn(process.stderr, "write").mockImplementation(
+    ((text: string) => (err.push(String(text)), true)) as never,
+  )
+  const code = process.exitCode
+  process.exitCode = 0
+  const exit = await Effect.runPromiseExit(
+    importSession({
+      file,
+      directory: Option.some(home.path),
+      server: Option.some(server.url.origin),
+      standalone: false,
+      trust: false,
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Global.layerWith({ config: path.join(home.path, "config"), state: path.join(home.path, "state") }),
+      ),
+      Effect.provide(NodeFileSystem.layer),
+    ),
+  )
+  const result = { code: process.exitCode, stdout: out.join(""), stderr: err.join("") }
+  // Bun keeps the last code when it is set to undefined, and a refusal's 1 would fail the test run.
+  process.exitCode = code ?? 0
+  stdout.mockRestore()
+  stderr.mockRestore()
+  await server.stop(true)
+  if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+  expect(result).toEqual({ code: 1, stdout: "", stderr: `${printed}${os.EOL}` })
+})

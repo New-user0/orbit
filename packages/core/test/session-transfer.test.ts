@@ -398,7 +398,11 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
           id: SessionMessage.ID.create(),
           type: "user",
           text: "Use the skill",
-          skills: [{ id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: reminder }],
+          // The second skill names no text, and keeps none: lowering sends it nothing, not an empty part.
+          skills: [
+            { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: reminder },
+            { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+          ],
           time: created,
         },
       },
@@ -490,6 +494,11 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
         expect(
           lowered.map((row) => [row.name, row.text.some((text) => text.includes(neutralize(row.forged)))]),
         ).toEqual(rows.map((row) => [row.name, true]))
+        const skilled = stored.find((item) => item.id === rows[1]?.message.id)
+        expect(skilled?.type === "user" ? skilled.skills : undefined).toEqual([
+          { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: neutralize(reminder) },
+          { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+        ])
 
         // The control: the same text from a live publisher whose rows carry outside text, a shell notice, is escaped
         // identically.
