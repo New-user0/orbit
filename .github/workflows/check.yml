@@ -207,24 +207,24 @@ jobs:
       # The tests compare file contents byte for byte, so checkouts keep the line endings agents wrote.
       - name: Configure git
         run: git config --global core.autocrlf false
-      # The tests keep every folder they make on the runner's D: drive, or on a virtual disk stored on D: (below). The runner's own TEMP is on C:, its system disk,
-      # which stops answering for seconds at a time: in the typeperf logs of 103 traced Windows test jobs (about 181,000
-      # seconds), C: held queued requests and moved no byte for 305 seconds, 25 times for 3 s or more and at most 7 s,
-      # and D: never did. Such a stall holds every row then waiting on the disk, and 12 of the 19 rows that timed out in
-      # those jobs ran inside one. C: stays the other volume that a test of a copy across volumes needs, and the runner's
-      # own temp folder there (ORBIT_TEST_OTHER_VOLUME) is where the class 3 and 4 rows that spell a path through the
-      # legacy junctions `Documents and Settings` and `Local Settings` make their folders, as those lead only below a
-      # profile's AppData\Local (packages/core/test/fixture/legacy-junction.ts).
-      # What the tests need of the temp folder stays as it was on C:. Its volume makes 8.3 short names, which the class 3
-      # and 4 spelling gates take apart (an NTFS D: makes none until fsutil turns them on system-wide; the step fails
-      # only when neither D: nor the virtual disk below makes them). Its path holds no character that Markdown escapes (RUNNER_TEMP is D:\a\_temp), as the approval titles
-      # the ACP rows compare show a path as plain text only then. Bun runs from the same volume, as a test that
-      # hard-links the running image into a temp folder needs (a hard link cannot cross volumes).
-      # Tests compare the folders they make under TEMP with the real paths Orbit resolves, which use the long name, as
-      # TEMP does on a developer's machine.
+      # The tests keep every folder they make on the runner's D: drive, or on a virtual disk stored on D: (below). The
+      # runner's own TEMP is on C:, its system disk, which stops answering for seconds at a time: in the typeperf logs
+      # of 103 traced Windows test jobs (about 181,000 seconds), C: held queued requests and moved no byte for 305
+      # seconds, 25 times for 3 s or more and at most 7 s, and D: never did. Such a stall holds every row then waiting
+      # on the disk, and 12 of the 19 rows that timed out in those jobs ran inside one. C: stays the other volume that a
+      # test of a copy across volumes needs, and the runner's own temp folder there (ORBIT_TEST_OTHER_VOLUME) is where
+      # the class 3 and 4 rows that spell a path through the legacy junctions `Documents and Settings` and `Local
+      # Settings` make their folders, as those lead only below a profile's AppData\Local
+      # (packages/core/test/fixture/legacy-junction.ts). What the tests need of the temp folder stays as it was on C:.
+      # Its volume makes 8.3 short names, which the class 3 and 4 spelling gates take apart (an NTFS D: makes none until
+      # fsutil turns them on system-wide; the step fails only when neither D: nor the virtual disk below makes them).
+      # Its path holds no character that Markdown escapes (RUNNER_TEMP is D:\a\_temp), as the approval titles the ACP
+      # rows compare show a path as plain text only then. Bun runs from the same volume, as a test that hard-links the
+      # running image into a temp folder needs (a hard link cannot cross volumes). Tests compare the folders they make
+      # under TEMP with the real paths Orbit resolves, which use the long name, as TEMP does on a developer's machine.
       # Some runners of the same image (win25-vs2026 20261123.321) have a ReFS D: ("Temp"), which makes no short names
-      # at all: on 2026-12-02 it failed 8 and 10 of 25 Windows jobs in two runs. There the step keeps the folders and Bun
-      # on an NTFS virtual disk stored on D: (T:), so the disk under the tests is still D:'s. T:'s own 8.3 setting
+      # at all: on 2026-12-02 it failed 8 and 10 of 25 Windows jobs in two runs. There the step keeps the folders and
+      # Bun on an NTFS virtual disk stored on D: (T:), so the disk under the tests is still D:'s. T:'s own 8.3 setting
       # reads as disabled, but the system-wide `fsutil 8dot3name set 0` above enables short names on every volume, T:
       # included. It prints D:'s file system and 8.3 state first, and fails when T: makes no short names either.
       # `MSYS_NO_PATHCONV` keeps Git Bash from reading diskpart's `/s` as a path.

@@ -819,8 +819,9 @@ describe("ShellTool output cap", () => {
 })
 
 // A folder on another volume than the test's temporary folder, where the machine has one: tmpfs on Linux, or on Windows
-// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, or on a virtual disk stored on D: when D: is ReFS, and names
-// the runner's own temporary folder on C:) or else the drive of the checkout (its ignored `tmp` folder).
+// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, or on a virtual disk stored on
+// D: when D: is ReFS, and names the runner's own temporary folder on C:) or else the drive of the checkout (its ignored
+// `tmp` folder).
 const otherVolume = await (async () => {
   const device = (await fs.stat(os.tmpdir())).dev
   const candidate = isWindows
