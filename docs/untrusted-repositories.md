@@ -1335,7 +1335,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
   (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
   literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
-  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts` with
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts`, once for each time its file writes it, with
   its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
   that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
   write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
@@ -1343,7 +1343,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
   fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
   `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
-  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs`, `tty` or `util`,
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs` (and `fs.promises`, which is `fs/promises`), `tty` or `util`,
   resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
   a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
   exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a

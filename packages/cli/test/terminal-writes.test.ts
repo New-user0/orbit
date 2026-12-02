@@ -28,10 +28,10 @@ const channels = 'run/noninteractive.test.ts "runNonInteractivePrompt output cha
 const flow = 'flow.test.ts "orb flow prints what a run store says without the characters that act on a terminal"'
 const runID =
   'Orbit: a run ID, which the run store reads only in the runner\'s own shape (flow/test/store.test.ts "a row whose ID is not one the runner makes is not a run")'
-const listed: ReadonlyArray<readonly [file: string, value: string, reason: string]> = [
+const listed: ReadonlyArray<readonly [file: string, value: string, reason: string, times?: number]> = [
   ["commands/handlers/acp.ts", "failure", "Orbit: how its private server ended, a signal name or its own message"],
   ["commands/handlers/eval.ts", "result.id", runID],
-  ["commands/handlers/flow/execute.ts", "result.id", runID],
+  ["commands/handlers/flow/execute.ts", "result.id", runID, 3],
   ["commands/handlers/flow/trace.ts", "run.id", runID],
   [
     "commands/handlers/api.ts",
@@ -83,14 +83,14 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "timeline(all.map((span) => ({ ...span, name: plain(span.name) })))",
     `escaped: plain on each span's name (${flow})`,
   ],
-  ["commands/handlers/flow/watch.ts", "view", `escaped: render() of flow/show.ts (${flow})`],
+  ["commands/handlers/flow/watch.ts", "view", `escaped: render() of flow/show.ts (${flow})`, 2],
   ["commands/handlers/loop.ts", "run", "Orbit: a count"],
   ["commands/handlers/loop.ts", "times", "typed: a number"],
   ["commands/handlers/loop.ts", "session", "typed or Orbit: the --session argument or a new session ID"],
   ["commands/handlers/mcp/add.ts", "input.name", "typed: an argument"],
   ["commands/handlers/mcp/add.ts", "configPath", "Orbit: the person's global config file"],
   ["commands/handlers/mcp/list.ts", "lines", `escaped: plain on each name and error (${dumps} "orb mcp list")`],
-  ["commands/handlers/mcp/logout.ts", "input.name", "typed: an argument"],
+  ["commands/handlers/mcp/logout.ts", "input.name", "typed: an argument", 3],
   ["commands/handlers/models.ts", "models", `escaped: plain on each name (${dumps} "orb models")`],
   ["commands/handlers/pair.ts", "links", "Orbit: pairing links to its own addresses"],
   [
@@ -98,10 +98,10 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "renderUnicodeCompact(links[0], { border: 2 })",
     "Orbit: the QR code of the first of those links",
   ],
-  ["commands/handlers/pair.ts", "url.port", "Orbit: its own address"],
+  ["commands/handlers/pair.ts", "url.port", "Orbit: its own address", 3],
   ["commands/handlers/pair.ts", "url.hostname", "Orbit: its own address"],
-  ["commands/handlers/plugin/add.ts", "input.package", "typed: an argument"],
-  ["commands/handlers/plugin/add.ts", "configPath", "Orbit: the person's global config file"],
+  ["commands/handlers/plugin/add.ts", "input.package", "typed: an argument", 3],
+  ["commands/handlers/plugin/add.ts", "configPath", "Orbit: the person's global config file", 2],
   ["commands/handlers/plugin/add.ts", "config.path", "Orbit: the person's CLI config file"],
   [
     "commands/handlers/plugin/check.ts",
@@ -109,10 +109,10 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     `escaped: format() in plugin/inventory.ts plains each name and version (${dumps} "orb plugin check")`,
   ],
   ["commands/handlers/plugin/list.ts", "output", `escaped: format() plains each cell (${dumps} "orb plugin list")`],
-  ["commands/handlers/plugin/remove.ts", "input.package", "typed: an argument"],
+  ["commands/handlers/plugin/remove.ts", "input.package", "typed: an argument", 2],
   ["commands/handlers/plugin/remove.ts", "removed", "Orbit: the person's global and CLI config files"],
   ["commands/handlers/plugin/update.ts", "item.runtime", 'Orbit: "Server" or "TUI"'],
-  ["commands/handlers/plugin/update.ts", "item.item.runtime", 'Orbit: "Server" or "TUI"'],
+  ["commands/handlers/plugin/update.ts", "item.item.runtime", 'Orbit: "Server" or "TUI"', 2],
   ["commands/handlers/run.ts", "input.messageID", "typed: an argument"],
   [
     "commands/handlers/service/get.ts",
@@ -149,7 +149,7 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ],
   ["commands/handlers/trust.ts", "lines", "the file's print, whose calls this guard reads as writes"],
   ["index.ts", "line.message", "Orbit: a usage message that names one of its own flags"],
-  ["mini-host.ts", "value", "Mini's own frames, drawn by its renderer"],
+  ["mini-host.ts", "value", "Mini's own frames, drawn by its renderer", 2],
   [
     "mini.ts",
     "message",
@@ -160,7 +160,12 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "item.line",
     `escaped: progress where the note is built (${channels}, "a tool call that was cut off")`,
   ],
-  ["run/noninteractive.ts", "line", `escaped: body where the thinking line is built (${channels}, "a thinking line")`],
+  [
+    "run/noninteractive.ts",
+    "line",
+    `escaped: body where the thinking line is built (${channels}, "a thinking line")`,
+    2,
+  ],
   [
     "run/noninteractive.ts",
     "value.label",
@@ -169,7 +174,7 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["run/noninteractive.ts", "label", `escaped: progress where the label is built (${channels}, "the label of a step")`],
   ["run/noninteractive.ts", "message", "Orbit: a literal note"],
   ["run/noninteractive.ts", "result.line", "escaped: envelopeResultLine() is a jsonLine (run/format.ts)"],
-  ["run/run.ts", "info.icon", "Orbit: one of the tool view's own markers (tui/src/mini/tool.ts)"],
+  ["run/run.ts", "info.icon", "Orbit: one of the tool view's own markers (tui/src/mini/tool.ts)", 2],
   [
     "run/run.ts",
     "structured",
@@ -449,8 +454,80 @@ test.each([
   { name: "an fd option with a computed name", source: 'makeStream({ ["fd"]: 2 })', handed: true },
   { name: "a folder made", source: 'import fs from "node:fs"\nfs.mkdirSync(dir, { recursive: true })', handed: false },
   {
-    name: "fs/promises' writeFile, which takes no descriptor",
+    name: "fs/promises' writeFile of a path",
+    source: 'import { writeFile } from "node:fs/promises"\nwriteFile("out.txt", x)',
+    handed: false,
+  },
+  {
+    name: "fs/promises' writeFile of a value that may be a handle",
     source: 'import { writeFile } from "node:fs/promises"\nwriteFile(file, x)',
+    handed: true,
+  },
+  {
+    name: "fs/promises' open of a path",
+    source: 'import { open } from "node:fs/promises"\nopen("out.txt", "w")',
+    handed: false,
+  },
+  {
+    name: "fs/promises' open of a value that may be a descriptor",
+    source: 'import { open } from "node:fs/promises"\nopen(file, "w")',
+    handed: true,
+  },
+  {
+    name: "fs.promises.writeFile of a path",
+    source: 'import fs from "node:fs"\nfs.promises.writeFile("out.txt", x)',
+    handed: false,
+  },
+  {
+    name: "fs.promises.writeFile of a value that may be a handle",
+    source: 'import fs from "node:fs"\nfs.promises.writeFile(file, x)',
+    handed: true,
+  },
+  { name: "fs.promises handed on", source: 'import fs from "node:fs"\nf(fs.promises)', handed: true },
+  { name: "fs/promises handed on", source: 'import * as p from "node:fs/promises"\nf(p)', handed: true },
+  {
+    name: "fs/promises required and its writeFile of a value that may be a handle",
+    source: 'const p = require("node:fs/promises")\np.writeFile(file, x)',
+    handed: true,
+  },
+  {
+    name: "the /dev folder given to path.join, to fs.writeFileSync",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nimport { open } from "node:fs/promises"\nfs.writeFileSync(path.join("/dev", "stdout"), x)',
+    handed: true,
+  },
+  {
+    name: "the /dev folder given to path.join, to Bun.write",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nimport { open } from "node:fs/promises"\nBun.write(path.join("/dev", "stderr"), x)',
+    handed: true,
+  },
+  {
+    name: "the /dev folder given to path.join, to fs.promises.writeFile",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nimport { open } from "node:fs/promises"\nfs.promises.writeFile(path.join("/dev", "tty"), x)',
+    handed: true,
+  },
+  {
+    name: "the /dev folder given to path.join, to open of fs/promises",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nimport { open } from "node:fs/promises"\nopen(path.join("/dev", "tty"), "w")',
+    handed: true,
+  },
+  {
+    name: "the /proc folder given to path.join",
+    source: 'import path from "node:path"\nf(path.join("/proc", "self", "fd", "1"))',
+    handed: true,
+  },
+  {
+    name: "the Windows device folder given to path.win32.join",
+    source: 'import path from "node:path"\nf(path.win32.join("\\\\.", "CON"))',
+    handed: true,
+  },
+  { name: "a folder named like /dev", source: 'const p = "/devices"\nconst q = "/processes"', handed: false },
+  {
+    name: "a path.join of an ordinary folder",
+    source: 'import fs from "node:fs"\nimport path from "node:path"\nfs.writeFileSync(path.join(dir, "out.txt"), x)',
     handed: false,
   },
   { name: "a local value named fs", source: "const fs = files()\nfs.writeSync(2, x)", handed: false },
@@ -706,24 +783,54 @@ test("every file the guard reads parses without a syntax error", () => {
   ).toEqual([])
 })
 
-test.each(files)("$file writes only literals, escaped text and the values the table lists", (item) => {
-  const allowed = new Set(listed.filter((entry) => entry[0] === item.file).map((entry) => entry[1]))
+// Each write of a listed value is listed once: the table has an entry for each time its file writes the value, so a new
+// write of a listed name in the same file fails here until it is escaped or listed with its own reason.
+function unlistedWrites(written: readonly string[], table: readonly string[]) {
+  const left = [...table]
+  return [
+    ...written.flatMap((value) => {
+      const at = left.indexOf(value)
+      if (at === -1) return [`written, not listed: ${value}`]
+      left.splice(at, 1)
+      return []
+    }),
+    ...left.map((value) => `listed, not written: ${value}`),
+  ]
+}
+
+const listedFor = (file: string) =>
+  listed.filter((entry) => entry[0] === file).flatMap((entry) => Array.from({ length: entry[3] ?? 1 }, () => entry[1]))
+
+test.each(files)("$file writes only literals, escaped text and the values the table lists, once each", (item) => {
   expect(
-    item.writes.flatMap((write) =>
-      write.values.filter((value) => !allowed.has(value)).map((value) => `${write.line}: ${value}`),
+    unlistedWrites(
+      item.writes.flatMap((write) => write.values),
+      listedFor(item.file),
     ),
   ).toEqual([])
 })
 
-test("every value the table lists is still written in its file", () => {
+test("every file the table lists is one that writes", () => {
+  expect(listed.filter((entry) => !files.some((item) => item.file === entry[0])).map((entry) => entry[0])).toEqual([])
+})
+
+test.each([
+  { name: "a second write of a listed value", written: ["message", "message"], table: ["message"], found: 1 },
+  { name: "a write of a value not listed", written: ["other"], table: ["message"], found: 2 },
+  { name: "a listed value no longer written", written: [], table: ["message"], found: 1 },
+  { name: "each write listed once", written: ["message", "message"], table: ["message", "message"], found: 0 },
+])("the table counts each write: $name", (row) => {
+  expect(unlistedWrites(row.written, row.table)).toHaveLength(row.found)
+})
+
+test("a second write of a listed name in one file is found in the source", () => {
+  const source = "function f(message: string) { UI.println(message); UI.println(message) }"
   expect(
-    listed
-      .filter(
-        (entry) =>
-          !files.some((item) => item.file === entry[0] && item.writes.some((write) => write.values.includes(entry[1]))),
-      )
-      .map((entry) => `${entry[0]}: ${entry[1]}`),
-  ).toEqual([])
+    unlistedWrites(
+      writes(source, "row.ts").flatMap((write) => write.values),
+      ["message"],
+    ),
+  ).toEqual(["written, not listed: message"])
 })
 
 // Each place that reaches the terminal other than through a call this guard reads (see `handsOn`), with what writes
@@ -741,6 +848,14 @@ const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: str
     'import "@orbit/tui"',
     "the terminal UI, which draws its own frames (the terminal UI's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
   ],
+  ...[
+    ["commands/handlers/mcp/add.ts", "writeFile(configPath)"],
+    ["commands/handlers/plugin/add.ts", "writeFile(temporary)"],
+    ["commands/handlers/plugin/remove.ts", "writeFile(temporary)"],
+  ].map(
+    ([file, place]) =>
+      [file!, place!, "the config file it edits, a path that resolveConfigPath returns, not a terminal"] as const,
+  ),
   ...Array.from(
     { length: 6 },
     () => ["commands/handlers/session/export.ts", "process.stderr", `the output of a Clack call: ${clack}`] as const,
@@ -899,12 +1014,15 @@ const bunReads =
   /^(?:stdin|env|sleep|sleepSync|which|version|revision|hash|nanoseconds|Glob|argv|main|inspect|deepEquals|stringWidth|fileURLToPath|pathToFileURL|resolveSync|randomUUIDv7|semver|password|CryptoHasher|gc|peek|escapeHTML|TOML|YAML)$/
 // The modules a file may import, read member by member: the members of each that neither write nor take a descriptor.
 const moduleReads: Record<string, RegExp> = {
-  fs: /^(?:read|stat|lstat|exists|mkdir|mkdtemp|rm|unlink|rename|realpath|access|open|close|watch|unwatch|chmod|copyFile|cp|symlink|link|readlink|truncate|utimes|opendir|glob)\w*$|^(?:constants|promises|Stats|Dirent|Dir)$/,
+  fs: /^(?:read|stat|lstat|exists|mkdir|mkdtemp|rm|unlink|rename|realpath|access|open|close|watch|unwatch|chmod|copyFile|cp|symlink|link|readlink|truncate|utimes|opendir|glob)\w*$|^(?:constants|Stats|Dirent|Dir)$/,
+  "fs/promises":
+    /^(?:read|stat|lstat|access|mkdir|mkdtemp|rm|unlink|rename|realpath|chmod|copyFile|cp|symlink|link|readlink|truncate|utimes|opendir|glob|constants|writeFile|appendFile|open)\w*$/,
   tty: /^(?:isatty|ReadStream)$/,
   util: /^(?:isDeepStrictEqual|inspect|format|formatWithOptions|promisify|callbackify|types|parseArgs|stripVTControlCharacters|styleText|TextEncoder|TextDecoder|getSystemErrorName|aborted|MIMEType|parseEnv)$/,
 }
 // The writers of fs that take a path or a descriptor: a path is fine, anything else may be descriptor 1 or 2.
 const pathWriters = /^(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream)$/
+const promiseWriters = /^(?:writeFile|appendFile|open)$/
 // The modules that reach the terminal however they are used: the process, console and Bun modules, the ones that run
 // code from a string or start a child, and the packages that draw to the terminal themselves.
 const terminalModules =
@@ -912,7 +1030,7 @@ const terminalModules =
 // The services of Effect that write to the streams, whatever module they come from.
 const effectWriters = /^(?:Stdio|Console|Terminal|Logger)$/
 // Paths that open a terminal or a descriptor of the process, on Linux, macOS and Windows.
-const devices = /^(?:\/dev\/|\/proc\/|\\\\[.?]\\)|^(?:CON|CONIN\$|CONOUT\$|CONERR\$)(?:\..*)?$/i
+const devices = /^(?:\/dev(?:\/|$)|\/proc(?:\/|$)|\\\\[.?](?:\\|$))|^(?:CON|CONIN\$|CONOUT\$|CONERR\$)(?:\..*)?$/i
 
 /**
  * Each place in `source` that reaches stdout, stderr or the terminal other than through a call `writes` reads, as its
@@ -1060,7 +1178,12 @@ function reaches(path: string[], top: ts.Node, scope: Scope): string[] {
     return rest[0] !== undefined && bunReads.test(rest[0]) ? [] : at
   }
   if (name !== undefined && name in moduleReads) {
-    if (name === "fs" && rest.length === 1 && pathWriters.test(rest[0]!))
+    // `fs.promises` is the module `fs/promises`; its writers and `open` take a path only, as the writers of fs do.
+    if (name === "fs" && rest[0] === "promises") return reaches(["fs/promises", ...rest.slice(1)], top, scope)
+    if (
+      rest.length === 1 &&
+      ((name === "fs" && pathWriters.test(rest[0]!)) || (name === "fs/promises" && promiseWriters.test(rest[0]!)))
+    )
       return call && pathLike(argument, scope) ? [] : given
     return rest[0] !== undefined && moduleReads[name]!.test(rest[0]) ? [] : at
   }
