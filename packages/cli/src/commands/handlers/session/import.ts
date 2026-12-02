@@ -4,6 +4,7 @@ import { Service } from "@orbit/client/effect/service"
 import { Session } from "@orbit/schema/session"
 import { SessionTransfer } from "@orbit/schema/session-transfer"
 import { Effect, Option, Schema } from "effect"
+import { plain } from "@orbit/flow/plain"
 import { EOL } from "node:os"
 import path from "node:path"
 import { Commands } from "../../commands"
@@ -73,6 +74,7 @@ export default Runtime.handler(
     const imported = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Session.Info })))(
       yield* Effect.promise(() => response.text()),
     )
-    process.stdout.write(`Imported session: ${imported.data.id}${EOL}`)
+    // The ID is the one the session file holds, which the schema checks only for its "ses" prefix.
+    process.stdout.write(`Imported session: ${plain(imported.data.id)}${EOL}`)
   }),
 )

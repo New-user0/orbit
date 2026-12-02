@@ -1345,11 +1345,62 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/flow/test/git.test.ts`, `packages/cli/test/flow.test.ts`.
 - Text printed to a terminal or stored in a title or a commit: `plain`, `progress` and `json` from `@orbit/flow/plain`.
   Proof: `packages/util/src/plain.test.ts`, `packages/cli/test/flow.test.ts`.
+- The CLI's prompts, pickers and status lines: every Clack call goes through `packages/cli/src/ui/clack.ts`, which
+  exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
+  validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
+  with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
+  label and hint. No other file of the CLI imports Clack. `orb auth export`, `orb auth import`, `orb auth list`,
+  `orb session delete`, `orb session export`, `orb session list` and `orb stats` print their error line through
+  `printError` (`util/error.ts`, `body`). So a session title, an MCP server's name, a credential label, a form field,
+  an authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`,
+  `orb session` or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the Clack
+  source guard) and `packages/cli/test/dump-handlers.test.ts` (the error-line rows of those seven commands and the
+  `orb auth login`, `logout` and `switch` rows).
+- Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
+  (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
+  literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts`, once for each time its file writes it, with
+  its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
+  that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
+  write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
+  parentheses, `!`, `as` and `satisfies`. Every other way to reach the terminal is banned: each place that does is
+  listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
+  fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
+  `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs` (and `fs.promises`, which is `fs/promises`), `tty` or `util`,
+  resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
+  a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
+  exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a
+  member of `Bun` that neither writes nor starts a child, `Bun.file` read at once or given a path, `Bun.write` to a path,
+  or a member of `fs`, `tty` or `util` that neither writes nor takes a descriptor (`fs`'s `writeFile`,
+  `writeFileSync`, `appendFile`, `appendFileSync` and `createWriteStream` only with a path: a string, a template, a
+  call of the path module or a constant set to one). The global object, a root handed to other code, a computed
+  member, `import.meta` other than a read of a member that is not `require`, and a module named at run time are places
+  too. So is
+  an import, require, `import()` or re-export of `process`, `console`, `bun`, `child_process`, `vm`, `module`,
+  `worker_threads`, `repl`, `cluster`, Clack, OpenTUI, the terminal UI or Mini, of Effect's `Stdio`, `Console`,
+  `Terminal` or `Logger` from any module, of the whole of Effect, and a re-export of a writer of `fs`, `tty` or `util`.
+  So are an `fd` option, a `stdio`, `stdout` or `stderr` option that holds a number, the string `inherit`, and a
+  string that names `/dev/`, `/proc/`, `\\.\`, `CON`, `CONIN$`, `CONOUT$` or `CONERR$`. The fill of `padEnd` and
+  `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
+  server, a plugin's package or a session file named. Proof:
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, a row per spelling of each banned way
+  that fails when its rule goes, with a control row beside each, and the two tables' own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a
   step, the request for permission and the note about a tool call that the output limit cut off. The answer and the
-  thinking lines of the default format are message content and still open (see Known gaps). The tool lines that
+  thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
+  `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
+  terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
+  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+  `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
+  padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
+  `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
+  and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that
   `renderTool` and `renderToolError` draw in `run.ts` are closed: the title and the description of an inline tool, the
   title of a block, and the failed line go through `progress`, and a block body and the `--verbose` tool output go
   through `body`. So do the init, result, delta, `tool_label` and `prompt_suggestion` lines (`jsonLine`; the last two
@@ -3652,8 +3703,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
   message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
   session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: `orb run`, whose default format writes the answer and the thinking lines as the model
-  made them (its JSON formats write the same text out with `jsonLine`, and its tool lines are escaped); the text of
+  rows. Open, with no sanitizer: the text of
   the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
   "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
   stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:

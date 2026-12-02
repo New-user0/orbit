@@ -5,7 +5,7 @@ import { Effect, Option, Schema } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { createClient, request } from "./shared"
-import { errorMessage } from "../../../util/error"
+import { printError } from "../../../util/error"
 import { readStdin } from "../../../util/io"
 
 export default Runtime.handler(
@@ -48,11 +48,6 @@ export default Runtime.handler(
           EOL,
       )
     },
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )

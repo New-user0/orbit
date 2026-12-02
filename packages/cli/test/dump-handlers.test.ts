@@ -1,0 +1,439 @@
+import { NodeFileSystem } from "@effect/platform-node"
+import { Global } from "@orbit/util/global"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Npm } from "@orbit/util/npm"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+import { Cause, Effect, Exit, Layer, Option } from "effect"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import api from "../src/commands/handlers/api"
+import authImport from "../src/commands/handlers/auth/import"
+import authList from "../src/commands/handlers/auth/list"
+import authLogin from "../src/commands/handlers/auth/login"
+import authLogout from "../src/commands/handlers/auth/logout"
+import authSwitch from "../src/commands/handlers/auth/switch"
+import debugAgents from "../src/commands/handlers/debug/agents"
+import authExport from "../src/commands/handlers/auth/export"
+import debugConfig from "../src/commands/handlers/debug/config"
+import mcpList from "../src/commands/handlers/mcp/list"
+import models from "../src/commands/handlers/models"
+import pluginCheck from "../src/commands/handlers/plugin/check"
+import pluginList from "../src/commands/handlers/plugin/list"
+import pluginUpdate from "../src/commands/handlers/plugin/update"
+import sessionDelete from "../src/commands/handlers/session/delete"
+import sessionExport from "../src/commands/handlers/session/export"
+import sessionList from "../src/commands/handlers/session/list"
+import stats from "../src/commands/handlers/stats"
+import { Config } from "../src/config"
+import { ServerConnection } from "../src/services/server-connection"
+import { ServiceConfig } from "../src/services/service-config"
+import { ORBIT_VERSION } from "../src/version"
+import { removeTree } from "../../core/test/fixture/remove-tree"
+
+// `orb debug config`, `orb session export`, `orb stats --json` and `orb auth export` print the JSON of what a server
+// holds, which a repository file or the model chose (class 9). `print-output.test.ts` and `debug-config.test.ts` run
+// each as a separate process, which no coverage run sees into; these run the same handlers in this process against a
+// server that answers with a set-title sequence, a C1 control sequence, DEL and a right-to-left override, and read the
+// bytes each one wrote. A plain value beside the hostile one is the control that shows the answer reached the output.
+const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
+// An integration name is shown beside the label, so it gets its own marker.
+const integrationName = "i\u001b]0;integration\u0007"
+const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-dump-handlers-")))
+const answers = new Map<string, unknown>([
+  ["/api/config", [{ scope: "flag", info: { username: hostile, shell: "plain-shell" } }]],
+  [
+    "/api/experimental/session/ses_dump/export",
+    { data: { info: { id: "ses_dump", title: hostile }, messages: [{ text: "plain-text" }] } },
+  ],
+  [
+    "/api/experimental/session/stats",
+    { data: { sessions: 1, tools: { usage: [{ name: hostile }, { name: "plain" }] } } },
+  ],
+  [
+    "/api/agent",
+    {
+      data: [
+        { id: "b", description: hostile },
+        { id: "a", description: "plain" },
+      ],
+    },
+  ],
+  ["/api/model/default", { data: {} }],
+  [
+    "/api/integration",
+    {
+      data: [
+        { id: "dump", name: integrationName, connections: [{ type: "credential", id: "cred_dump", label: hostile }] },
+      ],
+    },
+  ],
+  // A plugin whose ID a package chose, which failed its check and has an update, beside a plain one.
+  [
+    "/api/plugin",
+    {
+      data: [
+        {
+          id: hostile,
+          source: { type: "package", target: `hostile-plugin${hostile}`, version: hostile },
+          state: { status: "loaded" },
+        },
+        {
+          id: "plain-plugin",
+          source: { type: "package", target: "plain-plugin", version: "1.0.0" },
+          state: { status: "loaded" },
+        },
+      ],
+    },
+  ],
+  [
+    "/api/plugin/check",
+    {
+      data: [
+        {
+          id: hostile,
+          source: { type: "package", target: "hostile-plugin", version: hostile, outdated: true },
+          state: { status: "failed", error: hostile },
+        },
+        {
+          id: "plain-plugin",
+          source: { type: "package", target: "plain-plugin", version: "1.0.0", outdated: true },
+          state: { status: "loaded" },
+        },
+      ],
+    },
+  ],
+  [
+    "/api/mcp",
+    {
+      data: [
+        { name: hostile, status: { status: "failed", error: hostile } },
+        { name: "plain-server", status: { status: "connected" } },
+      ],
+    },
+  ],
+  [
+    "/api/model",
+    {
+      data: [
+        { providerID: "p", id: hostile },
+        { providerID: "p", id: "plain-model" },
+      ],
+    },
+  ],
+  ["/api/raw", { text: hostile, plain: "plain-answer" }],
+  [
+    "/api/credential",
+    {
+      data: [
+        { id: "cred_dump", label: hostile },
+        { id: "cred_plain", label: "plain" },
+      ],
+    },
+  ],
+])
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/info") return Response.json({ version: ORBIT_VERSION, pid: process.pid })
+    // The update of the plain plugin fails with the hostile text as its message; the other one is updated.
+    if (url.pathname === "/api/plugin/update")
+      return request.json().then((body: { targets: string[] }) =>
+        body.targets.includes("plain-plugin")
+          ? Response.json(
+              {
+                message: `first line
+${hostile}`,
+              },
+              { status: 400 },
+            )
+          : new Response(null, { status: 204 }),
+      )
+    const answer = answers.get(url.pathname)
+    return answer === undefined ? new Response("not found", { status: 404 }) : Response.json(answer)
+  },
+})
+// A server that refuses every request with the hostile text as its message, which the client hands on as the error's
+// message, so each command prints it as its error line.
+const failing = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    if (new URL(request.url).pathname === "/api/info")
+      return Response.json({ version: ORBIT_VERSION, pid: process.pid })
+    return Response.json({ message: `first line\n${hostile}` }, { status: 400 })
+  },
+})
+
+// A server that reports its version as the hostile text and answers every other request with status 418, whose reason
+// phrase carries a C1 control and a right-to-left override: bytes a server can put there that Bun's own server does
+// not send, so this one writes its responses itself.
+const reason = "teapot\u009b31m\u202eend"
+const raw = Bun.listen({
+  hostname: "127.0.0.1",
+  port: 0,
+  socket: {
+    data(socket, data) {
+      const info = data.toString().startsWith("GET /api/info")
+      const content = Buffer.from(
+        JSON.stringify(info ? { version: hostile, pid: process.pid } : { text: hostile, plain: "plain-answer" }),
+      )
+      socket.write(
+        Buffer.concat([
+          Buffer.from(info ? "HTTP/1.1 200 OK" : `HTTP/1.1 418 ${reason}`, "utf8"),
+          Buffer.from(
+            `\r\ncontent-type: application/json\r\ncontent-length: ${content.length}\r\nconnection: close\r\n\r\n`,
+          ),
+          content,
+        ]),
+      )
+      socket.end()
+    },
+  },
+})
+
+beforeAll(async () => {
+  // `orb debug config` finds the background service by its registration file, which this one points at the server above.
+  await fs.mkdir(path.join(root, "state"), { recursive: true })
+  await Bun.write(
+    path.join(root, "state", ServiceConfig.filename()),
+    JSON.stringify({ url: server.url.origin, pid: process.pid, version: ORBIT_VERSION }),
+  )
+})
+
+afterAll(async () => {
+  await server.stop(true)
+  await failing.stop(true)
+  raw.stop(true)
+  await removeTree(root)
+})
+
+const connection = { server: Option.some(server.url.origin), standalone: false, trust: false }
+const folders = { config: path.join(root, "config"), state: path.join(root, "state") }
+
+// What a command wrote to stdout and to stderr.
+const captured = async (effect: Effect.Effect<unknown, unknown, Global.Service>) => {
+  const chunks = { out: [] as string[], err: [] as string[] }
+  const out = spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+    chunks.out.push(String(chunk))
+    return true
+  })
+  const err = spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    chunks.err.push(String(chunk))
+    return true
+  })
+  const exit = await Effect.runPromiseExit(
+    effect.pipe(Effect.scoped, Effect.provide(Global.layerWith(folders)), Effect.provide(NodeFileSystem.layer)),
+  ).finally(() => {
+    out.mockRestore()
+    err.mockRestore()
+  })
+  if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+  return { out: chunks.out.join(""), err: chunks.err.join("") }
+}
+
+const written = async (
+  effect: Effect.Effect<unknown, unknown, Global.Service>,
+  stream: NodeJS.WriteStream = process.stdout,
+) => {
+  const output = await captured(effect)
+  return stream === process.stderr ? output.err : output.out
+}
+
+// Every string that a JSON value holds, at any depth.
+const strings = (value: unknown): string[] => {
+  if (typeof value === "string") return [value]
+  if (value === null || typeof value !== "object") return []
+  return Object.values(value).flatMap(strings)
+}
+
+const statsInput = {
+  ...connection,
+  days: Option.none(),
+  year: Option.none(),
+  all: true,
+  project: Option.none(),
+  models: false,
+  tools: false,
+  cost: false,
+  full: false,
+  json: true,
+  limit: 5,
+}
+
+const dumps = [
+  { command: "orb debug config", plain: "plain-shell", run: () => debugConfig({ settings: [] }) },
+  {
+    command: "orb session export",
+    plain: "plain-text",
+    run: () => sessionExport({ ...connection, session: Option.some("ses_dump"), sanitize: false }),
+  },
+  { command: "orb stats --json", plain: "plain", run: () => stats(statsInput) },
+  { command: "orb auth export", plain: "plain", run: () => authExport({ ...connection, target: Option.none() }) },
+]
+
+test.each(dumps)("$command writes a hostile value out as JSON that parses back to it", async (row) => {
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>)
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(strings(JSON.parse(output))).toContain(row.plain)
+  expect(strings(JSON.parse(output))).toContain(hostile)
+})
+
+test("orb debug agents writes a hostile description out as JSON that parses back to it", async () => {
+  const output = await written(debugAgents({}) as Effect.Effect<unknown, unknown, Global.Service>)
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(strings(JSON.parse(output))).toContain("plain")
+  expect(strings(JSON.parse(output))).toContain(hostile)
+})
+
+test.each([
+  { command: "orb auth list --format json", format: "json" as const },
+  { command: "orb auth list", format: "default" as const },
+])("$command writes a hostile credential label with no control character", async (row) => {
+  const output = await written(
+    authList({ ...connection, format: row.format }) as Effect.Effect<unknown, unknown, Global.Service>,
+  )
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  if (row.format === "json") {
+    expect(strings(JSON.parse(output))).toContain(hostile)
+    expect(strings(JSON.parse(output))).toContain(integrationName)
+    return
+  }
+  expect(output).toContain("\\x1b]0;pwned")
+  expect(output).toContain("\\x1b]0;integration")
+})
+
+// Every command that prints its failure as one error line goes through `printError`, and every interactive command's
+// failure goes through Clack's `log.error`: both write the server's message out, keeping its line break (class 9).
+const refused = { server: Option.some(failing.url.origin), standalone: false, trust: false }
+const errorLines = [
+  { command: "orb auth export", run: () => authExport({ ...refused, target: Option.none() }) },
+  {
+    command: "orb auth import",
+    run: () => authImport({ ...refused, file: Option.some(path.join(root, "credentials.json")) }),
+  },
+  { command: "orb auth list", run: () => authList({ ...refused, format: "default" }) },
+  { command: "orb session delete", run: () => sessionDelete({ ...refused, sessionID: "ses_dump" }) },
+  {
+    command: "orb session export",
+    run: () => sessionExport({ ...refused, session: Option.some("ses_dump"), sanitize: false }),
+  },
+  { command: "orb session list", run: () => sessionList({ ...refused, maxCount: Option.none(), format: "table" }) },
+  { command: "orb stats", run: () => stats({ ...statsInput, ...refused }) },
+]
+
+test.each(errorLines)("$command prints a server's error with no control character", async (row) => {
+  await Bun.write(path.join(root, "credentials.json"), "[]")
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>, process.stderr).finally(
+    () => {
+      expect(process.exitCode).toBe(1)
+      process.exitCode = 0
+    },
+  )
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(output).toContain("first line\n")
+  expect(output).toContain("\\x1b]0;pwned")
+})
+
+const prompted = [
+  {
+    command: "orb auth login",
+    run: () => authLogin({ ...refused, target: Option.some("dump"), method: Option.none(), answer: [] }),
+  },
+  {
+    command: "orb auth logout",
+    run: () => authLogout({ ...refused, target: Option.some("dump"), credential: Option.some("cred_dump") }),
+  },
+  {
+    command: "orb auth switch",
+    run: () => authSwitch({ ...refused, target: Option.some("dump"), credential: Option.some("cred_dump") }),
+  },
+]
+
+test.each(prompted)("$command draws a server's error with no control character", async (row) => {
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>).finally(() => {
+    expect(process.exitCode).toBe(1)
+    process.exitCode = 0
+  })
+
+  expect(output).not.toContain("\u0007")
+  expect(output).not.toContain("\u001b]0;pwned")
+  expect(output).not.toContain("\u202e")
+  expect(output).toContain("\\x1b]0;pwned")
+})
+
+// The commands that list or update what a server, a plugin's package or a config file named (class 9): each such value
+// is written out, on stdout and on stderr, and a plain value beside it is the control. `orb api` also prints the
+// version and the status line that its server reports.
+const shown = "e\\x1b]0;pwned\\x07\\x9b31m\\x7f\\u{202e}end"
+const plugins = Layer.mergeAll(
+  Config.layer,
+  LayerNode.compile(LayerNode.group([Npm.node]), { replacements: [Global.node.replace(Global.layerWith(folders))] }),
+)
+const listings = [
+  {
+    command: "orb mcp list",
+    run: () => mcpList({}),
+    // The names are padded to the width of the name as it is written.
+    lines: [`\u2717 ${shown}  failed: ${shown}`, `\u2713 ${"plain-server".padEnd(shown.length)}  connected`],
+  },
+  {
+    command: "orb models",
+    run: () => models({ server: connection.server, standalone: false }),
+    lines: [`p/${shown}`, "p/plain-model"],
+  },
+  {
+    command: "orb plugin list",
+    run: () => pluginList({ builtin: false }).pipe(Effect.provide(plugins)),
+    lines: [`${shown}  ${shown}  hostile-plugin${shown}`, "plain-plugin"],
+  },
+  {
+    command: "orb plugin check",
+    run: () => pluginCheck({ target: Option.none() }).pipe(Effect.provide(plugins)),
+    lines: [`  ${shown} ${shown} (check failed)`, "  plain-plugin 1.0.0 (update available)"],
+  },
+  {
+    command: "orb plugin update",
+    run: () => pluginUpdate({ target: Option.none() }).pipe(Effect.provide(plugins)),
+    lines: [
+      `Failed to check Server plugin "${shown}": ${shown}`,
+      `Updated Server plugin "${shown}"`,
+      'Failed to update Server plugin "plain-plugin": ',
+      `first line\n${shown}`,
+    ],
+  },
+  {
+    command: "orb api",
+    run: () =>
+      api({
+        server: Option.some(`http://127.0.0.1:${raw.port}`),
+        standalone: false,
+        param: Option.none(),
+        request: ["GET", "/api/raw"],
+        header: [],
+        data: Option.none(),
+      }),
+    lines: [
+      `has version ${shown};`,
+      "HTTP 418 teapot\\x9b31m\\u{202e}end",
+      '"text": "e\\u001b]0;pwned',
+      "plain-answer",
+    ],
+  },
+]
+
+test.each(listings)("$command writes what a server or a package named with no control character", async (row) => {
+  const output = await captured(row.run() as Effect.Effect<unknown, unknown, Global.Service>).finally(() => {
+    process.exitCode = 0
+  })
+  const text = output.out + output.err
+
+  expect(text.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(row.lines.filter((line) => !text.includes(line))).toEqual([])
+})

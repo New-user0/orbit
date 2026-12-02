@@ -1,4 +1,4 @@
-import { confirm, intro, log, outro } from "@clack/prompts"
+import { confirm, intro, log, outro } from "../../../ui/clack"
 import { Effect, Option } from "effect"
 import { Orbit, type IntegrationInfo, type IntegrationOAuthMethod, type McpServer } from "@orbit/client"
 import { Commands } from "../../commands"
