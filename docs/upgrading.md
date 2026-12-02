@@ -851,9 +851,10 @@ applications that name the folder without a drive.
 
 When your global config folder (`ORBIT_CONFIG_DIR`) sits inside a trusted project, such as a dotfiles repository, Orbit
 now recognizes it on its real path. Its `orbit.json` is read once, as your config, when the project reaches it through
-a link or, on Windows, spells it in another case. Before, it loaded a second time as project config. A global config
-folder that a project uses as its `.agents` folder, spelled in another case on Windows, is no longer listed as the
-project's `.agents` folder too.
+a link or, on Windows, when the folder and the project spell it in another case or one of them by its 8.3 short name
+(such as `REPOSI~1`). Before, it loaded a second time as project config. A global config folder that a project uses as
+its `.agents` folder, spelled in another case or by its short name on Windows, is no longer listed as the project's
+`.agents` folder too.
 
 **Affects:** people whose global config folder is inside a project they open.
 
