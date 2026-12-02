@@ -1,6 +1,6 @@
 export * as PermissionModeNode from "./mode-node.js"
 
-import { and, eq, isNull } from "drizzle-orm"
+import { and, desc, eq, isNull } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
@@ -184,7 +184,7 @@ const layer = Layer.effect(
 
     // A change of policy reaches this Location as `config.updated` (a managed settings reload publishes it too). Each
     // top-level session here whose kept mode is now unavailable moves to default, once: bypass when the environment or
-    // policy turns it off (a session that was never given bypass is not in it), and auto for any reason. The kept mode
+    // policy turns it off, and auto for any reason. The kept mode
     // is what leaving plan returns to, so a plan session is moved too. Each session is checked under the lock that
     // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
     // runs when the services start, for a policy that changed while the server was down. Lifting the policy restores
@@ -201,6 +201,8 @@ const layer = Layer.effect(
               : eq(SessionTable.workspace_id, here.workspaceID),
           ),
         )
+        // Session IDs descend, so this is the order the sessions were created in.
+        .orderBy(desc(SessionTable.id))
         .all()
         .pipe(Effect.orDie)
       yield* Effect.forEach(
@@ -213,11 +215,12 @@ const layer = Layer.effect(
           locks.withLock(root.id)(
             Effect.gen(function* () {
               const row = yield* find(root.id)
-              if (row === undefined || row.parent_id !== null) return
+              if (row === undefined) return
               const kept = yield* stored(row)
               if (kept !== "bypass" && kept !== "auto") return
-              const refused = yield* unavailable(kept, row)
-              if (refused === undefined || (kept === "bypass" && refused.reason === "not_allowed")) return
+              // Only the environment and policy move a session, so whether it was given bypass is not asked.
+              const refused = yield* unavailable(kept, { ...row, allow_bypass: true })
+              if (refused === undefined) return
               yield* bus.publish(SessionEvent.PermissionModeSelected, {
                 sessionID: row.id,
                 mode: "default",

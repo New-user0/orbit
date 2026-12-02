@@ -244,19 +244,27 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
   )
 
   // Control (class 14): a change that leaves bypass available moves no bypass session. The stored auto beside it is the
-  // barrier that shows the change was handled. Mutation: revoke bypass at every change without asking availability.
+  // barrier that shows the change was handled. Only the environment and policy move a session, so a root kept in bypass
+  // without having been given it (a history from a build before availability) stays too. Mutations: revoke bypass at
+  // every change without asking availability; ask whether the session was given bypass (the forged root moves).
   it.live("a config change that leaves bypass available moves nothing in bypass", () =>
     Effect.gen(function* () {
       const setup = yield* project()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
+        const bus = yield* Bus.Service
         const kept = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const forged = yield* sessions.create({ location: setup.location })
+        yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID: forged.id, mode: "bypass", source: "api" })
         const auto = yield* storedAuto(setup.location)
         expect(yield* rootMode(kept.id)).toBe("bypass")
+        expect([(yield* sessions.get(forged.id)).allowBypass, yield* rootMode(forged.id)]).toEqual([false, "bypass"])
         yield* configUpdated(kept.id)
         yield* until(revocations(auto.id).pipe(Effect.map((rows) => rows.length > 0)))
         expect(yield* revocations(kept.id)).toEqual([])
+        expect(yield* revocations(forged.id)).toEqual([])
         expect(yield* rootMode(kept.id)).toBe("bypass")
+        expect(yield* rootMode(forged.id)).toBe("bypass")
       }).pipe(Effect.provide(setup.stack))
     }),
   )

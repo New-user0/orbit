@@ -308,9 +308,6 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
     const host = yield* PermissionMode.Probe
-    // Read now, so the first session's starting mode already sees the managed settings: the managed policy is filled
-    // when they are read, which a Location's config would otherwise do only once a Location starts.
-    yield* ManagedSettings.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
 
@@ -639,6 +636,8 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionProjector.node,
     LocationServiceMap.node,
     ManagedPolicy.node,
+    // Built with this service, so the first session's starting mode already sees the managed settings. Otherwise only a
+    // Location's config reads them, and a Location starts later or, when it is broken, not at all.
     ManagedSettings.node,
     PermissionMode.probeNode,
     FSUtil.node,
