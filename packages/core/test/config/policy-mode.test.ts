@@ -2,6 +2,7 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Logger, References, Schema } from "effect"
 import { Document, Info, type Entry, type Scope } from "@orbit/schema/config"
+import { ConfigPolicy } from "@orbit/schema/config/policy"
 import { Config } from "@orbit/core/config"
 import { ConfigPolicyPlugin } from "@orbit/core/config/plugin/policy"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
@@ -10,6 +11,7 @@ import { Plugin } from "@orbit/core/plugin"
 import { PluginHost } from "@orbit/core/plugin/host"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
+import { refusesMode } from "../lib/permission-mode-availability"
 import { PluginTestLayer } from "../plugin/fixture"
 
 // permissions-5c T4: the policy action `permission.mode`. A statement `{ action: "permission.mode", resource: "<mode>",
@@ -106,16 +108,20 @@ describe("permission.mode statements (permissions-5c T4)", () => {
       Effect.gen(function* () {
         const managed = yield* ManagedPolicy.Service
         const policy = yield* PermissionPolicy.Service
-        if (row.organization) yield* managed.set("connection", { statements: row.organization, organization: "Acme" })
+        if (row.organization)
+          yield* managed.set("connection", {
+            statements: row.organization.map((item) => Schema.decodeUnknownSync(ConfigPolicy.Info)(item)),
+            organization: "Acme",
+          })
         yield* addPlugin(row.entries())
 
-        const bypass = policy.refusesMode("bypass")
+        const bypass = refusesMode(policy, "bypass")
         expect(typeof bypass === "string").toBe(row.refused.bypass)
-        expect(typeof policy.refusesMode("auto") === "string").toBe(row.refused.auto)
+        expect(typeof refusesMode(policy, "auto") === "string").toBe(row.refused.auto)
         if (row.names) expect(bypass).toContain(row.names)
         // The other modes can never be turned off.
         for (const other of ["default", "accept-edits", "plan", "dont-ask"] as const)
-          expect(policy.refusesMode(other)).toBeUndefined()
+          expect(refusesMode(policy, other)).toBeUndefined()
       }),
     )
 
@@ -132,9 +138,9 @@ describe("permission.mode statements (permissions-5c T4)", () => {
           yield* addPlugin([scoped("user", mode("deny", "accept-edits"), mode("deny", "b*"), mode("deny", "auto"))])
           // Asked twice, as every check asks.
           const asked = [policy, policy].map((current) => ({
-            bypass: current.refusesMode("bypass"),
-            edits: current.refusesMode("accept-edits"),
-            auto: typeof current.refusesMode("auto"),
+            bypass: refusesMode(current, "bypass"),
+            edits: refusesMode(current, "accept-edits"),
+            auto: typeof refusesMode(current, "auto"),
           }))
           expect(asked).toEqual([
             { bypass: undefined, edits: undefined, auto: "string" },

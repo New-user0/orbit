@@ -25,6 +25,7 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { probed, reason, type Probe } from "../lib/permission-mode-availability"
 
 // permissions-5c T3, the root guard: bypass on a process that runs as user 0 off Windows is unavailable for the reason
 // `environment`, unless the server's own environment says it is a sandbox (`ORBIT_SANDBOXED`, `1` or `true` in any case).
@@ -35,12 +36,6 @@ const it = testEffect(Layer.empty)
 
 // Each row starts a server over a new git repository, as mode.test.ts does.
 setDefaultTimeout(25_000)
-
-interface Probe {
-  readonly platform: NodeJS.Platform
-  readonly uid: number | undefined
-  readonly env: Readonly<Record<string, string | undefined>>
-}
 
 /** A repository with the given config, and a server stack over it that reads `probe` as its own process. */
 const server = Effect.fn("server")(function* (
@@ -85,7 +80,7 @@ const server = Effect.fn("server")(function* (
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       offlineModels,
-      PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(probe))),
+      probed(probe),
     ],
   )
   return { location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack }
@@ -99,7 +94,7 @@ const request = Effect.fn("request")(function* (location: Location.Ref, mode: Pe
   const id = Session.ID.create()
   const created = yield* sessions.create({ id, location, permissionMode: mode }).pipe(
     Effect.map((session) => ({ created: session.permissionMode })),
-    Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed({ refused: error.reason })),
+    Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed({ refused: reason(error) })),
   )
   if ("refused" in created) {
     // A refusal writes nothing: no session, and no event of any kind.
@@ -218,7 +213,7 @@ describe("PermissionMode: the root guard (permissions-5c T3)", () => {
           const service = yield* instances.provide(created)(PermissionMode.Service.use(Effect.succeed))
           const outcome = yield* service.select({ sessionID: created.id, mode: "bypass", source: "api" }).pipe(
             Effect.as(undefined),
-            Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed(error.reason)),
+            Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed(reason(error))),
           )
           expect(outcome).toBe(expected)
           expect((yield* sessions.get(created.id)).permissionMode).toBe(expected === undefined ? "bypass" : "default")

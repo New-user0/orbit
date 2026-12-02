@@ -835,7 +835,8 @@ describe("PermissionMode: availability (permissions-5c)", () => {
         return yield* sessions.create({ location: setup.location, permissionMode: "bypass" }).pipe(Effect.flip)
       }).pipe(Effect.provide(setup.stack))
       expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
-      const encoded = Schema.encodeUnknownSync(PermissionMode.UnavailableError)(error)
+      // Read as plain fields, since the encoded type names only the fields the error has today.
+      const encoded: Record<string, unknown> = { ...Schema.encodeUnknownSync(PermissionMode.UnavailableError)(error) }
       expect(encoded).toEqual({
         _tag: "PermissionMode.UnavailableError",
         mode: "bypass",
