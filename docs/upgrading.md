@@ -3080,8 +3080,9 @@ the session. Configured bypass that policy turns off starts the session in defau
 does not know reads as default, with one log line. A project's `orbit.json`, `.orbit/orbit.json` or `orbit.local.json`
 in a folder that is not trusted cannot set the key. A fork starts in default, even when its source is in bypass, and
 keeps plan only through the agent it copies. A folder's config is read for this without starting the folder's
-services, so creating a session still starts no plugin, MCP server or git probe; a folder whose config cannot be read
-starts its new session in default, with one log line.
+services, so creating a session still starts no plugin, MCP server or git probe. A session that asks for no mode in a
+folder whose config cannot be read starts in default, with one log line; a session that asks for a mode starts in it
+there too, and a requested bypass that policy turns off is still refused.
 
 Apart from plan, whose agent has its own rules, a mode does not yet change how a request is answered; a later change
 does that. `Session.Info` now carries

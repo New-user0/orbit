@@ -377,27 +377,62 @@ describe("Session.create and the Location's services", () => {
       }),
   )
 
-  // Mutation: let a failed read fail the creation, or start the session in the requested mode without a log line.
-  it.live("starts the session in default with one log line when the Location's config cannot be read", () =>
-    Effect.gen(function* () {
-      const broken = Layer.effect(
-        LocationServiceMap.Service,
-        LayerMap.make(
-          () =>
-            Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<LocationServices>,
-        ),
-      )
-      const setup = yield* server({ locations: broken })
-      const lines: string[] = []
-      const created = yield* logged(
-        lines,
+  // A session that asks for no mode starts in default, with one log line, since the configured mode is unknown. A
+  // requested mode needs no config, so it is kept as asked, and policy still refuses a requested bypass. Mutations: let a
+  // failed read fail the creation; start every session in default (the requested rows fail); drop the requested
+  // allow_bypass (the second row fails); skip the policy check for a requested bypass (the last row fails).
+  // Each row: the requested mode and allow_bypass, then the session's agent, kept mode and whether bypass is available.
+  const unreadable = [
+    { requested: undefined, allowBypass: undefined, expected: [undefined, "default", false] },
+    { requested: undefined, allowBypass: true, expected: [undefined, "default", true] },
+    { requested: "accept-edits", allowBypass: undefined, expected: [undefined, "accept-edits", false] },
+    { requested: "dont-ask", allowBypass: undefined, expected: [undefined, "dont-ask", false] },
+    { requested: "plan", allowBypass: undefined, expected: ["plan", "default", false] },
+    { requested: "bypass", allowBypass: undefined, expected: [undefined, "bypass", true] },
+  ] as const
+  const broken = Layer.effect(
+    LocationServiceMap.Service,
+    LayerMap.make(
+      () => Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<LocationServices>,
+    ),
+  )
+  for (const row of unreadable)
+    it.live(
+      `a Location whose config cannot be read starts a session that asks for ${row.requested ?? "no mode"}${row.allowBypass ? " with bypass available" : ""}`,
+      () =>
         Effect.gen(function* () {
-          const sessions = yield* Session.Service
-          return yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
-        }).pipe(Effect.provide(setup.stack)),
-      )
-      expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
-      expect(lines.filter((line) => line.includes("did not start") && line.includes(created.id))).toHaveLength(1)
+          const setup = yield* server({ locations: broken })
+          const lines: string[] = []
+          const created = yield* logged(
+            lines,
+            Effect.gen(function* () {
+              const sessions = yield* Session.Service
+              return yield* sessions.create({
+                location: setup.location,
+                permissionMode: row.requested,
+                allowBypass: row.allowBypass,
+              })
+            }).pipe(Effect.provide(setup.stack)),
+          )
+          expect([created.agent, created.permissionMode, created.allowBypass]).toEqual([...row.expected])
+          expect(lines.filter((line) => line.includes("was not read") && line.includes(created.id))).toHaveLength(
+            row.requested === undefined ? 1 : 0,
+          )
+        }),
+    )
+
+  it.live("a Location whose config cannot be read still refuses a requested bypass that policy turns off", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ locations: broken, bypassDisabled: true })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const error = yield* sessions.create({ location: setup.location, permissionMode: "bypass" }).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
+        expect((yield* sessions.list()).data).toEqual([])
+        // Control: another requested mode is created under the same policy.
+        const created = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        expect([created.permissionMode, created.allowBypass]).toEqual(["accept-edits", false])
+      }).pipe(Effect.provide(setup.stack))
     }),
   )
 })

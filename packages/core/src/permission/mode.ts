@@ -96,48 +96,22 @@ export const parse = (value: string, origin: string): Effect.Effect<Permission.M
 /**
  * The starting mode of a new top-level session in `location`: the requested one, else the configured
  * `permission_mode`, else default. A requested mode that policy turns off fails; a configured one starts the session in
- * default instead, with one log line and a notice in `state`. The config is read without starting the Location's
- * services, so creating a session runs none of them. A Location whose config cannot be read starts its session in
- * default with one log line, as it was created before modes existed; its first prompt reports why the Location failed.
+ * default instead, with one log line and a notice in `state`. A requested mode needs no config, so it is kept whatever
+ * state the Location is in.
  */
 export const starting = Effect.fn("PermissionMode.starting")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
   policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
   location: Location.Ref,
-  input: StartInput,
-) {
-  return yield* Effect.scoped(
-    Effect.gen(function* () {
-      const read = yield* Effect.exit(
-        locations.config?.(location) ?? locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service))),
-      )
-      if (Exit.isSuccess(read)) return yield* initial(read.value, policy, input)
-      yield* Effect.logWarning(
-        "location services did not start, so the session starts in the default permission mode",
-        {
-          sessionID: input.sessionID,
-          directory: location.directory,
-        },
-      )
-      return { mode: "default", allowBypass: false, source: "create" } satisfies Start
-    }),
-  )
-})
-
-type StartInput = {
-  readonly sessionID: SessionSchema.ID
-  readonly requested?: Permission.Mode
-  readonly allowBypass?: boolean
-}
-
-const initial = Effect.fn("PermissionMode.initial")(function* (
-  config: Context.Service.Shape<typeof Config.Service>,
-  policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
-  input: StartInput,
+  input: {
+    readonly sessionID: SessionSchema.ID
+    readonly requested?: Permission.Mode
+    readonly allowBypass?: boolean
+  },
 ) {
   const bypassOff = policy.current().restrictions.disable_bypass_permissions === true
   if (input.requested === "bypass" && bypassOff) return yield* new UnavailableError({ mode: "bypass" })
-  const found = input.requested === undefined ? yield* configured(config) : undefined
+  const found = input.requested === undefined ? yield* configured(locations, location, input.sessionID) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
   const allowBypass = (mode === "bypass" || input.allowBypass === true) && !bypassOff
   const source = found === undefined ? "create" : "config"
@@ -150,15 +124,36 @@ const initial = Effect.fn("PermissionMode.initial")(function* (
   return { mode: "default", allowBypass, source } satisfies Start
 })
 
+/**
+ * The Location's configured mode and the file that set it. The config is read without starting the Location's
+ * services, so creating a session runs none of them. A Location whose config cannot be read gives none, with one log
+ * line; its first prompt reports why the Location failed.
+ */
 const configured = Effect.fn("PermissionMode.configured")(function* (
-  config: Context.Service.Shape<typeof Config.Service>,
+  locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
+  location: Location.Ref,
+  sessionID: SessionSchema.ID,
 ) {
-  const document = (yield* config.entries()).findLast(
-    (entry): entry is Document => entry.type === "document" && entry.info.permission_mode !== undefined,
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const read = yield* Effect.exit(
+        locations.config?.(location) ?? locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service))),
+      )
+      if (Exit.isFailure(read)) {
+        yield* Effect.logWarning("location config was not read, so the session starts in the default permission mode", {
+          sessionID,
+          directory: location.directory,
+        })
+        return undefined
+      }
+      const document = (yield* read.value.entries()).findLast(
+        (entry): entry is Document => entry.type === "document" && entry.info.permission_mode !== undefined,
+      )
+      if (document?.info.permission_mode === undefined) return undefined
+      const origin = document.path ?? `${document.scope ?? "user"} config`
+      return { mode: yield* parse(document.info.permission_mode, origin), origin }
+    }),
   )
-  if (document?.info.permission_mode === undefined) return undefined
-  const origin = document.path ?? `${document.scope ?? "user"} config`
-  return { mode: yield* parse(document.info.permission_mode, origin), origin }
 })
 
 type Row = {
