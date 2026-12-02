@@ -56,7 +56,7 @@ const escapedLog = {
 }
 
 function escapedSpinner(options: CommonOptions = {}) {
-  const drawn = spinner(streams(options))
+  const drawn = spinner(options)
   return {
     start: (message: string) => drawn.start(plain(message)),
     stop: (message: string, code?: number) => drawn.stop(plain(message), code),

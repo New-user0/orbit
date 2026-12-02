@@ -210,6 +210,35 @@ test.each(rows)("Clack $sink writes out the characters that act on a terminal", 
   expect(output).toContain("\\x1b]0;pwned")
 })
 
+// A prompt with no validation, or one whose validation accepts, submits what it holds. The deadline turns a prompt that
+// refused a value into a cancelled one, so a refusal fails the row instead of hanging it.
+test.each([
+  { case: "has no validation", validate: undefined },
+  { case: "has a validation that accepts", validate: () => undefined },
+])("Clack text that $case submits its initial value", async (row) => {
+  const screen = sink()
+  const input = new PassThrough()
+  const result = text({
+    input,
+    output: screen.output,
+    signal: AbortSignal.timeout(deadline),
+    message: "Name",
+    initialValue: "kept",
+    validate: row.validate,
+  })
+  input.write("\r")
+
+  expect(await result).toBe("kept")
+})
+
+// A validation that returns an Error is drawn as the error's message, not as the error's name and message.
+test("Clack text validation draws the message of an Error and not its name", async () => {
+  const output = await prompted((s) => text({ ...s, message: "Name", validate: () => new Error("pwned and rejected") }), "\r")
+
+  expect(output).toContain("pwned and rejected")
+  expect(output).not.toContain("Error: pwned")
+})
+
 test("a command's error line writes out the characters that act on a terminal and keeps its line breaks", () => {
   const chunks: string[] = []
   const write = spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {

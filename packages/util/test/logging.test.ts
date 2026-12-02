@@ -113,6 +113,8 @@ test("a log value is bare only when it is printable ASCII without space, =, a qu
     q5: ["a`b", '"a`b"'],
     q6: ["a\u007fb", '"a\\u007fb"'],
     q7: ["a\u001fb", '"a\\u001fb"'],
+    // ESC starts the sequences that retitle or redraw a terminal, so it gets its own row beside the last C0 control.
+    q12: ["a\u001bb", '"a\\u001bb"'],
     q8: ["a\u0080b", '"a\\u0080b"'],
     q9: ["a\u009fb", '"a\\u009fb"'],
     q10: ["a\u00e9b", '"a\u00e9b"'],
