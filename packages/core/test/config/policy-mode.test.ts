@@ -103,27 +103,63 @@ describe("permission.mode statements (permissions-5c T4)", () => {
     },
     { name: "no statement (control)", entries: () => [], refused: { bypass: false, auto: false } },
   ]
+  // No row's statement is reported as not enforced: each names bypass or auto, or is of another action. Mutation: report
+  // a statement of any action (the permission-action row's `*` is reported).
   for (const row of rows)
     it.effect(row.name, () =>
       Effect.gen(function* () {
-        const managed = yield* ManagedPolicy.Service
-        const policy = yield* PermissionPolicy.Service
-        if (row.organization)
-          yield* managed.set("connection", {
-            statements: row.organization.map((item) => Schema.decodeUnknownSync(ConfigPolicy.Info)(item)),
-            organization: "Acme",
-          })
-        yield* addPlugin(row.entries())
+        const lines: string[] = []
+        yield* logged(
+          lines,
+          Effect.gen(function* () {
+            const managed = yield* ManagedPolicy.Service
+            const policy = yield* PermissionPolicy.Service
+            if (row.organization)
+              yield* managed.set("connection", {
+                statements: row.organization.map((item) => Schema.decodeUnknownSync(ConfigPolicy.Info)(item)),
+                organization: "Acme",
+              })
+            yield* addPlugin(row.entries())
 
-        const bypass = policy.refusesMode("bypass")
-        expect(typeof bypass === "string").toBe(row.refused.bypass)
-        expect(typeof policy.refusesMode("auto") === "string").toBe(row.refused.auto)
-        if (row.names) expect(bypass).toContain(row.names)
-        // The other modes can never be turned off.
-        for (const other of ["default", "accept-edits", "plan", "dont-ask"] as const)
-          expect(policy.refusesMode(other)).toBeUndefined()
+            const bypass = policy.refusesMode("bypass")
+            expect(typeof bypass === "string").toBe(row.refused.bypass)
+            expect(typeof policy.refusesMode("auto") === "string").toBe(row.refused.auto)
+            if (row.names) expect(bypass).toContain(row.names)
+            // The other modes can never be turned off.
+            for (const other of ["default", "accept-edits", "plan", "dont-ask"] as const)
+              expect(policy.refusesMode(other)).toBeUndefined()
+          }),
+        )
+        expect(lines.filter((line) => line.includes("not enforced"))).toEqual([])
       }),
     )
+
+  // The organization's statements are reported as the authored ones are, once each, and the same statement written in
+  // two files is reported at each. Mutations: report authored statements only (the organization's plan is never
+  // reported); report each resource once wherever it was written (the project file's plan is not reported).
+  it.effect("an organization statement and the same statement in two files are each reported once", () =>
+    Effect.gen(function* () {
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const managed = yield* ManagedPolicy.Service
+          yield* managed.set("connection", {
+            statements: [Schema.decodeUnknownSync(ConfigPolicy.Info)(mode("deny", "plan"))],
+            organization: "Acme",
+          })
+          yield* addPlugin([scoped("user", mode("deny", "plan")), scoped("project", mode("deny", "plan"))])
+        }),
+      )
+      const reported = lines.filter((line) => line.includes("not enforced"))
+      expect(
+        ["organization policy", "user-policy", "project-policy"].map(
+          (from) => reported.filter((line) => line.includes(from)).length,
+        ),
+      ).toEqual([1, 1, 1])
+      expect(reported).toHaveLength(3)
+    }),
+  )
 
   // Class 7: a statement for a mode that cannot be turned off, or a pattern, costs only itself: it is reported once at its
   // path and refuses nothing, and a sibling statement still applies. Mutations: match the resource as a wildcard (b*

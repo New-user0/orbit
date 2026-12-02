@@ -175,12 +175,16 @@ describe("PermissionMode: the root guard (permissions-5c T3)", () => {
       }),
     )
 
-  // The guard is about bypass alone. Mutation: refuse every requested mode as root.
-  it.live("a requested accept-edits as root is created", () =>
+  // The guard is about bypass alone: auto as root is refused for its own reason. Mutations: refuse every requested mode
+  // as root (accept-edits is refused); apply the guard to every mode it can refuse (auto reports environment).
+  it.live("a requested accept-edits as root is created, and a requested auto is unsupported", () =>
     Effect.gen(function* () {
       const setup = yield* server(linuxRoot())
       expect(yield* request(setup.location, "accept-edits").pipe(Effect.provide(setup.stack))).toEqual({
         created: "accept-edits",
+      })
+      expect(yield* request(setup.location, "auto").pipe(Effect.provide(setup.stack))).toEqual({
+        refused: "unsupported",
       })
     }),
   )

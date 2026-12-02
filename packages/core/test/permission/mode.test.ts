@@ -801,6 +801,22 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       door: "create",
       mode: "bypass",
     },
+    // Class 7: one malformed field costs only itself, so the file is read and what it does not restrict stays on.
+    // Mutation: read any invalid field as a file that could not be read (bypass is refused as managed).
+    {
+      name: "a malformed managed field leaves a requested bypass",
+      setup: { managed: { disable_auto_mode: "yes" } },
+      door: "create",
+      mode: "bypass",
+    },
+    // The last statement in scope rank decides, an allow as much as a deny. Mutation: refuse on any last matching
+    // statement (the user's allow refuses).
+    {
+      name: "a user-scope allow lifts a project-scope deny",
+      setup: { config: policies(statement("deny", "bypass")), userConfig: policies(statement("allow", "bypass")) },
+      door: "create",
+      mode: "bypass",
+    },
   ]
   for (const row of available)
     it.live(`an available mode is created or selected: ${row.name}`, () =>
@@ -823,6 +839,26 @@ describe("PermissionMode: availability (permissions-5c)", () => {
         }).pipe(Effect.provide(setup.stack))
       }),
     )
+
+  // Asking for bypass to be available is decided by the same policy as asking for bypass, whatever mode the session
+  // starts in. Mutation: read the Location's statements only when the requested mode is one they can turn off (the
+  // accept-edits root is given bypass past the user's deny).
+  it.live("allow_bypass on a requested accept-edits follows a permission.mode deny", () =>
+    Effect.gen(function* () {
+      for (const [setup, expected] of [
+        [{ userConfig: policies(statement("deny", "bypass")) }, false],
+        // Control: no statement.
+        [{}, true],
+      ] as const) {
+        const built = yield* project(setup)
+        const created = yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          return yield* sessions.create({ location: built.location, permissionMode: "accept-edits", allowBypass: true })
+        }).pipe(Effect.provide(built.stack))
+        expect([created.permissionMode, created.allowBypass]).toEqual(["accept-edits", expected])
+      }
+    }),
+  )
 
   // T6, class 13: the refusal leaves core typed, with its reason and message as fields, so every client gets them; and a
   // reason this build does not know (from a newer core) still decodes. Mutations: drop `reason` or `message` from the
