@@ -38,10 +38,14 @@ const ROW_LIMIT = 60_000
 
 /** A server with one top-level session that runs as `build`, its own agent unless `withoutAgent` leaves it the default. */
 const start = Effect.fn("start")(function* (
-  options: { readonly allowBypass?: boolean; readonly withoutAgent?: boolean } = {},
+  options: {
+    readonly allowBypass?: boolean
+    readonly withoutAgent?: boolean
+    readonly config?: Record<string, unknown>
+  } = {},
 ) {
   const root = (yield* tmpdirScoped()).path
-  const location = yield* modeServerFiles(root, {})
+  const location = yield* modeServerFiles(root, options.config ?? {})
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
   const scope = yield* Scope.make()
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
@@ -82,6 +86,7 @@ const start = Effect.fn("start")(function* (
           Effect.andThen(hold === undefined ? Effect.void : Deferred.await(hold)),
         ),
       ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", id)))),
+    db,
     events: () => modeEvents(db, sessionID),
     /** The types of the session's durable events, in order. */
     log: () => eventRows(db, sessionID).pipe(Effect.map((rows) => rows.map((row) => row.type))),
@@ -472,6 +477,38 @@ describe("a re-send while armed keeps the first restore target", () => {
         expect(yield* s.agents()).toEqual(["plan", "build", "plan"])
         expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
         expect((yield* s.modes.state(s.sessionID)).mode).toBe("plan")
+      }),
+    ROW_LIMIT,
+  )
+})
+
+describe("the undo of a run that entered plan", () => {
+  // The configured default is another agent than the session's own, so the two answers differ.
+  it.live(
+    "goes back to the session's own agent, from plan, before it puts back the mode",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start({
+          config: { agents: { reviewer: { mode: "primary", description: "Reviews" } }, default_agent: "reviewer" },
+        })
+        yield* s.llm.push(s.step("first"))
+        yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Plan the edit" })
+        yield* s.ran
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(s.observed).toEqual(["plan"])
+        // Mutation: record the configured default even when the session has an agent of its own. The undo then
+        // returns to the reviewer.
+        expect((yield* s.events())[0]).toMatchObject({ restore: { agent: "build" } })
+        expect((yield* s.sessions.get(s.sessionID)).agent).toBe(Agent.ID.make("build"))
+        const rows = yield* eventRows(s.db, s.sessionID)
+        const agent = rows.filter((row) => row.type === AGENT_EVENT).at(-1)
+        const revert = rows.find((row) => row.type === MODE_EVENT && row.data.source === "revert")
+        // Mutation: name no agent as the one the undo leaves. Clients read the agent it switches from here.
+        expect(agent?.data).toEqual({ sessionID: s.sessionID, agent: "build", previous: "plan" })
+        // Mutation: put back the mode before the agent. The agent switches first, then the mode follows.
+        expect(agent?.seq).toBeLessThan(revert?.seq ?? -1)
       }),
     ROW_LIMIT,
   )
