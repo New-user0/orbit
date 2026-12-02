@@ -5,6 +5,7 @@ import { and, asc, eq } from "drizzle-orm"
 import { DateTime, Deferred, Effect, Fiber, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
+import { Workspace } from "@orbit/schema/workspace"
 import { Config } from "@orbit/core/config"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
@@ -619,6 +620,66 @@ describe("PermissionMode: the agent in force decides plan", () => {
     }),
   )
 
+  // A Location is its folder and its workspace, so a root moved into a workspace over the same folder runs with that
+  // workspace's services, not the folder's local ones. Here the workspace's services cannot start (its config build
+  // dies), so the child left local reads default, though the folder's own services pick plan. The control is the same
+  // child before its root moves. Mutation: take the asking Location's services when only the folders match (the child
+  // reads the local plan, and nothing is logged).
+  it.live("a child whose root moved into a workspace over the same folder follows that workspace, not the folder", () =>
+    Effect.gen(function* () {
+      const armed = { build: Effect.void }
+      const setup = yield* server({
+        config: { default_agent: "plan" },
+        replacements: [hookedConfig({ build: Effect.suspend(() => armed.build) })],
+      })
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location })
+          const child = yield* sessions.create({ parentID: created.id })
+          const asking = yield* modes(child.id)
+          // Control: before the move, the child follows its root's plan.
+          expect((yield* asking.resolve(child.id)).rootMode).toBe("plan")
+          yield* moveTo(created.id, setup.location.directory, Workspace.ID.create())
+          // The next config built is the one the workspace's services start with.
+          armed.build = Effect.die(new Error("the workspace's services cannot start"))
+          const moved = yield* sessions.get(created.id)
+          expect(moved.location.directory).toBe(setup.location.directory)
+          expect(moved.location.workspaceID).toBeDefined()
+          expect(yield* asking.state(child.id)).toMatchObject({ mode: "default", root: created.id })
+          expect(lines.filter((line) => line.includes("did not start") && line.includes(created.id))).toHaveLength(1)
+        }).pipe(Effect.provide(setup.stack)),
+      )
+    }),
+  )
+
+  // A root's own Location decides with the services the check runs in, and never starts another copy of them (their
+  // plugins, MCP servers and git probes) for a check, even once the map has let them go. The control is that the check
+  // still reads plan. Mutation: borrow the root's own Location's services from the map (the check builds them again).
+  it.live("a check from the root's own Location uses its services and does not start them again", () =>
+    Effect.gen(function* () {
+      const builds = { count: 0 }
+      const setup = yield* server({
+        config: { default_agent: "plan" },
+        replacements: [hookedConfig({ build: Effect.sync(() => builds.count++) })],
+      })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const locations = yield* LocationServiceMap.Service
+        const created = yield* sessions.create({ location: setup.location })
+        const own = yield* modes(created.id)
+        expect(yield* own.state(created.id)).toMatchObject({ mode: "plan", root: created.id })
+        yield* locations.invalidate(setup.location)
+        const before = builds.count
+        expect(yield* own.state(created.id)).toMatchObject({ mode: "plan", root: created.id })
+        expect((yield* own.resolve(created.id)).rootMode).toBe("plan")
+        expect(builds.count).toBe(before)
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // Forced timing: a check that is interrupted while the root's new folder is still starting stops at once, is not read
   // as a folder that cannot start, and leaves the folder to start for the next check. The folder's config build is held
   // from before the check until after the interrupt. Mutations: borrow the folder's services uninterruptibly (the
@@ -660,12 +721,12 @@ describe("PermissionMode: the agent in force decides plan", () => {
 })
 
 /** Moves a session to `directory` as a committed move does: the projection of `session.moved`, in its own project. */
-const moveTo = Effect.fn("moveTo")(function* (sessionID: Session.ID, directory: string) {
+const moveTo = Effect.fn("moveTo")(function* (sessionID: Session.ID, directory: string, workspaceID?: Workspace.ID) {
   const bus = yield* Bus.Service
   const sessions = yield* Session.Service
   yield* bus.publish(SessionEvent.Moved, {
     sessionID,
-    location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+    location: Location.Ref.make({ directory: AbsolutePath.make(directory), workspaceID }),
     projectID: (yield* sessions.get(sessionID)).projectID,
   })
 })
