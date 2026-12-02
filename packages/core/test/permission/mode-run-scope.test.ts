@@ -206,39 +206,44 @@ describe("a run's selection is undone when its busy period ends", () => {
     ROW_LIMIT,
   )
 
-  // The undo and every selection, from whichever Location's service, take the same lock per session, so a selection
-  // never lands between the undo's read of what to restore and its write. Mutation: give the service a lock of its own
-  // again; the selection then ends while the undo is held.
+  // A selection from any Location's service, the undo, and policy's revocation (permissions-5c takes the same lock) take
+  // one lock per session, so none of them lands between another's read of the session and its write. The test holds
+  // that lock as a revocation in progress would. Mutations: give the service a lock of its own again, and the selection
+  // ends during the hold; undo without the lock, and the undo is written during the hold.
   it.live(
-    "a selection made while the undo is in flight waits for it, then stays",
+    "a selection and the undo both wait for the session's lock, in the order they asked",
     () =>
       Effect.gen(function* () {
         const s = yield* start()
-        const reverting = yield* Deferred.make<void>()
-        const release = yield* Deferred.make<void>()
-        yield* s.bus.listen((event) =>
-          isRevert(event)
-            ? Deferred.succeed(reverting, undefined).pipe(Effect.andThen(Deferred.await(release)))
-            : Effect.void,
-        )
-        yield* s.llm.push(s.step("first"))
+        const held = yield* Deferred.make<void>()
+        yield* s.llm.push(s.step("first", held))
         yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
         yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
-        yield* Deferred.await(reverting).pipe(Effect.timeout("30 seconds"))
+        yield* s.ran
+
+        const locked = yield* Deferred.make<void>()
+        const unlock = yield* Deferred.make<void>()
+        yield* PermissionMode.locks
+          .withLock(s.sessionID)(Deferred.succeed(locked, undefined).pipe(Effect.andThen(Deferred.await(unlock))))
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(locked)
         const selecting = yield* s.modes
           .select({ sessionID: s.sessionID, mode: "dont-ask", source: "api" })
           .pipe(Effect.forkChild({ startImmediately: true }))
+        // The busy period ends while the lock is held, so its undo waits too, and so does idle.
+        yield* Deferred.succeed(held, undefined)
+        const idle = yield* s.sessions.wait(s.sessionID).pipe(Effect.forkChild({ startImmediately: true }))
         yield* Effect.sleep("500 millis")
         expect(selecting.pollUnsafe()).toBeUndefined()
-        yield* Deferred.succeed(release, undefined)
-        yield* Fiber.join(selecting).pipe(Effect.timeout("30 seconds"))
-        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+        expect(idle.pollUnsafe()).toBeUndefined()
+        expect(yield* s.events()).toHaveLength(1)
 
+        yield* Deferred.succeed(unlock, undefined)
+        yield* Fiber.join(selecting).pipe(Effect.timeout("30 seconds"))
+        yield* Fiber.join(idle).pipe(Effect.timeout("30 seconds"))
+        // The selection asked first, so it disarmed the undo before the undo read the session.
         expect(yield* s.armed()).toEqual({ run: null, mode: "dont-ask" })
-        expect((yield* s.events()).slice(-2)).toEqual([
-          expect.objectContaining({ mode: "default", source: "revert" }),
-          { sessionID: s.sessionID, mode: "dont-ask", source: "api" },
-        ])
+        expect((yield* s.events()).filter((data) => data.source === "revert")).toEqual([])
       }),
     ROW_LIMIT,
   )
