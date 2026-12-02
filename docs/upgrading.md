@@ -3079,16 +3079,16 @@ config, else in default. Requested bypass that organization policy turns off (`d
 the session. Configured bypass that policy turns off starts the session in default, with one log line. A value Orbit
 does not know reads as default, with one log line. A project's `orbit.json`, `.orbit/orbit.json` or `orbit.local.json`
 in a folder that is not trusted cannot set the key. A fork starts in default, even when its source is in bypass, and
-keeps plan only through the agent it copies. In a folder whose services cannot start, a new session starts in
-default.
+keeps plan only through the agent it copies. A folder's config is read for this without starting the folder's
+services, so creating a session still starts no plugin, MCP server or git probe; a folder whose config cannot be read
+starts its new session in default, with one log line.
 
 Apart from plan, whose agent has its own rules, a mode does not yet change how a request is answered; a later change
 does that. `Session.Info` now carries
 `permissionMode` and `allowBypass`, which a server from before this change leaves out.
 
 **Affects:** people who want their sessions to start in another mode, and code built on `@orbit/core`: `Session.create`
-takes `permissionMode` and `allowBypass` for a top-level session and can fail with `PermissionMode.UnavailableError`,
-and it now starts the services of the new session's folder to read its config.
+takes `permissionMode` and `allowBypass` for a top-level session and can fail with `PermissionMode.UnavailableError`.
 
 **What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
 
