@@ -1,6 +1,7 @@
 import { Glob } from "bun"
 import { expect, test } from "bun:test"
 import path from "node:path"
+import ts from "typescript"
 import { heldLines } from "../src/util/trust"
 
 // Class 9, for every line the orb CLI writes to a terminal. A value that a server, a file, a plugin, an npm registry or
@@ -8,10 +9,12 @@ import { heldLines } from "../src/util/trust"
 // written, or the table below has to say why the value needs none. So a new write of such a value fails here until it
 // is escaped or listed with its reason, and the class stays closed when a command is added.
 //
-// The guard reads each call that writes to stdout or stderr (see `sink`) and keeps the parts of its text that are not
-// literals, Orbit's terminal styles, counts or one of those calls. A part that only feeds a call (the array a `map`
-// walks, the condition of a `?:`) is not written, so it is not kept. A file that hands the streams themselves on is
-// listed in `handedOn`.
+// The guard parses each file with TypeScript's own parser, so a string, a template, a comment, a regex literal or JSX
+// text cannot hide code from it, and a file the parser cannot read fails. It reads each call that writes to stdout or
+// stderr (see `sink`), whatever the spelling of its callee, and keeps the parts of its text that are not literals,
+// Orbit's terminal styles, counts or one of those calls. A part that only feeds a call (the array a `map` walks, the
+// condition of a `?:`) is not written, so it is not kept. A file that reaches the terminal any other way (a stream or a
+// writing function handed on, a stream imported, a file descriptor, a terminal device) is listed in `handedOn`.
 
 const src = path.join(import.meta.dir, "..", "src")
 
@@ -87,8 +90,12 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["commands/handlers/mcp/list.ts", "lines", `escaped: plain on each name and error (${dumps} "orb mcp list")`],
   ["commands/handlers/mcp/logout.ts", "input.name", "typed: an argument"],
   ["commands/handlers/models.ts", "models", `escaped: plain on each name (${dumps} "orb models")`],
-  ["commands/handlers/pair.ts", "link", "Orbit: a pairing link to one of its own addresses"],
-  ["commands/handlers/pair.ts", "line", "Orbit: a line of the QR code of that link"],
+  ["commands/handlers/pair.ts", "links", "Orbit: pairing links to its own addresses"],
+  [
+    "commands/handlers/pair.ts",
+    "renderUnicodeCompact(links[0], { border: 2 })",
+    "Orbit: the QR code of the first of those links",
+  ],
   ["commands/handlers/pair.ts", "url.port", "Orbit: its own address"],
   ["commands/handlers/pair.ts", "url.hostname", "Orbit: its own address"],
   ["commands/handlers/plugin/add.ts", "input.package", "typed: an argument"],
@@ -160,6 +167,7 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["run/noninteractive.ts", "label", `escaped: progress where the label is built (${channels}, "the label of a step")`],
   ["run/noninteractive.ts", "message", "Orbit: a literal note"],
   ["run/noninteractive.ts", "result.line", "escaped: envelopeResultLine() is a jsonLine (run/format.ts)"],
+  ["run/run.ts", "info.icon", "Orbit: one of the tool view's own markers (tui/src/mini/tool.ts)"],
   [
     "run/run.ts",
     "structured",
@@ -198,81 +206,238 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["util/managed-bypass.ts", "notice", "Orbit: one of the notices of this file"],
 ]
 
-// The calls that write to a terminal: the streams' own `write`, `console`, `UI.println` (`run/ui.ts`), and the
-// helpers that forward what they are given, `print` (`doctor.ts`, `trust.ts`) and `out` (`run/stream.ts`).
-const sink =
-  /\bprocess\.(?:stdout|stderr)\.write\(|\b(?:stdout|stream)\.write\(|\bconsole\.(?:log|error|warn|info|debug|trace|table|dir)\(|\bUI\.println\(|(?<![.\w])(?<!function )(?:println|print|out)\(/g
+// The callees that write to a terminal, as `member` names them: the streams' own `write`, every `console` method,
+// `UI.println` (`run/ui.ts`), and the helpers that forward what they are given, `print` (`doctor.ts`, `trust.ts`) and
+// `out` (`run/stream.ts`).
+const sink = /^(?:.+\.)?(?:(?:stdout|stderr|stream)\.write|console\.\w+|UI\.println)$|^(?:println|print|out)$/
 
-test.each([
-  { name: "a literal", source: 'process.stdout.write("Done" + EOL)', values: [] },
-  {
-    name: "a raw value in a template",
-    source: "process.stderr.write(`Failed ${item.name}: ${item.error}${EOL}`)",
-    values: ["item.name", "item.error"],
-  },
-  {
-    name: "an escaped value in a template",
-    source: "process.stderr.write(`Failed ${plain(item.name)}: ${body(item.error)}${EOL}`)",
-    values: [],
-  },
-  {
-    name: "a call that only feeds an escaping call",
-    source: "process.stderr.write(`${body(Cause.pretty(cause))}`)",
-    values: [],
-  },
-  { name: "an escaped value padded", source: "process.stdout.write(`${plain(name).padEnd(width)} x`)", values: [] },
-  { name: "a raw value padded", source: "process.stdout.write(`${name.padEnd(width)} x`)", values: ["name"] },
-  { name: "both branches of a condition", source: 'process.stdout.write(ok ? `a ${x}` : "b")', values: ["x"] },
-  { name: "a multi-line call with a trailing comma", source: "process.stderr.write(\n  `x ${y}`,\n)", values: ["y"] },
-  {
-    name: "the lines of an array",
-    source: "process.stdout.write([`a ${x}`, ...rows.map((row) => `  ${plain(row)}`)].join(EOL))",
-    values: ["x"],
-  },
-  {
-    name: "a raw value in a mapped line",
-    source: "process.stdout.write(rows.map((row) => `  ${row}`).join(EOL))",
-    values: ["row"],
-  },
-  {
-    name: "lines mapped through an escaping call",
-    source: 'process.stderr.write(text.split(/\\r?\\n/).map(progress).join("\\n"))',
-    values: [],
-  },
-  { name: "every argument of console", source: 'console.error("could not", body(a), b)', values: ["b"] },
-  {
-    name: "only the text of a write, not its callback",
-    source: "stream.write(`${plain(a)}`, (error) => done(error))",
-    values: [],
-  },
-  { name: "a file's own print", source: "print([`${folder} is trusted`], process.stderr)", values: ["folder"] },
-  { name: "a number", source: "process.stdout.write(`${items.length} of ${Math.round(total)}`)", values: [] },
-  {
-    name: "a value through JSON.stringify",
-    source: "process.stdout.write(JSON.stringify(value))",
-    values: ["JSON.stringify(value)"],
-  },
-  { name: "Orbit's styles", source: "UI.println(UI.Style.TEXT_DIM + label + UI.Style.TEXT_NORMAL)", values: ["label"] },
-  {
-    name: "an error's message",
-    source: "process.stderr.write(errorMessage(error) + EOL)",
-    values: ["errorMessage(error)"],
-  },
-  { name: "a raw value before ??", source: 'process.stdout.write(`x ${x ?? "-"}`)', values: ["x"] },
-  { name: "an optional chain before ??", source: 'process.stdout.write(`x ${(a?.b ?? "c")}`)', values: ["a?.b"] },
-  { name: "a call inside a comment", source: "// process.stdout.write(x)\nprocess.stdout.write(y)", values: ["y"] },
-])("the guard keeps $name", (row) => {
-  expect(writes(row.source).flatMap((write) => write.values)).toEqual([...row.values])
+// The operators whose two sides are both written.
+const joins = [
+  ts.SyntaxKind.PlusToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.AmpersandAmpersandToken,
+]
+
+test.each(
+  [
+    { name: "a literal", source: 'process.stdout.write("Done" + EOL)', values: [] },
+    {
+      name: "a raw value in a template",
+      source: "process.stderr.write(`Failed ${item.name}: ${item.error}${EOL}`)",
+      values: ["item.name", "item.error"],
+    },
+    {
+      name: "an escaped value in a template",
+      source: "process.stderr.write(`Failed ${plain(item.name)}: ${body(item.error)}${EOL}`)",
+      values: [],
+    },
+    {
+      name: "a call that only feeds an escaping call",
+      source: "process.stderr.write(`${body(Cause.pretty(cause))}`)",
+      values: [],
+    },
+    { name: "an escaped value padded", source: "process.stdout.write(`${plain(name).padEnd(width)} x`)", values: [] },
+    { name: "a raw value padded", source: "process.stdout.write(`${name.padEnd(width)} x`)", values: ["name"] },
+    { name: "both branches of a condition", source: 'process.stdout.write(ok ? `a ${x}` : "b")', values: ["x"] },
+    { name: "a multi-line call with a trailing comma", source: "process.stderr.write(\n  `x ${y}`,\n)", values: ["y"] },
+    {
+      name: "the lines of an array",
+      source: "process.stdout.write([`a ${x}`, ...rows.map((row) => `  ${plain(row)}`)].join(EOL))",
+      values: ["x"],
+    },
+    {
+      name: "a raw value in a mapped line",
+      source: "process.stdout.write(rows.map((row) => `  ${row}`).join(EOL))",
+      values: ["rows"],
+    },
+    {
+      name: "the lines of escaped text mapped",
+      source: 'process.stdout.write(body(text).split("\\n").map((line) => `  ${line}`).join(EOL))',
+      values: [],
+    },
+    {
+      name: "a property of a mapped value",
+      source: "process.stdout.write(rows.map((row) => `  ${row.name}`).join(EOL))",
+      values: ["row.name"],
+    },
+    {
+      name: "lines mapped through an escaping call",
+      source: 'process.stderr.write(text.split(/\\r?\\n/).map(progress).join("\\n"))',
+      values: [],
+    },
+    { name: "every argument of console", source: 'console.error("could not", body(a), b)', values: ["b"] },
+    {
+      name: "only the text of a write, not its callback",
+      source: "stream.write(`${plain(a)}`, (error) => done(error))",
+      values: [],
+    },
+    { name: "a file's own print", source: "print([`${folder} is trusted`], process.stderr)", values: ["folder"] },
+    { name: "a number", source: "process.stdout.write(`${items.length} of ${Math.round(total)}`)", values: [] },
+    {
+      name: "a value through JSON.stringify",
+      source: "process.stdout.write(JSON.stringify(value))",
+      values: ["JSON.stringify(value)"],
+    },
+    {
+      name: "Orbit's styles",
+      source: "UI.println(UI.Style.TEXT_DIM + label + UI.Style.TEXT_NORMAL)",
+      values: ["label"],
+    },
+    {
+      name: "an error's message",
+      source: "process.stderr.write(errorMessage(error) + EOL)",
+      values: ["errorMessage(error)"],
+    },
+    { name: "a raw value before ??", source: 'process.stdout.write(`x ${x ?? "-"}`)', values: ["x"] },
+    { name: "an optional chain before ??", source: 'process.stdout.write(`x ${(a?.b ?? "c")}`)', values: ["a?.b"] },
+    { name: "a call inside a comment", source: "// process.stdout.write(x)\nprocess.stdout.write(y)", values: ["y"] },
+    // What a hand-made lexer misreads: each literal or comment before a write must leave the write read.
+    {
+      name: "a write after a regex literal that holds a double quote",
+      source: String.raw`s.replace(/"/g, '\\"'); process.stdout.write(x)`,
+      values: ["x"],
+    },
+    {
+      name: "a write after a regex literal that holds a single quote",
+      source: String.raw`s.replace(/'/g, ""); process.stdout.write(x)`,
+      values: ["x"],
+    },
+    {
+      name: "a write after a regex literal that holds a backtick",
+      source: "s.replace(/`/g, ''); process.stdout.write(x)",
+      values: ["x"],
+    },
+    {
+      name: "a write after a regex literal that holds an escaped slash",
+      source: String.raw`s.replace(/\//g, "-"); process.stdout.write(x)`,
+      values: ["x"],
+    },
+    {
+      name: "a write after a regex literal that holds a slash and a star",
+      source: String.raw`const r = /a\/*b/; process.stdout.write(x)`,
+      values: ["x"],
+    },
+    {
+      name: "a write after a regex literal that holds a bracket",
+      source: String.raw`s.split(/[(]/); process.stdout.write(x)`,
+      values: ["x"],
+    },
+    { name: "a write after a division", source: "const r = a / 2 / b; process.stdout.write(x)", values: ["x"] },
+    {
+      name: "a write after JSX text that holds a quote",
+      source: "const el = <text>don't</text>\nprocess.stdout.write(x)",
+      file: "row.tsx",
+      values: ["x"],
+    },
+    { name: "a write after a comment that holds a quote", source: "// don't\nprocess.stdout.write(x)", values: ["x"] },
+    {
+      name: "a call inside a block comment",
+      source: '/* " process.stdout.write(z) */ process.stdout.write(x)',
+      values: ["x"],
+    },
+    {
+      name: "a write after a string that holds a slash pair",
+      source: 'const u = "http://a"; process.stdout.write(x)',
+      values: ["x"],
+    },
+    { name: "a template inside a template", source: "process.stdout.write(`a ${`b ${x}`}`)", values: ["x"] },
+    // Each spelling of a callee that writes.
+    { name: "a write through ?.", source: "process.stdout?.write(x)", values: ["x"] },
+    { name: "a write through a quoted member", source: 'process["stderr"].write(x)', values: ["x"] },
+    { name: "a write to a parenthesised stream", source: "(process.stdout).write(x)", values: ["x"] },
+    { name: "a write whose callee is on two lines", source: "process.stdout\n  .write(x)", values: ["x"] },
+    { name: "a console call through a quoted member", source: 'console["log"](x)', values: ["x"] },
+    { name: "every console method", source: "console.group(x)", values: ["x"] },
+    {
+      name: "the separator of a join",
+      source: "process.stdout.write(rows.map(plain).join(separator))",
+      values: ["separator"],
+    },
+    { name: "a date", source: "process.stdout.write(`at ${new Date(time).toISOString()}`)", values: [] },
+  ].map((row) => ({ file: "row.ts", ...row })),
+)("the guard keeps $name", (row) => {
+  expect(writes(row.source, row.file).flatMap((write) => write.values)).toEqual([...row.values])
 })
 
-const files = (
-  await Promise.all(
-    (await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan(src))).toSorted().map(async (file) => ({
-      file: file.replaceAll("\\", "/"),
-      writes: writes(await Bun.file(path.join(src, file)).text()),
-    })),
-  )
-).filter((item) => item.writes.length > 0)
+test.each([
+  { name: "a stream passed on", source: "f(process.stdout)", handed: true },
+  { name: "process destructured", source: "const { stdout } = process", handed: true },
+  { name: "process passed on", source: "f(process)", handed: true },
+  { name: "console passed on", source: "const c = console\nc.log(x)", handed: true },
+  { name: "a stream imported", source: 'import { stderr } from "node:process"', handed: true },
+  { name: "process required", source: 'const p = require("process")', handed: true },
+  { name: "console.log passed on", source: "lines.forEach(console.log)", handed: true },
+  { name: "UI.println passed on", source: "items.forEach(UI.println)", handed: true },
+  { name: "a bound write", source: "const w = process.stdout.write.bind(process.stdout)", handed: true },
+  {
+    name: "a file's print passed on",
+    source: "function print(line: string) {\n  process.stdout.write(line)\n}\nlines.forEach(print)",
+    handed: true,
+  },
+  { name: "a file's print in an object", source: "function print(line: string) {}\nrun({ print })", handed: true },
+  {
+    name: "a file's out passed on",
+    source: "const out = (line: string) => process.stdout.write(line)\nitems.forEach(out)",
+    handed: true,
+  },
+  { name: "a stream's method taken off its call", source: "const listen = process.stdout.on", handed: true },
+  { name: "Bun's stdout", source: "Bun.write(Bun.stdout, x)", handed: true },
+  { name: "a write to descriptor 2", source: "fs.writeSync(2, x)", handed: true },
+  { name: "a stream's descriptor", source: "fs.writeSync(process.stdout.fd, x)", handed: true },
+  { name: "a terminal device", source: 'fs.openSync("/dev/tty", "w")', handed: true },
+  {
+    name: "a stream passed on after a regex literal",
+    source: String.raw`s.replace(/"/g, ""); f(process.stdout)`,
+    handed: true,
+  },
+  { name: "a write", source: "process.stdout.write(x)\nconsole.log(x)\nUI.println(x)", handed: false },
+  {
+    name: "a file's print called",
+    source: "function print(line: string) {\n  process.stdout.write(line)\n}\nprint(x)",
+    handed: false,
+  },
+  { name: "a stream's size", source: "if (process.stdout.isTTY) f(process.stderr.columns)", handed: false },
+  { name: "a stream's listener", source: 'process.stdout.on("error", f)', handed: false },
+  {
+    name: "a stream named in a comment or a string",
+    source: '// f(process.stdout)\nconst s = "process.stderr"',
+    handed: false,
+  },
+  { name: "UI imported", source: 'import { UI } from "./ui"', handed: false },
+  { name: "process in a type", source: "type E = typeof process.env", handed: false },
+  { name: "process's environment", source: "const home = process.env.HOME", handed: false },
+  { name: "a write to a parenthesised stream", source: "(process.stdout)!.write(x)", handed: false },
+  { name: "a write through ?.", source: "process.stdout?.write(x)", handed: false },
+])("the guard finds a terminal reached past it: $name", (row) => {
+  expect(handsOn(row.source).length > 0).toBe(row.handed)
+})
+
+const sources = await Promise.all(
+  (await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan(src))).toSorted().map(async (file) => ({
+    file: file.replaceAll("\\", "/"),
+    text: await Bun.file(path.join(src, file)).text(),
+  })),
+)
+
+const files = sources
+  .map((item) => ({ file: item.file, writes: writes(item.text, item.file) }))
+  .filter((item) => item.writes.length > 0)
+
+// A file the parser cannot read would give the guard a broken tree, so it fails here instead of passing unread.
+test("every file the guard reads parses without a syntax error", () => {
+  expect(
+    sources.flatMap((item) =>
+      (
+        ts.transpileModule(item.text, {
+          fileName: item.file,
+          reportDiagnostics: true,
+          compilerOptions: { jsx: ts.JsxEmit.Preserve },
+        }).diagnostics ?? []
+      ).map((diagnostic) => `${item.file}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`),
+    ),
+  ).toEqual([])
+})
 
 test.each(files)("$file writes only literals, escaped text and the values the table lists", (item) => {
   const allowed = new Set(listed.filter((entry) => entry[0] === item.file).map((entry) => entry[1]))
@@ -294,34 +459,27 @@ test("every value the table lists is still written in its file", () => {
   ).toEqual([])
 })
 
-// A file that hands stdout or stderr itself to other code writes through a name this guard does not read, so each one
-// is listed with what writes to it.
+// A file that reaches the terminal other than through a call this guard reads (see `handsOn`) is listed with what
+// writes there.
 const handedOn = [
   ["commands/handlers/acp.ts", "ACP's channel to the editor that started it, which reads JSON-RPC, not a terminal"],
   ["commands/handlers/session/export.ts", "the output of a Clack call, which ui/clack.ts escapes (clack.test.ts)"],
   ["commands/handlers/trust.ts", "the stream of the file's print, whose calls this guard reads as writes"],
+  ["mini-host.ts", "the terminal device, which it opens only to read keys from (a ReadStream)"],
   ["ui/timeline.tsx", "the stream of createTimelineHost, which has no caller"],
 ]
 
-test("no file hands stdout or stderr on, except the ones the table lists", async () => {
-  const found = await Promise.all(
-    (await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan(src))).map(async (file) => {
-      const text = await Bun.file(path.join(src, file)).text()
-      const map = levels(text)
-      const uses = [
-        ...text.matchAll(/\bprocess\.(?:stdout|stderr)\b(?!\.(?:write\(|isTTY\b|columns\b|rows\b|on\(|off\(|once\())/g),
-      ]
-      return uses.some((use) => map.code[use.index]) ? [file.replaceAll("\\", "/")] : []
-    }),
+test("no file reaches the terminal past the guard, except the ones the table lists", () => {
+  expect(sources.filter((item) => handsOn(item.text, item.file).length > 0).map((item) => item.file)).toEqual(
+    handedOn.map((entry) => entry[0]).toSorted(),
   )
-  expect(found.flat().toSorted()).toEqual(handedOn.map((entry) => entry[0]))
 })
 
 // Two reasons of the table that no other file pins.
 test("heldLines writes out a held file's name", () => {
   const folder = path.join(path.sep, "project")
   const lines = heldLines(folder, [
-    { path: path.join(folder, "a\u001b]0;pwned\u0007\u009b31m\u202e.json"), kinds: ["mcp"] },
+    { path: path.join(folder, "a\u001b]0;pwned\u0007\u009b31m‮.json"), kinds: ["mcp"] },
     { path: path.join(folder, "plain.json"), kinds: ["mcp"] },
   ])
 
@@ -330,149 +488,159 @@ test("heldLines writes out a held file's name", () => {
   expect(lines.join("\n")).toContain("plain.json")
 })
 
-test("createTimelineHost has no caller", async () => {
-  const callers = await Promise.all(
-    (await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan(src)))
-      .filter((file) => !file.replaceAll("\\", "/").endsWith("ui/timeline.tsx"))
-      .map(async (file) => ({ file, text: await Bun.file(path.join(src, file)).text() })),
-  )
-  expect(callers.filter((item) => /createTimelineHost|ui\/timeline/.test(item.text)).map((item) => item.file)).toEqual(
-    [],
-  )
+test("createTimelineHost has no caller", () => {
+  expect(
+    sources
+      .filter((item) => !item.file.endsWith("ui/timeline.tsx") && /createTimelineHost|ui\/timeline/.test(item.text))
+      .map((item) => item.file),
+  ).toEqual([])
 })
 
 /** Each call in `source` that writes to a terminal, with the parts of its text that are not escaped where they are written. */
-function writes(source: string) {
-  const map = levels(source)
-  return [...source.matchAll(sink)]
-    .filter((match) => map.code[match.index])
-    .map((match) => {
-      const parts = split(argument(source.slice(match.index + match[0].length - 1)), /,/)
+function writes(source: string, file: string) {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+  return nodes(tree)
+    .filter(ts.isCallExpression)
+    .flatMap((call) => {
+      const name = member(call.expression) ?? ""
+      if (!sink.test(name)) return []
       // A write's other arguments are an encoding or a callback, and `print`'s is the stream it writes to.
-      const written = /write\($|print\($/.test(match[0]) ? parts.slice(0, 1) : parts
-      return { line: source.slice(0, match.index).split("\n").length, values: written.flatMap(unescaped) }
+      const written = /\.write$|^print$/.test(name) ? call.arguments.slice(0, 1) : call.arguments
+      return [
+        { line: tree.getLineAndCharacterOfPosition(call.getStart()).line + 1, values: written.flatMap(unescaped) },
+      ]
     })
 }
 
 /** The parts of an expression that reach the terminal as they are. */
-function unescaped(expression: string): string[] {
-  const text = expression.trim().replace(/,$/, "").trim()
-  if (!text) return []
-  if (text.startsWith("(") && whole(text)) return unescaped(text.slice(1, -1))
-  const condition = split(text, /(?<!\?)\?(?![.?])/)
-  if (condition.length > 1) return split(condition.slice(1).join("?"), /:/).flatMap(unescaped)
-  const operands = split(text, /(?:\+|\?\?|\|\||&&)/)
-  if (operands.length > 1) return operands.flatMap(unescaped)
-  if (text.startsWith("...")) return unescaped(text.slice(3))
-  if (/^["'`]/.test(text) && whole(text)) return text.startsWith("`") ? interpolations(text).flatMap(unescaped) : []
-  if (text.startsWith("[") && whole(text)) return split(text.slice(1, -1), /,/).flatMap(unescaped)
-  if (/^(?:\d+|EOL|(?:UI\.)?Style\.\w+)$/.test(text)) return []
+function unescaped(node: ts.Expression): string[] {
+  if (ts.isParenthesizedExpression(node) || ts.isSpreadElement(node)) return unescaped(node.expression)
+  if (ts.isConditionalExpression(node)) return [...unescaped(node.whenTrue), ...unescaped(node.whenFalse)]
+  if (ts.isBinaryExpression(node) && joins.includes(node.operatorToken.kind))
+    return [...unescaped(node.left), ...unescaped(node.right)]
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isNumericLiteral(node)) return []
+  if (ts.isTemplateExpression(node)) return node.templateSpans.flatMap((span) => unescaped(span.expression))
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(unescaped)
+  if (/^(?:EOL|(?:UI\.)?Style\.\w+)$/.test(member(node) ?? "")) return []
   // A count, a rounded amount or a date has no text that a file or a server chose.
-  if (/^[\w.]+\.length$|^Math\.\w+\(|^new Date\(.*\)\.to\w*String\(\)$/s.test(text)) return []
-  if (/^(?:plain|progress|body|json|jsonLine)\(/.test(text) && whole(text.slice(text.indexOf("(")))) return []
-  const call = outerCall(text)
-  if (call?.name === "join") return [...unescaped(call.receiver), ...unescaped(call.argument)]
-  if (call?.name === "map" && /^(?:plain|progress|body)$/.test(call.argument.trim())) return []
-  const arrow = /^(?:\w+|\([^()]*\))\s*=>\s*([\s\S]+)$/.exec(call?.argument.trim() ?? "")
-  if (call?.name === "map" && arrow) return unescaped(arrow[1]!)
-  if (call && /^(?:padEnd|padStart|trim|trimEnd|trimStart|split|filter|toSorted)$/.test(call.name))
-    return unescaped(call.receiver)
-  return [text.replace(/\s+/g, " ")]
-}
-
-/** The method called last on a chain that makes up the whole of `text`, such as `rows.map(...).join(EOL)`. */
-function outerCall(text: string) {
-  const map = levels(text)
-  const last = [...text.matchAll(/\.(\w+)\(/g)].findLast(
-    (match) =>
-      map.code[match.index] && map.depth[match.index] === 0 && whole(text.slice(match.index + match[0].length - 1)),
+  if (ts.isPropertyAccessExpression(node) && node.name.text === "length" && member(node.expression)) return []
+  if (
+    ts.isCallExpression(node) &&
+    /^(?:plain|progress|body|json|jsonLine|Math\.\w+)$/.test(member(node.expression) ?? "")
   )
-  if (!last) return undefined
-  const open = last.index + last[0].length - 1
-  return { receiver: text.slice(0, last.index), name: last[1]!, argument: text.slice(open + 1, -1) }
-}
-
-/** Whether the bracket, quote or template that opens `text` is the one that closes it at its end. */
-function whole(text: string) {
-  const map = levels(text)
-  return text.length > 1 && map.depth.slice(1).every((depth) => depth > 0) && map.open === 0
-}
-
-/** The text between the bracket that opens `text` and the one that closes it. */
-function argument(text: string) {
-  const map = levels(text)
-  const end = map.depth.findIndex(
-    (depth, index) => index > 0 && map.code[index] && depth === 1 && ")]}".includes(text[index]!),
-  )
-  return end === -1 ? text.slice(1) : text.slice(1, end)
-}
-
-/** `text` cut at each match of `separator` outside every bracket, string and template. */
-function split(text: string, separator: RegExp) {
-  const map = levels(text)
-  const cuts = map.depth.flatMap((depth, index) => {
-    if (!map.code[index] || depth !== 0) return []
-    // Sticky, so that a lookbehind sees the character before the separator (the first ? of ??).
-    const match = new RegExp(separator.source, "y")
-    match.lastIndex = index
-    const found = match.exec(text)
-    return found ? [[index, index + found[0].length] as const] : []
-  })
-  // A separator longer than one character, such as `??`, is cut once, at its first character.
-  const kept = cuts.filter((cut, index) => index === 0 || cut[0] >= cuts[index - 1]![1])
-  return [0, ...kept.map((cut) => cut[1])]
-    .map((start, index) => text.slice(start, kept[index]?.[0] ?? text.length).trim())
-    .filter(Boolean)
-}
-
-/** The expressions inside the `${...}` of a template literal. */
-function interpolations(template: string) {
-  const map = levels(template)
-  return map.depth.flatMap((depth, index) => {
-    if (map.code[index] || depth !== 1 || !template.startsWith("${", index)) return []
-    const end = map.depth.findIndex(
-      (inner, at) => at > index + 1 && map.code[at] && inner === 2 && template[at] === "}",
-    )
-    return [template.slice(index + 2, end)]
-  })
+    return []
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    const receiver = node.expression.expression
+    const method = node.expression.name.text
+    const mapper = node.arguments[0]
+    if (method === "join") return [...unescaped(receiver), ...node.arguments.flatMap(unescaped)]
+    if (method === "map" && mapper && /^(?:plain|progress|body)$/.test(member(mapper) ?? "")) return []
+    if (method === "map" && mapper && ts.isArrowFunction(mapper) && !ts.isBlock(mapper.body)) {
+      // Where the body writes the parameter itself, it writes an element of the receiver.
+      const parameter = mapper.parameters.length === 1 ? mapper.parameters[0]!.name.getText() : undefined
+      return unescaped(mapper.body).flatMap((value) => (value === parameter ? unescaped(receiver) : [value]))
+    }
+    if (/^(?:padEnd|padStart|trim|trimEnd|trimStart|split|filter|toSorted)$/.test(method)) return unescaped(receiver)
+    if (/^to\w*String$/.test(method) && ts.isNewExpression(receiver) && member(receiver.expression) === "Date")
+      return []
+  }
+  return [node.getText().replace(/\s+/g, " ")]
 }
 
 /**
- * For each character of `text`, how many brackets, quotes and template parts are open before it, and whether it is code
- * rather than the text of a string, a template or a comment; and how many are still open at the end.
+ * Each place in `source` that reaches stdout, stderr or the terminal other than through a call `writes` reads: a stream,
+ * `process` or `console` handed to other code, a writing function taken off its call, the process module imported,
+ * Bun's streams, file descriptor 1 or 2, or a terminal device.
  */
-function levels(text: string) {
-  const stack: string[] = []
-  const depth: number[] = []
-  const code: boolean[] = []
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index]!
-    const top = stack.at(-1)
-    depth[index] = stack.length
-    code[index] = top !== "'" && top !== '"' && top !== "`"
-    if (!code[index]) {
-      if (char === "\\" || (top === "`" && char === "$" && text[index + 1] === "{")) {
-        depth[index + 1] = stack.length
-        code[index + 1] = false
-        if (char === "$") stack.push("${")
-        index++
-        continue
-      }
-      if (char === top) stack.pop()
-      continue
-    }
-    if (char === "/" && (text[index + 1] === "/" || text[index + 1] === "*")) {
-      const end = text[index + 1] === "/" ? text.indexOf("\n", index) : text.indexOf("*/", index) + 1
-      const last = end <= 0 ? text.length - 1 : end
-      for (let at = index; at <= last; at++) {
-        depth[at] = stack.length
-        code[at] = false
-      }
-      index = last
-      continue
-    }
-    if ("'\"`([{".includes(char)) stack.push(char)
-    if (")]}".includes(char)) stack.pop()
+function handsOn(source: string, file = "row.ts") {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+  const all = nodes(tree)
+  // The file's own helpers that forward to a stream, such as `print` in doctor.ts.
+  const helpers = all.flatMap((node) =>
+    (ts.isFunctionDeclaration(node) ||
+      (ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)))) &&
+    node.name &&
+    ts.isIdentifier(node.name) &&
+    sink.test(node.name.text)
+      ? [node.name.text]
+      : [],
+  )
+  return all
+    .filter((node) => reaches(node, helpers))
+    .map((node) => `${tree.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${node.getText()}`)
+}
+
+/** Whether `node` reaches the terminal past the calls `writes` reads; `helpers` are the file's own forwarding helpers. */
+function reaches(node: ts.Node, helpers: string[]) {
+  if (ts.isStringLiteralLike(node)) return /^(?:\/dev\/(?:tty|stdout|stderr|fd\/[12])|CONOUT\$)$/.test(node.text)
+  if (ts.isImportDeclaration(node))
+    return ts.isStringLiteral(node.moduleSpecifier) && /^(?:node:)?process$/.test(node.moduleSpecifier.text)
+  if (
+    ts.isCallExpression(node) &&
+    (node.expression.kind === ts.SyntaxKind.ImportKeyword || member(node.expression) === "require")
+  )
+    return /^(?:node:)?process$/.test(
+      node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) ? node.arguments[0].text : "",
+    )
+  if (ts.isCallExpression(node) && /(?:^|\.)writev?(?:Sync)?$/.test(member(node.expression) ?? ""))
+    return /^[12]$/.test(node.arguments[0]?.getText() ?? "")
+  const name = member(node)
+  if (!name || !(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || reference(node)))
+    return false
+  const use = outer(node)
+  if (/^Bun\.std(?:out|err)$/.test(name)) return true
+  if (/^process\.std(?:out|err)$/.test(name)) {
+    // A stream's size and listeners are read, and its `write` is a call the guard reads.
+    const read = member(use.parent)?.slice(name.length + 1) ?? ""
+    const call = outer(use.parent)
+    if (/^(?:isTTY|columns|rows)$/.test(read)) return false
+    return !(
+      /^(?:write|on|off|once)$/.test(read) &&
+      ts.isCallExpression(call.parent) &&
+      call.parent.expression === call
+    )
   }
-  return { depth, code, open: stack.length }
+  if (/^(?:process|console|UI)$/.test(name)) return member(use.parent) === undefined
+  if (!name.includes(".") && !helpers.includes(name)) return false
+  return sink.test(name) && !(ts.isCallExpression(use.parent) && use.parent.expression === use)
+}
+
+/** Every node of a parsed file. */
+function nodes(tree: ts.SourceFile) {
+  const all: ts.Node[] = []
+  const visit = (node: ts.Node) => {
+    all.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return all
+}
+
+/** The dotted name an identifier or a member access reads, such as `process.stdout.write`, through `()`, `!`, `?.` and `["x"]`. */
+function member(node: ts.Node): string | undefined {
+  if (ts.isIdentifier(node)) return node.text
+  if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return member(node.expression)
+  if (ts.isPropertyAccessExpression(node)) {
+    const object = member(node.expression)
+    return object && `${object}.${node.name.text}`
+  }
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    const object = member(node.expression)
+    return object && `${object}.${node.argumentExpression.text}`
+  }
+  return undefined
+}
+
+/** `node` with the parentheses and `!` around it. */
+function outer(node: ts.Node): ts.Node {
+  return ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) ? outer(node.parent) : node
+}
+
+/** Whether an identifier is a value read in code, rather than a name being declared, a property's name or a type's. */
+function reference(node: ts.Node) {
+  if (!ts.isIdentifier(node) || ts.isQualifiedName(node.parent)) return false
+  if (ts.isShorthandPropertyAssignment(node.parent)) return true
+  return !("name" in node.parent && node.parent.name === node)
 }

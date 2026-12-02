@@ -1334,7 +1334,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
   written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts` with
   its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
-  that. A file that hands a stream itself on is listed there too. So `orb mcp list`, `orb models`, `orb plugin list`,
+  that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
+  write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
+  parentheses and `!`. A file that reaches the terminal another way is listed there too: a stream, `process` or
+  `console` handed to other code, a writing function taken off its call, the process module imported, Bun's streams,
+  file descriptor 1 or 2, or a terminal device. So `orb mcp list`, `orb models`, `orb plugin list`,
   `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
   server, a plugin's package or a session file named. Proof:
   `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, one per rule of the guard, and the table's
