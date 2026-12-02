@@ -222,11 +222,11 @@ jobs:
       # hard-links the running image into a temp folder needs (a hard link cannot cross volumes).
       # Tests compare the folders they make under TEMP with the real paths Orbit resolves, which use the long name, as
       # TEMP does on a developer's machine.
-      # Some runners of the same image (win25-vs2026 20261123.321) make no short names on D: even after the system-wide
-      # setting turns them on: on 2026-12-02, 8 and 10 of 25 Windows jobs in two runs. There the step turns them on for
-      # D: alone, and if D: still makes none it keeps the folders on an NTFS virtual disk stored on D: (T:), formatted
-      # with short names on, so the disk under the tests stays D:'s. The step prints D:'s file system and 8.3 state
-      # first, and fails only when neither gives short names.
+      # Some runners of the same image (win25-vs2026 20261123.321) have a ReFS D: ("Temp"), which makes no short names
+      # at all: on 2026-12-02 it failed 8 and 10 of 25 Windows jobs in two runs. There the step keeps the folders and Bun
+      # on an NTFS virtual disk stored on D: (T:), formatted while short names are on, so the disk under the tests is
+      # still D:'s. It prints D:'s file system and 8.3 state first, and fails when T: makes no short names either.
+      # `MSYS_NO_PATHCONV` keeps Git Bash from reading diskpart's `/s` as a path.
       - name: Keep the temp folder and Bun on the D drive
         shell: bash
         run: |
@@ -243,21 +243,11 @@ jobs:
           fsutil.exe 8dot3name set 0
           drive=/d
           if ! short_names /d; then
-            echo "D: makes no 8.3 short names with the system-wide setting; turning them on for D: alone"
-            # Per-volume mode; C: keeps short names too, as the system-wide setting gave it.
-            fsutil.exe 8dot3name set 2
-            fsutil.exe 8dot3name set C: 0 || true
-            fsutil.exe 8dot3name set D: 0 || true
-            fsutil.exe 8dot3name query D: || true
-          fi
-          if ! short_names /d; then
-            echo "D: still makes no 8.3 short names; using an NTFS virtual disk stored on D: as T:"
-            fsutil.exe 8dot3name set 0
+            echo "D: makes no 8.3 short names; using an NTFS virtual disk stored on D: as T:"
             printf '%s\r\n' 'create vdisk file="D:\orbit-test.vhdx" maximum=65536 type=expandable' \
               'select vdisk file="D:\orbit-test.vhdx"' 'attach vdisk' 'create partition primary' \
               'format fs=ntfs quick label=orbit-test' 'assign letter=T' > /d/orbit-test-diskpart.txt
-            diskpart.exe /s 'D:\orbit-test-diskpart.txt'
-            fsutil.exe 8dot3name set T: 0 || true
+            MSYS_NO_PATHCONV=1 diskpart.exe /s 'D:\orbit-test-diskpart.txt'
             fsutil.exe 8dot3name query T: || true
             drive=T:
             short_names T: || { echo "T: makes no 8.3 short names either"; exit 1; }
