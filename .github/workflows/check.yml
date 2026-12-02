@@ -222,55 +222,44 @@ jobs:
       # hard-links the running image into a temp folder needs (a hard link cannot cross volumes).
       # Tests compare the folders they make under TEMP with the real paths Orbit resolves, which use the long name, as
       # TEMP does on a developer's machine.
+      # Some runners of the same image (win25-vs2026 20261123.321) have a ReFS D: ("Temp"), which makes no short names
+      # at all: on 2026-12-02 it failed 8 and 10 of 25 Windows jobs in two runs. There the step keeps the folders and Bun
+      # on an NTFS virtual disk stored on D: (T:), formatted while short names are on, so the disk under the tests is
+      # still D:'s. It prints D:'s file system and 8.3 state first, and fails when T: makes no short names either.
+      # `MSYS_NO_PATHCONV` keeps Git Bash from reading diskpart's `/s` as a path.
       - name: Keep the temp folder and Bun on the D drive
         shell: bash
         run: |
-          # The setting is read when a folder is created and, on some runners, takes a moment to apply to D:, so the
-          # volume is set too and the check retries with a new folder each time. A runner whose D: is not NTFS (a
-          # ReFS volume makes no short names at all) gets an NTFS virtual disk as drive T:, which the temp folder and
-          # Bun then use in place of D:.
+          short_names() {
+            mkdir -p "$1/orbit-test-temp/short-name-check-folder"
+            local short
+            short="$(cygpath -s -w "$1/orbit-test-temp/short-name-check-folder")"
+            rmdir "$1/orbit-test-temp/short-name-check-folder"
+            echo "short name: $short"
+            case "$short" in *"~"*) return 0 ;; *) return 1 ;; esac
+          }
+          fsutil.exe fsinfo volumeinfo D: | grep -E "Volume Name|File System Name" || true
+          fsutil.exe 8dot3name query D: || true
           fsutil.exe 8dot3name set 0
-          fsutil.exe 8dot3name set D: 0 || true
-          fsutil.exe fsinfo volumeinfo D: | grep -i "file system name" || true
-          drive=d
-          made=no
-          for attempt in 1 2 3; do
-            mkdir -p "/d/orbit-test-temp/short-name-check-folder-$attempt"
-            short="$(cygpath -s -w "/d/orbit-test-temp/short-name-check-folder-$attempt")"
-            echo "short name: $short"
-            rmdir "/d/orbit-test-temp/short-name-check-folder-$attempt"
-            case "$short" in *"~"*) made=yes; break ;; esac
-            sleep $((attempt * 3))
-          done
-          if [ "$made" != yes ]; then
-            echo "D: makes no 8.3 short names; using an NTFS virtual disk as T:"
-            vhd="$(cygpath -w /d/orbit-test.vhdx)"
-            script="$(cygpath -w "$RUNNER_TEMP/orbit-vhd.txt")"
-            {
-              echo "create vdisk file=$vhd maximum=8192 type=expandable"
-              echo "select vdisk file=$vhd"
-              echo "attach vdisk"
-              echo "create partition primary"
-              echo "format fs=ntfs quick label=orbittemp"
-              echo "assign letter=T"
-            } > "$RUNNER_TEMP/orbit-vhd.txt"
-            MSYS_NO_PATHCONV=1 diskpart.exe /s "$script"
-            fsutil.exe 8dot3name set T: 0 || true
-            drive=t
-            mkdir -p /t/orbit-test-temp/short-name-check-folder
-            short="$(cygpath -s -w /t/orbit-test-temp/short-name-check-folder)"
-            echo "short name: $short"
-            rmdir /t/orbit-test-temp/short-name-check-folder
-            case "$short" in *"~"*) ;; *) echo "T: makes no 8.3 short names"; exit 1 ;; esac
+          drive=/d
+          if ! short_names /d; then
+            echo "D: makes no 8.3 short names; using an NTFS virtual disk stored on D: as T:"
+            printf '%s\r\n' 'create vdisk file="D:\orbit-test.vhdx" maximum=65536 type=expandable' \
+              'select vdisk file="D:\orbit-test.vhdx"' 'attach vdisk' 'create partition primary' \
+              'format fs=ntfs quick label=orbit-test' 'assign letter=T' > /d/orbit-test-diskpart.txt
+            MSYS_NO_PATHCONV=1 diskpart.exe /s 'D:\orbit-test-diskpart.txt'
+            fsutil.exe 8dot3name query T: || true
+            drive=T:
+            short_names T: || { echo "T: makes no 8.3 short names either"; exit 1; }
           fi
-          long="$(cygpath -w -l /$drive/orbit-test-temp)"
+          long="$(cygpath -w -l "$drive/orbit-test-temp")"
           echo "TEMP=$long" >> "$GITHUB_ENV"
           echo "TMP=$long" >> "$GITHUB_ENV"
           echo "ORBIT_TEST_OTHER_VOLUME=$(cygpath -w -l "$TEMP")" >> "$GITHUB_ENV"
-          mkdir -p /$drive/orbit-bun
-          cp "$(command -v bun)" /$drive/orbit-bun/bun.exe
-          if command -v bunx > /dev/null; then cp "$(command -v bunx)" /$drive/orbit-bun/bunx.exe; fi
-          cygpath -w /$drive/orbit-bun >> "$GITHUB_PATH"
+          mkdir -p "$drive/orbit-bun"
+          cp "$(command -v bun)" "$drive/orbit-bun/bun.exe"
+          if command -v bunx > /dev/null; then cp "$(command -v bunx)" "$drive/orbit-bun/bunx.exe"; fi
+          cygpath -w "$drive/orbit-bun" >> "$GITHUB_PATH"
           echo "$long"
       # Git Bash exports SHELL when a developer opens it, and Orbit's session shell on Windows follows SHELL; without it
       # the session shell is PowerShell and the tests' scripted Bash calls find no Bash tool. The runner's bash steps do
