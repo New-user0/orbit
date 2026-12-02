@@ -225,12 +225,20 @@ jobs:
       - name: Keep the temp folder and Bun on the D drive
         shell: bash
         run: |
+          # The setting is read when a folder is created and, on some runners, takes a moment to apply to D:, so the
+          # volume is set too and the check retries with a new folder each time.
           fsutil.exe 8dot3name set 0
-          mkdir -p /d/orbit-test-temp/short-name-check-folder
-          short="$(cygpath -s -w /d/orbit-test-temp/short-name-check-folder)"
-          echo "short name: $short"
-          case "$short" in *"~"*) ;; *) echo "D: makes no 8.3 short names"; exit 1 ;; esac
-          rmdir /d/orbit-test-temp/short-name-check-folder
+          fsutil.exe 8dot3name set D: 0 || true
+          made=no
+          for attempt in 1 2 3 4 5 6; do
+            mkdir -p "/d/orbit-test-temp/short-name-check-folder-$attempt"
+            short="$(cygpath -s -w "/d/orbit-test-temp/short-name-check-folder-$attempt")"
+            echo "short name: $short"
+            rmdir "/d/orbit-test-temp/short-name-check-folder-$attempt"
+            case "$short" in *"~"*) made=yes; break ;; esac
+            sleep $((attempt * 5))
+          done
+          if [ "$made" != yes ]; then echo "D: makes no 8.3 short names"; exit 1; fi
           long="$(cygpath -w -l /d/orbit-test-temp)"
           echo "TEMP=$long" >> "$GITHUB_ENV"
           echo "TMP=$long" >> "$GITHUB_ENV"
