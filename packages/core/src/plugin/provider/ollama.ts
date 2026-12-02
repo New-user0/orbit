@@ -240,9 +240,16 @@ export function make(
         Effect.forkScoped({ startImmediately: true }),
       )
       // The first run is awaited, so a session that starts right after the location resolves its default model from
-      // the discovered catalog instead of finding it empty. Each request has its own 1 second limit.
-      const first = yield* refresh().pipe(Effect.as(true), Effect.orElseSucceed(() => false))
-      yield* FiberHandle.run(loop, keep(first, firstPause))
+      // the discovered catalog instead of finding it empty. Each request has its own 1 second limit. When a config
+      // change moved the source during that run, its answer was dropped and the new source's run is in the reload fiber,
+      // which nothing waits for: the run is awaited again until it read the source that is current.
+      const read = { source: source.current, answered: false }
+      read.answered = yield* refresh().pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+      while (read.source !== source.current) {
+        read.source = source.current
+        read.answered = yield* refresh().pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+      }
+      yield* FiberHandle.run(loop, keep(read.answered, firstPause))
     }),
   } satisfies PluginInternal.InternalPlugin)
 }

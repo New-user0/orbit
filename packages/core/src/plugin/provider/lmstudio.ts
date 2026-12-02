@@ -159,8 +159,15 @@ export function make(origin = "http://127.0.0.1:1234", interval: Duration.Input 
       )
       // The first discovery is awaited, so the Location's plugins count as applied only once a running LM Studio's
       // models are in the catalog: the first session of a folder whose only models come from here, such as an ACP
-      // `session/new` that reads the catalog once, finds them. Each request has its own 1 second limit.
+      // `session/new` that reads the catalog once, finds them. Each request has its own 1 second limit. When a config
+      // change moved the source during that discovery, its answer was dropped and the new source's discovery runs in the
+      // reload fiber, which nothing waits for: discovery is awaited again until it read the source that is current.
+      const read = { source: source.current }
       yield* refresh().pipe(Effect.ignore)
+      while (read.source !== source.current) {
+        read.source = source.current
+        yield* refresh().pipe(Effect.ignore)
+      }
       // Keep the last successful inventory through transient outages instead of flickering model availability.
       yield* refresh().pipe(Effect.ignore, Effect.delay(interval), Effect.forever, Effect.forkScoped)
     }),

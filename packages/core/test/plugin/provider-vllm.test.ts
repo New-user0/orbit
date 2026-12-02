@@ -292,7 +292,8 @@ describe("VLLMPlugin", () => {
   )
 
   // Forced: the first server holds the first discovery, and the config change is published while it is held, before the
-  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server.
+  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server, and
+  // one that ended its activation with that dropped answer would leave the new server's models to the unawaited reload.
   it.live("uses a config change published while the first discovery is held", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -336,10 +337,8 @@ describe("VLLMPlugin", () => {
           state.release.resolve()
           yield* Fiber.join(start)
 
-          yield* eventually(
-            modelState.get(providerID, Model.ID.make("configured-model")),
-            (model) => model !== undefined,
-          )
+          // Activation ends only once the new endpoint's models are in, as the ACP catalog's single read needs.
+          expect(yield* modelState.get(providerID, Model.ID.make("configured-model"))).toBeDefined()
           expect(yield* modelState.get(providerID, Model.ID.make("first-model"))).toBeUndefined()
           expect((yield* providers.get(providerID))?.settings?.baseURL).toBe(baseURL)
         }),
