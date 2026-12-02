@@ -92,8 +92,9 @@ test("an embedded host gets the typed refusal from every route that starts work 
 // destination, read from the session's own folder however it is spelled (class 3, class 12). Each spelling of an
 // untrusted folder is refused, naming the folder; the control is a trusted folder, where each acts.
 test("the Effect SDK's sessions.create and sessions.move refuse an untrusted folder, however it is spelled", async () => {
-  // The `~` spelling below names the folder from the home, so the folders must be in it. A temporary folder usually
-  // is; Windows CI keeps its temporary folder on D: and the home on C:, so there the row makes its folder in the home.
+  // The `~` spelling below names the folder from the home, so the folders must be in it. A temporary folder usually is;
+  // Windows CI keeps its temporary folder on D: (or on a virtual disk stored on D:) and the home on C:, so there the
+  // row makes its folder in the home.
   const fromHome = relative(os.homedir(), os.tmpdir())
   const parent = fromHome.startsWith("..") || isAbsolute(fromHome) ? os.homedir() : os.tmpdir()
   await using directory = await (async () => {
