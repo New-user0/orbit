@@ -1320,7 +1320,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
   export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
   `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
-  padded (pinned by `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
   and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
   `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
   and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that

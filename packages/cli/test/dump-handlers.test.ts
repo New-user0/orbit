@@ -20,7 +20,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 // each as a separate process, which no coverage run sees into; these run the same handlers in this process against a
 // server that answers with a set-title sequence, a C1 control sequence, DEL and a right-to-left override, and read the
 // bytes each one wrote. A plain value beside the hostile one is the control that shows the answer reached the output.
-const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f‮end"
+const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
 // An integration name is shown beside the label, so it gets its own marker.
 const integrationName = "i\u001b]0;integration\u0007"
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-dump-handlers-")))

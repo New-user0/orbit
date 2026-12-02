@@ -8393,7 +8393,7 @@ describe("SessionRunnerLLM", () => {
   // The fallback model comes from --fallback-model or config, so it is as untrusted as the first (class 9). The model that
   // is replaced is ordinary here, so only the second plain() decides this row.
   scenario("stores a fallback provider ID with control characters written out in the fallback notice", function* (s) {
-    const hostileReplacement = LanguageModel.make({ id: "replacement", provider: "fake]0;y", route: OpenAIChat.route })
+    const hostileReplacement = LanguageModel.make({ id: "replacement", provider: "fake\u001b]0;y\u0007", route: OpenAIChat.route })
     s.fallbackResolved = hostileReplacement
     yield* s.session.prompt({ sessionID, text: "Overloaded", turn: { fallbackModel }, resume: false })
     yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
