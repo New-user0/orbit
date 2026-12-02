@@ -3211,8 +3211,10 @@ for idle and then selects the run's mode again before its next prompt sets it fo
 that the busy period's work delivers before it ends stay inside it. Sending the run's selection again while one is
 waiting to be undone keeps the first target and belongs to that same busy period, so it is undone with it. If the
 server stops before the busy period ends, the next server start undoes every such selection before it resumes any
-work. Any selection made without the scope while one is waiting, by another client or by organization policy, cancels
-the undo, so it is never overwritten, even when it selects plan or the mode the run already set. A run that selects a
+work. Any selection made without the scope while one is waiting, by another client, cancels the undo, so it is never
+overwritten, even when it selects plan or the mode the run already set. If organization policy turns bypass off before
+the undo is written, at the busy period's end or at the next server start, the undo puts back default instead of bypass
+and turns bypass availability off, as starting a session does. A run that selects a
 mode and is stopped before it sends any prompt, while the server keeps running, leaves the selection in place until the
 session's next busy period ends.
 
