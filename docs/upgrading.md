@@ -3210,8 +3210,12 @@ default), as a new session does, and it runs on your configured model. The file'
 has an agent of that name that is not hidden, and is otherwise dropped with one log line, so the session runs as your
 default agent. A session ID that does not have the exact shape Orbit gives one is refused before anything is written:
 the route answers 400 with an `InvalidRequestError` whose `field` is `info.id`. The
-text of the file's synthetic and system messages is stored with any `<system-reminder>` or `<system-update>` tag
-escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit.
+text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
+message's command and a moved session's folder are stored with any `<system-reminder>` or `<system-update>` tag
+escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit. A system
+message from the file is stored as an ordinary notice and reaches the model as user text, not as a system message. A
+compaction that kept a provider's own context window is dropped with a log line, and the model sees the conversation it
+replaced instead.
 
 **Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
 built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`.

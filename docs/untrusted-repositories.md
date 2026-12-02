@@ -486,11 +486,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
   otherwise is dropped with one log line. A session ID that does not have the exact shape Orbit makes is refused with
   `SessionTransfer.InvalidError` (a 400 that names `info.id` on the route) before anything is written, so it never
-  reaches the plan file path or reminder text. Synthetic and system text is escaped with the envelope escaper
-  (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows, so no imported row reads
-  as one of Orbit's envelopes. Proof: `core/test/session-transfer.test.ts` (each part, with controls: a known agent kept,
-  an ID Orbit made accepted, a live shell notice escaped the same way) and `server/test/session-import.test.ts` ("refuses
-  an imported session ID Orbit could not have made, as an invalid request").
+  reaches the plan file path or reminder text. The fields that lowering sends to the model as user text without
+  escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
+  for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
+  a shell row's command and a `location-switched` row's directory. An imported `system` row is stored as a synthetic row
+  with its text escaped, so it reaches the model as user text and never as a system message, and an imported native
+  compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line, so the
+  transcript it stands for is replayed in its place. Proof: `core/test/session-transfer.test.ts` (each part, with
+  controls: a known agent kept, an ID Orbit made accepted, a live shell notice escaped the same way; "imported text
+  cannot forge an envelope, field by field" has one row per field above, "an imported system row reaches the model as
+  user text", "an imported native compaction window is dropped, and its transcript kept") and
+  `server/test/session-import.test.ts` ("refuses an imported session ID Orbit could not have made, as an invalid
+  request"). Assistant text and tool input reach the model in the assistant's role and are not escaped on import.
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
