@@ -196,6 +196,20 @@ describe("SessionTransfer.import: what decides how the session runs", () => {
     }),
   )
 
+  // An agent the person defines in their own config reaches the Location only once its plugins have applied the config,
+  // so the import waits for them before it looks. Mutation: skip the wait; the person's agent is then dropped.
+  it.live("an import keeps an agent the person's config defines", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({ ...EDIT_ASKS, agent: { reviewer: { mode: "primary", description: "Reviews" } } })
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const data = yield* sessionFile(setup.location, { agent: Agent.ID.make("reviewer") })
+        const imported = yield* transfer.import({ data, location: setup.location })
+        expect(imported.agent).toBe(Agent.ID.make("reviewer"))
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // §2.9: an agent the person has but that is hidden (Orbit's own compaction agent) is not one a file may pick.
   // Mutation: check only that `Agent.resolve` finds it; this row keeps compaction.
   it.live("an import drops a hidden agent", () =>
