@@ -59,6 +59,8 @@ interface Setup {
   readonly bypassDisabled?: boolean
   /** The `managed` restrictions the managed settings file sets beside the bypass flag. */
   readonly managed?: Record<string, unknown>
+  /** The organization's `experimental.policies` statements, written in the managed settings file. */
+  readonly organization?: ReadonlyArray<Record<string, unknown>>
   /** The managed settings file is there and cannot be read: a folder stands in its place. */
   readonly managedUnreadable?: boolean
   /** The managed drop-in folder holds a file that is skipped for its name (`*.jsonc`), with bypass turned off in it. */
@@ -72,11 +74,12 @@ const project = Effect.fn("project")(function* (setup: Setup = {}) {
   yield* repository(repo)
   yield* Effect.promise(async () => {
     await fs.mkdir(path.join(root, "managed"))
-    if (setup.bypassDisabled || setup.managed)
+    if (setup.bypassDisabled || setup.managed || setup.organization)
       await fs.writeFile(
         path.join(root, "managed", "managed-settings.json"),
         JSON.stringify({
           managed: { ...setup.managed, ...(setup.bypassDisabled ? { disable_bypass_permissions: true } : {}) },
+          ...(setup.organization ? { experimental: { policies: setup.organization } } : {}),
         }),
       )
     if (setup.managedUnreadable) await fs.mkdir(path.join(root, "managed", "managed-settings.json"))
@@ -709,6 +712,48 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       mode: "auto",
       reason: "managed",
     },
+    // The organization's statements, written in the managed settings file, at each door that asks (the configured door
+    // is in the degrade rows): a statement alone, and a deny over the user's own allow. Mutations: decide availability
+    // from the authored statements alone (each row is created or selected); rank the organization's statements before
+    // the user's (the rows over a user allow are created or selected).
+    {
+      name: "an organization statement in the managed file refuses a requested bypass, naming the organization",
+      setup: { organization: [statement("deny", "bypass")], managed: { organization: "Acme Corp" } },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+      names: "Acme Corp's policy",
+    },
+    {
+      name: "an organization deny outranks a user-scope allow for a requested bypass",
+      setup: { organization: [statement("deny", "bypass")], userConfig: policies(statement("allow", "bypass")) },
+      door: "create",
+      mode: "bypass",
+      reason: "managed",
+    },
+    {
+      name: "an organization statement refuses select bypass on a root that may use bypass",
+      setup: { organization: [statement("deny", "bypass")] },
+      door: "select",
+      mode: "bypass",
+      allowBypass: true,
+      reason: "managed",
+    },
+    {
+      name: "an organization deny outranks a user-scope allow for select bypass on a root that may use bypass",
+      setup: { organization: [statement("deny", "bypass")], userConfig: policies(statement("allow", "bypass")) },
+      door: "select",
+      mode: "bypass",
+      allowBypass: true,
+      reason: "managed",
+    },
+    {
+      name: "an organization deny of auto outranks unsupported for a requested auto",
+      setup: { organization: [statement("deny", "auto")] },
+      door: "create",
+      mode: "auto",
+      reason: "managed",
+    },
   ]
   for (const row of refused)
     it.live(`an unavailable mode fails and writes nothing: ${row.name}`, () =>
@@ -764,6 +809,18 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       name: "a configured auto under managed disable_auto_mode",
       setup: { managed: { disable_auto_mode: true }, config: { permission_mode: "auto" } },
     },
+    {
+      name: "a configured bypass under an organization statement in the managed file",
+      setup: { organization: [statement("deny", "bypass")], config: { permission_mode: "bypass" } },
+    },
+    {
+      name: "a configured bypass under an organization deny over a user-scope allow",
+      setup: {
+        organization: [statement("deny", "bypass")],
+        userConfig: policies(statement("allow", "bypass")),
+        config: { permission_mode: "bypass" },
+      },
+    },
   ]
   for (const row of degraded)
     it.live(`an unavailable configured mode starts the session in default with a notice: ${row.name}`, () =>
@@ -811,6 +868,13 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       setup: {
         userConfig: { experimental: { policies: [{ action: "permission", resource: "bypass", effect: "deny" }] } },
       },
+      door: "create",
+      mode: "bypass",
+    },
+    // Control for the organization rows: an organization statement for another mode refuses nothing here.
+    {
+      name: "an organization deny of auto leaves a requested bypass",
+      setup: { organization: [statement("deny", "auto")] },
       door: "create",
       mode: "bypass",
     },

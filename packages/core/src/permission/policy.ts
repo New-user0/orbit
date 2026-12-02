@@ -33,6 +33,11 @@ export interface Interface {
   /** Installs the policies' decision for as long as the scope is open. */
   readonly install: (refusal: Refusal, modes?: ModeRefusal) => Effect.Effect<void, never, Scope.Scope>
   readonly refuses: Refusal
+  /**
+   * The installed answer for a mode. `PermissionMode.availability` does not ask it: a new session's mode is decided
+   * before its Location's services (the policy plugin among them) have started, so availability ranks the same
+   * `statements` with `modeRefusal` itself. The permission.mode policy test asks both and pins that they agree.
+   */
   readonly refusesMode: ModeRefusal
 }
 

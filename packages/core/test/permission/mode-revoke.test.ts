@@ -2,12 +2,14 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Layer, Schedule, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
+import { ConfigPolicy } from "@orbit/schema/config/policy"
 import type { Permission } from "@orbit/schema/permission"
 import { Workspace } from "@orbit/schema/workspace"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
+import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
@@ -535,4 +537,142 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+})
+
+/** The server's process as the root guard reads it. A row changes it between a session's creation and its Location's start. */
+interface Host {
+  platform: NodeJS.Platform
+  uid: number | undefined
+  env: Record<string, string | undefined>
+}
+
+const denyBypass = Schema.decodeUnknownSync(ConfigPolicy.Info)({
+  action: "permission.mode",
+  resource: "bypass",
+  effect: "deny",
+})
+
+/** Sets the managed policy's file source, as a reload of the managed settings file sets it. */
+const managedFile = (state: { readonly statements?: ReadonlyArray<ConfigPolicy.Info>; readonly unreadable?: true }) =>
+  Effect.gen(function* () {
+    const policy = yield* ManagedPolicy.Service
+    yield* policy.set("file", { statements: [], restrictions: {}, ...state })
+  })
+
+describe("PermissionMode: every reason that turns bypass off moves a bypass session (permissions-5c T2)", () => {
+  // The revocation pass asks availability itself, so every reason that turns bypass off moves a kept bypass, not the
+  // managed flag alone. `change`: the Location's services run, then policy changes and the change is delivered.
+  // `start`: it changes while they do not run, and the pass runs when they start. A stored auto created after the
+  // bypass root moves at every pass, so once it has, the pass has handled the root. Mutations: decide the pass from the
+  // managed flag alone (every moved row keeps bypass); drop from availability the authored statements (the reload row
+  // keeps bypass), the organization's statements (the organization rows keep bypass), the unreadable managed file (the
+  // unreadable rows keep bypass), the root guard (the root row keeps bypass), or the sandbox switch (the sandboxed
+  // control moves).
+  const rows = [
+    {
+      name: "a user-scope statement a config reload adds",
+      when: "change" as const,
+      moved: true,
+      off: Effect.fn("off")(function* (setup: { readonly root: string }, sessionID: Session.ID) {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(setup.root, "config"), { recursive: true })
+          await fs.writeFile(
+            path.join(setup.root, "config", "orbit.json"),
+            JSON.stringify({ experimental: { policies: [denyBypass] } }),
+          )
+        })
+        const sessions = yield* Session.Service
+        const instances = yield* Instance.Service
+        const config = yield* instances.provide(yield* sessions.get(sessionID))(Config.Service.use(Effect.succeed))
+        // The reload publishes the change itself.
+        if (config.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
+        yield* config.reload()
+      }),
+    },
+    {
+      name: "an organization statement",
+      when: "change" as const,
+      moved: true,
+      off: Effect.fn("off")(function* (_setup: { readonly root: string }, sessionID: Session.ID) {
+        yield* managedFile({ statements: [denyBypass] })
+        yield* configUpdated(sessionID)
+      }),
+    },
+    {
+      name: "a managed settings file that cannot be read",
+      when: "change" as const,
+      moved: true,
+      off: Effect.fn("off")(function* (_setup: { readonly root: string }, sessionID: Session.ID) {
+        yield* managedFile({ unreadable: true })
+        yield* configUpdated(sessionID)
+      }),
+    },
+    {
+      name: "an organization statement at the Location's start",
+      when: "start" as const,
+      moved: true,
+      off: Effect.fn("off")(function* () {
+        yield* managedFile({ statements: [denyBypass] })
+      }),
+    },
+    {
+      name: "a managed settings file that cannot be read at the Location's start",
+      when: "start" as const,
+      moved: true,
+      off: Effect.fn("off")(function* () {
+        yield* managedFile({ unreadable: true })
+      }),
+    },
+    {
+      name: "a server that runs as root without ORBIT_SANDBOXED at the Location's start",
+      when: "start" as const,
+      moved: true,
+      off: Effect.fn("off")(function* (setup: { readonly host: Host }) {
+        setup.host.uid = 0
+      }),
+    },
+    // Control (class 14): the same root with the sandbox switch set keeps bypass.
+    {
+      name: "a server that runs as root with ORBIT_SANDBOXED=1 at the Location's start (control)",
+      when: "start" as const,
+      moved: false,
+      off: Effect.fn("off")(function* (setup: { readonly host: Host }) {
+        setup.host.uid = 0
+        setup.host.env.ORBIT_SANDBOXED = "1"
+      }),
+    },
+  ]
+  for (const row of rows)
+    it.live(`${row.moved ? "moves" : "keeps"} a bypass session: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const host: Host = { platform: "linux", uid: 1000, env: {} }
+        const built = yield* project([
+          PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(host))),
+        ])
+        const setup = { root: built.root, host }
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const kept = yield* sessions.create({ location: built.location, permissionMode: "bypass" })
+          if (row.when === "change") {
+            // The Location's own pass at its start leaves the root in bypass.
+            const first = yield* storedAuto(built.location)
+            yield* modes(kept.id)
+            yield* until(revocations(first.id).pipe(Effect.map((found) => found.length > 0)))
+            expect(yield* revocations(kept.id)).toEqual([])
+          }
+          const after = yield* storedAuto(built.location)
+          yield* row.off(setup, kept.id)
+          if (row.when === "start") yield* modes(kept.id)
+          yield* until(revocations(after.id).pipe(Effect.map((found) => found.length > 0)))
+          if (!row.moved) {
+            expect(yield* revocations(kept.id)).toEqual([])
+            expect(yield* rootMode(kept.id)).toBe("bypass")
+            return
+          }
+          expect(yield* revocations(kept.id)).toMatchObject([{ mode: "default", source: "policy" }])
+          expect((yield* sessions.get(kept.id)).permissionMode).toBe("default")
+          expect(yield* rootMode(kept.id)).toBe("default")
+        }).pipe(Effect.provide(built.stack))
+      }),
+    )
 })

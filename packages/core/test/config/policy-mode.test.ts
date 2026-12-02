@@ -7,6 +7,7 @@ import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { ConfigPolicyPlugin } from "@orbit/core/config/plugin/policy"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { PermissionPolicy } from "@orbit/core/permission/policy"
 import { Plugin } from "@orbit/core/plugin"
 import { PluginHost } from "@orbit/core/plugin/host"
@@ -18,7 +19,9 @@ import { PluginTestLayer } from "../plugin/fixture"
 // effect: "deny" }` refuses that mode, ranked by scope as the configuration policy plugin ranks every statement, with the
 // organization's statements last. Only bypass and auto can be turned off (the reference's two), so a statement for
 // another mode, or a pattern, is reported once at its path as not enforced and changes nothing (class 7). The plugin
-// installs the answer in `PermissionPolicy.refusesMode`, which availability asks without running a hook.
+// installs the answer in `PermissionPolicy.refusesMode`. `PermissionMode.availability` does not ask that: a session's
+// starting mode is decided before its Location's services (this plugin among them) have started, so availability ranks
+// the same statements itself from the Location's entries and the managed policy. Each row asks both, and they agree.
 
 const it = testEffect(PluginTestLayer)
 
@@ -51,8 +54,9 @@ const logged = <A, E, R>(lines: string[], body: Effect.Effect<A, E, R>) =>
 
 describe("permission.mode statements (permissions-5c T4)", () => {
   // Mutations: match the statement's action loosely (the permission-action control refuses bypass); rank by position
-  // instead of scope (the project allow lifts the user deny); leave out the organization's statements (the organization
-  // row allows bypass).
+  // instead of scope (the project allow lifts the user deny); leave out the organization's statements, in the plugin or
+  // in availability (the organization rows allow bypass); rank the organization's statements first (the organization
+  // row over a user allow allows bypass).
   const rows: ReadonlyArray<{
     readonly name: string
     readonly entries: () => Entry[]
@@ -137,6 +141,21 @@ describe("permission.mode statements (permissions-5c T4)", () => {
             expect(typeof bypass === "string").toBe(row.refused.bypass)
             expect(typeof policy.refusesMode("auto") === "string").toBe(row.refused.auto)
             if (row.names) expect(bypass).toContain(row.names)
+            // The production path, availability, over the same entries and the same managed policy: a refused mode is
+            // refused as managed with the same message, and auto, which nothing can run yet, is otherwise unsupported.
+            const inputs = {
+              process: { platform: "linux" as const, uid: 1000, env: {} },
+              policy: managed.current(),
+              entries: row.entries(),
+              allowBypass: true,
+            }
+            const available = PermissionMode.availability("bypass", inputs)
+            expect([available?.reason, available?.message]).toEqual(
+              row.refused.bypass ? ["managed", bypass] : [undefined, undefined],
+            )
+            const auto = PermissionMode.availability("auto", inputs)
+            expect(auto?.reason).toBe(row.refused.auto ? "managed" : "unsupported")
+            if (row.refused.auto) expect(auto?.message).toBe(policy.refusesMode("auto"))
             // The other modes can never be turned off.
             for (const other of ["default", "accept-edits", "plan", "dont-ask"] as const)
               expect(policy.refusesMode(other)).toBeUndefined()
