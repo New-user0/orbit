@@ -5,6 +5,7 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { ManagedPolicy } from "../managed-policy.js"
 import { PermissionMode } from "../permission/mode.js"
 import { ProjectTrust } from "../project-trust.js"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
@@ -81,6 +82,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const db = (yield* Database.Service).db
+    const policy = yield* ManagedPolicy.Service
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -150,7 +152,7 @@ export const layer = Layer.effect(
             // end is published, so a client that waits for idle and then selects again arms the next busy period. A
             // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work.
             if (outcome.type !== "interrupted" || outcome.reason !== "shutdown")
-              yield* PermissionMode.revert(bus, db, sessionID)
+              yield* PermissionMode.revert(bus, db, policy, sessionID)
             if (outcome.type === "succeeded") {
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
               return
@@ -208,7 +210,7 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node],
+  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node, ManagedPolicy.node],
 })
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */

@@ -8,6 +8,7 @@ import { Instance } from "@orbit/core/instance/service"
 import { Job } from "@orbit/core/job"
 import { KV } from "@orbit/core/kv"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
 import type { LocationServices } from "@orbit/core/location-services"
 import { Project } from "@orbit/core/project"
 import { ProjectTrust } from "@orbit/core/project-trust"
@@ -1465,6 +1466,7 @@ function buildExecution(
         Layer.provide(Layer.succeed(Bus.Service, bus)),
         Layer.provide(Layer.succeed(SessionStore.Service, store)),
         Layer.provide(Layer.succeed(Job.Service, jobs)),
+        Layer.provide(ManagedPolicy.layer),
         // Do not reuse the outer harness's selector with its already-captured Location map.
         Layer.provide(
           AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),

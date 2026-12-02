@@ -93,11 +93,14 @@ export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
  * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when that
  * selection entered or left plan, then to the mode and bypass availability it had before. The agent goes back only while
  * the session still runs as the agent the run's selection left it in, so that another client's agent switch outlives
- * the run; the mode is undone either way.
+ * the run; the mode is undone either way. Bypass is put back only while organization policy still allows it: policy that
+ * turned it off during the run undoes a target of bypass to default, and bypass availability to off, as starting a
+ * session does.
  */
 export const revert = Effect.fn("PermissionMode.revert")(function* (
   bus: Bus.Interface,
   db: Database.Interface["db"],
+  policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
   sessionID: SessionSchema.ID,
 ) {
   yield* locks.withLock(sessionID)(
@@ -115,9 +118,21 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (
         yield* Effect.logWarning("unreadable run-scoped permission mode, undone to default", { sessionID })
         return yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "default", source: "revert" })
       }
+      // Decided when the undo runs, since policy can turn bypass off after the run's selection recorded its target.
+      const bypassOff = policy.current().restrictions.disable_bypass_permissions === true
+      const withheld = restore.value.mode === "bypass" && bypassOff
+      if (withheld)
+        yield* Effect.logWarning("a run's undo to bypass is turned off by organization policy, undone to default", {
+          sessionID,
+        })
       const undo = [
         SessionEvent.PermissionModeSelected,
-        { sessionID, mode: restore.value.mode, allow_bypass: restore.value.allow_bypass, source: "revert" },
+        {
+          sessionID,
+          mode: withheld ? "default" : restore.value.mode,
+          allow_bypass: restore.value.allow_bypass && !bypassOff,
+          source: "revert",
+        },
       ] as const
       const agent = restore.value.agent
       if (agent === undefined || !(yield* leftByRun(db, sessionID, row.agent, agent)))
@@ -173,6 +188,7 @@ const leftByRun = Effect.fnUntraced(function* (
 export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (
   bus: Bus.Interface,
   db: Database.Interface["db"],
+  policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
 ) {
   const armed = yield* db
     .select({ id: SessionTable.id })
@@ -180,7 +196,7 @@ export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (
     .where(isNotNull(SessionTable.permission_run))
     .all()
     .pipe(Effect.orDie)
-  yield* Effect.forEach(armed, (row) => revert(bus, db, row.id), { discard: true })
+  yield* Effect.forEach(armed, (row) => revert(bus, db, policy, row.id), { discard: true })
 })
 
 /** Why a top-level session started in default instead of its configured mode, when it did. */

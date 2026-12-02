@@ -8,6 +8,7 @@ import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
 import { Instance } from "@orbit/core/instance"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
@@ -77,6 +78,7 @@ const start = Effect.fn("start")(function* (
     llm,
     sessions,
     bus,
+    policy: Context.get(context, ManagedPolicy.Service),
     sessionID,
     modes,
     observed,
@@ -349,6 +351,91 @@ describe("another client's selection during the run wins", () => {
           // What clients-ux-18's `expected` precondition compares a client's exit restore with: the run's mode is gone,
           // so that restore is refused as a conflict there.
           expect((yield* s.modes.state(s.sessionID)).mode).toBe(row.after)
+        }),
+      ROW_LIMIT,
+    )
+})
+
+// Class 8, another client's change without a selection on this session: organization policy turns bypass off while the
+// run's step is held. The undo decides the restore target's availability when it runs, as starting a session does, so it
+// never writes bypass that a selection at the same moment is refused. Mutations: write the restore target's mode as
+// recorded, and the first two rows end in bypass; write its bypass availability as recorded, and the third row keeps it;
+// withhold bypass whatever policy says, and the control row ends in default.
+const revoked: ReadonlyArray<{
+  readonly name: string
+  /** The mode the session is in when the run's selection records its restore target. */
+  readonly from: "bypass" | "default"
+  /** Whether policy turns bypass off during the run's busy period. */
+  readonly policy: boolean
+  /** How the busy period ends. */
+  readonly end: "succeeded" | "interrupted"
+  /** What the undo writes, which is then the session's mode in force and its bypass availability. */
+  readonly revert: { readonly mode: Permission.Mode; readonly allow_bypass: boolean }
+}> = [
+  {
+    name: "a restore target of bypass",
+    from: "bypass",
+    policy: true,
+    end: "succeeded",
+    revert: { mode: "default", allow_bypass: false },
+  },
+  {
+    name: "a restore target of bypass, in a busy period the person interrupts",
+    from: "bypass",
+    policy: true,
+    end: "interrupted",
+    revert: { mode: "default", allow_bypass: false },
+  },
+  {
+    name: "bypass availability, from default",
+    from: "default",
+    policy: true,
+    end: "succeeded",
+    revert: { mode: "default", allow_bypass: false },
+  },
+  {
+    name: "control: policy leaves bypass on",
+    from: "bypass",
+    policy: false,
+    end: "succeeded",
+    revert: { mode: "bypass", allow_bypass: true },
+  },
+]
+
+describe("policy that turns bypass off during the run", () => {
+  for (const row of revoked)
+    it.live(
+      `the undo puts back no bypass that policy turned off during the run: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start({ allowBypass: true })
+          const held = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", held))
+          if (row.from === "bypass") yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" })
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true })
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+
+          if (row.policy) {
+            yield* s.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+            // A selection of bypass at this moment is refused, and leaves the run's undo armed.
+            const refused = yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" }).pipe(Effect.flip)
+            expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+            expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true })
+          }
+          if (row.end === "interrupted") yield* s.sessions.interrupt(s.sessionID)
+          else yield* Deferred.succeed(held, undefined)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+          expect(s.observed).toEqual(["accept-edits"])
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toEqual([
+            { sessionID: s.sessionID, source: "revert", ...row.revert },
+          ])
+          expect(yield* s.armed()).toEqual({ run: null, mode: row.revert.mode })
+          const state = yield* s.modes.state(s.sessionID)
+          expect([state.mode, state.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+          expect((yield* s.modes.resolve(s.sessionID)).rootMode).toBe(row.revert.mode)
         }),
       ROW_LIMIT,
     )

@@ -6,6 +6,7 @@ import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import { ManagedPolicy } from "../../managed-policy.js"
 import { PermissionMode } from "../../permission/mode.js"
 import { Session } from "../../session.js"
 import { SessionEvent } from "../event.js"
@@ -74,6 +75,7 @@ export const layer = (options?: Options) =>
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
       const db = (yield* Database.Service).db
+      const policy = yield* ManagedPolicy.Service
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
@@ -208,7 +210,7 @@ export const layer = (options?: Options) =>
       return Service.of({
         resumeSuspendedSessions: Effect.gen(function* () {
           // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind.
-          yield* PermissionMode.revertAll(bus, db)
+          yield* PermissionMode.revertAll(bus, db, policy)
           const active = yield* execution.active
           const pending = yield* jobs.pendingBackground
           const children = pending.flatMap((background) =>
@@ -254,5 +256,14 @@ export const layer = (options?: Options) =>
 export const node = makeGlobalNode({
   service: Service,
   layer: layer(),
-  deps: [SessionStore.node, SessionExecution.node, Bus.node, Database.node, Job.node, Session.node, Instance.node],
+  deps: [
+    SessionStore.node,
+    SessionExecution.node,
+    Bus.node,
+    Database.node,
+    ManagedPolicy.node,
+    Job.node,
+    Session.node,
+    Instance.node,
+  ],
 })

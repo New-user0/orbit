@@ -303,6 +303,118 @@ describe("a run's selection across a restart", () => {
     )
 })
 
+// Class 8, another client's change without a selection on this session: the organization's managed settings turn
+// bypass off while the server is stopped. Startup recovery decides the restore target's availability when it undoes the
+// run, before it resumes the claimed execution, so the resumed step never runs in bypass that policy turned off.
+// Mutations: write the restore target's mode as recorded, and the first row resumes in bypass; write its bypass
+// availability as recorded, and the second row keeps it; withhold bypass whatever policy says, and the control row
+// resumes in default.
+const revokedRows: ReadonlyArray<{
+  readonly name: string
+  /** The mode the session is in when the run's selection records its restore target. */
+  readonly from: "bypass" | "default"
+  /** Whether the managed settings turn bypass off before the second server starts. */
+  readonly policy: boolean
+  /** What the undo writes, which the resumed step then runs under. */
+  readonly revert: { readonly mode: Permission.Mode; readonly allow_bypass: boolean }
+}> = [
+  { name: "a restore target of bypass", from: "bypass", policy: true, revert: { mode: "default", allow_bypass: false } },
+  {
+    name: "bypass availability, from default",
+    from: "default",
+    policy: true,
+    revert: { mode: "default", allow_bypass: false },
+  },
+  {
+    name: "control: policy leaves bypass on",
+    from: "bypass",
+    policy: false,
+    revert: { mode: "bypass", allow_bypass: true },
+  },
+]
+
+describe("a run's undo across a restart, after policy turned bypass off", () => {
+  for (const row of revokedRows)
+    it.live(
+      `startup recovery puts back no bypass that policy turned off: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {})
+
+          // The first server: the run's selection is armed from `from`, then the step is held until the server stops.
+          const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const held = yield* Deferred.make<void>()
+          yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+          const before = yield* Scope.make()
+          const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+          const sessions = Context.get(running, Session.Service)
+          const created = yield* sessions.create({
+            location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          if (row.from === "bypass") yield* selecting.select({ sessionID: created.id, mode: "bypass", source: "api" })
+          yield* selecting.select({ sessionID: created.id, mode: "accept-edits", source: "api", scope: "run" })
+          yield* sessions.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+          yield* first.wait(1)
+          yield* Scope.close(before, Exit.void)
+          if (row.policy)
+            yield* Effect.promise(() =>
+              fs.writeFile(
+                path.join(root, "managed", "managed-settings.json"),
+                JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+              ),
+            )
+
+          // The second server reads the managed settings as it starts. Its first step records the mode it runs under.
+          const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const after = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+          const again = Context.get(restarted, Session.Service)
+          const db = Context.get(restarted, Database.Service).db
+          const modes = yield* Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          const observed: Permission.Mode[] = []
+          yield* second.push(
+            Stream.fromEffect(
+              modes.resolve(created.id).pipe(
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+          )
+          yield* second.always(TestLLM.text("Done.", "text-done"))
+          expect((yield* armed(db, created.id))?.run).toEqual({ mode: row.from, allow_bypass: true })
+
+          yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+          yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+          yield* again.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+          expect(observed).toEqual([row.revert.mode])
+          expect(
+            (yield* eventRows(db, created.id))
+              .filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
+              .map((event) => event.data),
+          ).toEqual([{ sessionID: created.id, source: "revert", ...row.revert }])
+          expect(yield* armed(db, created.id)).toEqual({ run: null, mode: row.revert.mode })
+          const state = yield* modes.state(created.id)
+          expect([state.mode, state.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+          if (!row.policy) return
+          // The second server read the policy: a selection of bypass is refused there too.
+          const refused = yield* modes.select({ sessionID: created.id, mode: "bypass", source: "api" }).pipe(Effect.flip)
+          expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+        }),
+      60_000,
+    )
+})
+
 // Class 7: an arming this build cannot read costs only its own session. Startup recovery undoes it to default with one
 // log line and still resumes every claimed execution. Mutations: read the arming without decoding it, and recovery dies
 // before it resumes anything; skip an unreadable arming, and it stays armed.
