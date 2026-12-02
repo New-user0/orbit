@@ -73,6 +73,9 @@ import { Job } from "./job.js"
 import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import { ManagedPolicy } from "./managed-policy.js"
+import { PermissionMode } from "./permission/mode.js"
+import { PlanMode } from "./plan-mode.js"
 
 // get project -> project.locations
 //
@@ -97,7 +100,18 @@ type CreateBaseInput = {
   permissions?: Permission.Ruleset
 }
 type CreateInput = CreateBaseInput &
-  ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
+  (
+    | {
+        location: Location.Ref
+        parentID?: never
+        /** The mode the session starts in. Without one, the Location's configured `permission_mode`, else default. */
+        permissionMode?: Permission.Mode
+        /** Whether bypass may be selected later. Starting in bypass implies it. */
+        allowBypass?: boolean
+      }
+    // A subagent session follows its top-level session's mode.
+    | { parentID: SessionSchema.ID; location?: never; permissionMode?: never; allowBypass?: never }
+  )
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
 
@@ -136,7 +150,9 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<{
     readonly data: SessionSchema.Info[]
   }>
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<SessionSchema.Info, NotFoundError | PermissionMode.UnavailableError>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
@@ -289,6 +305,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const policy = yield* ManagedPolicy.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
 
@@ -302,34 +319,62 @@ const layer = Layer.effect(
         const location = parent?.location ?? input.location
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
+        // Decided before anything is written, so a requested mode that policy turns off leaves no session behind.
+        const start =
+          input.parentID === undefined
+            ? yield* PermissionMode.starting(locations, policy, location, {
+                sessionID,
+                requested: input.permissionMode,
+                allowBypass: input.allowBypass,
+              })
+            : undefined
+        // Plan is the plan agent. A session in default with bypass unavailable needs no selection event.
+        const selection: Bus.PublishInput[] =
+          start !== undefined && ((start.mode !== "default" && start.mode !== "plan") || start.allowBypass)
+            ? [
+                [
+                  SessionEvent.PermissionModeSelected,
+                  {
+                    sessionID,
+                    mode: start.mode === "plan" ? "default" : start.mode,
+                    source: start.source,
+                    ...(start.allowBypass ? { allow_bypass: true } : {}),
+                  },
+                  { location },
+                ],
+              ]
+            : []
         const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
-          .publish(
-            SessionEvent.Created,
-            {
-              sessionID,
-              slug: Slug.create(),
-              version: app.version,
-              projectID: project.id,
-              parentID: input.parentID,
-              location,
-              subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
-              title: input.title,
-              agent: input.agent,
-              // Children inherit metadata and permissions the way they inherit
-              // location, so host policies that read them treat the family uniformly.
-              metadata: input.metadata ?? parent?.metadata,
-              permissions: input.permissions ?? parent?.permissions,
-              model: input.model
-                ? {
-                    id: Model.ID.make(input.model.id),
-                    providerID: input.model.providerID,
-                    variant: input.model.variant,
-                  }
-                : undefined,
-            },
-            { location },
-          )
+          .publishAll([
+            [
+              SessionEvent.Created,
+              {
+                sessionID,
+                slug: Slug.create(),
+                version: app.version,
+                projectID: project.id,
+                parentID: input.parentID,
+                location,
+                subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
+                title: input.title,
+                agent: start?.mode === "plan" ? PlanMode.agent : input.agent,
+                // Children inherit metadata and permissions the way they inherit
+                // location, so host policies that read them treat the family uniformly.
+                metadata: input.metadata ?? parent?.metadata,
+                permissions: input.permissions ?? parent?.permissions,
+                model: input.model
+                  ? {
+                      id: Model.ID.make(input.model.id),
+                      providerID: input.model.providerID,
+                      variant: input.model.variant,
+                    }
+                  : undefined,
+              },
+              { location },
+            ],
+            ...selection,
+          ])
           .pipe(
             Effect.as({ type: "created" } as const),
             Effect.catchDefect((defect) => {
@@ -588,6 +633,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionMove.node,
     SessionProjector.node,
     LocationServiceMap.node,
+    ManagedPolicy.node,
     FSUtil.node,
     App.node,
   ],

@@ -23,6 +23,7 @@ import sessionViewedStateMigration from "@orbit/core/database/migration/20260819
 import sessionRetentionMigration from "@orbit/core/database/migration/20261024013745_session_retention"
 import sessionRemovedMigration from "@orbit/core/database/migration/20261024071601_session_removed"
 import sessionCostMigration from "@orbit/core/database/migration/20261101042827_session_cost"
+import permissionModeMigration from "@orbit/core/database/migration/20261129141806_permission_mode"
 import { SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
@@ -295,13 +296,32 @@ describe("DatabaseMigration", () => {
         yield* DatabaseMigration.applyOnly(db, [sessionCostMigration])
 
         const names = (table: string) =>
-          db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`).pipe(
-            Effect.map((columns) => columns.map((column) => column.name)),
-          )
+          db
+            .all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`)
+            .pipe(Effect.map((columns) => columns.map((column) => column.name)))
         expect(yield* names("session_v2")).toEqual(expect.arrayContaining(["lines_added", "lines_removed"]))
         expect(yield* names("session_usage")).toEqual(expect.arrayContaining(["provider_id", "model_id"]))
         const old = yield* db.all<{ lines_added: number | null }>(sql`SELECT lines_added FROM session_v2`)
         expect(old).toEqual([{ lines_added: null }])
+      }),
+    )
+  })
+
+  // Mutation: drop any of the three columns; the row a session had before reads them as null (default, no bypass).
+  test("adds the permission mode columns to an existing database, empty for its sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_old')`)
+
+        yield* DatabaseMigration.applyOnly(db, [permissionModeMigration])
+        yield* DatabaseMigration.applyOnly(db, [permissionModeMigration])
+
+        const old = yield* db.all<Record<string, unknown>>(
+          sql`SELECT permission_mode, allow_bypass, permission_run FROM session_v2`,
+        )
+        expect(old).toEqual([{ permission_mode: null, allow_bypass: null, permission_run: null }])
       }),
     )
   })
