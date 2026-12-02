@@ -21,6 +21,8 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 // server that answers with a set-title sequence, a C1 control sequence, DEL and a right-to-left override, and read the
 // bytes each one wrote. A plain value beside the hostile one is the control that shows the answer reached the output.
 const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f‮end"
+// An integration name is shown beside the label, so it gets its own marker.
+const integrationName = "i\u001b]0;integration\u0007"
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-dump-handlers-")))
 const answers = new Map<string, unknown>([
   ["/api/config", [{ scope: "flag", info: { username: hostile, shell: "plain-shell" } }]],
@@ -28,14 +30,37 @@ const answers = new Map<string, unknown>([
     "/api/experimental/session/ses_dump/export",
     { data: { info: { id: "ses_dump", title: hostile }, messages: [{ text: "plain-text" }] } },
   ],
-  ["/api/experimental/session/stats", { data: { sessions: 1, tools: { usage: [{ name: hostile }, { name: "plain" }] } } }],
-  ["/api/agent", { data: [{ id: "b", description: hostile }, { id: "a", description: "plain" }] }],
+  [
+    "/api/experimental/session/stats",
+    { data: { sessions: 1, tools: { usage: [{ name: hostile }, { name: "plain" }] } } },
+  ],
+  [
+    "/api/agent",
+    {
+      data: [
+        { id: "b", description: hostile },
+        { id: "a", description: "plain" },
+      ],
+    },
+  ],
   ["/api/model/default", { data: {} }],
   [
     "/api/integration",
-    { data: [{ id: "dump", name: "Dump", connections: [{ type: "credential", id: "cred_dump", label: hostile }] }] },
+    {
+      data: [
+        { id: "dump", name: integrationName, connections: [{ type: "credential", id: "cred_dump", label: hostile }] },
+      ],
+    },
   ],
-  ["/api/credential", { data: [{ id: "cred_dump", label: hostile }, { id: "cred_plain", label: "plain" }] }],
+  [
+    "/api/credential",
+    {
+      data: [
+        { id: "cred_dump", label: hostile },
+        { id: "cred_plain", label: "plain" },
+      ],
+    },
+  ],
 ])
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -138,6 +163,11 @@ test.each([
   )
 
   expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
-  if (row.format === "json") expect(strings(JSON.parse(output))).toContain(hostile)
-  else expect(output).toContain("\\x1b]0;pwned")
+  if (row.format === "json") {
+    expect(strings(JSON.parse(output))).toContain(hostile)
+    expect(strings(JSON.parse(output))).toContain(integrationName)
+    return
+  }
+  expect(output).toContain("\\x1b]0;pwned")
+  expect(output).toContain("\\x1b]0;integration")
 })
