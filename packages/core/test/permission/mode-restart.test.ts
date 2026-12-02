@@ -2,36 +2,19 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Scope, Stream } from "effect"
-import { LanguageModel, LLMClient } from "@orbit/ai"
-import { OpenAIChat } from "@orbit/ai/protocols/openai-chat"
 import { TestLLM } from "@orbit/ai/testing"
 import { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
-import { llmClient } from "@orbit/core/effect/app-node-platform"
-import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
-import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
-import { Job } from "@orbit/core/job"
-import { KV } from "@orbit/core/kv"
-import { Location } from "@orbit/core/location"
-import { ManagedPolicy } from "@orbit/core/managed-policy"
-import { ManagedSettings } from "@orbit/core/managed-settings"
 import { PermissionMode } from "@orbit/core/permission/mode"
-import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
-import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
-import { SessionProjector } from "@orbit/core/session/projector"
-import { SessionRunnerModel } from "@orbit/core/session/runner/model"
-import { SessionStore } from "@orbit/core/session/store"
-import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Global } from "@orbit/util/global"
-import { repository } from "../fixture/git"
-import { offlineModels } from "../fixture/models"
+import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { MODE_EVENT, STARTED_EVENT, armed, eventRows, runSelect } from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -39,54 +22,6 @@ import { testEffect } from "../lib/effect"
 // database file and recovers the claimed execution.
 
 const it = testEffect(Layer.empty)
-
-const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "mode-restart", provider: "test", route: OpenAIChat.route }),
-  {
-    capabilities: { tools: true, input: ["text"], output: ["text"] },
-    cost: [],
-    limit: { context: 200_000, output: 8_192 },
-  },
-)
-
-/** One server process over the files under `root`: the real Session, execution, restart recovery and Location services. */
-const server = (root: string, llm: TestLLM.TestInterface) =>
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionProjector.node,
-      SessionStore.node,
-      Session.node,
-      SessionExecution.node,
-      SessionRestart.node,
-      Job.node,
-      KV.node,
-      ManagedSettings.node,
-      ManagedPolicy.node,
-      Instance.node,
-    ]),
-    [
-      Database.node.replace(Database.configured({ path: path.join(root, "orbit.sqlite") })),
-      Bus.node.replace(Bus.configured({ persist: true })),
-      Global.node.replace(
-        Global.layerWith({
-          home: path.join(root, "home"),
-          config: path.join(root, "config"),
-          data: path.join(root, "data"),
-          state: path.join(root, "state"),
-          cache: path.join(root, "cache"),
-        }),
-      ),
-      ManagedSettings.node.replace(ManagedSettings.configured({ directory: path.join(root, "managed") })),
-      Watcher.node.replace(Watcher.configured({ enabled: false })),
-      offlineModels,
-      llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-      SessionRunnerModel.node.replace(
-        Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) }),
-      ),
-    ],
-  )
 
 const rows: ReadonlyArray<{
   readonly name: string
@@ -132,30 +67,20 @@ describe("PermissionMode across a restart", () => {
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
-          const repo = path.join(root, "repo")
-          yield* repository(repo)
-          yield* Effect.promise(async () => {
-            await fs.mkdir(path.join(root, "managed"))
-            await fs.mkdir(path.join(root, "config"))
-            await fs.writeFile(
-              path.join(root, "config", "orbit.json"),
-              JSON.stringify({
-                ...(row.editRule === undefined
-                  ? {}
-                  : { permissions: [{ action: "Edit", resource: "*", effect: row.editRule }] }),
-                ...(row.defaultAgent === undefined ? {} : { default_agent: row.defaultAgent }),
-              }),
-            )
+          const location = yield* modeServerFiles(root, {
+            ...(row.editRule === undefined
+              ? {}
+              : { permissions: [{ action: "Edit", resource: "*", effect: row.editRule }] }),
+            ...(row.defaultAgent === undefined ? {} : { default_agent: row.defaultAgent }),
           })
-          const location = Location.Ref.make({ directory: AbsolutePath.make(repo) })
-          const target = path.join(repo, "notes.txt")
+          const target = path.join(location.directory, "notes.txt")
 
           // The first server: the mode is selected, then the step is held until the server stops.
           const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
           const held = yield* Deferred.make<void>()
           yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
           const before = yield* Scope.make()
-          const running = yield* Layer.buildWithScope(server(root, first), before)
+          const running = yield* Layer.buildWithScope(modeServer(root, first), before)
           const sessions = Context.get(running, Session.Service)
           const instances = Context.get(running, Instance.Service)
           const created = yield* sessions.create({
@@ -175,7 +100,7 @@ describe("PermissionMode across a restart", () => {
           yield* second.always(TestLLM.text("Done.", "text-done"))
           const after = yield* Scope.make()
           yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
-          const restarted = yield* Layer.buildWithScope(server(root, second), after)
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
           const again = Context.get(restarted, Session.Service)
           const bus = Context.get(restarted, Bus.Service)
           const reopened = yield* again.get(created.id)
@@ -217,6 +142,138 @@ describe("PermissionMode across a restart", () => {
             .flatMap((message) => (message.type === "assistant" ? message.content : []))
             .find((part) => part.type === "tool" && part.name === "Write")
           expect(write).toMatchObject({ type: "tool", state: { status: "error" } })
+          expect(
+            yield* Effect.promise(() =>
+              fs.access(target).then(
+                () => true,
+                () => false,
+              ),
+            ),
+          ).toBe(false)
+        }),
+      60_000,
+    )
+})
+
+// permissions-5b-p3 T15, forced timing (§2.11): a run's selection that a stopped server could not undo is undone when
+// the next server starts, before it resumes any claimed execution, so the recovered step runs in the restored mode. The
+// recovered step records the mode in force when it runs, which is what its permission checks read (permissions-7-p1
+// turns that mode into decisions).
+const runRows: ReadonlyArray<{
+  readonly name: string
+  readonly scope?: "run"
+  /** Whether the first server stops in the middle of a step, rather than idle after the selection. */
+  readonly midTurn: boolean
+  readonly stored: Permission.Mode
+  readonly reverts: number
+}> = [
+  // Mutation: undo the run's selection after recovery resumes executions. The recovered step then runs in bypass.
+  { name: "killed mid-turn", scope: "run", midTurn: true, stored: "default", reverts: 1 },
+  // Armed, and no busy period ever started.
+  { name: "killed while idle", scope: "run", midTurn: false, stored: "default", reverts: 1 },
+  // Control: a selection without the run scope stays across the restart.
+  { name: "a selection without the run scope", midTurn: true, stored: "bypass", reverts: 0 },
+]
+
+describe("a run's selection across a restart", () => {
+  for (const row of runRows)
+    it.live(
+      `a run killed mid-turn is reverted at startup recovery, before the execution resumes: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {
+            permissions: [{ action: "Edit", resource: "*", effect: "ask" }],
+          })
+          const target = path.join(location.directory, "notes.txt")
+
+          // The first server: bypass is selected, then the step is held until the server stops.
+          const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const held = yield* Deferred.make<void>()
+          yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+          const before = yield* Scope.make()
+          const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+          const sessions = Context.get(running, Session.Service)
+          const created = yield* sessions.create({
+            location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          yield* runSelect(selecting)({ sessionID: created.id, mode: "bypass", source: "api", scope: row.scope })
+          if (row.midTurn) {
+            yield* sessions.prompt({ sessionID: created.id, text: "Write notes.txt" })
+            yield* first.wait(1)
+          }
+          // Shutdown interruption keeps the execution claim, as a server that stops mid-step does.
+          yield* Scope.close(before, Exit.void)
+
+          // The second server, over the same database. Its first step records the mode it runs under, then writes.
+          const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const after = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+          const again = Context.get(restarted, Session.Service)
+          const bus = Context.get(restarted, Bus.Service)
+          const db = Context.get(restarted, Database.Service).db
+          const modes = yield* Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          const observed: Permission.Mode[] = []
+          const write = row.scope === "run"
+          yield* second.push(
+            Stream.fromEffect(
+              modes.resolve(created.id).pipe(
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(
+              Stream.flatMap(() =>
+                Stream.fromIterable(
+                  write
+                    ? TestLLM.tool("call-write", "Write", { file_path: target, content: "notes\n" })
+                    : TestLLM.text("Done.", "text-done"),
+                ),
+              ),
+            ),
+          )
+          yield* second.always(TestLLM.text("Done.", "text-done"))
+          const firstAsk = yield* Deferred.make<Permission.Request>()
+          yield* bus.subscribe(Permission.Event.Asked).pipe(
+            Stream.runForEach((event) => Deferred.succeed(firstAsk, event.data)),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const startedBefore = (yield* eventRows(db, created.id)).filter((event) => event.type === STARTED_EVENT)
+
+          yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+          if (row.midTurn && write) {
+            const request = yield* Deferred.await(firstAsk).pipe(Effect.timeout("30 seconds"))
+            expect(request).toMatchObject({ sessionID: created.id, action: "Edit" })
+          }
+          if (row.midTurn && !write) {
+            yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+            yield* again.wait(created.id).pipe(Effect.timeout("30 seconds"))
+          }
+
+          const events = yield* eventRows(db, created.id)
+          const reverts = events.filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
+          expect(reverts).toHaveLength(row.reverts)
+          expect(yield* armed(db, created.id)).toEqual({ run: null, mode: row.stored })
+          if (!row.midTurn) {
+            // Nothing was claimed, so nothing is resumed.
+            expect(events.filter((event) => event.type === STARTED_EVENT)).toEqual(startedBefore)
+            expect(yield* second.requests()).toEqual([])
+            return
+          }
+          expect(observed).toEqual([row.stored])
+          if (!write) return
+          // The undo is written before the recovered execution starts.
+          const resumed = events.filter((event) => event.type === STARTED_EVENT).at(-1)
+          expect(resumed?.seq).toBeGreaterThan(startedBefore.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER)
+          expect(reverts[0]?.seq).toBeLessThan(resumed?.seq ?? -1)
           expect(
             yield* Effect.promise(() =>
               fs.access(target).then(
