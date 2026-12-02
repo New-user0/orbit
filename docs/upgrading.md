@@ -3208,12 +3208,13 @@ it is made, or else the next one to start, and the server puts back the mode, by
 selection entered or left plan, the agent the session had before. The undo is written when that busy period ends,
 whether it finished, failed or the person stopped it, and before the session can be seen idle, so a client that waits
 for idle and then selects the run's mode again before its next prompt sets it for that prompt's busy period. Prompts
-queued while the busy period runs stay inside it. Sending the run's selection again while one is waiting to be undone
-keeps the first target. If the server stops before the busy period ends, the next server start undoes every such
-selection before it resumes any work. Any selection made without the scope while one is waiting, by another client or
-by organization policy, cancels the undo, so it is never overwritten, even when it selects plan or the mode the run
-already set. A run that selects a mode and is stopped before it sends any prompt, while the server keeps running,
-leaves the selection in place until the session's next busy period ends.
+that the busy period's work delivers before it ends stay inside it. Sending the run's selection again while one is
+waiting to be undone keeps the first target and belongs to that same busy period, so it is undone with it. If the
+server stops before the busy period ends, the next server start undoes every such selection before it resumes any
+work. Any selection made without the scope while one is waiting, by another client or by organization policy, cancels
+the undo, so it is never overwritten, even when it selects plan or the mode the run already set. A run that selects a
+mode and is stopped before it sends any prompt, while the server keeps running, leaves the selection in place until the
+session's next busy period ends.
 
 **Affects:** code built on `@orbit/core` that selects a mode for a headless run.
 
