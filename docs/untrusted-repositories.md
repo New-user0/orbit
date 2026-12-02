@@ -489,13 +489,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   reaches the plan file path or reminder text. The fields that lowering sends to the model as user text without
   escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
   for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
-  a shell row's command and a `location-switched` row's directory. An imported `system` row is stored as a synthetic row
+  a shell row's command and a `location-switched` row's directory. A prompt's skills' text and its text are escaped
+  together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat adapter joins a user
+  message's text parts with nothing: a tag cut across two of those fields is escaped in the field that holds its `<`,
+  whether the parts are joined with nothing or with a line break. An imported `system` row is stored as a synthetic row
   with its text escaped, so it reaches the model as user text and never as a system message, and an imported native
   compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line, so the
   transcript it stands for is replayed in its place. Proof: `core/test/session-transfer.test.ts` (each part, with
   controls: a known agent kept, an ID Orbit made accepted, a live shell notice escaped the same way; "imported text
-  cannot forge an envelope, field by field" has one row per field above, "an imported system row reaches the model as
-  user text", "an imported native compaction window is dropped, and its transcript kept") and
+  cannot forge an envelope, field by field" has one row per field above and a row each for a tag split between two
+  skills' texts and between the last skill's text and the prompt's text, and checks each lowered message's text parts
+  joined with nothing and with a line break; "an imported system row reaches the model as user text", "an imported
+  native compaction window is dropped, and its transcript kept") and
   `server/test/session-import.test.ts` ("refuses an imported session ID Orbit could not have made, as an invalid
   request"). Assistant text and tool input reach the model in the assistant's role and are not escaped on import.
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a

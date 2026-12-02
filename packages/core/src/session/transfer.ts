@@ -28,6 +28,7 @@ import { Snapshot } from "../snapshot.js"
 import { Slug } from "../util/slug.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
+import { ReminderText } from "./reminder-text.js"
 import { SessionProjector } from "./projector.js"
 import { SessionProviderContext } from "./provider-context.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
@@ -234,9 +235,9 @@ export const node = makeGlobalNode({
 // stores it. The stored text never holds a control or bidi character, and `body` leaves text it already escaped as it
 // is, since it does not touch a backslash. Every string that lowering sends to the model as user text without escaping
 // it loses every envelope look-alike (class 5), escaped as a live shell or subagent row is when lowered: a synthetic
-// row's text, most of which Orbit lowers as its own envelopes, a prompt's text and its skills' text, a skill row's text,
-// a shell row's command and a moved session's directory. The escape leaves no `<` of a tag behind, so a row escaped
-// again when lowered reads the same.
+// row's text, most of which Orbit lowers as its own envelopes, a prompt's text and its skills' text (escaped together),
+// a skill row's text, a shell row's command and a moved session's directory. The escape leaves no `<` of a tag behind,
+// so a row escaped again when lowered reads the same.
 function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
   if (message.type === "recap") return { ...message, text: body(message.text) }
   if (message.type === "synthetic" || message.type === "skill") return { ...message, text: neutralize(message.text) }
@@ -250,14 +251,23 @@ function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
       description: message.description,
       time: message.time,
     }
-  if (message.type === "user")
+  if (message.type === "user") {
+    // Lowering sends the skills' text and then the prompt's text as parts of one user message, and a chat adapter joins
+    // those parts, so they are escaped together: a tag cut across two fields is escaped in the field that holds its `<`.
+    // A skill without text, which lowering leaves out, stands in as an empty part: it adds nothing to the parts joined
+    // with nothing, and only a second line break beside one to the parts joined with a line break, so no match moves.
+    const parts = ReminderText.neutralizeParts([
+      ...(message.skills ?? []).map((skill) => skill.text ?? ""),
+      message.text,
+    ])
     return {
       ...message,
-      text: neutralize(message.text),
-      skills: message.skills?.map((skill) =>
-        skill.text === undefined ? skill : { ...skill, text: neutralize(skill.text) },
+      text: parts[parts.length - 1],
+      skills: message.skills?.map((skill, index) =>
+        skill.text === undefined ? skill : { ...skill, text: parts[index] },
       ),
     }
+  }
   if (message.type === "shell") return { ...message, command: neutralize(message.command) }
   if (message.type === "location-switched")
     return {
