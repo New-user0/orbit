@@ -2,12 +2,13 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { DateTime, Effect, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
 import { Config } from "@orbit/core/config"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
+import { Credential } from "@orbit/core/credential"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventSequenceTable, EventTable } from "@orbit/core/event/sql"
@@ -26,7 +27,11 @@ import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
+import { WellKnown } from "@orbit/core/wellknown"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
@@ -52,6 +57,9 @@ const server = Effect.fn("server")(function* (
     /** What the user's global `orbit.json` says. */
     readonly globalConfig?: Record<string, unknown>
     readonly locations?: Layer.Layer<LocationServiceMap.Service>
+    /** What the managed settings file says beside the policy flag. */
+    readonly managed?: Record<string, unknown>
+    readonly replacements?: LayerNode.Replacements
   } = {},
 ) {
   const root = (yield* tmpdirScoped()).path
@@ -64,10 +72,13 @@ const server = Effect.fn("server")(function* (
       await fs.mkdir(path.join(root, "config"), { recursive: true })
       await fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(options.globalConfig))
     }
-    if (options.bypassDisabled)
+    if (options.bypassDisabled || options.managed)
       await fs.writeFile(
         path.join(root, "managed", "managed-settings.json"),
-        JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+        JSON.stringify({
+          ...options.managed,
+          ...(options.bypassDisabled ? { managed: { disable_bypass_permissions: true } } : {}),
+        }),
       )
     if (options.config) await fs.writeFile(path.join(repo, "orbit.json"), JSON.stringify(options.config))
   })
@@ -104,10 +115,49 @@ const server = Effect.fn("server")(function* (
       ),
       offlineModels,
       ...(options.locations === undefined ? [] : [LocationServiceMap.node.replace(options.locations)]),
+      ...(options.replacements ?? []),
     ],
   )
   return { root, location: Location.Ref.make({ directory: AbsolutePath.make(repo) }), stack, watched }
 })
+
+/**
+ * The Location's real config node, which also runs `hooks.build` while one is built and `hooks.release` when its scope
+ * closes, for a test to hold either moment open.
+ */
+const hookedConfig = (hooks: { readonly build?: Effect.Effect<void>; readonly release?: Effect.Effect<void> }) =>
+  Config.node.replace(
+    makeLocationNode({
+      service: Config.Service,
+      layer: Layer.merge(
+        Config.layer(),
+        Layer.effectDiscard(
+          (hooks.build ?? Effect.void).pipe(Effect.andThen(Effect.addFinalizer(() => hooks.release ?? Effect.void))),
+        ),
+      ),
+      deps: [
+        Watcher.node,
+        Bus.node,
+        FSUtil.node,
+        Global.node,
+        Location.node,
+        Credential.node,
+        ManagedSettings.node,
+        WellKnown.node,
+        WorkspaceTrust.node,
+      ],
+    }),
+  )
+
+/** The first time it runs, signals `reached` and waits for `gate`; every later run passes straight through. */
+const once = (reached: Deferred.Deferred<void>, gate: Deferred.Deferred<void>) => {
+  const state = { first: true }
+  return Effect.suspend(() => {
+    if (!state.first) return Effect.void
+    state.first = false
+    return Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+  })
+}
 
 /** Every log line written while `body` runs, with its annotations, as text. */
 const logged = <A, E, R>(lines: string[], body: Effect.Effect<A, E, R>) =>
@@ -408,6 +458,29 @@ describe("Session.create and the starting mode", () => {
         }),
     )
 
+  // The managed settings file outranks every other scope, whichever mode either names. Mutation: take the first config
+  // that sets a mode (the project's bypass wins).
+  for (const row of [
+    { managed: { permission_mode: "default" }, config: { permission_mode: "bypass" }, mode: "default" },
+    { managed: { permission_mode: "accept-edits" }, config: { permission_mode: "bypass" }, mode: "accept-edits" },
+    { managed: undefined, config: { permission_mode: "bypass" }, mode: "bypass" },
+  ] as const)
+    it.live(
+      `starts in ${row.mode} when the managed settings say ${row.managed?.permission_mode ?? "nothing"} and the project's config says bypass`,
+      () =>
+        Effect.gen(function* () {
+          const setup = yield* server({ managed: row.managed, config: row.config })
+          yield* Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const created = yield* sessions.create({ location: setup.location })
+            expect(created.permissionMode).toBe(row.mode)
+            expect(yield* modeEvents(created.id)).toMatchObject(
+              row.mode === "default" ? [] : [{ mode: row.mode, source: "config" }],
+            )
+          }).pipe(Effect.provide(setup.stack))
+        }),
+    )
+
   it.live("a plan session that may use bypass keeps default as its mode and records that bypass is available", () =>
     Effect.gen(function* () {
       const setup = yield* server()
@@ -458,8 +531,97 @@ describe("Session.create and the Location's services", () => {
     }),
   )
 
-  // The config is borrowed for each creation and closed when the last borrow ends, so creations that start while another
-  // one's borrow is closing share it or build it again, and every one reads the folder's mode.
+  // The config is borrowed for each creation and closed when the last borrow ends. A creation that starts while another
+  // one's borrow is closing builds the config again rather than taking the one being closed, so it does not wait for that
+  // close. The first borrow's close is held open here until the second creation has finished. Mutation: keep an idle
+  // config (the close never comes).
+  it.live("a creation that starts while another one's config is closing reads the mode without waiting for it", () =>
+    Effect.gen(function* () {
+      const closing = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const setup = yield* server({
+        config: { permission_mode: "accept-edits" },
+        replacements: [hookedConfig({ release: once(closing, gate) })],
+      })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const first = yield* sessions.create({ location: setup.location }).pipe(Effect.forkChild)
+        yield* Deferred.await(closing)
+        const second = yield* sessions.create({ location: setup.location })
+        expect(second.permissionMode).toBe("accept-edits")
+        // The first creation is still inside its config's close.
+        expect(first.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(gate, undefined)
+        expect((yield* Fiber.join(first)).permissionMode).toBe("accept-edits")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A Location whose services are still starting is not waited for: the creation reads the config alone. The services'
+  // own config build is held here until the creation has finished. Mutation: read the Location's services whenever they
+  // are in the map, finished or not (the creation waits on the held boot).
+  it.live("a creation does not wait for a Location whose services are still starting", () =>
+    Effect.gen(function* () {
+      const booting = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const armed = { build: Effect.void }
+      const setup = yield* server({
+        config: { permission_mode: "accept-edits" },
+        replacements: [hookedConfig({ build: Effect.suspend(() => armed.build) })],
+      })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location })
+        // The next config built is the one the Location's services start with.
+        armed.build = once(booting, gate)
+        const boot = yield* modes(created.id).pipe(Effect.forkChild)
+        yield* Deferred.await(booting)
+        const second = yield* sessions.create({ location: setup.location })
+        expect(second.permissionMode).toBe("accept-edits")
+        expect(boot.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(gate, undefined)
+        const service = yield* Fiber.join(boot)
+        expect((yield* service.state(created.id)).mode).toBe("accept-edits")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A creation in a Location whose services run reads their live config and does not load the config again. Each load
+  // logs the folder's invalid `username` once, which counts the loads. Mutation: always load the config alone.
+  it.live("reads a running Location's live config instead of loading the folder's config for each session", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ config: { permission_mode: "accept-edits", username: 5 } })
+      const lines: string[] = []
+      const loads = () =>
+        lines.filter((line) => line.includes("configuration normalization diagnostic") && line.includes("username"))
+          .length
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location })
+          // Control: while the services are not running, each creation loads the config.
+          const before = loads()
+          expect(before).toBeGreaterThan(0)
+          yield* sessions.create({ location: setup.location })
+          expect(loads()).toBe(before * 2)
+          // Start the Location's services; they load the config once for themselves.
+          const service = yield* modes(created.id)
+          expect((yield* service.state(created.id)).mode).toBe("accept-edits")
+          const running = loads()
+          const later = yield* Effect.forEach(
+            Array.from({ length: 3 }),
+            () => sessions.create({ location: setup.location }),
+            { concurrency: "unbounded" },
+          )
+          expect(later.map((session) => session.permissionMode)).toEqual(later.map(() => "accept-edits"))
+          expect(loads()).toBe(running)
+        }).pipe(Effect.provide(setup.stack)),
+      )
+    }),
+  )
+
+  // Sessions created together in one folder each read its mode, whether they share a borrow or build their own.
   it.live("reads the configured mode for sessions created together in one folder", () =>
     Effect.gen(function* () {
       const setup = yield* server({ config: { permission_mode: "accept-edits" } })

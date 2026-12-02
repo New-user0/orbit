@@ -80,8 +80,19 @@ export function buildLocationServiceMap(
       )
       const map = {
         ...inner,
+        // A Location whose services have started has a live config, so that one is read rather than loading the folder's
+        // files (and any remote config) again. One that is still starting is not waited for.
         config: (ref: Location.Ref) =>
-          configs.contextEffect(LocationServiceMap.canonical(ref)).pipe(Effect.map(Context.get(Config.Service))),
+          Effect.gen(function* () {
+            const key = LocationServiceMap.canonical(ref)
+            // A boot that finished set its `close`; one invalidated since gives none or a failure, read as not running.
+            const live =
+              Option.getOrUndefined(MutableHashMap.get(builds, key))?.close === undefined
+                ? Option.none()
+                : yield* inner.contextEffectOption(key).pipe(Effect.orElseSucceed(Option.none))
+            if (Option.isSome(live)) return Context.get(live.value, Config.Service)
+            return Context.get(yield* configs.contextEffect(key), Config.Service)
+          }),
         get: (ref: Location.Ref) => inner.get(LocationServiceMap.canonical(ref)),
         contextEffect: (ref: Location.Ref) => inner.contextEffect(LocationServiceMap.canonical(ref)),
         contextEffectOption: (ref: Location.Ref) => inner.contextEffectOption(LocationServiceMap.canonical(ref)),
