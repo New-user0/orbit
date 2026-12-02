@@ -3206,11 +3206,18 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 `orb session import` and `POST /api/experimental/session/import` used to copy a session file's permission rules, agent
 and model into the imported session, and kept any session ID that began with `ses`. An imported session now takes none
 of them from the file: its rules come from your config, it starts in your folder's configured `permission_mode` (or
-default), as a new session does, and it runs on your configured model. The file's agent is kept only when the folder
-has an agent of that name that is not hidden, and is otherwise dropped with one log line, so the session runs as your
-default agent. A session ID that does not have the exact shape Orbit gives one is refused before anything is written:
-the route answers 400 with an `InvalidRequestError` whose `field` is `info.id`. The
-text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
+default), as a new session does, and it runs on your configured model. The file's history does not choose the next
+turn either: an imported prompt keeps no `turn` (its step, cost and token limits, fallback model and output format),
+and an imported synthetic message keeps no `metadata.notice`, so neither a notice that switched to a fallback model nor
+any other notice counts toward your next turn. The first prompt after an import of a session exported in the middle of
+a turn still joins that turn, as the note on turn options above says, but takes no limits or model from it. The file's
+agent is kept only when the folder has an agent of that name that is not hidden, and is otherwise dropped with one log
+line, so the session runs as your default agent. The same goes for the agent a session goes back to when it leaves Plan
+mode, by selecting another mode or by approving a plan: the agent its history says it planned from is kept only when
+the folder has it and it is not hidden, and otherwise the session leaves Plan mode for your default agent, with one log
+line, whether the history came with an imported file or the agent was removed after the session entered Plan mode. A
+session ID that does not have the exact shape Orbit gives one is refused before anything is written: the route answers
+400 with an `InvalidRequestError` whose `field` is `info.id`. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
 message's command and a moved session's folder are stored with any `<system-reminder>` or `<system-update>` tag
 escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit. A
 prompt's text and its skills' text are escaped together, so a tag cut across them is escaped too. A system
@@ -3219,7 +3226,8 @@ compaction that kept a provider's own context window is dropped with a log line,
 replaced instead.
 
 **Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
-built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`.
+built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`, and
+`PlanMode.exitAgent` takes agents that can `resolve` as well as `select`.
 
 **What to do:** Give an imported session an ID made by Orbit (`Session.ID.create()`, or the ID of an exported
 session). To use the imported session in another mode or with another model or agent, select it after the import.

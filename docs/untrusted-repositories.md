@@ -484,9 +484,15 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   history and none of what decides how the session runs (classes 5 and 8): the file's permission rules, mode,
   `allow_bypass` and model are dropped, so the session starts in its folder's configured mode or default, as a new one
   does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
-  otherwise is dropped with one log line. A session ID that does not have the exact shape Orbit makes is refused with
-  `SessionTransfer.InvalidError` (a 400 that names `info.id` on the route) before anything is written, so it never
-  reaches the plan file path or reminder text. The fields that lowering sends to the model as user text without
+  otherwise is dropped with one log line. Its history decides no turn either: `SessionTurn.current` takes the next
+  turn's limits and fallback model from the rows after the last idle marker, an import records none, and the person's
+  next prompt steers into the file's last turn, so every imported prompt loses its `turn` and every imported synthetic
+  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row
+  into plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
+  `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
+  hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
+  exact shape Orbit makes is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id` on the route)
+  before anything is written, so it never reaches the plan file path or reminder text. The fields that lowering sends to the model as user text without
   escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
   for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
   a shell row's command and a `location-switched` row's directory. A prompt's skills' text and its text are escaped
@@ -500,7 +506,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   cannot forge an envelope, field by field" has one row per field above and a row each for a tag split between two
   skills' texts and between the last skill's text and the prompt's text, and checks each lowered message's text parts
   joined with nothing and with a line break; "an imported system row reaches the model as user text", "an imported
-  native compaction window is dropped, and its transcript kept") and
+  native compaction window is dropped, and its transcript kept"; "the turn the file ended in", one row per next input,
+  each with the live session it was exported from as its control; "leaving plan", a hidden, an unknown and a known
+  planned-from agent through each door), `core/test/tool-plan-mode.test.ts` ("returns to the default agent when the
+  agent the session planned from is gone") and
   `server/test/session-import.test.ts` ("refuses an imported session ID Orbit could not have made, as an invalid
   request"). Assistant text and tool input reach the model in the assistant's role and are not escaped on import.
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
