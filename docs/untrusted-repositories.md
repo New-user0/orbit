@@ -1318,7 +1318,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
   `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
   terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
-  export`) go through `json`, and a log value or key (`packages/util/src/observability/logging.ts`, the file and
+  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+  `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
+  padded (pinned by `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
   `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
   and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that
   `renderTool` and `renderToolError` draw in `run.ts` are closed: the title and the description of an inline tool, the

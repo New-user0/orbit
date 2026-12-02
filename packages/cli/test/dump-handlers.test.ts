@@ -5,6 +5,8 @@ import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import authList from "../src/commands/handlers/auth/list"
+import debugAgents from "../src/commands/handlers/debug/agents"
 import authExport from "../src/commands/handlers/auth/export"
 import debugConfig from "../src/commands/handlers/debug/config"
 import sessionExport from "../src/commands/handlers/session/export"
@@ -27,6 +29,12 @@ const answers = new Map<string, unknown>([
     { data: { info: { id: "ses_dump", title: hostile }, messages: [{ text: "plain-text" }] } },
   ],
   ["/api/experimental/session/stats", { data: { sessions: 1, tools: { usage: [{ name: hostile }, { name: "plain" }] } } }],
+  ["/api/agent", { data: [{ id: "b", description: hostile }, { id: "a", description: "plain" }] }],
+  ["/api/model/default", { data: {} }],
+  [
+    "/api/integration",
+    { data: [{ id: "dump", name: "Dump", connections: [{ type: "credential", id: "cred_dump", label: hostile }] }] },
+  ],
   ["/api/credential", { data: [{ id: "cred_dump", label: hostile }, { id: "cred_plain", label: "plain" }] }],
 ])
 const server = Bun.serve({
@@ -111,4 +119,25 @@ test.each(dumps)("$command writes a hostile value out as JSON that parses back t
   expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
   expect(strings(JSON.parse(output))).toContain(row.plain)
   expect(strings(JSON.parse(output))).toContain(hostile)
+})
+
+test("orb debug agents writes a hostile description out as JSON that parses back to it", async () => {
+  const output = await written(debugAgents({}) as Effect.Effect<unknown, unknown, Global.Service>)
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(strings(JSON.parse(output))).toContain("plain")
+  expect(strings(JSON.parse(output))).toContain(hostile)
+})
+
+test.each([
+  { command: "orb auth list --format json", format: "json" as const },
+  { command: "orb auth list", format: "text" as const },
+])("$command writes a hostile credential label with no control character", async (row) => {
+  const output = await written(
+    authList({ ...connection, format: row.format }) as Effect.Effect<unknown, unknown, Global.Service>,
+  )
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  if (row.format === "json") expect(strings(JSON.parse(output))).toContain(hostile)
+  else expect(output).toContain("\\x1b]0;pwned")
 })

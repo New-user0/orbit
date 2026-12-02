@@ -498,3 +498,57 @@ test.each(storedDumps)(
   },
   240_000,
 )
+
+// The same stored values in the text that a command prints for a person: a tool's name in `orb stats --tools`, and a
+// credential's label in `orb auth list` as text and as JSON (class 9). `plain` writes the control characters out as
+// escapes, `json` as `\uXXXX`, and the plain row beside the hostile one shows the answer reached the output.
+const siblingDumps: Array<{
+  command: string
+  json: boolean
+  dump: (home: string) => Promise<{ code: number; stdout: string }>
+}> = [
+  {
+    command: "orb stats --tools",
+    json: false,
+    dump: (home) => orb(["stats", "--tools", "--all", "--standalone"], undefined, home),
+  },
+  ...[false, true].map((asJson) => ({
+    command: `orb auth list${asJson ? " --format json" : ""}`,
+    json: asJson,
+    dump: async (home: string) => {
+      const credential = (id: string, label: string) => ({
+        id,
+        integrationID: "openrouter",
+        label,
+        active: false,
+        value: { type: "key", key: "k" },
+      })
+      const imported = await orb(
+        ["auth", "import", "--standalone"],
+        JSON.stringify([credential("cred_stored", stored), credential("cred_plain", "plain_name")]),
+        home,
+      )
+      expect(imported.code).toBe(0)
+      return orb(["auth", "list", ...(asJson ? ["--format", "json"] : []), "--standalone"], undefined, home)
+    },
+  })),
+]
+
+test.each(siblingDumps)(
+  "$command prints a hostile stored value with no control character",
+  async (row) => {
+    const replies = [{ tool: { name: stored, input: {} } }, { tool: { name: "plain_name", input: {} } }, stored]
+    const output = await scripted(replies, async (own, home) => {
+      const run = await print(own, home, ["say ok"], "stream-json")
+      expect(run.code).toBe(0)
+      return row.dump(home)
+    })
+
+    expect(output.code).toBe(0)
+    expect(output.stdout.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+    expect(output.stdout).toContain("plain_name")
+    if (row.json) expect(strings(JSON.parse(output.stdout))).toContain(stored)
+    else expect(output.stdout).toContain("\\x1b]0;pwned")
+  },
+  240_000,
+)
