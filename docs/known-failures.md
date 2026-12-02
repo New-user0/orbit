@@ -335,34 +335,37 @@ it:
   out the flush), and `controller.test.ts` dropped its first prompt when the cold server's first trust read outlasted
   the controller's 2 s limit, which then handed the scripted Write call to the next row. The file waits for the
   server's trust answer before its rows, and its model answers by what the prompt asks.
-- core, the rows that timed out at 5 s in the Windows core 1/3 runs of ci-measure run 45955987228 although they
-  took at most 2.4 s in the 50 runs before (SessionRetention 'home: a document that does not parse skips the pass',
+- core, the rows that timed out at 5 s in the Windows core 1/3 runs of ci-measure run 45955987228 although they took at
+  most 2.4 s in the 50 runs before (SessionRetention 'home: a document that does not parse skips the pass',
   `edit-link.test.ts` 'ask for its absolute spelling: Patch update through a folder link, in an untrusted folder' and
   the `Lsp.ignored` gitlink row of `git-gitlink.test.ts`): the runner's system disk stopped. The typeperf logs of the
   103 traced Windows jobs (about 181,000 seconds) show C:, where the runner's TEMP is and so every folder the tests
   made, holding queued requests and moving no byte for 305 seconds in all, 25 times for 3 s or more and at most 7 s,
-  while D: never did. Each of these rows ran inside such a stall of 4 to 7 s, with the processor nearly idle, and so
-  did 9 of the 16 other rows that timed out in those jobs. `check.yml` now keeps TEMP and TMP of the Windows test jobs
-  in `D:\orbit-test-temp`, and keeps what the tests needed of the C: folder: D: makes 8.3 short names (fsutil turns
-  them on, and the step fails if D: still makes none), the path holds no character that Markdown escapes (the ACP
-  approval titles show a path as plain text only then, and `RUNNER_TEMP` is `D:\a\_temp`), Bun runs from a copy on D:
+  while D: never did. Each of these rows ran inside such a stall of 4 to 7 s, with the processor nearly idle, and so did
+  9 of the 16 other rows that timed out in those jobs. `check.yml` now keeps TEMP and TMP of the Windows test jobs in
+  `D:\orbit-test-temp` (on a runner whose D: is ReFS, which makes no 8.3 short names, in `T:\orbit-test-temp` on an NTFS
+  virtual disk stored on D:), and keeps what the tests needed of the C: folder: that volume makes 8.3 short names
+  (fsutil turns them on system-wide, and the step fails only when neither D: nor T: makes them), the path holds no
+  character that Markdown escapes (the ACP approval titles show a path as plain text only then, and `RUNNER_TEMP` is
+  `D:\a\_temp`), Bun runs from a copy on the same volume (`D:\orbit-bun`, or `T:\orbit-bun` on a ReFS runner)
   (`retained-image.test.ts` hard-links the running image into a temp folder), and the sdk row 'the Effect SDK's
   sessions.create and sessions.move refuse an untrusted folder, however it is spelled' makes its folders in the home
   when the temp folder is not in it, for its `~` spelling (run 46006785063). The C: temp folder is named in
   `ORBIT_TEST_OTHER_VOLUME` for 'copies the output to the session's folder when the shell file is on another volume'
   (`tool-shell-output-cap.test.ts`), which needs a second volume. That folder also holds the class 3 and 4 rows that
   spell a path through the legacy junctions `Documents and Settings` and `Local Settings`, which lead only below a
-  profile's `AppData\Local`: with TEMP on D: those spellings named nothing, and the rows dropped them without a skip
-  (98 ACP approval rows of `acp/spelling-matrix-*` and `acp/permission-spellings`, and spellings inside the
+  profile's `AppData\Local`: with TEMP on D: those spellings named nothing, and the rows dropped them without a skip (98
+  ACP approval rows of `acp/spelling-matrix-*` and `acp/permission-spellings`, and spellings inside the
   `file-access-spelling.test.ts` and `external-leads.test.ts` rows; run 46021659425). They make their folders through
   `packages/core/test/fixture/legacy-junction.ts` now, and a Windows row of each file fails when those spellings are
-  missing ('the rows go through the Documents and Settings and Local Settings spellings of the workspace folder',
-  which `spellingPresence` in `acp/spelling-rows.ts` registers in `acp/permission-spellings` and, through
-  `spellingMatrix`, in each of the four `acp/spelling-matrix-*` files, as CI runs them in different jobs; 'has the Documents and Settings and Local Settings spellings of the project to decide', and the `external-leads`
-  row itself). The `file-access-spelling.test.ts` rows that use them have a measured limit of 20 s for the C: stall.
-  The fourth row of that run, 'enters at most MAX_FOLDERS folders, however many empty ones a rules folder
-  holds' (`config/instruction-rules.test.ts`), waited on the same disk while it made and removed 2,048 folders, and
-  makes twice the cap in folders now (366c0b55).
+  missing ('the rows go through the Documents and Settings and Local Settings spellings of the workspace folder', which
+  `spellingPresence` in `acp/spelling-rows.ts` registers in `acp/permission-spellings` and, through `spellingMatrix`, in
+  each of the four `acp/spelling-matrix-*` files, as CI runs them in different jobs; 'has the Documents and Settings and
+  Local Settings spellings of the project to decide', and the `external-leads` row itself). The
+  `file-access-spelling.test.ts` rows that use them have a measured limit of 20 s for the C: stall. The fourth row of
+  that run, 'enters at most MAX_FOLDERS folders, however many empty ones a rules folder holds'
+  (`config/instruction-rules.test.ts`), waited on the same disk while it made and removed 2,048 folders, and makes twice
+  the cap in folders now (366c0b55).
 - core `ShellTool timeouts` 'returns a command that exits as the deadline passes inline, with no notification and no
   marker' (`tool-shell.test.ts`, Windows core 3/3 of run 46017939770): the row held the call 1.5 s after the deadline
   and needed the command to end in that time, so a PowerShell that took longer to start found the command still
