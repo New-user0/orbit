@@ -131,7 +131,7 @@ test("orb debug agents writes a hostile description out as JSON that parses back
 
 test.each([
   { command: "orb auth list --format json", format: "json" as const },
-  { command: "orb auth list", format: "text" as const },
+  { command: "orb auth list", format: "default" as const },
 ])("$command writes a hostile credential label with no control character", async (row) => {
   const output = await written(
     authList({ ...connection, format: row.format }) as Effect.Effect<unknown, unknown, Global.Service>,
