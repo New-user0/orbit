@@ -294,6 +294,8 @@ describe("SessionTransfer.import: the session ID", () => {
     { name: "a valid prefix with a slash", id: () => `${valid().slice(0, -1)}/` },
     { name: "a valid prefix with a backslash", id: () => `${valid().slice(0, -1)}\\` },
     { name: "one character too long", id: () => `${valid()}a` },
+    // A valid ID at the end of a path: the shape is checked from the first character, not only at the end.
+    { name: "a valid ID after a path", id: () => `ses_../${valid()}` },
   ]
   for (const row of rows)
     it.live(`an import with a malformed session ID is refused before anything is written: ${row.name}`, () =>
