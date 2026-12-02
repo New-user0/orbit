@@ -5,6 +5,7 @@ import { and, asc, eq } from "drizzle-orm"
 import { DateTime, Deferred, Effect, Fiber, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
+import type { Permission } from "@orbit/schema/permission"
 import { Workspace } from "@orbit/schema/workspace"
 import { Config } from "@orbit/core/config"
 import { Agent } from "@orbit/core/agent"
@@ -592,29 +593,156 @@ describe("PermissionMode: the agent in force decides plan", () => {
       }),
     )
 
-  // A root moved to a folder that is gone runs as no agent there, since that folder's services cannot start, so a child
-  // left behind reads default, with one log line for the root however often it asks. The control is the same child
-  // before its root moves. Mutations: decide with the asking Location's agents, or read an unknown agent as the kept
-  // mode (the child reads accept-edits); log at every check (two lines).
-  it.live("a child whose root moved to a folder whose services cannot start reads default with one log line", () =>
+  // A root moved to a folder that is gone runs as no agent there, since that folder's services cannot start. A child left
+  // behind then reads what the root's row records, never wider than default, and selecting on the root decides plan the
+  // same way. Each root starts in a folder whose default agent is plan, and each is logged once however often it is
+  // asked. The control is each child before its root moves. Mutations: read every such root as default (the dont-ask
+  // and both plan rows); read the kept mode as it is (the accept-edits, auto and bypass rows); place plan or dont-ask at
+  // or above default (the history plan or the dont-ask row); decide with the asking
+  // Location's agents (each row but the first and the last reads its known mode); read the agent as not plan in select
+  // (both plan rows write the wrong events); compare select with the narrowed read (the accept-edits row writes no mode
+  // event); log at every check (more than one line).
+  const unstartable: ReadonlyArray<{
+    readonly name: string
+    readonly create?: "plan"
+    readonly select: ReadonlyArray<Permission.Mode>
+    /** A kept mode written to the row as a history from another build would leave it. */
+    readonly forge?: string
+    readonly before: Permission.Mode
+    readonly after: Permission.Mode
+    readonly selecting: Permission.Mode
+    readonly writes: { readonly agent: number; readonly mode: number }
+  }> = [
+    {
+      name: "no agent recorded, under the folder's default plan",
+      select: [],
+      before: "plan",
+      after: "default",
+      selecting: "default",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "a kept accept-edits",
+      select: ["accept-edits"],
+      before: "accept-edits",
+      after: "default",
+      selecting: "default",
+      writes: { agent: 0, mode: 1 },
+    },
+    {
+      name: "a kept auto",
+      select: ["auto"],
+      before: "auto",
+      after: "default",
+      selecting: "auto",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "a kept bypass",
+      select: ["bypass"],
+      before: "bypass",
+      after: "default",
+      selecting: "bypass",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "a kept dont-ask",
+      select: ["dont-ask"],
+      before: "dont-ask",
+      after: "dont-ask",
+      selecting: "dont-ask",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "the plan agent recorded",
+      create: "plan",
+      select: [],
+      before: "plan",
+      after: "plan",
+      selecting: "plan",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "the plan agent recorded over a kept dont-ask",
+      select: ["dont-ask", "plan"],
+      before: "plan",
+      after: "plan",
+      selecting: "accept-edits",
+      writes: { agent: 1, mode: 1 },
+    },
+    {
+      name: "a kept plan from another build's history",
+      select: ["default"],
+      forge: "plan",
+      before: "plan",
+      after: "plan",
+      selecting: "plan",
+      writes: { agent: 0, mode: 0 },
+    },
+    {
+      name: "a kept default after leaving the folder's plan",
+      select: ["default"],
+      before: "default",
+      after: "default",
+      selecting: "default",
+      writes: { agent: 0, mode: 0 },
+    },
+  ]
+  it.live("a child whose root moved to a folder whose services cannot start reads what the root's row records", () =>
     Effect.gen(function* () {
       const setup = yield* server({ config: { default_agent: "plan" } })
-      const destination = path.join(setup.root, "gone")
       const lines: string[] = []
       yield* logged(
         lines,
         Effect.gen(function* () {
           const sessions = yield* Session.Service
-          const created = yield* sessions.create({ location: setup.location })
-          const child = yield* sessions.create({ parentID: created.id })
-          const asking = yield* modes(child.id)
-          // Control: before the move, the child follows its root's plan.
-          expect((yield* asking.resolve(child.id)).rootMode).toBe("plan")
-          yield* (yield* modes(created.id)).select({ sessionID: created.id, mode: "accept-edits", source: "api" })
-          yield* moveTo(created.id, destination)
-          expect(yield* asking.state(child.id)).toMatchObject({ mode: "default", root: created.id })
-          expect((yield* asking.resolve(child.id)).rootMode).toBe("default")
-          expect(lines.filter((line) => line.includes("did not start") && line.includes(created.id))).toHaveLength(1)
+          const { db } = yield* Database.Service
+          const seen = yield* Effect.forEach(unstartable, (row, index) =>
+            Effect.gen(function* () {
+              const created = yield* sessions.create({ location: setup.location, permissionMode: row.create })
+              const child = yield* sessions.create({ parentID: created.id })
+              const own = yield* modes(created.id)
+              yield* Effect.forEach(row.select, (mode) => own.select({ sessionID: created.id, mode, source: "api" }))
+              if (row.forge !== undefined)
+                yield* db
+                  .update(SessionTable)
+                  .set({ permission_mode: row.forge })
+                  .where(eq(SessionTable.id, created.id))
+                  .run()
+                  .pipe(Effect.orDie)
+              const asking = yield* modes(child.id)
+              // Control: before the move, the child follows its root's known mode.
+              const before = (yield* asking.resolve(child.id)).rootMode
+              yield* moveTo(created.id, path.join(setup.root, "gone", String(index)))
+              const after = {
+                resolved: (yield* asking.resolve(child.id)).rootMode,
+                child: (yield* asking.state(child.id)).mode,
+                root: (yield* asking.state(created.id)).mode,
+              }
+              const agents = (yield* modeEvents(created.id, AGENT_EVENT)).length
+              const selections = (yield* modeEvents(created.id)).length
+              yield* asking.select({ sessionID: created.id, mode: row.selecting, source: "api" })
+              return {
+                name: row.name,
+                before,
+                after,
+                writes: {
+                  agent: (yield* modeEvents(created.id, AGENT_EVENT)).length - agents,
+                  mode: (yield* modeEvents(created.id)).length - selections,
+                },
+                logged: lines.filter((line) => line.includes("did not start") && line.includes(created.id)).length,
+              }
+            }),
+          )
+          expect(seen).toEqual(
+            unstartable.map((row) => ({
+              name: row.name,
+              before: row.before,
+              after: { resolved: row.after, child: row.after, root: row.after },
+              writes: row.writes,
+              logged: 1,
+            })),
+          )
         }).pipe(Effect.provide(setup.stack)),
       )
     }),

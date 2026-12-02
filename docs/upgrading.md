@@ -3133,7 +3133,10 @@ was left in. A subagent session has no mode of its own: it follows its top-level
 check. Plan is still the plan agent, and the mode kept beside it is what leaving plan returns to. A session without an
 agent of its own runs as the configured default agent, so when that default is plan (`default_agent: "plan"`) the
 session is in plan, and selecting another mode switches it to build, as approving a plan does. The mode is read once the folder's plugins are
-active, as the session's runner reads its agent.
+active, as the session's runner reads its agent. When a top-level session has moved to a folder whose services cannot
+start (a worktree that was removed, say), a subagent session left behind reads what the top-level session records,
+never wider than default: plan when it runs as the plan agent, dont-ask when that is its mode, and default otherwise,
+with one log line.
 
 A new top-level session starts in the mode its client asks for, else in the new `permission_mode` key of the folder's
 config, else in default. Requested bypass that organization policy turns off (`disable_bypass_permissions`) refuses

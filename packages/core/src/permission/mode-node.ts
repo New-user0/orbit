@@ -42,6 +42,17 @@ type Row = {
 // flood the log. A top-level session whose folder's services cannot start is kept here too, by its own ID.
 const broken = new Set<string>()
 
+// How much each mode lets through without asking, so a root whose agent is unknown never reads wider than default. Every
+// mode has a place, so a new mode must be given one.
+const width: Record<Permission.Mode, number> = {
+  plan: 0,
+  "dont-ask": 1,
+  default: 2,
+  "accept-edits": 3,
+  auto: 4,
+  bypass: 5,
+}
+
 const layer = Layer.effect(
   PermissionMode.Service,
   Effect.gen(function* () {
@@ -110,18 +121,29 @@ const layer = Layer.effect(
         Effect.catchCause((cause) => {
           if (broken.has(row.id)) return Effect.succeed(undefined)
           broken.add(row.id)
-          return Effect.logWarning("the services of a top-level session's folder did not start, read as default", {
-            sessionID: row.id,
-            directory: ref.directory,
-            cause,
-          }).pipe(Effect.as(undefined))
+          return Effect.logWarning(
+            "the services of a top-level session's folder did not start, read as what its row records, at most default",
+            {
+              sessionID: row.id,
+              directory: ref.directory,
+              cause,
+            },
+          ).pipe(Effect.as(undefined))
         }),
       )
     })
-    const effective = Effect.fnUntraced(function* (row: Row) {
-      const plan = yield* planning(row)
-      if (plan === undefined) return "default" as const
-      return plan ? ("plan" as const) : yield* stored(row)
+    // Whether a top-level row runs as the plan agent, and its mode in force. Every reader of a root's mode (resolve,
+    // state, and select's no-op check) takes it from here. When the agent is unknown, the row reads as what it records
+    // itself, never wider than default: plan when its own agent is plan, the kept mode when that is narrower (dont-ask),
+    // and default for a kept accept-edits, auto or bypass.
+    const inForce = Effect.fnUntraced(function* (row: Row) {
+      const decided = yield* planning(row)
+      if (decided === undefined) {
+        if (row.agent === PlanMode.agent) return { plan: true, mode: "plan" as const }
+        const kept = yield* stored(row)
+        return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const) }
+      }
+      return decided ? { plan: true, mode: "plan" as const } : { plan: false, mode: yield* stored(row) }
     })
 
     // The bound is the depth that subagents are admitted to, so a chain longer than that, or one that loops, was not
@@ -132,7 +154,7 @@ const layer = Layer.effect(
       limit: number,
     ): Effect.Effect<{ readonly root: Row; readonly mode: Permission.Mode; readonly chain: typeof chain }> =>
       Effect.gen(function* () {
-        if (row.parent_id === null) return { root: row, mode: yield* effective(row), chain }
+        if (row.parent_id === null) return { root: row, mode: (yield* inForce(row)).mode, chain }
         const parent = chain.length > limit ? undefined : yield* find(row.parent_id)
         if (parent !== undefined) return yield* climb(parent, [...chain, parent.id], limit)
         if (!broken.has(chain[0])) {
@@ -157,7 +179,9 @@ const layer = Layer.effect(
             if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
             if (input.mode === "bypass" && bypassOff())
               return yield* new PermissionMode.UnavailableError({ mode: "bypass" })
-            const inPlan = yield* planning(row)
+            // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
+            // while the root's folder cannot start still writes default.
+            const inPlan = (yield* inForce(row)).plan
             if ((inPlan ? "plan" : yield* stored(row)) === input.mode) return
             const previous = row.agent === null ? undefined : Agent.ID.make(row.agent)
             if (input.mode === "plan") {
