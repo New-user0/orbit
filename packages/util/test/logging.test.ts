@@ -93,3 +93,39 @@ test("a log value with control characters is written as JSON, in the file and on
   expect(exitCode).toBe(0)
   check(stderr)
 }, 30_000)
+
+// Where a value stops being bare: the first and last printable ASCII characters and every character next to the ones a
+// line cannot hold bare (space, `"`, `=`, `\`, backtick, DEL and the first and last C0 and C1 controls).
+test("a log value is bare only when it is printable ASCII without space, =, a quote, a backslash or a backtick", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-logging-test-"))
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      await fs.rm(dir, { recursive: true, force: true })
+    },
+  }
+  const bare = { b1: "!#$%&'()*+,-./09:;<>?@AZ[]^_az{|}~", b2: "a-b_1.2/c:d@e" }
+  // The value, and what the line holds for it: JSON, with DEL and the C1 controls as \uXXXX escapes.
+  const quoted = {
+    q1: ["a b", '"a b"'],
+    q2: ["a=b", '"a=b"'],
+    q3: ['a"b', '"a\\"b"'],
+    q4: ["a\\b", '"a\\\\b"'],
+    q5: ["a`b", '"a`b"'],
+    q6: ["a\u007fb", '"a\\u007fb"'],
+    q7: ["a\u001fb", '"a\\u001fb"'],
+    q8: ["a\u0080b", '"a\\u0080b"'],
+    q9: ["a\u009fb", '"a\\u009fb"'],
+    q10: ["a\u00e9b", '"a\u00e9b"'],
+    q11: ["", '""'],
+  } as const
+  const file = path.join(dir, "orbit.log")
+  const values = Object.fromEntries(Object.entries(quoted).map(([key, [value]]) => [key, value]))
+  await Effect.logInfo("edge", { ...bare, ...values }).pipe(
+    Effect.provide(Logger.layer([fileLogger(file, "run-b")]).pipe(Layer.provide(NodeFileSystem.layer), Layer.orDie)),
+    Effect.scoped,
+    Effect.runPromise,
+  )
+  const line = (await Bun.file(file).text()).trim()
+  expect(Object.entries(bare).filter(([key, value]) => !line.includes(` ${key}=${value}`))).toEqual([])
+  expect(Object.entries(quoted).filter(([key, [, written]]) => !line.includes(` ${key}=${written}`))).toEqual([])
+})
