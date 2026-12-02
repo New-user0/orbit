@@ -331,6 +331,11 @@ describe("PermissionMode: the starting mode of a root session", () => {
         }).pipe(Effect.provide(setup.stack)),
       )
       expect(lines.filter((line) => line.includes(unknown))).toHaveLength(1)
+      // The line names the file that set the value (by its tail, since a temporary folder may be read through its short
+      // or its long name). Mutation: name no file.
+      expect(lines.find((line) => line.includes(unknown))).toContain(
+        JSON.stringify(path.sep + path.join("repo", "orbit.json")).slice(1, -1),
+      )
     }),
   )
 

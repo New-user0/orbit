@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Effect, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
+import { DateTime, Effect, Layer, LayerMap, Logger, RcMap, References, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
 import { Config } from "@orbit/core/config"
@@ -10,7 +10,7 @@ import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
-import { EventTable } from "@orbit/core/event/sql"
+import { EventSequenceTable, EventTable } from "@orbit/core/event/sql"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
@@ -43,11 +43,14 @@ const it = testEffect(Layer.empty)
 setDefaultTimeout(15_000)
 
 const MODE_EVENT = Event.versionedType("session.permission.mode.selected", 1)
+const AGENT_EVENT = Event.versionedType("session.agent.selected", 1)
 
 const server = Effect.fn("server")(function* (
   options: {
     readonly bypassDisabled?: boolean
     readonly config?: Record<string, unknown>
+    /** What the user's global `orbit.json` says. */
+    readonly globalConfig?: Record<string, unknown>
     readonly locations?: Layer.Layer<LocationServiceMap.Service>
   } = {},
 ) {
@@ -57,6 +60,10 @@ const server = Effect.fn("server")(function* (
   yield* repository(repo)
   yield* Effect.promise(async () => {
     await fs.mkdir(path.join(root, "managed"))
+    if (options.globalConfig) {
+      await fs.mkdir(path.join(root, "config"), { recursive: true })
+      await fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(options.globalConfig))
+    }
     if (options.bypassDisabled)
       await fs.writeFile(
         path.join(root, "managed", "managed-settings.json"),
@@ -120,12 +127,12 @@ const modes = Effect.fn("modes")(function* (sessionID: Session.ID) {
   return yield* instances.provide(yield* sessions.get(sessionID))(PermissionMode.Service.use(Effect.succeed))
 })
 
-const modeEvents = Effect.fn("modeEvents")(function* (sessionID: Session.ID) {
+const modeEvents = Effect.fn("modeEvents")(function* (sessionID: Session.ID, type = MODE_EVENT) {
   const { db } = yield* Database.Service
   const rows = yield* db
     .select({ data: EventTable.data })
     .from(EventTable)
-    .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, MODE_EVENT)))
+    .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, type)))
     .orderBy(asc(EventTable.seq))
     .all()
     .pipe(Effect.orDie)
@@ -209,6 +216,85 @@ describe("PermissionMode: select, resolve and state", () => {
         yield* service.select({ sessionID: created.id, mode: "accept-edits", source: "api" })
         expect(yield* sessions.get(created.id)).toMatchObject({ agent: "build", permissionMode: "accept-edits" })
         expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "accept-edits" }])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Mutations: switch to plan without naming the agent it left; leave plan for the default agent; record every
+  // selection as the client's.
+  it.live("leaving plan returns to the agent the session planned from, and each selection records who made it", () =>
+    Effect.gen(function* () {
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location, agent: Agent.ID.make("review") })
+        const service = yield* modes(created.id)
+        yield* service.select({ sessionID: created.id, mode: "accept-edits", source: "tool" })
+        yield* service.select({ sessionID: created.id, mode: "plan", source: "api" })
+        expect(yield* sessions.get(created.id)).toMatchObject({ agent: "plan" })
+        yield* service.select({ sessionID: created.id, mode: "dont-ask", source: "policy" })
+        expect(yield* sessions.get(created.id)).toMatchObject({ agent: "review", permissionMode: "dont-ask" })
+        expect(yield* modeEvents(created.id)).toMatchObject([
+          { mode: "accept-edits", source: "tool" },
+          { mode: "dont-ask", source: "policy" },
+        ])
+        // Each switch names the agent it left, as a client reading the event stream sees it.
+        expect(yield* modeEvents(created.id, AGENT_EVENT)).toEqual([
+          { sessionID: created.id, agent: "plan", previous: "review" },
+          { sessionID: created.id, agent: "review", previous: "plan" },
+        ])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // The fibers yield after every operation, so each selection reads the session before another one is written unless the
+  // session's lock orders them. Mutation: select without the lock; every selection reads default and is written.
+  it.live("selections of one session made together write one event", () =>
+    Effect.gen(function* () {
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location })
+        const service = yield* modes(created.id)
+        yield* Effect.all(
+          Array.from({ length: 4 }, () =>
+            service.select({ sessionID: created.id, mode: "accept-edits", source: "api" }),
+          ),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.provideService(References.MaxOpsBeforeYield, 16))
+        expect(yield* modeEvents(created.id)).toHaveLength(1)
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A replayed selection dates the session by when it was made, not by when it was read again. Mutation: leave the time
+  // to the row's update clock.
+  it.live("a selection dates the session's update by the selection's own time", () =>
+    Effect.gen(function* () {
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const bus = yield* Bus.Service
+        const { db } = yield* Database.Service
+        const created = yield* sessions.create({ location: setup.location })
+        const last = yield* db
+          .select({ seq: EventSequenceTable.seq })
+          .from(EventSequenceTable)
+          .where(eq(EventSequenceTable.aggregate_id, created.id))
+          .get()
+          .pipe(Effect.orDie)
+        const made = DateTime.toEpochMillis(created.time.created) + 60_000
+        yield* bus.replay({
+          id: Event.ID.create(),
+          created: made,
+          type: MODE_EVENT,
+          seq: (last?.seq ?? 0) + 1,
+          aggregateID: created.id,
+          data: { sessionID: created.id, mode: "accept-edits", source: "api" },
+        })
+        const after = yield* sessions.get(created.id)
+        expect(after.permissionMode).toBe("accept-edits")
+        expect(DateTime.toEpochMillis(after.time.updated)).toBe(made)
       }).pipe(Effect.provide(setup.stack))
     }),
   )
@@ -299,6 +385,28 @@ describe("Session.create and the starting mode", () => {
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  // The project's config is read after the user's, so its mode wins. Mutation: take the first config that sets one.
+  for (const row of [
+    {
+      globalConfig: { permission_mode: "dont-ask" },
+      config: { permission_mode: "accept-edits" },
+      mode: "accept-edits",
+    },
+    { globalConfig: { permission_mode: "dont-ask" }, config: undefined, mode: "dont-ask" },
+  ] as const)
+    it.live(
+      `starts in ${row.mode} when the user's config says dont-ask and the project's says ${row.config?.permission_mode ?? "nothing"}`,
+      () =>
+        Effect.gen(function* () {
+          const setup = yield* server({ globalConfig: row.globalConfig, config: row.config })
+          yield* Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const created = yield* sessions.create({ location: setup.location })
+            expect(created.permissionMode).toBe(row.mode)
+          }).pipe(Effect.provide(setup.stack))
+        }),
+    )
 
   it.live("a plan session that may use bypass keeps default as its mode and records that bypass is available", () =>
     Effect.gen(function* () {
