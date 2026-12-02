@@ -599,6 +599,10 @@ describe("ManagedSettings.read unreadable input", () => {
           )
           expect(snapshot.sources.includes(row.at(tmp.path))).toBe(row.listed)
         }),
+        // The Windows row starts a helper that locks the file and runs icacls twice and whoami before the read. It took
+        // up to 3.6 s in 22 CI runs and 20 loaded local runs, and once ran past the default 5 s on CI. Twice 5 s is
+        // 10 s; the limit is 15 s so that it also holds a run of up to 7.5 s.
+        15_000,
       ),
     )
 

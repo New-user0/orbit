@@ -3,6 +3,7 @@ import { Cause, Effect, Exit } from "effect"
 import { Orbit, type PluginInfo } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { Npm } from "@orbit/util/npm"
+import { plain } from "@orbit/flow/plain"
 import { Config } from "../../../config"
 import { ServerConnection } from "../../../services/server-connection"
 
@@ -93,7 +94,7 @@ export function format(items: readonly Item[]) {
         runtime,
         ...rows.map(
           (item) =>
-            `  ${item.name}${item.version ? ` ${item.version}` : ""} (${item.error ? "check failed" : item.outdated ? "update available" : "current"})`,
+            `  ${plain(item.name)}${item.version ? ` ${plain(item.version)}` : ""} (${item.error ? "check failed" : item.outdated ? "update available" : "current"})`,
         ),
       ]
     })

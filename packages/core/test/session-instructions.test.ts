@@ -471,6 +471,31 @@ describe("SessionInstructions", () => {
     }),
   )
 
+  it.live("stores a nested folder name with a bidi control written out in the description", () =>
+    Effect.gen(function* () {
+      const location = yield* Location.Service
+      const dir = location.directory
+      const hostile = path.resolve(dir, "ev\u202eil", "AGENTS.md")
+      const ordinary = path.resolve(dir, "sub", "AGENTS.md")
+      yield* mkdir(path.dirname(hostile))
+      yield* mkdir(path.dirname(ordinary))
+      yield* writeAgents(hostile, "hostile-instructions")
+      yield* writeAgents(ordinary, "ordinary-instructions")
+
+      const session = yield* Session.Service
+      const sessionInstructions = yield* SessionInstructions.Service
+      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+
+      yield* sessionInstructions.load({ sessionID, entries: [project(hostile)] })
+      yield* sessionInstructions.load({ sessionID, entries: [project(ordinary)] })
+
+      const injected = yield* synthetics(sessionID)
+      expect(injected[0]!.description).toBe("Loaded ev\\u{202e}il" + path.sep + "AGENTS.md")
+      expect(injected[0]!.description).not.toContain("\u202e")
+      expect(injected[1]!.description).toBe(`Loaded ${path.relative(dir, ordinary)}`)
+    }),
+  )
+
   it.live("loads instructions directly without a read", () =>
     Effect.gen(function* () {
       const location = yield* Location.Service
@@ -1869,25 +1894,43 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
         ]
         for (const [name, lead, tail, run] of rows) yield* folder(name, lead, tail, run)
         yield* writeAgents(path.resolve(dir, "top.ts"), "top")
-        const sessionID = yield* sessionIn(dir)
-        const timed = (target: string) =>
+        // One read is timed in a session of its own, after that session's first read (which pays for what any read starts).
+        // A read that is slow once because the machine was busy is slow for that read only, so a row is timed again, up to
+        // twice, until one read is within the limit, and the control is the fastest of three reads. A read that compiles
+        // again what it should not stays slow every time (17 to 39 seconds), so it fails all three.
+        const timed = (name: string) =>
           Effect.gen(function* () {
+            const sessionID = yield* sessionIn(dir)
+            yield* read(sessionID, "top.ts")
             const started = performance.now()
-            yield* read(sessionID, target)
-            return performance.now() - started
+            yield* read(sessionID, `${name}/a.ts`)
+            return [sessionID, performance.now() - started] as const
           })
-        // The first read of a session pays for what any read starts, so the control is the second.
-        yield* read(sessionID, "top.ts")
-        const control = yield* timed("letters/a.ts")
-        const took = yield* Effect.forEach(rows, ([name]) => timed(`${name}/a.ts`).pipe(Effect.map((ms) => [name, ms] as const)))
+        const sessions: Array<readonly [string, Effect.Success<ReturnType<typeof sessionIn>>]> = []
+        let control = Infinity
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const [sessionID, ms] = yield* timed("letters")
+          if (attempt === 0) sessions.push(["letters", sessionID])
+          control = Math.min(control, ms)
+        }
+        const slow: string[] = []
+        for (const [name] of rows) {
+          let best = Infinity
+          for (let attempt = 0; attempt < 3 && best >= control * 4 + 1_000; attempt++) {
+            const [sessionID, ms] = yield* timed(name)
+            if (attempt === 0) sessions.push([name, sessionID])
+            best = Math.min(best, ms)
+          }
+          if (best >= control * 4 + 1_000) slow.push(name)
+        }
         // Mutation: putting back `body.replace(/\/+$/, "")` in `compile` takes the reads below `slashes` and `negated` from
         // about a second to 17 to 29 seconds, and putting back `raw.replace(/_+$/, "")` in `tokens` takes the read below
         // `underscores` to 39 seconds; the control stays about a second.
-        expect(took.filter(([, ms]) => ms >= control * 4 + 1_000).map(([name]) => name)).toEqual([])
+        expect(slow).toEqual([])
         // Each read reached its folder and expanded every rule there: the folder's instruction file and all 64 rules were
         // handed over.
-        const all = (yield* texts(sessionID)).join("\n")
-        for (const name of ["letters", ...rows.map((row) => row[0])]) {
+        for (const [name, sessionID] of sessions) {
+          const all = (yield* texts(sessionID)).join("\n")
           expect(all).toContain(`NESTED ${name}`)
           expect(Array.from({ length: 64 }, (_, index) => all.includes(`RULE ${name} ${index}.`))).toEqual(Array(64).fill(true))
         }

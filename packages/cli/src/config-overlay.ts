@@ -4,7 +4,7 @@ import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigMCP } from "@orbit/schema/config/mcp"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
-import { plain } from "@orbit/util/plain"
+import { body, plain } from "@orbit/util/plain"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit, type OrbitClient } from "@orbit/client/promise"
 import { Effect, Schema, SchemaIssue } from "effect"
@@ -156,7 +156,7 @@ export async function consume(file: string) {
   // holding the file on Windows) must not cost the run its config; the CLI removes the folder when the run ends.
   await fs
     .rm(file, { force: true })
-    .catch((error) => console.error("could not delete the overlay file", errorMessage(error)))
+    .catch((error) => console.error("could not delete the overlay file", body(errorMessage(error))))
   return { content: envelope.success.content, file: envelope.success.file }
 }
 
