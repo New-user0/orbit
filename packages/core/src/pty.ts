@@ -197,7 +197,9 @@ const layer = Layer.effect(
         location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {},
         input.env ?? {},
       )
-      yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
+      // Class 8: the arguments can carry command text, so they are logged only at Debug, as the spawner does.
+      yield* Effect.logInfo("creating session", { id, cmd: command, argc: args.length, cwd })
+      yield* Effect.logDebug("creating session arguments", { id, cmd: command, args })
       const { spawn } = yield* Effect.promise(() => pty())
       const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
       const info: Info = {

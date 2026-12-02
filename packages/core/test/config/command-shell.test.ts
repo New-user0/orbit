@@ -31,6 +31,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { AppProcess } from "@orbit/util/process"
+import { CommandSummary } from "@orbit/util/command-summary"
 import { tempGlobalLayer } from "../fixture/global"
 import { emptyConfigLayer, emptyMcpLayer, testLocationLayer } from "../fixture/mcp"
 import { offlineModels } from "../fixture/models"
@@ -60,7 +61,7 @@ const processes = Layer.mock(AppProcess.Service, {
       const source = command.args.at(-1) ?? ""
       if (failing.has(source))
         return yield* new AppProcess.AppProcessError({
-          command: `${command.command} -c ${source}`,
+          command: CommandSummary.summarize(command),
           cause: new Error("spawn failed"),
         })
       return {
@@ -291,7 +292,7 @@ describe("command template shell spans", () => {
       const error = yield* probe.execute("").pipe(Effect.flip)
       expect(error).toBeInstanceOf(Command.ExecutionError)
       expect(error.message).toBe(
-        'Shell interpolation failed for "git status": Command failed: sh -c git status: spawn failed',
+        'Shell interpolation failed for "git status": Command failed: sh (2 arguments): spawn failed',
       )
       expect(probe.prompts).toEqual([])
     }),
@@ -399,7 +400,8 @@ describe("command template shell spans", () => {
   )
 
   // The wrapper's arguments tell whether the span may reach the network: bubblewrap gets --unshare-net only without it.
-  const offline = (args: readonly string[]) => args.includes("--unshare-net") || args.some((arg) => arg.includes("(deny network*)"))
+  const offline = (args: readonly string[]) =>
+    args.includes("--unshare-net") || args.some((arg) => arg.includes("(deny network*)"))
   const networkCases = [
     ["domain lists", { denied_domains: ["x.example"] }, true],
     ["an allow list, even an empty one", { allowed_domains: [] }, true],
