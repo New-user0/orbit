@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { eq, sql } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
@@ -10,6 +11,7 @@ import { Instance } from "@orbit/core/instance"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
+import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -36,10 +38,14 @@ const it = testEffect(Layer.empty)
 
 const ROW_LIMIT = 60_000
 
-/** A server with one top-level session that runs as `build`, its own agent unless `withoutAgent` leaves it the default. */
+/**
+ * A server with one top-level session that runs as `agent` (`build` when not given), its own agent unless
+ * `withoutAgent` leaves it the default.
+ */
 const start = Effect.fn("start")(function* (
   options: {
     readonly allowBypass?: boolean
+    readonly agent?: string
     readonly withoutAgent?: boolean
     readonly config?: Record<string, unknown>
   } = {},
@@ -57,7 +63,7 @@ const start = Effect.fn("start")(function* (
   const created = yield* sessions.create({
     location,
     title: "run scope",
-    ...(options.withoutAgent ? {} : { agent: Agent.ID.make("build") }),
+    ...(options.withoutAgent ? {} : { agent: Agent.ID.make(options.agent ?? "build") }),
     allowBypass: options.allowBypass,
   })
   const modes = yield* Context.get(context, Instance.Service).provide(created)(
@@ -342,6 +348,98 @@ describe("another client's selection during the run wins", () => {
     )
 })
 
+// §2.4: an agent switch is how ACP's mode selection, the session's agent route and the plan tools change plan, so it is
+// another client's change too. It leaves the run's undo armed, which still puts back the mode, but the undo switches the
+// agent back only while the session runs as the agent the run's selection left it in.
+const switches: ReadonlyArray<{
+  readonly name: string
+  /** Whether the session is in plan, planned from `build`, before the run selects. */
+  readonly planned: boolean
+  readonly run: Permission.Mode
+  /** The agent another client switches the session to during the run's busy period. */
+  readonly to: string
+  /** Every agent switch of the session, in order. */
+  readonly agents: readonly string[]
+  /** The mode in force once the busy period ends. */
+  readonly after: Permission.Mode
+}> = [
+  // Mutation: switch back whenever the run entered plan. The undo then returns the session to build.
+  {
+    name: "out of the plan the run entered",
+    planned: false,
+    run: "plan",
+    to: "reviewer",
+    agents: ["plan", "reviewer"],
+    after: "default",
+  },
+  // Mutations: switch back whenever the run left plan, or whenever the session is out of plan. The undo then returns
+  // the session to plan over the person's explicit choice, even of the agent it already ran as.
+  {
+    name: "to the agent the run left plan for",
+    planned: true,
+    run: "accept-edits",
+    to: "build",
+    agents: ["plan", "build", "build"],
+    after: "default",
+  },
+  {
+    name: "to another agent than the run left plan for",
+    planned: true,
+    run: "accept-edits",
+    to: "reviewer",
+    agents: ["plan", "build", "reviewer"],
+    after: "default",
+  },
+  // The session is already where the undo would put it, so the undo switches nothing.
+  {
+    name: "back into the plan the run left",
+    planned: true,
+    run: "accept-edits",
+    to: "plan",
+    agents: ["plan", "build", "plan"],
+    after: "plan",
+  },
+  // The run made no agent switch, so its undo makes none: the person's plan stays, and the run's mode is undone.
+  {
+    name: "into plan, when the run made no agent switch",
+    planned: false,
+    run: "accept-edits",
+    to: "plan",
+    agents: ["plan"],
+    after: "plan",
+  },
+]
+
+describe("another client's agent switch during the run wins", () => {
+  for (const row of switches)
+    it.live(
+      `another client's agent switch during the run wins: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start({ config: { agents: { reviewer: { mode: "primary", description: "Reviews" } } } })
+          const held = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", held))
+          if (row.planned) yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api" })
+          yield* s.select({ sessionID: s.sessionID, mode: row.run, source: "api", scope: "run" })
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+          yield* s.sessions.switchAgent({ sessionID: s.sessionID, agent: Agent.ID.make(row.to) })
+          yield* Deferred.succeed(held, undefined)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+          expect(yield* s.agents()).toEqual([...row.agents])
+          expect((yield* s.sessions.get(s.sessionID)).agent).toBe(Agent.ID.make(row.to))
+          // The run's mode is undone all the same, and the arming with it.
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toEqual([
+            expect.objectContaining({ mode: "default", source: "revert" }),
+          ])
+          expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+          expect((yield* s.modes.state(s.sessionID)).mode).toBe(row.after)
+        }),
+      ROW_LIMIT,
+    )
+})
+
 describe("a re-send while armed keeps the first restore target", () => {
   it.live(
     "a re-send while armed keeps the first restore target",
@@ -482,6 +580,63 @@ describe("a re-send while armed keeps the first restore target", () => {
   )
 })
 
+describe("the undo of a run that left plan", () => {
+  // The session planned from an agent that is not the configured default, so where leaving plan afterwards goes is read
+  // from the agent that the undo's switch into plan names as its previous one.
+  it.live(
+    "names the agent it switches from, which leaving plan afterwards returns to",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start({
+          agent: "reviewer",
+          config: { agents: { reviewer: { mode: "primary", description: "Reviews" } } },
+        })
+        yield* s.llm.push(s.step("first"))
+        yield* s.select({ sessionID: s.sessionID, mode: "plan", source: "api" })
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* s.ran
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(s.observed).toEqual(["accept-edits"])
+        expect((yield* s.modes.state(s.sessionID)).mode).toBe("plan")
+        // Mutation: name no previous agent on the undo's switch. Clients read the agent it switches from here.
+        expect((yield* eventRows(s.db, s.sessionID)).filter((row) => row.type === AGENT_EVENT).at(-1)?.data).toEqual({
+          sessionID: s.sessionID,
+          agent: "plan",
+          previous: "reviewer",
+        })
+        // Leaving plan afterwards goes back to the agent the session planned from, not to the configured default.
+        yield* s.select({ sessionID: s.sessionID, mode: "default", source: "api" })
+        expect(yield* s.agents()).toEqual(["plan", "reviewer", "plan", "reviewer"])
+        expect((yield* s.sessions.get(s.sessionID)).agent).toBe(Agent.ID.make("reviewer"))
+      }),
+    ROW_LIMIT,
+  )
+
+  // With plan as the configured default the session has no agent of its own, so the run's switch out of plan comes from
+  // none. Mutation: switch back only when the latest switch came from plan. The undo then leaves the session out of plan.
+  it.live(
+    "returns to plan when plan is the configured default",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start({ withoutAgent: true, config: { default_agent: "plan" } })
+        yield* s.llm.push(s.step("first"))
+        expect((yield* s.modes.state(s.sessionID)).mode).toBe("plan")
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* s.ran
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(s.observed).toEqual(["accept-edits"])
+        expect(yield* s.agents()).toEqual(["build", "plan"])
+        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+        expect((yield* s.modes.state(s.sessionID)).mode).toBe("plan")
+      }),
+    ROW_LIMIT,
+  )
+})
+
 describe("the undo of a run that entered plan", () => {
   // The configured default is another agent than the session's own, so the two answers differ.
   it.live(
@@ -509,6 +664,39 @@ describe("the undo of a run that entered plan", () => {
         expect(agent?.data).toEqual({ sessionID: s.sessionID, agent: "build", previous: "plan" })
         // Mutation: put back the mode before the agent. The agent switches first, then the mode follows.
         expect(agent?.seq).toBeLessThan(revert?.seq ?? -1)
+      }),
+    ROW_LIMIT,
+  )
+})
+
+// Class 7: an arming this build cannot read is undone to default with one log line, and the busy period still ends.
+// Mutation: read the arming without decoding it. The undo then dies inside the step that releases the claim, so the
+// busy period's end is never written and the session never goes idle.
+describe("an arming this build cannot read", () => {
+  it.live(
+    "is undone to default, and the busy period still ends",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start()
+        const held = yield* Deferred.make<void>()
+        yield* s.llm.push(s.step("first", held))
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* s.ran
+        // A restore target without its mode, which no build writes.
+        yield* s.db
+          .update(SessionTable)
+          .set({ permission_run: sql`'{"allow_bypass":false}'` })
+          .where(eq(SessionTable.id, s.sessionID))
+          .run()
+          .pipe(Effect.orDie)
+        yield* Deferred.succeed(held, undefined)
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        expect(yield* s.log()).toContain(SUCCEEDED_EVENT)
+        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+        expect((yield* s.events()).at(-1)).toEqual({ sessionID: s.sessionID, mode: "default", source: "revert" })
+        expect(yield* s.agents()).toEqual([])
       }),
     ROW_LIMIT,
   )

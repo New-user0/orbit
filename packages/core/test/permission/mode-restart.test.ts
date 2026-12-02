@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
+import { eq, sql } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { TestLLM } from "@orbit/ai/testing"
 import { Permission } from "@orbit/schema/permission"
@@ -11,6 +12,7 @@ import { Instance } from "@orbit/core/instance"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
+import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -290,4 +292,53 @@ describe("a run's selection across a restart", () => {
         }),
       60_000,
     )
+})
+
+// Class 7: an arming this build cannot read costs only its own session. Startup recovery undoes it to default with one
+// log line and still resumes every claimed execution. Mutation: read the arming without decoding it. Recovery then dies
+// before it resumes anything, and the claimed session's model is never asked again.
+describe("an arming this build cannot read, across a restart", () => {
+  it.live(
+    "is undone to default at startup recovery, and a claimed sibling still resumes",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const location = yield* modeServerFiles(root, {})
+
+        // The first server: one session is claimed mid-step, and an idle sibling holds an arming no build writes.
+        const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const held = yield* Deferred.make<void>()
+        yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+        const before = yield* Scope.make()
+        const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+        const sessions = Context.get(running, Session.Service)
+        const claimed = yield* sessions.create({ location, title: "claimed", agent: Agent.ID.make("build") })
+        const sibling = yield* sessions.create({ location, title: "sibling", agent: Agent.ID.make("build") })
+        yield* Context.get(running, Database.Service)
+          .db.update(SessionTable)
+          .set({ permission_run: sql`'{"allow_bypass":false}'` })
+          .where(eq(SessionTable.id, sibling.id))
+          .run()
+          .pipe(Effect.orDie)
+        yield* sessions.prompt({ sessionID: claimed.id, text: "Write notes.txt" })
+        yield* first.wait(1)
+        yield* Scope.close(before, Exit.void)
+
+        const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        yield* second.always(TestLLM.text("Done.", "text-done"))
+        const after = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+        const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+        const db = Context.get(restarted, Database.Service).db
+        yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+        yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+        yield* Context.get(restarted, Session.Service).wait(claimed.id).pipe(Effect.timeout("30 seconds"))
+
+        expect(yield* armed(db, sibling.id)).toEqual({ run: null, mode: "default" })
+        expect(
+          (yield* eventRows(db, sibling.id)).filter((event) => event.type === MODE_EVENT).map((event) => event.data),
+        ).toEqual([{ sessionID: sibling.id, mode: "default", source: "revert" }])
+      }),
+    60_000,
+  )
 })
