@@ -2409,6 +2409,16 @@ Ollama, they now count as applied only once their first look has answered, or ea
 
 **What to do:** configure a model (or turn a primary agent back on) for the folder, then start the session again.
 
+### `/reload-plugins` is another name for `/reload`
+
+The terminal UI now also accepts `/reload-plugins`. It runs the same command as `/reload`, which reloads the folder's
+configuration, plugins included, and answers "Configuration reloaded". Before, the prompt menu showed "No matching
+commands" for it. It does not say how many plugins, skills, agents, hooks or MCP servers it loaded.
+
+**Affects:** people who use the terminal UI.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
