@@ -77,18 +77,19 @@ async function reachable() {
 
 /** Every `slash: { name, aliases }` in the source, including the ones written over several lines. */
 async function declared() {
-  const found: { name: string; aliases: string[] }[] = []
-  const pattern = /slash:\s*\{\s*name:\s*"([^"]+)"(?:\s*,\s*aliases:\s*\[([^\]]*)\])?/g
-  for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(path.join(import.meta.dir, "../src"))) {
-    if (file.includes("storybook")) continue
-    const text = await Bun.file(path.join(import.meta.dir, "../src", file)).text()
-    for (const match of text.matchAll(pattern))
-      found.push({
-        name: match[1]!,
-        aliases: [...(match[2] ?? "").matchAll(/"([^"]+)"/g)].map((alias) => alias[1]!),
-      })
-  }
-  return found
+  const root = path.join(import.meta.dir, "../src")
+  const files = (await Array.fromAsync(new Bun.Glob("**/*.{ts,tsx}").scan(root))).filter(
+    (file) => !file.includes("storybook"),
+  )
+  // The files are read together: reading them one after another waits a turn of the event loop for each, and on a busy
+  // machine that made one scan of the few hundred files take most of a test's time limit.
+  const texts = await Promise.all(files.map((file) => Bun.file(path.join(root, file)).text()))
+  return texts.flatMap((text) =>
+    [...text.matchAll(/slash:\s*\{\s*name:\s*"([^"]+)"(?:\s*,\s*aliases:\s*\[([^\]]*)\])?/g)].map((match) => ({
+      name: match[1]!,
+      aliases: [...(match[2] ?? "").matchAll(/"([^"]+)"/g)].map((alias) => alias[1]!),
+    })),
+  )
 }
 
 const registered = (commands: readonly { name: string; aliases: string[] }[]): Registered => ({
@@ -117,11 +118,54 @@ test("the commands the running app reaches, and the ones the source declares, ag
 }, 30_000)
 
 test("the aliases this task adds open the same commands as the longer names", async () => {
-  const commands = registered(await declared())
-  for (const alias of ["model", "mcp", "config", "plugin", "ide", "vim", "terminal-setup", "todos"])
+  // One scan of the source serves every lookup.
+  const sources = await declared()
+  const commands = registered(sources)
+  for (const alias of ["model", "mcp", "config", "plugin", "ide", "vim", "terminal-setup", "todos", "reload-plugins"])
     expect(commands.names.has(alias)).toBe(true)
-  const named = (await declared()).find((command) => command.name === "models")
-  expect(named?.aliases).toContain("model")
+  expect(sources.find((command) => command.name === "models")?.aliases).toContain("model")
+  expect(sources.find((command) => command.name === "reload")?.aliases).toContain("reload-plugins")
+
+  // `/reload-plugins` typed into the prompt of the real app runs the command `/reload` runs: it asks the server to
+  // reload the configuration and draws the same answer.
+  const reloads: string[] = []
+  await using setup = await createAppFixture({
+    width: 120,
+    config: { animations: false },
+    fetch: (url, request) => {
+      if (url.pathname === "/api/location/reload") {
+        reloads.push(request.method)
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === "/api/fs/list") return json({ location, data: [] })
+      if (url.pathname === "/api/location") return json(location)
+      if (url.pathname === "/api/session") return json({ data: [], cursor: {} })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
+    },
+  })
+  await setup.waitForFrame((frame) => promptReady(frame))
+  await Bun.sleep(150)
+  await setup.mockInput.typeText("/reload-plugins")
+  // The menu offers the command under the name typed, with the title of `/reload`; a name nothing registers draws
+  // "No matching commands" instead.
+  const menu = await setup.waitForFrame(
+    (frame) => frame.includes("/reload-plugins Reload configuration") || frame.includes("No matching commands"),
+  )
+  expect(menu).toContain("/reload-plugins Reload configuration")
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Configuration reloaded"))
+  expect(reloads).toEqual(["POST"])
+}, 30_000)
+
+test("every command the reference has a name for is on the list", () => {
+  const names = new Set(slashParity.map((entry) => entry.name))
+  for (const name of ["tasks", "color", "sandbox", "insights", "reload-plugins"]) expect(names.has(name)).toBe(true)
+  // A pending entry names the task that owns it by its id; the id is not looked up in the plan.
+  for (const entry of slashParity) if (entry.state === "pending") expect(entry.task).toMatch(/^[a-z-]+-\d+[a-z]?$/)
 })
 
 // Each kind of disagreement is found: the checks are the same function the test above runs on the real commands.
