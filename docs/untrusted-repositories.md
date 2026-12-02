@@ -844,7 +844,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   working folder. It skips an empty or relative `PATH` entry such as `.`, so the working folder is reached only through
   an absolute entry that names it (a child handed a relative entry is in Known gaps). Proof:
   `packages/util/test/which.test.ts`, `test/ripgrep-binary.test.ts` (including a ripgrep that only a `.` entry reaches,
-  which every search reports as not found), `test/util/git-executable.test.ts`.
+  which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
+  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` over `PATH`, then the
+  copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
+  program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
+  ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
+  Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows
+  a `git.exe`, `git.bat` or `git.cmd` in the repository never runs even without `ProgramLookup.install()`. Proof:
+  `packages/flow/test/git.test.ts` ("windows: starts the git that which finds, by its full path").
 - The PowerShell parser host (`packages/core/src/shell/powershell-parse.ts`): Orbit asks PowerShell's own parser what a
   command does and reads a summary of the syntax tree. The host is `pwsh`, then `powershell` on Windows, found with
   `which` (never the working folder; nothing on `PATH` is no host) and started by its full path through
@@ -3080,8 +3087,8 @@ kind in turn.
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
 - Find an executable with `which` in `packages/util/src/which.ts` and with nothing else. It feeds `gitExecutable`,
-  `RipgrepBinary`, `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI
-  check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
+  `RipgrepBinary` and `orb doctor` (both through `findRipgrep`), the doctor's git line, the git of `orb flow`,
+  `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
   names it; a relative entry such as `.` is skipped (a child's own search is in Known gaps). It looks at each `PATH` entry
   by its full name, because the npm `which` package that it wraps searches `process.cwd()` first on Windows and has no
   option to skip it. An empty `PATH` entry, which a shell reads as the current folder, is skipped on every platform, a
@@ -3114,6 +3121,36 @@ kind in turn.
   up by name whatever its script starts, as npm's global command wrappers start `node`. A `.cmd` that `PATH` holds still
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
+- No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
+  argument can be the text of a command that was declined or never runs, such as the PowerShell parse script or a
+  hook's shell command, and the log can reach a configured OTLP endpoint (class 8).
+  - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
+    only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
+    at INFO", with "logs arguments only at Debug" as the control).
+  - The errors and results of the process layer name each program and the number of its arguments
+    (`CommandSummary.summarize`, `packages/util/src/command-summary.ts`), never the arguments, so a caller that logs one
+    of them in any shape logs no argument: the spawner's failed start, which also drops the `spawnargs` that Node and
+    Bun put on the error on Linux (a file that is not a program, which Bun throws for on Windows, fails the same typed
+    way), `AppProcess.run`'s failed start, time-out, abort and refused piped input, `runStream`'s non-zero exit,
+    `requireSuccess` and the run result, and the shell service's shell that cannot start, missing sandbox tool and
+    sandbox that the machine cannot give.
+  - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
+    terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
+    logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
+    own "cli starting" and "cli process failed" lines carry no `args` field, as `Runtime.run`
+    (`packages/cli/src/framework/runtime.ts`) logs the arguments on a "cli arguments" line at Debug. The command text and
+    the arguments are on Debug lines. The `cause` of "cli process failed" is the error that ended the command, so it can
+    still name a value the person passed, such as a project folder or a session file to import that does not exist.
+  - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
+    written through the real file logger; at Info no line holds the marker and the row's line names the program or the
+    number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug, through `Runtime.run` in
+    the test's process, and a table of `orb` children that names the lines holding the marker: none for an argument
+    `orb doctor` refuses, "cli arguments" at Debug, and only "cli process failed" for a missing project folder and a
+    missing session file to import).
+  - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
+    arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
+    to execute command") still names the command.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with

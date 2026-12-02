@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { ripgrep } from "../src/commands/handlers/doctor"
 import { sandboxCheck, sandboxState, type SandboxProbe, type SandboxState } from "../src/util/doctor-sandbox"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -101,6 +102,121 @@ describe("orb doctor on this host", () => {
     const control = await doctor(managed, { PATH: `${absolute}:${empty}` })
     expect(control.stdout).toContain(path.join(absolute, "bwrap"))
     expect(control.stdout).not.toContain("!! sandbox")
+  })
+})
+
+// The doctor reports the ripgrep and git that Orbit runs, so it finds them as the runner does: `which` from
+// @orbit/util/which (absolute PATH entries only, quotes allowed) and, for ripgrep, Orbit's bin folder after PATH (class
+// 3, class 10). Each row gets its own XDG cache, which holds the bin folder, so a copy that one row plants there is not
+// found by another.
+describe("orb doctor finds programs as the runner does", () => {
+  const cli = path.join(import.meta.dir, "..")
+  const executable = (name: string) => (process.platform === "win32" ? `${name}.exe` : name)
+
+  async function folders(name: string) {
+    const base = path.join(root, `${name}-${crypto.randomUUID()}`)
+    const dirs = {
+      base,
+      cache: path.join(base, "cache"),
+      bin: path.join(base, "cache", "orbit", "bin"),
+      project: path.join(base, "project", "node_modules", ".bin"),
+      absolute: path.join(base, "real-bin"),
+      empty: path.join(base, "empty-path"),
+    }
+    await Promise.all(
+      [dirs.bin, dirs.project, dirs.absolute, dirs.empty].map((dir) => fs.mkdir(dir, { recursive: true })),
+    )
+    return dirs
+  }
+
+  async function program(dir: string, name: string) {
+    const file = path.join(dir, executable(name))
+    await Bun.write(file, process.platform === "win32" ? "" : "#!/bin/sh\nexit 0\n")
+    if (process.platform !== "win32") await fs.chmod(file, 0o755)
+    return file
+  }
+
+  // One PATH for the child, whatever spelling the parent's environment uses for it.
+  const pathEnv = (value: string, cache: string) => ({ Path: undefined, PATH: value, XDG_CACHE_HOME: cache })
+
+  const line = (stdout: string, label: string) =>
+    stdout.split(/\r?\n/).find((text) => new RegExp(`^.. ${label}\\s`).test(text)) ?? ""
+  // Windows names a file in any case, and the lookup may hand back the extension as PATHEXT spells it (`.EXE`).
+  const fold = (text: string) => (process.platform === "win32" ? text.toLowerCase() : text)
+
+  test.skipIf(process.platform === "win32")(
+    "ripgrep: finds rg as the search tool does, not from a relative PATH entry",
+    async () => {
+      const dirs = await folders("rg-relative")
+      const planted = await program(dirs.project, "rg")
+      const real = await program(dirs.absolute, "rg")
+
+      const relative = await doctor({}, pathEnv(`${path.relative(cli, dirs.project)}:${dirs.empty}`, dirs.cache))
+      expect(line(relative.stdout, "ripgrep")).toStartWith("!! ripgrep")
+      expect(relative.stdout).not.toContain(path.join("node_modules", ".bin", "rg"))
+      expect(relative.stdout).not.toContain(planted)
+
+      const control = await doctor({}, pathEnv(`${dirs.absolute}:${dirs.empty}`, dirs.cache))
+      expect(line(control.stdout, "ripgrep")).toMatch(/^ok ripgrep\s/)
+      expect(fold(line(control.stdout, "ripgrep"))).toEndWith(fold(real))
+    },
+  )
+
+  test("ripgrep: reports the copy in Orbit's bin folder", async () => {
+    const dirs = await folders("rg-bin")
+    const copy = await program(dirs.bin, "rg")
+
+    const result = await doctor({}, pathEnv(dirs.empty, dirs.cache))
+
+    expect(line(result.stdout, "ripgrep")).toMatch(/^ok ripgrep\s/)
+    expect(fold(line(result.stdout, "ripgrep"))).toEndWith(fold(copy))
+  })
+
+  test.skipIf(process.platform === "win32")(
+    "git: finds git as the runner does, not from a relative PATH entry",
+    async () => {
+      const dirs = await folders("git-relative")
+      const planted = await program(dirs.project, "git")
+      const real = await program(dirs.absolute, "git")
+
+      const relative = await doctor({}, pathEnv(`${path.relative(cli, dirs.project)}:${dirs.empty}`, dirs.cache))
+      expect(line(relative.stdout, "git")).not.toStartWith("ok git")
+      expect(line(relative.stdout, "git")).toContain("git is not on PATH")
+      expect(relative.stdout).not.toContain(path.join("node_modules", ".bin", "git"))
+      expect(relative.stdout).not.toContain(planted)
+
+      const control = await doctor({}, pathEnv(`${dirs.absolute}:${dirs.empty}`, dirs.cache))
+      expect(line(control.stdout, "git")).toMatch(/^ok git\s/)
+      expect(fold(line(control.stdout, "git"))).toEndWith(fold(real))
+    },
+  )
+
+  // The same check in this process, so a host with no ripgrep is red and names the bin folder it looked in.
+  test("ripgrep: a host with no rg is red and names the bin folder it looked in", async () => {
+    const dirs = await folders("rg-none")
+    const before = process.env.PATH
+    process.env.PATH = dirs.empty
+    const missing = ripgrep(dirs.bin)
+    process.env.PATH = before
+    expect(missing).toEqual({
+      ok: false,
+      label: "ripgrep",
+      detail: `rg is not on PATH or in ${dirs.bin}; search tools need it`,
+    })
+  })
+
+  // Windows allows quotes around a PATH entry, and the runner's `which` takes them off; Bun.which finds nothing there.
+  test.skipIf(process.platform !== "win32")("windows: a quoted PATH entry finds rg and git", async () => {
+    const dirs = await folders("quoted")
+    const rg = await program(dirs.absolute, "rg")
+    const git = await program(dirs.absolute, "git")
+
+    const result = await doctor({}, pathEnv(`"${dirs.absolute}";${dirs.empty}`, dirs.cache))
+
+    expect(line(result.stdout, "ripgrep")).toMatch(/^ok ripgrep\s/)
+    expect(fold(line(result.stdout, "ripgrep"))).toEndWith(fold(rg))
+    expect(line(result.stdout, "git")).toMatch(/^ok git\s/)
+    expect(fold(line(result.stdout, "git"))).toEndWith(fold(git))
   })
 })
 

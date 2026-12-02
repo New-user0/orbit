@@ -2404,6 +2404,74 @@ machine a command line with several steps (`a & b`) can still start its next ste
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
 
+### `orb doctor` reports the ripgrep and git that Orbit runs
+
+The `ripgrep` and `git` lines of `orb doctor` used Bun's own program lookup, which differs from the one Orbit uses to
+start those programs. They now use Orbit's: a relative `PATH` entry such as `node_modules/.bin` is skipped, a quoted
+entry on Windows is read without its quotes, and a ripgrep that is only in Orbit's `bin` folder is reported as found,
+with its path, as the search tools use it. Before, the doctor could name a program that Orbit never started, and said
+`rg is not on PATH` for a copy in the `bin` folder. `orb flow` also starts git by the full path that this lookup finds,
+not by its name.
+
+**Affects:** people who read `orb doctor` output, and those who keep git or ripgrep only in a folder that a relative
+`PATH` entry names.
+
+**What to do:** Nothing. If a line now says the program is missing, put it in a folder that an absolute `PATH` entry
+names, or, for ripgrep, copy it to the `bin` folder that the message names.
+
+### The log names each program Orbit starts without its arguments
+
+Each program that Orbit starts used to be logged at the default level with all its arguments, which could hold the text
+of a shell command that you declined or that never ran, such as the script Orbit hands PowerShell to parse a command.
+No line above Debug holds those arguments now, nor the text of a command from your config:
+
+- The line for each program that Orbit starts holds the program, the number of arguments and the folder.
+- An error about a program that could not start, timed out or exited with an error names the program and the number of
+  its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
+  fails to run no longer show the command, and neither does any other line that logs such an error.
+- The lines for a formatter and a terminal give the number of arguments. Orbit's own start and failure lines (`cli
+  starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
+  The failure line still holds the error that ended the command, and that error can name a value you passed, such as a
+  project folder or a session file to import that does not exist.
+- A custom command that fails is logged with its name and the kind of failure.
+
+The arguments and the command text are logged at Debug only. A configured OTLP endpoint gets the same lines as the local
+log. The same errors also reach you where Orbit shows them, for example when the shell tool cannot start its shell: they
+name the shell and the number of its arguments in place of the command line.
+
+**Affects:** people who read the log, or an OTLP collector, for the arguments of started programs or for configured
+command text.
+
+**What to do:** set `ORBIT_LOG_LEVEL=DEBUG` to see the arguments again.
+
+### ACP refuses a folder with no model or no primary agent at once
+
+When an editor asked for a new ACP session in a folder that had no enabled model, `orb acp` read the model list again
+every 25 ms for up to 5 s and then answered with an internal error. The server now answers the model list once the
+folder's plugins are applied, so the first answer is used: `session/new` fails at once with an invalid-params error that
+says "No enabled model is configured for this folder", or "No primary agent is available" when every primary agent is
+turned off. The refusal is not kept, so a later `session/new` reads again once a model is configured or a provider
+package has finished installing.
+
+LM Studio and vLLM used to look for their models in the background, which the 5 s of reading again covered. Like
+Ollama, they now count as applied only once their first look has answered, or each of its requests has reached its
+1 second limit, so a folder whose only models come from a local LM Studio or vLLM server gets a session on its first
+`session/new`. When one of these servers is slow to reply, the first answer in a folder waits for it, up to that limit.
+
+**Affects:** editors that use `orb acp`, and scripts that matched the internal error.
+
+**What to do:** configure a model (or turn a primary agent back on) for the folder, then start the session again.
+
+### `/reload-plugins` is another name for `/reload`
+
+The terminal UI now also accepts `/reload-plugins`. It runs the same command as `/reload`, which reloads the folder's
+configuration, plugins included, and answers "Configuration reloaded". Before, the prompt menu showed "No matching
+commands" for it. It does not say how many plugins, skills, agents, hooks or MCP servers it loaded.
+
+**Affects:** people who use the terminal UI.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

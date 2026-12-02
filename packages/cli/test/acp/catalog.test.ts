@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk"
+import type { NewSessionResponse, SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { currentValue, requireSelectOption, selectValues } from "./select-options"
+import { createAcpFixture, expectOk, initialize } from "./subprocess"
 import {
   buildAgent,
   ephemeralEvent,
@@ -185,18 +188,24 @@ describe("acp catalog and config options over the wire", () => {
     ])
   })
 
+  // The model routes answer once the Location's plugins are applied, so one read decides (FU-M5-021): a list with no
+  // usable default refuses the session with a typed error, and the failure is not kept, so the next session reads again.
   test.each(["empty", "missing the default"])(
-    "retries when the model list is %s but the default is ready",
+    "refuses a model list that is %s, and reads again for the next session",
     async (initial) => {
       await using acp = await startWire()
       acp.server.catalog.models = initial === "empty" ? [] : [secondModel]
       acp.server.catalog.defaultModel = testModel
       await acp.initialize()
 
-      const created = acp.newSession()
-      await acp.until(() => modelReads(acp) === 1, "first model read")
+      expect(await rpcError(acp.newSession())).toMatchObject({
+        code: -32602,
+        message: "Invalid params: No enabled model is configured for this folder",
+        data: { reason: "models" },
+      })
+      expect(modelReads(acp)).toBe(1)
       acp.server.catalog.models = [testModel, secondModel]
-      const session = await created
+      const session = await acp.newSession()
 
       const choices = selectValues(session.configOptions, "model")
       expect(choices).toContain("test/second-model")
@@ -290,6 +299,116 @@ describe("acp catalog and config options over the wire", () => {
     expect(compacted.stopReason).toBe("end_turn")
     expect(acp.server.submissions.map((item) => item.kind)).toEqual(["compact"])
   })
+})
+
+// Class 13: a folder that has no enabled model, or no primary agent, cannot start a session, and `session/new` says so at
+// once with a typed invalid-params error instead of an internal error after a wait (FU-M5-021). A real `orb acp` with its
+// own server, in folders it trusts: the global config names no provider, and each folder brings its own. The control
+// folder configures the fixture's provider and creates a session.
+describe("orb acp refuses a folder it cannot start a session in", () => {
+  test("a folder with no model is refused at once with a typed error", async () => {
+    await using fixture = await createAcpFixture()
+    const global = path.join(fixture.root, "config", "orbit.json")
+    const verifier = await Bun.file(global).json()
+    // Ollama, LM Studio and vLLM are asked at the fixture's model server, which has none of their routes, so one of them
+    // running on its default port adds no models.
+    const local = { settings: { baseURL: verifier.providers.test.settings.baseURL } }
+    await Bun.write(
+      global,
+      JSON.stringify({ update: "disable", providers: { ollama: local, lmstudio: local, vllm: local } }),
+    )
+    const folder = async (name: string, config?: Record<string, unknown>) => {
+      const directory = path.join(fixture.home, name)
+      await fs.mkdir(directory, { recursive: true })
+      if (config) await Bun.write(path.join(directory, "orbit.json"), JSON.stringify(config))
+      return directory
+    }
+    const provider = { model: verifier.model, providers: verifier.providers }
+    const control = await folder("control", provider)
+    const rows = [
+      {
+        name: "no enabled model",
+        cwd: await folder("no-model"),
+        message: "No enabled model is configured for this folder",
+      },
+      {
+        name: "no primary agent",
+        cwd: await folder("no-agent", { ...provider, agents: { build: { disabled: true }, plan: { disabled: true } } }),
+        message: "No primary agent is available",
+      },
+    ]
+    const acp = fixture.spawn({ TACHYON_API_KEY: undefined, TACHYON_CHAT_COMPLETION_BASE_URL: undefined })
+    await initialize(acp)
+
+    const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd: control, mcpServers: [] }))
+    expect(created.sessionId).toBeString()
+
+    // The first request in a folder also waits while the server builds that folder's Location (config, plugins), as the
+    // control's does. Its worst time under CI-like load was 5.3 s on Windows (0.2 s on Linux in Docker), so its bound is
+    // twice that, rounded up to 5 s. The repeat finds the Location built, so its time is the catalog's own (at most 86 ms
+    // under the same load). The old catalog spent 5 s retrying on every request, so the repeat's 2 s bound is what tells
+    // "at once" apart from a wait.
+    const answers = []
+    for (const row of rows) {
+      for (const attempt of ["first", "repeat"] as const) {
+        const started = performance.now()
+        const response = await acp.request<NewSessionResponse>("session/new", { cwd: row.cwd, mcpServers: [] })
+        answers.push({ row, attempt, response, elapsed: performance.now() - started })
+      }
+    }
+    for (const answer of answers) {
+      expect({
+        name: answer.row.name,
+        attempt: answer.attempt,
+        result: answer.response.result,
+        code: answer.response.error?.code,
+      }).toEqual({ name: answer.row.name, attempt: answer.attempt, result: undefined, code: -32602 })
+      expect(answer.response.error?.message).toContain(answer.row.message)
+      expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
+      expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 15_000 : 2_000)
+    }
+  }, 120_000)
+
+  // LM Studio needs no config: it is asked at its default port, and its models are what it answers. The catalog reads
+  // the model list once, so the first `session/new` of a folder whose only model comes from LM Studio has to find it,
+  // although LM Studio answers 300 ms after it is asked: the plugin's start waits for that first answer.
+  test("a folder whose only model comes from a slow LM Studio creates a session on the first request", async () => {
+    await using fixture = await createAcpFixture()
+    const global = path.join(fixture.root, "config", "orbit.json")
+    const verifier = await Bun.file(global).json()
+    const asked = { count: 0 }
+    using lmstudio = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname !== "/api/v1/models") return new Response("Not found", { status: 404 })
+        asked.count++
+        await Bun.sleep(300)
+        return Response.json({
+          models: [
+            { type: "llm", key: "slow-model", display_name: "Slow", loaded_instances: [], max_context_length: 8192 },
+          ],
+        })
+      },
+    })
+    const local = { settings: { baseURL: verifier.providers.test.settings.baseURL } }
+    await Bun.write(
+      global,
+      JSON.stringify({
+        update: "disable",
+        providers: { ollama: local, vllm: local, lmstudio: { settings: { baseURL: `${lmstudio.url.origin}/v1` } } },
+      }),
+    )
+    const cwd = path.join(fixture.home, "lmstudio-only")
+    await fs.mkdir(cwd, { recursive: true })
+    const acp = fixture.spawn({ TACHYON_API_KEY: undefined, TACHYON_CHAT_COMPLETION_BASE_URL: undefined })
+    await initialize(acp)
+
+    const created = expectOk(await acp.request<NewSessionResponse>("session/new", { cwd, mcpServers: [] }))
+
+    expect(currentValue(created, "model")).toBe("lmstudio/slow-model")
+    expect(asked.count).toBeGreaterThan(0)
+  }, 120_000)
 })
 
 // Each change waits on a catalog reload over HTTP, so a stray update for an earlier change lands before the next one.
