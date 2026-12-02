@@ -3211,9 +3211,9 @@ for idle and then selects the run's mode again before its next prompt sets it fo
 queued while the busy period runs stay inside it. Sending the run's selection again while one is waiting to be undone
 keeps the first target. If the server stops before the busy period ends, the next server start undoes every such
 selection before it resumes any work. Any selection made without the scope while one is waiting, by another client or
-by organization policy, cancels the undo, so it is never overwritten, even when it selects the mode the run already
-set; selecting plan then also records the kept mode again. A run that selects a mode and is stopped before it sends any
-prompt leaves the selection in place until the session's next busy period ends.
+by organization policy, cancels the undo, so it is never overwritten, even when it selects plan or the mode the run
+already set. A run that selects a mode and is stopped before it sends any prompt, while the server keeps running,
+leaves the selection in place until the session's next busy period ends.
 
 **Affects:** code built on `@orbit/core` that selects a mode for a headless run.
 
