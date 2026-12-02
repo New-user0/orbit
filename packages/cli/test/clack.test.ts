@@ -228,8 +228,8 @@ test("a command's error line writes out the characters that act on a terminal an
   expect(process.exitCode).toBe(1)
 })
 
-// What keeps the class closed when a command is added: only these two files reach Clack, and no file writes an error's
-// message to a terminal without escaping it.
+// What keeps the class closed when a command is added: only these two files reach Clack. What the CLI writes to stdout
+// and stderr itself is read by terminal-writes.test.ts.
 const sources = await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan(path.join(import.meta.dir, "..", "src")))
 const reachesClack = new Set(["ui/clack.ts", "ui/integration-picker.ts"])
 
@@ -245,23 +245,4 @@ test("no file of the CLI reaches Clack except ui/clack.ts and the integration pi
     files.filter((item) => !reachesClack.has(item.file) && item.text.includes("@clack/")).map((item) => item.file),
   ).toEqual([])
   expect(files.filter((item) => reachesClack.has(item.file)).length).toBe(2)
-})
-
-test("no file of the CLI writes an error's message to a terminal without escaping it", async () => {
-  const lines = (
-    await Promise.all(
-      sources.map(async (file) =>
-        (await Bun.file(path.join(import.meta.dir, "..", "src", file)).text())
-          .split("\n")
-          .map((line, index) => ({ at: `${file.replaceAll("\\", "/")}:${index + 1}`, line })),
-      ),
-    )
-  ).flat()
-
-  expect(
-    lines
-      .filter((item) => item.line.includes("errorMessage(") && /\.write\(|console\.|println\(/.test(item.line))
-      .filter((item) => !/\b(body|plain|progress)\(errorMessage\(/.test(item.line))
-      .map((item) => item.at),
-  ).toEqual([])
 })

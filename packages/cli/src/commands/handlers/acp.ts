@@ -3,6 +3,7 @@ import { Orbit } from "@orbit/client/promise"
 import { Service } from "@orbit/client/effect/service"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { Effect } from "effect"
+import { progress } from "@orbit/flow/plain"
 import { Writable } from "node:stream"
 import { ACP } from "../../acp/agent"
 import { Commands } from "../commands"
@@ -37,7 +38,7 @@ export default Runtime.handler(
     // ends the server once this process exits.
     yield* Effect.sync(() => {
       // stdout carries ACP, so the diagnostic goes to stderr.
-      if (failure) process.stderr.write(`orb acp: ${failure}\n`)
+      if (failure) process.stderr.write(`orb acp: ${progress(failure)}\n`)
       process.exit(failure ? 1 : 0)
     })
   }),
