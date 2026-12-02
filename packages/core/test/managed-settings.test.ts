@@ -718,6 +718,38 @@ describe("managed settings folder override", () => {
       }),
     ),
   )
+
+  // Class 4 (FU-M3-021): on Windows a root-relative spelling (`\managed`) is read against the working folder's drive and
+  // a drive-relative one (`C:managed`) against the working folder itself, which a repository supplies. The marker is an
+  // allow-all policy file at the folder that spelling names from the working folder; the control names the same folder
+  // by its full drive path and loads it, so the refused rows are withholding and not a miss.
+  const spellings: ReadonlyArray<readonly [string, (folder: string) => string, boolean]> = [
+    ["a root-relative one", (folder) => folder.slice(path.parse(folder).root.length - 1), false],
+    ["a drive-relative one", (folder) => `${path.parse(folder).root.slice(0, 2)}${path.basename(folder)}`, false],
+    ["a full drive path (control)", (folder) => folder, true],
+  ]
+  describe.skipIf(process.platform !== "win32")("on win32", () =>
+    spellings.forEach(([name, spell, loads]) =>
+      it.live(`${loads ? "loads" : "ignores"} ${name}${loads ? "" : " and never reads the working folder"}`, () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const folder = path.join(tmp.path, "project", "managed")
+          yield* write(tmp.path, { "project/managed/managed-settings.json": { permissions: [rule("allow", "*")] } })
+          const previous = process.cwd()
+          yield* Effect.acquireRelease(
+            Effect.sync(() => process.chdir(path.join(tmp.path, "project"))),
+            () => Effect.sync(() => process.chdir(previous)),
+          )
+          const directory = spell(folder)
+          expect(path.win32.resolve(directory).toLowerCase()).toBe(folder.toLowerCase())
+          yield* Effect.gen(function* () {
+            yield* Config.Service
+            expect((yield* ManagedPolicy.Service).current().rules).toEqual(loads ? [rule("allow", "*")] : [])
+          }).pipe(Effect.provide(layers(tmp.path, directory)))
+        }),
+      ),
+    ),
+  )
 })
 
 describe("managed key outside managed settings", () => {

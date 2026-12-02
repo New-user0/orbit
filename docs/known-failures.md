@@ -396,6 +396,13 @@ it:
   wait of `packages/core/test/fixture/pty-windows.ts` now ends by one 25 s deadline for the whole child, inside the
   30 s the row gives it. A forced case, a PowerShell that sleeps 6 s before its prompt, failed with CI's message
   before and passes after.
+- tui `plugin-restriction-doors.test.ts` 'a cli.json entry spelled with its 8.3 short name is blocked by the long path'
+  (Windows tui 2/2 of run 46846988801, 30 s, file recorded at 7.5 s): the row read the plugin folder's short path from
+  a `powershell -NoProfile` child with a COM object before its two app runs, and that child was still running when the
+  row's 30 s ran out (the harness then reported "killed 1 dangling process"; the row starts no other program). The row
+  now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
+  `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
+  ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late
