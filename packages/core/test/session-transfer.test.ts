@@ -13,6 +13,7 @@ import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
 import { Watcher } from "@orbit/core/filesystem/watcher"
+import { Form } from "@orbit/core/form"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
@@ -25,6 +26,7 @@ import { Plugin } from "@orbit/core/plugin/service"
 import { Provider } from "@orbit/core/provider"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
+import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
@@ -34,12 +36,16 @@ import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTransfer } from "@orbit/core/session/transfer"
+import { SessionTurn } from "@orbit/core/session/turn"
+import { Tool } from "@orbit/core/tool"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { repository } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { allowAllPermission } from "./lib/permission"
+import { executeTool, toolIdentity } from "./lib/tool"
 
 // permissions-5b-p2: a session file is as untrusted as a clone (classes 5 and 8). An import takes the file's history but
 // none of what decides how the imported session runs: its rules, its mode and its model come from the person's own
@@ -229,6 +235,175 @@ describe("SessionTransfer.import: what decides how the session runs", () => {
       expect(lines.filter((line) => line.includes("compaction"))).toHaveLength(1)
     }),
   )
+})
+
+describe("SessionTransfer.import: the turn the file ended in", () => {
+  // T8 (class 8). `SessionTurn.current` takes the next turn's limits and fallback model from the rows after the last idle
+  // marker: a prompt's `turn`, and a runner notice that names a model. An import records no idle marker, the person's
+  // next prompt steers into the turn the file ended in, and a wake-up continues the limits of the prompt before it, so a
+  // file that carried either would pick the model and budget the session runs on next. Each row records a history live,
+  // as the runner does, then exports and imports it, and gives the live session (the control) and the imported one the
+  // same next input. Mutations: keep the imported `turn`; every row then reads the file's limits. Keep the imported
+  // notice; the rows that did not go idle then read the file's model as their fallback and count its notices.
+  const expensive = Model.Ref.make({ id: Model.ID.make("expensive"), providerID: Provider.ID.make("local") })
+  const limits = { maxSteps: 1000, fallbackModel: expensive }
+  const rows = [
+    {
+      name: "the person's next prompt after a turn that did not go idle",
+      idle: false,
+      next: "prompt",
+      live: { options: limits, fallback: expensive, notices: { fallback: 1, "turn-end": 1 } },
+    },
+    {
+      name: "a wake-up after a turn that did not go idle",
+      idle: false,
+      next: "wake-up",
+      live: { options: limits, fallback: expensive, notices: { fallback: 1, "turn-end": 1 } },
+    },
+    {
+      name: "a wake-up after the turn went idle",
+      idle: true,
+      next: "wake-up",
+      live: { options: limits, fallback: undefined, notices: {} },
+    },
+  ] as const
+  for (const row of rows)
+    it.live(`an imported history picks no limit or model for the next turn: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const transfer = yield* SessionTransfer.Service
+          const bus = yield* Bus.Service
+          const { db } = yield* Database.Service
+          const live = yield* sessions.create({ location: setup.location })
+          yield* sessions.prompt({ sessionID: live.id, text: "Fix it", turn: limits, resume: false })
+          yield* SessionInbox.promote(db, bus, live.id, "input")
+          yield* bus.publish(SessionEvent.Synthetic, { sessionID: live.id, text: "The editor's selection changed." })
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: live.id,
+            text: "The model was overloaded, so this turn continues on another one.",
+            metadata: { notice: "fallback", model: expensive },
+          })
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: live.id,
+            text: "A check asked for more work.",
+            metadata: { notice: "turn-end" },
+          })
+          if (row.idle) yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: live.id })
+          const exported = yield* transfer.export({ sessionID: live.id })
+          // Message IDs are unique across the database, which holds the exporting session too.
+          const imported = yield* transfer.import({
+            data: {
+              info: { ...exported.info, id: Session.ID.create() },
+              messages: exported.messages.map((message) => ({ ...message, id: SessionMessage.ID.create() })),
+            },
+            location: setup.location,
+          })
+          // Only the notice kind goes: the rest of a notice's metadata stays, and a row without metadata gets none.
+          expect(
+            (yield* sessions.messages({ sessionID: imported.id, type: "synthetic", order: "asc" })).map(
+              (message) => message.metadata,
+            ),
+          ).toEqual([undefined, { model: expensive }, {}])
+          const next = (sessionID: Session.ID) =>
+            row.next === "prompt"
+              ? sessions
+                  .prompt({ sessionID, text: "Go on", resume: false })
+                  .pipe(Effect.andThen(SessionInbox.promote(db, bus, sessionID, "input")))
+              : bus.publish(SessionEvent.Synthetic, { sessionID, text: "A background job finished." })
+          yield* next(live.id)
+          yield* next(imported.id)
+
+          expect(yield* SessionTurn.current(db, live.id)).toMatchObject(row.live)
+          const turn = yield* SessionTurn.current(db, imported.id)
+          expect([turn.options, turn.fallback, { ...turn.notices }]).toEqual([undefined, undefined, {}])
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+})
+
+describe("SessionTransfer.import: leaving plan", () => {
+  // §2.7 (class 5). A session that starts in plan has no entry into plan of its own, so it leaves plan for the configured
+  // default. An imported history can still carry an `agent-switched` row into plan that names any agent as the one it
+  // planned from, and both doors out of plan (selecting another mode, approving a plan) go back to that agent. It is
+  // kept only when the Location has it and it is not hidden, as an import keeps the session's own agent; otherwise the
+  // session leaves for the default agent, with one log line. Mutation: keep the planned-from agent unchecked; the session
+  // then leaves plan as Orbit's hidden compaction agent, or as an agent the person does not have.
+  const rows = [
+    { name: "Orbit's hidden compaction agent", previous: "compaction", leaves: "build" },
+    { name: "an agent the person does not have", previous: "autopilot", leaves: "build" },
+    { name: "an agent the person's config defines", previous: "reviewer", leaves: "reviewer" },
+  ] as const
+  const doors = ["selecting another mode", "approving the plan"] as const
+  for (const door of doors)
+    for (const row of rows)
+      it.live(`an imported entry into plan naming ${row.name}, left by ${door}`, () =>
+        Effect.gen(function* () {
+          const setup = yield* project(
+            { permission_mode: "plan", agent: { reviewer: { mode: "primary", description: "Reviews" } } },
+            door === "approving the plan"
+              ? [
+                  // The person approves the plan, and the tool's own call is let through, as the person's rules would.
+                  Form.node.replace(
+                    Layer.mock(Form.Service, {
+                      ask: () =>
+                        Effect.succeed({
+                          status: "answered" as const,
+                          answer: { decision: "Approve the plan and start" },
+                        }),
+                    }),
+                  ),
+                  Permission.node.replace(allowAllPermission),
+                ]
+              : [],
+          )
+          const lines: string[] = []
+          yield* Effect.gen(function* () {
+            const transfer = yield* SessionTransfer.Service
+            const sessions = yield* Session.Service
+            const instances = yield* Instance.Service
+            const imported = yield* transfer.import({
+              data: yield* sessionFile(setup.location, {}, [
+                {
+                  id: SessionMessage.ID.create(),
+                  type: "agent-switched",
+                  agent: PlanMode.agent,
+                  previous: Agent.ID.make(row.previous),
+                  time: { created: DateTime.makeUnsafe(1) },
+                },
+              ]),
+              location: setup.location,
+            })
+            expect(imported.agent).toBe(PlanMode.agent)
+            yield* logged(
+              lines,
+              instances.provide(imported)(
+                Effect.gen(function* () {
+                  const plugins = yield* Plugin.Service
+                  yield* plugins.awaitActivation
+                  if (door === "selecting another mode") {
+                    const modes = yield* PermissionMode.Service
+                    return yield* modes.select({ sessionID: imported.id, mode: "default", source: "api" })
+                  }
+                  const registry = yield* Tool.Service
+                  const approved = yield* executeTool(registry, {
+                    ...toolIdentity,
+                    agent: PlanMode.agent,
+                    sessionID: imported.id,
+                    call: { type: "tool-call", id: "call-exit", name: "ExitPlanMode", input: { plan: "# Plan" } },
+                  })
+                  expect(approved.output).toEqual({ approved: true })
+                }),
+              ),
+            )
+            expect((yield* sessions.get(imported.id)).agent).toBe(Agent.ID.make(row.leaves))
+          }).pipe(Effect.provide(setup.stack))
+          expect(
+            lines.filter((line) => line.includes("leaving Plan mode") && line.includes(row.previous)),
+          ).toHaveLength(row.previous === row.leaves ? 0 : 1)
+        }),
+      )
 })
 
 describe("SessionTransfer.import: the mode it starts in", () => {

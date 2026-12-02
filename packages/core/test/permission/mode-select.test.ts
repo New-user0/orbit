@@ -277,7 +277,8 @@ describe("PermissionMode: select, resolve and state", () => {
   // selection as the client's.
   it.live("leaving plan returns to the agent the session planned from, and each selection records who made it", () =>
     Effect.gen(function* () {
-      const setup = yield* server()
+      // Leaving plan goes back only to an agent the Location has, so the person's config defines the one planned from.
+      const setup = yield* server({ config: { agents: { review: { mode: "primary", description: "Reviews" } } } })
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
         const created = yield* sessions.create({ location: setup.location, agent: Agent.ID.make("review") })

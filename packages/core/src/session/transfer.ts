@@ -238,9 +238,19 @@ export const node = makeGlobalNode({
 // row's text, most of which Orbit lowers as its own envelopes, a prompt's text and its skills' text (escaped together),
 // a skill row's text, a shell row's command and a moved session's directory. The escape leaves no `<` of a tag behind,
 // so a row escaped again when lowered reads the same.
+//
+// The rows after the last idle marker decide the next turn (`SessionTurn.current`): a prompt's `turn` sets its limits
+// and fallback model, and a runner notice (a synthetic row's `metadata.notice`) can name a fallback model that replaces
+// the session's own and counts toward the turn's continuations. An import records no idle marker, and the person's next
+// prompt steers into the turn the file ended in, so every imported row loses both: the file picks no model or budget
+// (class 8).
 function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
   if (message.type === "recap") return { ...message, text: body(message.text) }
-  if (message.type === "synthetic" || message.type === "skill") return { ...message, text: neutralize(message.text) }
+  if (message.type === "synthetic") {
+    const { notice: _, ...metadata } = message.metadata ?? {}
+    return { ...message, text: neutralize(message.text), metadata: message.metadata && metadata }
+  }
+  if (message.type === "skill") return { ...message, text: neutralize(message.text) }
   // A live system row is an instruction update that Orbit wrote, and it reaches the model as a system message. An
   // imported one is the file's text, so it is stored as a synthetic row and reaches the model as user text (class 8).
   if (message.type === "system")
@@ -260,8 +270,9 @@ function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
       ...(message.skills ?? []).map((skill) => skill.text ?? ""),
       message.text,
     ])
+    const { turn: _, ...prompt } = message
     return {
-      ...message,
+      ...prompt,
       text: parts[parts.length - 1],
       skills: message.skills?.map((skill, index) =>
         skill.text === undefined ? skill : { ...skill, text: parts[index] },

@@ -18,11 +18,9 @@ import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
-import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
-import { SessionTransfer } from "@orbit/core/session/transfer"
 import { SessionTurn } from "@orbit/core/session/turn"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { promptLocationNode } from "./fixture/prompt-location"
@@ -37,7 +35,6 @@ const it = testEffect(
       SessionProjector.node,
       SessionStore.node,
       Session.node,
-      SessionTransfer.node,
       InstructionEntry.node,
       Job.node,
       KV.node,
@@ -89,7 +86,9 @@ const limitedTurn = (input: { queued: boolean; parentID?: Session.ID }) =>
   })
 
 // Each way to reach the end of a history that holds prompt A's turn, with its options and notices, and no idle marker:
-// four cuts, and the busy period that has not recorded its idle marker yet.
+// three cuts, and the busy period that has not recorded its idle marker yet. An import of a session exported in the
+// middle of a turn keeps no options or notices for a steer to join (session-transfer.test.ts, "the turn the file ended
+// in").
 const cuts = [
   {
     name: "the last response of a busy period that has not gone idle",
@@ -114,22 +113,6 @@ const cuts = [
         revert: { messageID: parent.queued!.id },
       })
       return parent.sessionID
-    }),
-  },
-  {
-    name: "an import of a session exported in the middle of a turn",
-    make: Effect.gen(function* () {
-      const transfer = yield* SessionTransfer.Service
-      const parent = yield* limitedTurn({ queued: false })
-      const exported = yield* transfer.export({ sessionID: parent.sessionID })
-      // Message IDs are unique across the database, and this import lands in the one that holds the exporting Session.
-      return (yield* transfer.import({
-        data: {
-          info: { ...exported.info, id: Session.ID.create() },
-          messages: exported.messages.map((message) => ({ ...message, id: SessionMessage.ID.create() })),
-        },
-        location,
-      })).id
     }),
   },
   {
