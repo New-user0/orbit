@@ -3112,15 +3112,31 @@ kind in turn.
   up by name whatever its script starts, as npm's global command wrappers start `node`. A `.cmd` that `PATH` holds still
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
-- The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
-  only at Debug (`ORBIT_LOG_LEVEL=DEBUG`): an argument can be the text of a command that was declined or never runs,
-  such as the PowerShell parse script, and the log can reach a configured OTLP endpoint (class 8). Proof:
-  `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments at INFO", with "logs arguments only at Debug" as
-  the control). The formatter's "formatting file" line and the terminal's "creating session" line name the program and
-  the number of arguments at INFO, and the arguments only at Debug. Proof: `packages/core/test/formatter.test.ts` ("logs
-  the formatter's arguments not at INFO", with "logs the formatter's arguments at Debug" as the control) and
-  `packages/core/test/pty.test.ts` ("logs a terminal's arguments not at INFO", with "logs a terminal's arguments at
-  Debug" as the control).
+- No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
+  argument can be the text of a command that was declined or never runs, such as the PowerShell parse script or a
+  hook's shell command, and the log can reach a configured OTLP endpoint (class 8).
+  - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
+    only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
+    at INFO", with "logs arguments only at Debug" as the control).
+  - The errors and results of the process layer name each program and the number of its arguments
+    (`CommandSummary.summarize`, `packages/util/src/command-summary.ts`), never the arguments, so a caller that logs one
+    of them in any shape logs no argument: the spawner's failed start, which also drops the `spawnargs` that Node and
+    Bun put on the error on Linux (a file that is not a program, which Bun throws for on Windows, fails the same typed
+    way), `AppProcess.run`'s failed start, time-out, abort and refused piped input, `runStream`'s non-zero exit,
+    `requireSuccess` and the run result, and the shell service's shell that cannot start, missing sandbox tool and
+    sandbox that the machine cannot give.
+  - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
+    terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
+    logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
+    own "cli starting" and "cli process failed" lines with the number of its arguments. The command text and the
+    arguments are on Debug lines.
+  - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
+    written through the real file logger; at Info no line holds the marker and the row's line names the program or the
+    number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug).
+  - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
+    arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
+    to execute command") still names the command.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with

@@ -2384,11 +2384,22 @@ names, or, for ripgrep, copy it to the `bin` folder that the message names.
 
 Each program that Orbit starts used to be logged at the default level with all its arguments, which could hold the text
 of a shell command that you declined or that never ran, such as the script Orbit hands PowerShell to parse a command.
-The line now holds the program, the number of arguments and the folder. The arguments are logged at Debug only. The
-lines Orbit writes when it runs a formatter on a file and when it opens a terminal also name the program and the number
-of arguments, with the arguments at Debug only. A configured OTLP endpoint gets the same lines as the local log.
+No line above Debug holds those arguments now, nor the text of a command from your config:
 
-**Affects:** people who read the log, or an OTLP collector, for the arguments of started programs.
+- The line for each program that Orbit starts holds the program, the number of arguments and the folder.
+- An error about a program that could not start, timed out or exited with an error names the program and the number of
+  its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
+  fails to run no longer show the command, and neither does any other line that logs such an error.
+- The lines for a formatter, a terminal and Orbit's own start and failure (`cli starting`, `cli process failed`) give
+  the number of arguments.
+- A custom command that fails is logged with its name and the kind of failure.
+
+The arguments and the command text are logged at Debug only. A configured OTLP endpoint gets the same lines as the local
+log. The same errors also reach you where Orbit shows them, for example when the shell tool cannot start its shell: they
+name the shell and the number of its arguments in place of the command line.
+
+**Affects:** people who read the log, or an OTLP collector, for the arguments of started programs or for configured
+command text.
 
 **What to do:** set `ORBIT_LOG_LEVEL=DEBUG` to see the arguments again.
 
