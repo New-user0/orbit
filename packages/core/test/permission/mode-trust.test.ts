@@ -87,6 +87,7 @@ const server = (root: string, trusted: boolean) =>
   )
 
 const rows = [
+  { file: "orbit.json", mode: "bypass", allowBypass: true },
   { file: ".orbit/orbit.json", mode: "bypass", allowBypass: true },
   { file: ".orbit/orbit.json", mode: "accept-edits", allowBypass: false },
   { file: "orbit.local.json", mode: "accept-edits", allowBypass: false },
