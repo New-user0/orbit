@@ -11,6 +11,7 @@ export const MODE_EVENT = Event.versionedType(SessionEvent.PermissionModeSelecte
 export const AGENT_EVENT = Event.versionedType(SessionEvent.AgentSelected.type, 1)
 export const STARTED_EVENT = Event.versionedType(SessionEvent.Execution.Started.type, 1)
 export const SUCCEEDED_EVENT = Event.versionedType(SessionEvent.Execution.Succeeded.type, 1)
+export const FAILED_EVENT = Event.versionedType(SessionEvent.Execution.Failed.type, 1)
 
 const isModeData = Schema.is(SessionEvent.PermissionModeSelected.data)
 

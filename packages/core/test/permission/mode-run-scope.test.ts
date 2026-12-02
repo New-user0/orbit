@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { AIError, InvalidRequestError } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import type { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
@@ -12,7 +13,16 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { AGENT_EVENT, SUCCEEDED_EVENT, armed, eventRows, isRevert, modeEvents } from "../lib/permission-run"
+import {
+  AGENT_EVENT,
+  FAILED_EVENT,
+  MODE_EVENT,
+  SUCCEEDED_EVENT,
+  armed,
+  eventRows,
+  isRevert,
+  modeEvents,
+} from "../lib/permission-run"
 
 // permissions-5b-p3 (§2.11, owner answer of 29 Nov, clients-ux-18 C9): a selection made with `scope: "run"` is undone
 // by the server when the busy period that follows it ends, inside the step that releases the execution claim, so the
@@ -202,6 +212,30 @@ describe("a run's selection is undone when its busy period ends", () => {
         expect(s.observed).toEqual(["accept-edits"])
         expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
         expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
+      }),
+    ROW_LIMIT,
+  )
+
+  // A failure releases the claim too. Mutation: undo only when the busy period succeeds or the person stops it.
+  it.live(
+    "a busy period that fails is undone too",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start()
+        yield* s.llm.push(
+          TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "Invalid request" }) })),
+        )
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+        yield* s.llm.wait(1).pipe(Effect.timeout("30 seconds"))
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+        const log = yield* s.log()
+        expect(log).toContain(FAILED_EVENT)
+        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+        expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
+        // Written before the failure that ends the busy period.
+        expect(log.lastIndexOf(MODE_EVENT)).toBeLessThan(log.indexOf(FAILED_EVENT))
       }),
     ROW_LIMIT,
   )
