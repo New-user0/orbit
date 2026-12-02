@@ -182,6 +182,17 @@ describe("a file", () => {
     expect(built?.content).toBeUndefined()
   })
 
+  // The file is named to the server by where it is, not by how it was typed: a name through a link to its folder (a
+  // junction on Windows, which needs no privilege) travels as the folder it leads to. Mutation: the typed path in place
+  // of the resolved one sends the link's spelling.
+  test("travels by its real path when it is named through a link to its folder", async () => {
+    const target = path.join(root, "linked-target")
+    const link = path.join(root, "linked")
+    await Bun.write(path.join(target, "s.json"), "{}")
+    await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir")
+    expect((await build([path.join(link, "s.json")]))?.file).toBe(await fs.realpath(path.join(target, "s.json")))
+  })
+
   test("is checked before it is opened: missing, a folder, and a name the system treats as a device", async () => {
     await fs.mkdir(path.join(typed, "folder.json"), { recursive: true })
     const device = process.platform === "win32" ? ["NUL", "CON", "con.json", "COM1", "LPT1"] : []
