@@ -343,8 +343,9 @@ it:
   made, holding queued requests and moving no byte for 305 seconds in all, 25 times for 3 s or more and at most 7 s,
   while D: never did. Each of these rows ran inside such a stall of 4 to 7 s, with the processor nearly idle, and so
   did 9 of the 16 other rows that timed out in those jobs. `check.yml` now keeps TEMP and TMP of the Windows test jobs
-  in `D:\orbit-test-temp`, and keeps what the tests needed of the C: folder: D: makes 8.3 short names (fsutil turns
-  them on, and the step fails if D: still makes none), the path holds no character that Markdown escapes (the ACP
+  in `D:\orbit-test-temp` (on a runner whose D: is ReFS, which makes no 8.3 short names, in `T:\orbit-test-temp` on an
+  NTFS virtual disk stored on D:), and keeps what the tests needed of the C: folder: that volume makes 8.3 short names
+  (fsutil turns them on system-wide, and the step fails only when neither D: nor T: makes them), the path holds no character that Markdown escapes (the ACP
   approval titles show a path as plain text only then, and `RUNNER_TEMP` is `D:\a\_temp`), Bun runs from a copy on D:
   (`retained-image.test.ts` hard-links the running image into a temp folder), and the sdk row 'the Effect SDK's
   sessions.create and sessions.move refuse an untrusted folder, however it is spelled' makes its folders in the home

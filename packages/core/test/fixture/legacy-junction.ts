@@ -3,7 +3,7 @@ import os from "node:os"
 // Windows keeps the folder names of older versions as system junctions on the system drive: `C:\Documents and Settings`
 // leads to `C:\Users`, and a profile's `Local Settings` to its `AppData\Local`. A spelling through them names a folder
 // only below a profile's `AppData\Local`, where the temporary folder of a developer's machine is. Windows CI keeps its
-// temporary folder on D: (check.yml) and names the runner's own one on C: in ORBIT_TEST_OTHER_VOLUME, so the rows that
+// temporary folder on D:, or on a virtual disk stored on D: when D: is ReFS (check.yml), and names the runner's own one on C: in ORBIT_TEST_OTHER_VOLUME, so the rows that
 // spell a folder through these junctions make that folder there. The class 3 and 4 spelling gates take the folder
 // from `junctionTemporary()`, and each has a Windows row that fails when `junctionSpellings` gives it none.
 const profileLocal = /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\/i

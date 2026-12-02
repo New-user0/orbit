@@ -819,7 +819,7 @@ describe("ShellTool output cap", () => {
 })
 
 // A folder on another volume than the test's temporary folder, where the machine has one: tmpfs on Linux, or on Windows
-// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, the checkout's drive, and names
+// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, or on a virtual disk stored on D: when D: is ReFS, and names
 // the runner's own temporary folder on C:) or else the drive of the checkout (its ignored `tmp` folder).
 const otherVolume = await (async () => {
   const device = (await fs.stat(os.tmpdir())).dev
@@ -867,7 +867,7 @@ const linkedShellGlobal = (volume: string) =>
 // The shell file is on another volume than the session's tool-output folder, so no hard link can be made and the saved
 // copy is a copy. Fails when a failed link saves nothing, which sends the head whole. Runs where the machine has a second
 // volume: Linux CI, the Docker gate and Windows CI (ORBIT_TEST_OTHER_VOLUME names a folder on C:, and the temporary
-// folder is on D:).
+// folder is on D: or on the virtual disk stored on it).
 if (otherVolume !== undefined)
   it.live(
     "copies the output to the session's folder when the shell file is on another volume",
