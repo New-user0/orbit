@@ -446,7 +446,12 @@ describe("PermissionMode: the agent in force decides plan", () => {
       running: "build",
     },
     { name: "no default agent is configured", running: "build" },
-    { name: "the session has an agent of its own", config: { default_agent: "plan" }, agent: "build", running: "build" },
+    {
+      name: "the session has an agent of its own",
+      config: { default_agent: "plan" },
+      agent: "build",
+      running: "build",
+    },
   ]
 
   for (const row of rows)
@@ -534,6 +539,135 @@ describe("PermissionMode: the agent in force decides plan", () => {
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  // A move changes only the moved session's folder, so a child made before its root moved stays in the old one and asks
+  // from there. The root runs as its new folder's services pick its agent, and that is the mode the child follows.
+  // Mutation: decide the root's agent with the services of the Location that asks; the plan row then reports the kept
+  // accept-edits from the child's folder, and the unreadable row reports it too.
+  const moves = [
+    { name: "whose default agent is plan", config: { default_agent: "plan" }, running: "plan", inForce: "plan" },
+    {
+      name: "whose default agent is build",
+      config: { default_agent: "build" },
+      running: "build",
+      inForce: "accept-edits",
+    },
+  ] as const
+  for (const move of moves)
+    it.live(`a child left in the folder its root moved from follows the root's new folder, ${move.name}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* server()
+        const destination = path.join(setup.root, "destination")
+        yield* repository(destination)
+        yield* Effect.promise(() => fs.writeFile(path.join(destination, "orbit.json"), JSON.stringify(move.config)))
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const instances = yield* Instance.Service
+          const created = yield* sessions.create({ location: setup.location })
+          const child = yield* sessions.create({ parentID: created.id })
+          yield* (yield* modes(created.id)).select({ sessionID: created.id, mode: "accept-edits", source: "api" })
+          yield* moveTo(created.id, destination)
+          const moved = yield* sessions.get(created.id)
+          // The fixture: the root is in its new folder and runs as that folder's default; the child is where it was.
+          expect(moved.location.directory).toBe(AbsolutePath.make(destination))
+          expect((yield* sessions.get(child.id)).location.directory).toBe(setup.location.directory)
+          expect(
+            yield* instances.provide(moved)(
+              Effect.gen(function* () {
+                const agents = yield* Agent.Service
+                yield* Plugin.awaitActivation
+                return (yield* agents.select(moved.agent)).id
+              }),
+            ),
+          ).toBe(Agent.ID.make(move.running))
+
+          const root = yield* modes(created.id)
+          const asking = yield* modes(child.id)
+          expect(yield* root.state(created.id)).toMatchObject({ mode: move.inForce, root: created.id })
+          expect(yield* asking.state(child.id)).toMatchObject({ mode: move.inForce, root: created.id })
+          expect(yield* asking.state(created.id)).toMatchObject({ mode: move.inForce, root: created.id })
+          expect((yield* asking.resolve(child.id)).rootMode).toBe(move.inForce)
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
+  // A root moved to a folder that is gone runs as no agent there, since that folder's services cannot start, so a child
+  // left behind reads default, with one log line for the root however often it asks. The control is the same child
+  // before its root moves. Mutations: decide with the asking Location's agents, or read an unknown agent as the kept
+  // mode (the child reads accept-edits); log at every check (two lines).
+  it.live("a child whose root moved to a folder whose services cannot start reads default with one log line", () =>
+    Effect.gen(function* () {
+      const setup = yield* server({ config: { default_agent: "plan" } })
+      const destination = path.join(setup.root, "gone")
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location })
+          const child = yield* sessions.create({ parentID: created.id })
+          const asking = yield* modes(child.id)
+          // Control: before the move, the child follows its root's plan.
+          expect((yield* asking.resolve(child.id)).rootMode).toBe("plan")
+          yield* (yield* modes(created.id)).select({ sessionID: created.id, mode: "accept-edits", source: "api" })
+          yield* moveTo(created.id, destination)
+          expect(yield* asking.state(child.id)).toMatchObject({ mode: "default", root: created.id })
+          expect((yield* asking.resolve(child.id)).rootMode).toBe("default")
+          expect(lines.filter((line) => line.includes("did not start") && line.includes(created.id))).toHaveLength(1)
+        }).pipe(Effect.provide(setup.stack)),
+      )
+    }),
+  )
+
+  // Forced timing: a check that is interrupted while the root's new folder is still starting stops at once, is not read
+  // as a folder that cannot start, and leaves the folder to start for the next check. The folder's config build is held
+  // from before the check until after the interrupt. Mutations: borrow the folder's services uninterruptibly (the
+  // interrupt waits on the held build and the test times out); decide with the asking Location's agents (the check never
+  // starts the folder, and the test times out).
+  it.live("a check interrupted while the root's new folder starts is not read as a folder that cannot start", () =>
+    Effect.gen(function* () {
+      const booting = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const armed = { build: Effect.void }
+      const setup = yield* server({ replacements: [hookedConfig({ build: Effect.suspend(() => armed.build) })] })
+      const destination = path.join(setup.root, "destination")
+      yield* repository(destination)
+      yield* Effect.promise(() =>
+        fs.writeFile(path.join(destination, "orbit.json"), JSON.stringify({ default_agent: "plan" })),
+      )
+      const lines: string[] = []
+      yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location })
+          const child = yield* sessions.create({ parentID: created.id })
+          const asking = yield* modes(child.id)
+          yield* moveTo(created.id, destination)
+          // The next config built is the one the new folder's services start with.
+          armed.build = once(booting, gate)
+          const check = yield* asking.state(child.id).pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(booting)
+          yield* Fiber.interrupt(check)
+          yield* Deferred.succeed(gate, undefined)
+          expect(lines.filter((line) => line.includes("did not start"))).toEqual([])
+          // Control: the next check starts the folder and reads its plan.
+          expect(yield* asking.state(child.id)).toMatchObject({ mode: "plan", root: created.id })
+        }).pipe(Effect.provide(setup.stack)),
+      )
+    }),
+  )
+})
+
+/** Moves a session to `directory` as a committed move does: the projection of `session.moved`, in its own project. */
+const moveTo = Effect.fn("moveTo")(function* (sessionID: Session.ID, directory: string) {
+  const bus = yield* Bus.Service
+  const sessions = yield* Session.Service
+  yield* bus.publish(SessionEvent.Moved, {
+    sessionID,
+    location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+    projectID: (yield* sessions.get(sessionID)).projectID,
+  })
 })
 
 describe("Session.create and the starting mode", () => {

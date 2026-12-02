@@ -3,15 +3,21 @@ export * as PermissionModeNode from "./mode-node.js"
 import { eq } from "drizzle-orm"
 import { Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
-import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { AbsolutePath } from "@orbit/schema/schema"
+import type { Workspace } from "@orbit/schema/workspace"
+import { Node } from "@orbit/util/effect/app-node"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { Location } from "../location.js"
+import { LocationServiceMap } from "../location-service-map.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { PlanMode } from "../plan-mode.js"
 import { Plugin } from "../plugin.js"
+import type { PersistentPty } from "../persistent-pty.js"
 import { NotFoundError } from "../session/error.js"
 import { SessionEvent } from "../session/event.js"
 import type { SessionSchema } from "../session/schema.js"
@@ -25,13 +31,15 @@ import { PermissionMode } from "./mode.js"
 type Row = {
   readonly id: SessionSchema.ID
   readonly parent_id: SessionSchema.ID | null
+  readonly directory: string
+  readonly workspace_id: Workspace.ID | null
   readonly agent: string | null
   readonly permission_mode: string | null
   readonly allow_bypass: boolean | null
 }
 
 // One line per session whose chain is broken, for the life of the process, so that a check at every tool call does not
-// flood the log.
+// flood the log. A top-level session whose folder's services cannot start is kept here too, by its own ID.
 const broken = new Set<string>()
 
 const layer = Layer.effect(
@@ -44,6 +52,11 @@ const layer = Layer.effect(
     const plugins = yield* Plugin.Service
     const policy = yield* ManagedPolicy.Service
     const store = yield* SessionStore.Service
+    const location = yield* Location.Service
+    const locations = yield* LocationServiceMap.Service
+    const here = LocationServiceMap.canonical(
+      Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
+    )
     const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
     const bypassOff = () => policy.current().restrictions.disable_bypass_permissions === true
@@ -52,6 +65,8 @@ const layer = Layer.effect(
         .select({
           id: SessionTable.id,
           parent_id: SessionTable.parent_id,
+          directory: SessionTable.directory,
+          workspace_id: SessionTable.workspace_id,
           agent: SessionTable.agent,
           permission_mode: SessionTable.permission_mode,
           allow_bypass: SessionTable.allow_bypass,
@@ -66,15 +81,47 @@ const layer = Layer.effect(
       return row
     })
     const stored = (row: Row) => PermissionMode.parse(row.permission_mode ?? "default", `session ${row.id}`)
-    // Plan is the agent the session runs as, picked as the runner picks it: once the plugins are active (the plan agent
-    // is one of them), the session's own agent, else the configured default. So a session without an agent of its own
-    // whose default is plan is in plan.
+    // Plan is the agent the session runs as, picked as its runner picks it: with the services of the session's own
+    // Location, once their plugins are active (the plan agent is one of them), the session's own agent, else that
+    // Location's default. So a session without an agent of its own whose default is plan is in plan. A move changes only
+    // the moved session's Location, so a child can ask from the folder its root has left: the root's folder decides.
+    // When that folder's services cannot start, which agent the session runs as is unknown (undefined).
     const planning = Effect.fnUntraced(function* (row: Row) {
-      yield* plugins.awaitActivation
-      return (yield* agents.select(row.agent ?? undefined)).id === PlanMode.agent
+      const decide = Effect.gen(function* () {
+        const activation = yield* Plugin.Service
+        const selection = yield* Agent.Service
+        yield* activation.awaitActivation
+        return (yield* selection.select(row.agent ?? undefined)).id === PlanMode.agent
+      })
+      const ref = LocationServiceMap.canonical(
+        Location.Ref.make({
+          directory: AbsolutePath.make(row.directory),
+          workspaceID: row.workspace_id ?? undefined,
+        }),
+      )
+      if (ref.directory === here.directory && ref.workspaceID === here.workspaceID)
+        return yield* decide.pipe(
+          Effect.provideService(Plugin.Service, plugins),
+          Effect.provideService(Agent.Service, agents),
+        )
+      return yield* decide.pipe(
+        Effect.provide(locations.get(ref)),
+        // An interruption of the check itself does not reach this handler, so it is not read as a failed start.
+        Effect.catchCause((cause) => {
+          if (broken.has(row.id)) return Effect.succeed(undefined)
+          broken.add(row.id)
+          return Effect.logWarning("the services of a top-level session's folder did not start, read as default", {
+            sessionID: row.id,
+            directory: ref.directory,
+            cause,
+          }).pipe(Effect.as(undefined))
+        }),
+      )
     })
     const effective = Effect.fnUntraced(function* (row: Row) {
-      return (yield* planning(row)) ? ("plan" as const) : yield* stored(row)
+      const plan = yield* planning(row)
+      if (plan === undefined) return "default" as const
+      return plan ? ("plan" as const) : yield* stored(row)
     })
 
     // The bound is the depth that subagents are admitted to, so a chain longer than that, or one that loops, was not
@@ -167,8 +214,23 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({
+// Typed, since the layer reads other Locations' services, whose type includes this node's. The error is the plugins'.
+export const node: LayerNode.Provider<
+  PermissionMode.Service,
+  PersistentPty.UnavailableError,
+  typeof Node.tags.values.location
+> = Node.makeLocationNode({
   service: PermissionMode.Service,
   layer,
-  deps: [Bus.node, Database.node, Config.node, Agent.node, Plugin.node, ManagedPolicy.node, SessionStore.node],
+  deps: [
+    Bus.node,
+    Database.node,
+    Config.node,
+    Agent.node,
+    Plugin.node,
+    ManagedPolicy.node,
+    SessionStore.node,
+    Location.node,
+    LocationServiceMap.node,
+  ],
 })
