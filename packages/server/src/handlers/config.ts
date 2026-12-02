@@ -7,15 +7,14 @@ import { ShellSelect } from "@orbit/core/shell/select"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
 import { FSUtil } from "@orbit/util/fs-util"
-import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Context, Effect, Layer, RcMap } from "effect"
+import { Context, Effect, RcMap } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Api } from "../api"
 
 export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handlers) =>
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
-    // The server's own process, read once as the session service reads it, for the root guard.
+    // The server's own process, the one reading of it that session creation's root guard also uses.
     const host = yield* PermissionMode.Probe
     return handlers
       .handle("config.get", () => Config.Service.use((config) => config.entries()))
@@ -110,7 +109,7 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
         }),
       )
   }),
-).pipe(Layer.provide(LayerNode.compile(PermissionMode.probeNode)))
+)
 
 /** The real path, or nothing when the file is not there: a path that does not exist cannot have been written. */
 const realPath = (file: string) =>
