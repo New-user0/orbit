@@ -676,3 +676,182 @@ describe("PermissionMode: every reason that turns bypass off moves a bypass sess
       }),
     )
 })
+
+describe("PermissionMode: a root that comes to keep a mode its Location refuses never runs in it (permissions-5c, class 12)", () => {
+  // Whatever brings a root to keep bypass in a Location that refuses it, its mode in force is default at once, decided
+  // with the services of the root's own Location at each read, and the revocation pass records the move. A move reaches
+  // both Locations as `session.moved`; a project's statement applies only in its own Location. Each row starts the
+  // source Location A (its start pass waited out on a stored auto), creates a root kept in bypass and a child, then:
+  // `move` publishes the root's move into B, a repository whose orbit.json denies bypass when `deny` is set, with B's
+  // services `running` (its start pass waited out the same way) or `stopped` until the root is read there; `flip` turns
+  // the managed flag off without delivering its change; `root` makes the server's process root. `failing` makes every
+  // selection written after the move fail, as a database error would, so only the read decides. `waits` names what
+  // shows that the pass has handled the root: its own selection, the first failed write, or a stored auto moved after
+  // it. Mutations: run the pass on `config.updated` alone (rows 1 and 2 wait out the test's timeout); read the kept mode
+  // without asking its Location (rows 2, 6, 7 and 8 read bypass); decide a root that lives elsewhere with the asking
+  // Location's config (row 2's child reads bypass); ask whether the session was given bypass at that read (the forged
+  // root of "a config change that leaves bypass available" reads default).
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly move?: { readonly into: "running" | "stopped"; readonly deny: boolean }
+    readonly flip?: true
+    readonly root?: true
+    readonly plan?: true
+    readonly failing?: true
+    readonly waits: "revoked" | "failed" | "marker" | "nothing"
+    readonly expected: {
+      readonly root: Permission.Mode
+      readonly child: Permission.Mode
+      readonly kept: Permission.Mode
+      readonly revoked: number
+      readonly select: string
+    }
+  }> = [
+    {
+      name: "moved into a running Location whose project turns bypass off",
+      move: { into: "running", deny: true },
+      waits: "revoked",
+      expected: { root: "default", child: "default", kept: "default", revoked: 1, select: "managed" },
+    },
+    {
+      name: "moved into a running Location whose project turns bypass off, its pass unable to write",
+      move: { into: "running", deny: true },
+      failing: true,
+      waits: "failed",
+      expected: { root: "default", child: "default", kept: "bypass", revoked: 0, select: "managed" },
+    },
+    {
+      name: "moved into a Location whose services have not started, whose project turns bypass off",
+      move: { into: "stopped", deny: true },
+      waits: "revoked",
+      expected: { root: "default", child: "default", kept: "default", revoked: 1, select: "managed" },
+    },
+    // Controls (class 14): the same moves into a Location with no statement.
+    {
+      name: "moved into a running Location with no statement (control)",
+      move: { into: "running", deny: false },
+      waits: "marker",
+      expected: { root: "bypass", child: "bypass", kept: "bypass", revoked: 0, select: "selected" },
+    },
+    {
+      name: "moved into a Location whose services have not started, with no statement (control)",
+      move: { into: "stopped", deny: false },
+      waits: "marker",
+      expected: { root: "bypass", child: "bypass", kept: "bypass", revoked: 0, select: "selected" },
+    },
+    {
+      name: "the managed flag turns bypass off and its change is not delivered yet",
+      flip: true,
+      waits: "nothing",
+      expected: { root: "default", child: "default", kept: "bypass", revoked: 0, select: "managed" },
+    },
+    {
+      name: "a plan approved after the managed flag turns bypass off, its change not delivered yet",
+      flip: true,
+      plan: true,
+      waits: "nothing",
+      expected: { root: "default", child: "default", kept: "bypass", revoked: 0, select: "managed" },
+    },
+    {
+      name: "the server runs as root without ORBIT_SANDBOXED before any pass has run",
+      root: true,
+      waits: "nothing",
+      expected: { root: "default", child: "default", kept: "bypass", revoked: 0, select: "environment" },
+    },
+    {
+      name: "nothing changes (control)",
+      waits: "nothing",
+      expected: { root: "bypass", child: "bypass", kept: "bypass", revoked: 0, select: "selected" },
+    },
+  ]
+  for (const row of rows)
+    it.live(row.name, () =>
+      Effect.gen(function* () {
+        const host: Host = { platform: "linux", uid: 1000, env: {} }
+        const failing = { armed: false, failed: 0 }
+        const built = yield* project([
+          PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(host))),
+          Bus.node.replace(
+            Bus.configured({ persist: true }).mapLayer((layer) =>
+              Layer.effect(
+                Bus.Service,
+                Effect.gen(function* () {
+                  const bus = yield* Bus.Service
+                  return Bus.Service.of({
+                    ...bus,
+                    publish: (definition, data, options) => {
+                      if (!failing.armed || definition.type !== SessionEvent.PermissionModeSelected.type)
+                        return bus.publish(definition, data, options)
+                      failing.failed++
+                      return Effect.die(new Error("the selection could not be written"))
+                    },
+                  })
+                }),
+              ).pipe(Layer.provide(layer)),
+            ),
+          ),
+        ])
+        const into = Location.Ref.make({ directory: AbsolutePath.make(path.join(built.root, "b")) })
+        yield* repository(into.directory)
+        if (row.move?.deny)
+          yield* Effect.promise(() =>
+            fs.writeFile(
+              path.join(into.directory, "orbit.json"),
+              JSON.stringify({ experimental: { policies: [denyBypass] } }),
+            ),
+          )
+        const seen = yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const bus = yield* Bus.Service
+          const started = Effect.fn("started")(function* (location: Location.Ref) {
+            const first = yield* storedAuto(location)
+            yield* modes(first.id)
+            yield* until(revocations(first.id).pipe(Effect.map((found) => found.length > 0)))
+          })
+          const moved = Effect.fn("moved")(function* (sessionID: Session.ID) {
+            yield* bus.publish(SessionEvent.Moved, {
+              sessionID,
+              location: into,
+              projectID: (yield* sessions.get(sessionID)).projectID,
+            })
+          })
+          yield* started(built.location)
+          const kept = yield* sessions.create({
+            location: built.location,
+            permissionMode: "bypass",
+            ...(row.plan ? { agent: build } : {}),
+          })
+          const child = yield* sessions.create({ parentID: kept.id })
+          if (row.plan) yield* select(kept.id, "plan")
+          // Control: before anything changes, the root and its child are in bypass, or in plan beside a kept bypass.
+          expect(yield* rootMode(child.id)).toBe(row.plan ? "plan" : "bypass")
+          const marker = yield* storedAuto(built.location)
+          if (row.move) {
+            if (row.move.into === "running") yield* started(into)
+            failing.armed = row.failing === true
+            yield* moved(kept.id)
+            yield* moved(marker.id)
+            // A Location whose services have not started starts when its root is read there.
+            if (row.move.into === "stopped") yield* modes(kept.id)
+          }
+          if (row.flip) yield* bypassOff(true)
+          if (row.root) host.uid = 0
+          if (row.waits === "revoked") yield* until(revocations(kept.id).pipe(Effect.map((found) => found.length > 0)))
+          if (row.waits === "failed") yield* until(Effect.sync(() => failing.failed > 0))
+          if (row.waits === "marker") yield* until(revocations(marker.id).pipe(Effect.map((found) => found.length > 0)))
+          if (row.plan) expect((yield* approvePlan(kept.id)).output).toEqual({ approved: true })
+          return {
+            root: yield* rootMode(kept.id),
+            child: yield* rootMode(child.id),
+            kept: (yield* sessions.get(kept.id)).permissionMode,
+            revoked: (yield* revocations(kept.id)).length,
+            select: yield* select(kept.id, "bypass").pipe(
+              Effect.as("selected"),
+              Effect.catchTag("PermissionMode.UnavailableError", (error) => Effect.succeed(error.reason)),
+            ),
+          }
+        }).pipe(Effect.provide(built.stack))
+        expect(seen).toEqual(row.expected)
+      }),
+    )
+})

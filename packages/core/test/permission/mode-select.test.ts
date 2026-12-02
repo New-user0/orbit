@@ -633,12 +633,13 @@ describe("PermissionMode: the agent in force decides plan", () => {
       writes: { agent: 0, mode: 1 },
     },
     // Auto cannot be selected (permissions-5c), so it is kept as a history from another build leaves it, and the
-    // selection after the move compares default with it.
+    // selection after the move compares default with it. Nothing can run auto yet, so its own folder reads it as default
+    // before the move too.
     {
       name: "a kept auto",
       select: ["accept-edits"],
       forge: "auto",
-      before: "auto",
+      before: "default",
       after: "default",
       selecting: "default",
       writes: { agent: 0, mode: 1 },

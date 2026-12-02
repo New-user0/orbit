@@ -3228,8 +3228,10 @@ A configured mode that is unavailable starts the session in default, with one lo
 state, as a configured bypass under `disable_bypass_permissions` already did. `allowBypass` is not recorded while bypass
 is unavailable. When policy changes, every top-level session of the folder kept in bypass, or in auto, moves to default
 at once, by one selection with the source `policy`; a plan session's kept mode moves too, so leaving plan lands in
-default. The same happens when a folder's services start after the policy changed while the server was down. Lifting the
-policy restores no mode, and bypass can be selected again on a session that may use it. A new server now reads the
+default. The same happens when a folder's services start after the policy changed while the server was down, and when a
+session moves into a folder whose own statements turn its mode off. A session also reads as default from the moment its
+folder refuses its mode, before that move is recorded, so leaving plan then lands in default too. Lifting the policy
+restores no mode, and bypass can be selected again on a session that may use it. A new server now reads the
 managed settings when it starts, so the first session it creates already obeys them.
 
 The `warning` line that `--format json` and `stream-json` print when managed settings refuse `--auto` or `--yolo` now

@@ -106,17 +106,31 @@ const layer = Layer.effect(
       return row
     })
     const stored = (row: Row) => PermissionMode.parse(row.permission_mode ?? "default", `session ${row.id}`)
-    // Plan is the agent the session runs as, picked as its runner picks it: with the services of the session's own
-    // Location, once their plugins are active (the plan agent is one of them), the session's own agent, else that
-    // Location's default. So a session without an agent of its own whose default is plan is in plan. A move changes only
-    // the moved session's Location, so a child can ask from the folder its root has left: the root's folder decides.
-    // When that folder's services cannot start, which agent the session runs as is unknown (undefined).
-    const planning = Effect.fnUntraced(function* (row: Row) {
+    // A top-level row's mode in force, decided with the services of its own Location. Plan is the agent the session runs
+    // as, picked as its runner picks it: once their plugins are active (the plan agent is one of them), the session's own
+    // agent, else that Location's default. So a session without an agent of its own whose default is plan is in plan.
+    // Otherwise the kept mode is in force only while that Location could select it now, decided as select decides it
+    // (the root guard and policy, read at this check) but for whether the session was given bypass, and default when it
+    // could not. So however a root came to keep a mode its Location refuses (a move into it, a policy change not
+    // delivered yet, leaving plan), it never runs wider than that Location allows; the revocation pass below then
+    // records the move. A move changes only the moved session's Location, so a child can ask from the folder its root
+    // has left: the root's folder decides. When that folder's services cannot start, the mode is unknown (undefined).
+    const deciding = Effect.fnUntraced(function* (row: Row) {
       const decide = Effect.gen(function* () {
         const activation = yield* Plugin.Service
         const selection = yield* Agent.Service
+        const settings = yield* Config.Service
         yield* activation.awaitActivation
-        return (yield* selection.select(row.agent ?? undefined)).id === PlanMode.agent
+        if ((yield* selection.select(row.agent ?? undefined)).id === PlanMode.agent)
+          return { plan: true, mode: "plan" as const }
+        const kept = yield* stored(row)
+        const refused = PermissionMode.availability(kept, {
+          process: host,
+          policy: policy.current(),
+          entries: yield* settings.entries(),
+          allowBypass: true,
+        })
+        return { plan: false, mode: refused === undefined ? kept : "default" }
       })
       const ref = LocationServiceMap.canonical(
         Location.Ref.make({
@@ -128,6 +142,7 @@ const layer = Layer.effect(
         return yield* decide.pipe(
           Effect.provideService(Plugin.Service, plugins),
           Effect.provideService(Agent.Service, agents),
+          Effect.provideService(Config.Service, config),
         )
       return yield* decide.pipe(
         Effect.provide(locations.get(ref)),
@@ -147,17 +162,15 @@ const layer = Layer.effect(
       )
     })
     // Whether a top-level row runs as the plan agent, and its mode in force. Every reader of a root's mode (resolve,
-    // state, and select's no-op check) takes it from here. When the agent is unknown, the row reads as what it records
-    // itself, never wider than default: plan when its own agent is plan, the kept mode when that is narrower (dont-ask),
-    // and default for a kept accept-edits, auto or bypass.
+    // state, and select's no-op check) takes it from here. When the root's Location cannot decide, the row reads as what
+    // it records itself, never wider than default: plan when its own agent is plan, the kept mode when that is narrower
+    // (dont-ask), and default for a kept accept-edits, auto or bypass.
     const inForce = Effect.fnUntraced(function* (row: Row) {
-      const decided = yield* planning(row)
-      if (decided === undefined) {
-        if (row.agent === PlanMode.agent) return { plan: true, mode: "plan" as const }
-        const kept = yield* stored(row)
-        return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const) }
-      }
-      return decided ? { plan: true, mode: "plan" as const } : { plan: false, mode: yield* stored(row) }
+      const decided = yield* deciding(row)
+      if (decided !== undefined) return decided
+      if (row.agent === PlanMode.agent) return { plan: true, mode: "plan" as const }
+      const kept = yield* stored(row)
+      return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const) }
     })
 
     // The bound is the depth that subagents are admitted to, so a chain longer than that, or one that loops, was not
@@ -190,8 +203,9 @@ const layer = Layer.effect(
     // policy turns it off, and auto for any reason. The kept mode
     // is what leaving plan returns to, so a plan session is moved too. Each session is checked under the lock that
     // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
-    // runs when the services start, for a policy that changed while the server was down. Lifting the policy restores
-    // nothing. Only the roots kept in bypass or auto, and those a select holds, are listed and read again.
+    // runs when the services start, for a policy that changed while the server was down, and when a session moves into
+    // or out of this Location, since a folder's own statements apply only to the roots in it. Lifting the policy
+    // restores nothing. Only the roots kept in bypass or auto, and those a select holds, are listed and read again.
     const revoke = Effect.gen(function* () {
       // Copied before the rows are read: a select leaves the set only once its mode is written, so it is in this copy
       // or its mode is in the rows.
@@ -240,7 +254,8 @@ const layer = Layer.effect(
     }).pipe(
       Effect.catchCause((cause) => Effect.logError("failed to move sessions out of an unavailable mode", { cause })),
     )
-    yield* bus.subscribe(Event.Updated).pipe(
+    // The bus routes a move to the Location it leaves and the one it enters.
+    yield* bus.subscribe([Event.Updated, SessionEvent.Moved]).pipe(
       Stream.runForEach(() => revoke),
       Effect.forkScoped({ startImmediately: true }),
     )
