@@ -11,11 +11,7 @@ export type IntegrationChoice = {
   hint?: string
 }
 
-export async function selectIntegration(
-  choices: IntegrationChoice[],
-  kind = "integration",
-  streams?: CommonOptions,
-) {
+export async function selectIntegration(choices: IntegrationChoice[], kind = "integration", streams?: CommonOptions) {
   const result = await new AutocompletePrompt<IntegrationChoice>({
     input: streams?.input,
     output: streams?.output,
