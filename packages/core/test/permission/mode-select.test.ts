@@ -231,6 +231,33 @@ describe("PermissionMode: select, resolve and state", () => {
     }),
   )
 
+  // A selection that does not name allow_bypass leaves it as it was. Mutation: project a missing allow_bypass as false.
+  for (const row of [
+    { start: { allowBypass: true }, select: ["accept-edits", "dont-ask", "default"] },
+    { start: { permissionMode: "bypass" }, select: ["default", "accept-edits"] },
+    { start: { permissionMode: "plan", allowBypass: true }, select: ["accept-edits", "plan", "default"] },
+  ] as const)
+    it.live(`a later selection keeps bypass available for a session created with ${JSON.stringify(row.start)}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* server()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const created = yield* sessions.create({ location: setup.location, ...row.start })
+          const service = yield* modes(created.id)
+          for (const mode of row.select) {
+            yield* service.select({ sessionID: created.id, mode, source: "api" })
+            expect(yield* sessions.get(created.id)).toMatchObject({
+              permissionMode: mode === "plan" ? "accept-edits" : mode,
+              allowBypass: true,
+            })
+            expect(yield* service.state(created.id)).toMatchObject({ mode, allow_bypass: true })
+          }
+          // A selection was written each time the kept mode changed, so the rows above did reach the projection.
+          expect((yield* modeEvents(created.id)).length).toBeGreaterThan(1)
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+
   it.live("a session deeper than the subagent depth limit reads as default", () =>
     Effect.gen(function* () {
       // The default limit admits a child and no grandchild.
