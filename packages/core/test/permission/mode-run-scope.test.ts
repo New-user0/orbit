@@ -18,6 +18,7 @@ import { testEffect } from "../lib/effect"
 import {
   AGENT_EVENT,
   FAILED_EVENT,
+  INTERRUPTED_EVENT,
   MODE_EVENT,
   SUCCEEDED_EVENT,
   armed,
@@ -206,7 +207,8 @@ describe("a run's selection is undone when its busy period ends", () => {
     ROW_LIMIT,
   )
 
-  // §2.11: the busy period ends when the claim is released, and the person's interruption releases it.
+  // §2.11: the busy period ends when the claim is released, and the person's interruption releases it. Mutations: undo
+  // only when the busy period succeeds or fails; undo after the interruption that ends the busy period is written.
   it.live(
     "a busy period that the person interrupts is undone too",
     () =>
@@ -223,6 +225,10 @@ describe("a run's selection is undone when its busy period ends", () => {
         expect(s.observed).toEqual(["accept-edits"])
         expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
         expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
+        // Written before the interruption that ends the busy period, read once both are written.
+        const log = yield* s.log()
+        expect(log).toContain(INTERRUPTED_EVENT)
+        expect(log.lastIndexOf(MODE_EVENT)).toBeLessThan(log.indexOf(INTERRUPTED_EVENT))
       }),
     ROW_LIMIT,
   )

@@ -16,7 +16,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { MODE_EVENT, STARTED_EVENT, armed, eventRows } from "../lib/permission-run"
+import { MODE_EVENT, STARTED_EVENT, SYNTHETIC_EVENT, armed, eventRows } from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -169,7 +169,8 @@ const runRows: ReadonlyArray<{
   readonly stored: Permission.Mode
   readonly reverts: number
 }> = [
-  // Mutation: undo the run's selection after recovery resumes executions. The recovered step then runs in bypass.
+  // Mutation: undo the run's selection after recovery resumes executions. The restart notice that preparing the resume
+  // writes then comes before the undo.
   { name: "killed mid-turn", scope: "run", midTurn: true, stored: "default", reverts: 1 },
   // Armed, and no busy period ever started.
   { name: "killed while idle", scope: "run", midTurn: false, stored: "default", reverts: 1 },
@@ -281,6 +282,14 @@ describe("a run's selection across a restart", () => {
           const resumed = events.filter((event) => event.type === STARTED_EVENT).at(-1)
           expect(resumed?.seq).toBeGreaterThan(startedBefore.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER)
           expect(reverts[0]?.seq).toBeLessThan(resumed?.seq ?? -1)
+          // Recovery undoes it before it prepares any resume, and preparing one writes the restart notice in recovery's
+          // own fiber, so the notice orders the two even though the resumed execution starts in a fiber of its own.
+          const notice = events.find(
+            (event) =>
+              event.type === SYNTHETIC_EVENT && event.seq > (startedBefore.at(-1)?.seq ?? Number.MAX_SAFE_INTEGER),
+          )
+          expect(notice).toBeDefined()
+          expect(reverts[0]?.seq).toBeLessThan(notice?.seq ?? -1)
           expect(
             yield* Effect.promise(() =>
               fs.access(target).then(
