@@ -9,7 +9,8 @@ import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect, test } from "bun:test"
-import { Duration, Effect, Layer, Schema } from "effect"
+import { Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -232,6 +233,64 @@ describe("LMStudioPlugin", () => {
     10_000,
   )
 
+  // Forced: the first server holds the first discovery, and the config change is published while it is held, before the
+  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server, and
+  // one that ended its activation with that dropped answer would leave the new server's models to the unawaited reload.
+  it.live("uses a config change published while the first discovery is held", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const asked = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const model = (key: string) => ({
+          type: "llm",
+          key,
+          display_name: key,
+          loaded_instances: [],
+          max_context_length: 32_768,
+        })
+        return {
+          asked,
+          release,
+          first: Bun.serve({
+            port: 0,
+            fetch: async () => {
+              asked.resolve()
+              await release.promise
+              return Response.json({ models: [model("first-model")] })
+            },
+          }),
+          next: Bun.serve({ port: 0, fetch: () => Response.json({ models: [model("configured-model")] }) }),
+        }
+      }),
+      (state) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const config = yield* Config.Test
+          const providerID = Provider.ID.make("lmstudio")
+          const start = yield* addPlugin(state.first.url.origin).pipe(Effect.forkChild)
+          yield* Effect.promise(() => state.asked.promise)
+
+          const baseURL = `${state.next.url.origin}/v1`
+          yield* config.setEntries([configuration(baseURL, null)])
+          yield* bus.publish(Event.Updated, {})
+          state.release.resolve()
+          yield* Fiber.join(start)
+
+          // Activation ends only once the new endpoint's models are in, as the ACP catalog's single read needs.
+          expect(yield* modelState.get(providerID, Model.ID.make("configured-model"))).toBeDefined()
+          expect(yield* modelState.get(providerID, Model.ID.make("first-model"))).toBeUndefined()
+          expect((yield* providers.get(providerID))?.settings?.baseURL).toBe(baseURL)
+        }),
+      (state) =>
+        Effect.promise(() => {
+          state.release.resolve()
+          return Promise.all([state.first.stop(true), state.next.stop(true)])
+        }),
+    ),
+  )
+
   it.live("shares discovery requests across plugin instances", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -339,6 +398,34 @@ describe("LMStudioPlugin", () => {
           expect(yield* modelState.get(providerID, Model.ID.make("static-model"))).toBeUndefined()
           expect(yield* integrations.get(Integration.ID.make("lmstudio"))).toBeDefined()
           expect((yield* providers.get(providerID))?.integrationID).toBe(Integration.ID.make("lmstudio"))
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  // The first discovery is awaited at start, and the loop after it waits the interval before it asks again. The test
+  // clock is held, so that wait never ends here. The answer it keeps is dated in real time, so a loop that asked again
+  // without the wait would reach LM Studio once 20 ms of real time had passed.
+  it.effect("asks once at start and waits the interval before it asks again", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { asked: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            if (new URL(request.url).pathname === "/api/v1/models") state.asked++
+            return Response.json({ models: [] })
+          },
+        })
+        return { state, server }
+      }),
+      ({ state, server }) =>
+        Effect.gen(function* () {
+          yield* addPlugin(server.url.origin, "20 millis")
+          expect(state.asked).toBe(1)
+
+          yield* TestClock.withLive(Effect.sleep("200 millis"))
+          expect(state.asked).toBe(1)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),

@@ -16,6 +16,7 @@ import {
 import * as NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
+import { CommandSummary } from "./command-summary.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem, path } from "./effect/app-node-platform.js"
 import { Environment } from "./environment.js"
@@ -74,17 +75,28 @@ const toPlatformError = (
   err: NodeJS.ErrnoException,
   command: ChildProcess.Command,
 ): PlatformError.PlatformError => {
-  const cmd = flatten(command)
-    .commands.map((x) => `${x.command} ${x.args.join(" ")}`)
-    .join(" | ")
+  // Node and Bun put a failed start's arguments on the error as `spawnargs`; neither they nor the description may reach
+  // a log through this error (class 8).
+  const cause: NodeJS.ErrnoException & { spawnargs?: unknown } = err
+  delete cause.spawnargs
   return PlatformError.systemError({
     _tag: toTag(err),
     module: "ChildProcess",
     method,
-    pathOrDescriptor: cmd,
+    pathOrDescriptor: CommandSummary.summarize(command),
     syscall: err.syscall,
-    cause: err,
+    cause,
   })
+}
+
+// On Windows Bun throws, instead of emitting `error`, for a file that is not a program, so that failure is typed like the
+// others, and keeps no argument either.
+const start = (command: ChildProcess.StandardCommand, opts: NodeChildProcess.SpawnOptions) => {
+  try {
+    return launch(command.command, command.args, opts)
+  } catch (err) {
+    return toPlatformError("spawn", toError(err), command)
+  }
 }
 
 export class KilledBySignal extends Error {
@@ -295,7 +307,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       // process that spawns has this variable. The environment of the child does not count. Every Orbit entry sets it, and
       // so does this, so nothing that starts a program through the spawner depends on an entry having done it.
       ProgramLookup.install()
-      const proc = launch(command.command, command.args, opts)
+      const proc = start(command, opts)
+      if (proc instanceof PlatformError.PlatformError) return resume(Effect.fail(proc))
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
       proc.on("error", (err) => {
@@ -323,7 +336,10 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     command: ChildProcess.StandardCommand,
     opts: NodeChildProcess.SpawnOptions,
   ) {
-    yield* Effect.logInfo("spawning process", { command: command.command, args: command.args, cwd: opts.cwd })
+    // Arguments can hold the text of a command that was declined or never runs (the PowerShell parse script carries the
+    // whole command), and what is logged can reach a configured OTLP endpoint, so they are logged only at Debug (class 8).
+    yield* Effect.logInfo("spawning process", { command: command.command, argc: command.args.length, cwd: opts.cwd })
+    yield* Effect.logDebug("spawning process arguments", { command: command.command, args: command.args })
     const [proc, closed, exited] = yield* launchProcess(command, opts)
     const stopOutput = yield* Deferred.make<void>()
     // Register before process release so the deadline remains active during termination.
