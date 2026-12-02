@@ -425,10 +425,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // The override is the server's own option or environment. An empty or relative one would read the working folder,
-// which a repository supplies, so it is refused with one log line and the per-OS default applies.
+// which a repository supplies, and so would a root-relative or drive-relative one on Windows (class 4). It is refused
+// with one log line and the per-OS default applies.
 const resolveDirectory = Effect.fnUntraced(function* (override: string | undefined) {
   const requested = override ?? ManagedPath.override()
-  if (requested && path.isAbsolute(requested)) return requested
+  if (requested && ManagedPath.absolute(process.platform, requested)) return requested
   if (override !== undefined || requested)
     yield* Effect.logWarning("ignored a managed settings folder that is not an absolute path", {
       directory: requested,

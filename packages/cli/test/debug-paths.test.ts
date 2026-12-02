@@ -83,7 +83,7 @@ describe("debug paths managed", () => {
     const only = await runOrb(["debug", "paths", "managed"], { env: { ORBIT_MANAGED_DIR: "" } })
     const expected =
       process.platform === "win32"
-        ? path.win32.join(process.env.ProgramFiles || "C:\\Program Files", "Orbit")
+        ? "C:\\Program Files\\Orbit"
         : process.platform === "darwin"
           ? "/Library/Application Support/Orbit"
           : "/etc/orbit"
