@@ -1,6 +1,6 @@
 export * as PermissionModeNode from "./mode-node.js"
 
-import { and, desc, eq, isNull } from "drizzle-orm"
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
@@ -70,6 +70,9 @@ const layer = Layer.effect(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
     const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+    // The sessions whose select holds their lock: one that passed its check before a policy change may not have written
+    // its mode yet when the revocation pass lists the roots kept in bypass or auto, so the pass takes these too.
+    const selecting = new Set<SessionSchema.ID>()
     const host = yield* PermissionMode.Probe
 
     // Read at the moment of each check, so a select made after policy changed is decided by the new policy even before
@@ -188,14 +191,18 @@ const layer = Layer.effect(
     // is what leaving plan returns to, so a plan session is moved too. Each session is checked under the lock that
     // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
     // runs when the services start, for a policy that changed while the server was down. Lifting the policy restores
-    // nothing.
+    // nothing. Only the roots kept in bypass or auto, and those a select holds, are listed and read again.
     const revoke = Effect.gen(function* () {
+      // Copied before the rows are read: a select leaves the set only once its mode is written, so it is in this copy
+      // or its mode is in the rows.
+      const held = [...selecting]
       const roots = yield* db
         .select({ id: SessionTable.id, directory: SessionTable.directory })
         .from(SessionTable)
         .where(
           and(
             isNull(SessionTable.parent_id),
+            or(inArray(SessionTable.permission_mode, ["bypass", "auto"]), inArray(SessionTable.id, held)),
             here.workspaceID === undefined
               ? isNull(SessionTable.workspace_id)
               : eq(SessionTable.workspace_id, here.workspaceID),
@@ -243,6 +250,7 @@ const layer = Layer.effect(
       select: Effect.fn("PermissionMode.select")((input) =>
         locks.withLock(input.sessionID)(
           Effect.gen(function* () {
+            selecting.add(input.sessionID)
             const row = yield* require(input.sessionID)
             if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
             const refused = yield* unavailable(input.mode, row)
@@ -285,7 +293,7 @@ const layer = Layer.effect(
                   ]
             const [first, ...rest] = [...leave, ...change]
             if (first !== undefined) yield* bus.publishAll([first, ...rest])
-          }),
+          }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(input.sessionID)))),
         ),
       ),
       resolve: Effect.fn("PermissionMode.resolve")(function* (sessionID) {
