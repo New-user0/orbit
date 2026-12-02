@@ -14,12 +14,12 @@ export type IntegrationChoice = {
 export async function selectIntegration(
   choices: IntegrationChoice[],
   kind = "integration",
-  streams: CommonOptions = {},
+  streams?: CommonOptions,
 ) {
   const result = await new AutocompletePrompt<IntegrationChoice>({
-    input: streams.input,
-    output: streams.output,
-    signal: streams.signal,
+    input: streams?.input,
+    output: streams?.output,
+    signal: streams?.signal,
     options: choices,
     filter: (search, choice) =>
       [choice.label, choice.value, choice.category].some((value) => value.toLowerCase().includes(search.toLowerCase())),
