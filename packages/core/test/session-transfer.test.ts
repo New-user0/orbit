@@ -299,6 +299,24 @@ describe("SessionTransfer.import: the mode it starts in", () => {
       expect(lines.filter((line) => line.includes("dropped an agent") && line.includes("build"))).toHaveLength(1)
     }),
   )
+
+  // A file that names no agent has none to look for, so the import neither asks the Location nor logs a dropped agent,
+  // even where the Location's services cannot start. Mutation: look the missing agent up anyway; the import then dies.
+  it.live("an import without an agent looks for none", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({}, [
+        Agent.node.replace(Layer.effect(Agent.Service, Effect.die(new Error("the agents cannot load")))),
+      ])
+      const lines: string[] = []
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const data = yield* sessionFile(setup.location, { agent: undefined })
+        const imported = yield* logged(lines, transfer.import({ data, location: setup.location }))
+        expect([imported.id, imported.agent]).toEqual([data.info.id, undefined])
+      }).pipe(Effect.provide(setup.stack))
+      expect(lines.filter((line) => line.includes("dropped an agent"))).toEqual([])
+    }),
+  )
 })
 
 describe("SessionTransfer.import: the session ID", () => {
@@ -312,6 +330,8 @@ describe("SessionTransfer.import: the session ID", () => {
     { name: "a valid prefix with a slash", id: () => `${valid().slice(0, -1)}/` },
     { name: "a valid prefix with a backslash", id: () => `${valid().slice(0, -1)}\\` },
     { name: "one character too long", id: () => `${valid()}a` },
+    // The time part is lowercase hexadecimal; the rest is base62.
+    { name: "a time part that is not hexadecimal", id: () => `ses_${"g".repeat(12)}${valid().slice(16)}` },
     // A valid ID at the end of a path: the shape is checked from the first character, not only at the end.
     { name: "a valid ID after a path", id: () => `ses_../${valid()}` },
   ]
@@ -410,6 +430,22 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
           skills: [
             { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: reminder },
             { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+          ],
+          time: created,
+        },
+      },
+      // A skill that names no text before one that does: each keeps its own text, so the second is not handed the
+      // prompt's.
+      {
+        name: "a prompt's skill text after a skill without text",
+        forged: reminder,
+        message: {
+          id: SessionMessage.ID.create(),
+          type: "user",
+          text: "Use the skills",
+          skills: [
+            { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+            { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: reminder },
           ],
           time: created,
         },
@@ -541,6 +577,14 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
         expect(skilled?.type === "user" ? skilled.skills : undefined).toEqual([
           { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: neutralize(reminder) },
           { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+        ])
+        const after = stored.find((item) => item.id === rows[2]?.message.id)
+        expect(after?.type === "user" ? [after.skills, after.text] : undefined).toEqual([
+          [
+            { id: Skill.ID.make("review"), name: Skill.Name.make("review") },
+            { id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), text: neutralize(reminder) },
+          ],
+          "Use the skills",
         ])
 
         // The control: the same text from a live publisher whose rows carry outside text, a shell notice, is escaped
