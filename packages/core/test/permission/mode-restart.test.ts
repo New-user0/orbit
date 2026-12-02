@@ -295,8 +295,8 @@ describe("a run's selection across a restart", () => {
 })
 
 // Class 7: an arming this build cannot read costs only its own session. Startup recovery undoes it to default with one
-// log line and still resumes every claimed execution. Mutation: read the arming without decoding it. Recovery then dies
-// before it resumes anything, and the claimed session's model is never asked again.
+// log line and still resumes every claimed execution. Mutations: read the arming without decoding it, and recovery dies
+// before it resumes anything; skip an unreadable arming, and it stays armed.
 describe("an arming this build cannot read, across a restart", () => {
   it.live(
     "is undone to default at startup recovery, and a claimed sibling still resumes",

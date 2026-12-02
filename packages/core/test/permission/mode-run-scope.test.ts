@@ -670,8 +670,8 @@ describe("the undo of a run that entered plan", () => {
 })
 
 // Class 7: an arming this build cannot read is undone to default with one log line, and the busy period still ends.
-// Mutation: read the arming without decoding it. The undo then dies inside the step that releases the claim, so the
-// busy period's end is never written and the session never goes idle.
+// Mutations: read the arming without decoding it, and the undo dies inside the step that releases the claim, before the
+// busy period's success is written; skip an unreadable arming, and it stays armed.
 describe("an arming this build cannot read", () => {
   it.live(
     "is undone to default, and the busy period still ends",
