@@ -475,7 +475,7 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const location = yield* Location.Service
       const dir = location.directory
-      const hostile = path.resolve(dir, "ev‮il", "AGENTS.md")
+      const hostile = path.resolve(dir, "ev\u202eil", "AGENTS.md")
       const ordinary = path.resolve(dir, "sub", "AGENTS.md")
       yield* mkdir(path.dirname(hostile))
       yield* mkdir(path.dirname(ordinary))
@@ -491,7 +491,7 @@ describe("SessionInstructions", () => {
 
       const injected = yield* synthetics(sessionID)
       expect(injected[0]!.description).toBe("Loaded ev\\u{202e}il" + path.sep + "AGENTS.md")
-      expect(injected[0]!.description).not.toContain("‮")
+      expect(injected[0]!.description).not.toContain("\u202e")
       expect(injected[1]!.description).toBe(`Loaded ${path.relative(dir, ordinary)}`)
     }),
   )
