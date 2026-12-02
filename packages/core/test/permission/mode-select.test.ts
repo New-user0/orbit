@@ -143,6 +143,7 @@ describe("PermissionMode: select, resolve and state", () => {
         const error = yield* service.select({ sessionID: created.id, mode: "bypass", source: "api" }).pipe(Effect.flip)
         expect(error).toBeInstanceOf(PermissionMode.UnavailableError)
         expect(error).toMatchObject({ mode: "bypass" })
+        expect(error.message).toBe("The bypass permission mode is turned off by organization policy")
         expect(yield* modeEvents(created.id)).toEqual([])
         expect((yield* service.resolve(created.id)).rootMode).toBe("default")
         // Another mode is still selected under the same policy.
@@ -262,6 +263,12 @@ describe("Session.create and the starting mode", () => {
         expect(yield* modeEvents(child.id)).toEqual([])
         expect(child.permissionMode).toBe("default")
         expect((yield* (yield* modes(child.id)).resolve(child.id)).rootMode).toBe("accept-edits")
+        const refused = yield* (yield* modes(child.id))
+          .select({ sessionID: child.id, mode: "bypass", source: "api" })
+          .pipe(Effect.flip)
+        expect(refused.message).toBe(
+          `Session ${child.id} is a subagent session, which follows the mode of its top-level session`,
+        )
       }).pipe(Effect.provide(setup.stack))
     }),
   )
