@@ -5982,9 +5982,8 @@ error line that `orb auth export`, `orb auth import`, `orb auth list`, `orb sess
 
 `orb mcp list` (server names and errors), `orb models` (model IDs), `orb plugin list` and `orb plugin check` (plugin IDs,
 versions and sources), `orb plugin update` (plugin IDs, a failed check and a failed update, whose line breaks stay),
-`orb session import` (the imported session's ID), `orb eval`, `orb flow run`, `orb flow resume` and `orb flow trace` (run
-IDs), and `orb api` (the status line and the version that a server reports) write the same characters out as
-`\x1b`-style escapes. `orb mcp list` pads its names to their written-out width.
+`orb session import` (the imported session's ID) and `orb api` (the status line and the version that a server reports)
+write the same characters out as `\x1b`-style escapes. `orb mcp list` pads its names to their written-out width.
 
 The descriptions that a session stores for the "switched to a fallback model" notice and the "Loaded <paths>" notice of
 nested instruction files write out control characters in the model names and in the paths. A log value or key that is not

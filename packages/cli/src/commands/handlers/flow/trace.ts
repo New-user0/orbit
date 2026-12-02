@@ -38,7 +38,7 @@ export default Runtime.handler(
         return yield* Effect.fail(
           new Error(`${url} answered ${response.status}: ${yield* Effect.promise(() => response.text())}`),
         )
-      return process.stdout.write(`Sent ${all.length} spans of ${plain(run.id)} to ${url}${EOL}`)
+      return process.stdout.write(`Sent ${all.length} spans of ${run.id} to ${url}${EOL}`)
     }
     // The names of the spans are text from the run store, a file in the repository that a clone brings along, so the
     // timeline shows them through `plain`, and the OTLP output through `json`.

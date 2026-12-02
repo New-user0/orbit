@@ -1328,8 +1328,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts` with
   its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
   that. A file that hands a stream itself on is listed there too. So `orb mcp list`, `orb models`, `orb plugin list`,
-  `check` and `update`, `orb session import`, `orb eval`, `orb flow run`, `resume` and `trace`, and the status line and
-  server version of `orb api` write out what a server, a plugin's package, a session file or a run store named. Proof:
+  `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
+  server, a plugin's package or a session file named. Proof:
   `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, one per rule of the guard, and the table's
   own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
   no control character", one row per command above that reads a server).

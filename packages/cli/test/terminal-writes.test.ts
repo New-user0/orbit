@@ -21,7 +21,13 @@ const src = path.join(import.meta.dir, "..", "src")
 const dumps = "dump-handlers.test.ts"
 const channels = 'run/noninteractive.test.ts "runNonInteractivePrompt output channels"'
 const flow = 'flow.test.ts "orb flow prints what a run store says without the characters that act on a terminal"'
+const runID =
+  'Orbit: a run ID, which the run store reads only in the runner\'s own shape (flow/test/store.test.ts "a row whose ID is not one the runner makes is not a run")'
 const listed: ReadonlyArray<readonly [file: string, value: string, reason: string]> = [
+  ["commands/handlers/acp.ts", "failure", "Orbit: how its private server ended, a signal name or its own message"],
+  ["commands/handlers/eval.ts", "result.id", runID],
+  ["commands/handlers/flow/execute.ts", "result.id", runID],
+  ["commands/handlers/flow/trace.ts", "run.id", runID],
   [
     "commands/handlers/api.ts",
     "output",

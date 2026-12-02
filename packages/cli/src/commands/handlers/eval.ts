@@ -107,7 +107,7 @@ export default Runtime.handler(
       ]),
     ]
     process.stdout.write(
-      [format(table), "", format(tasksTable), "", `Details: orb flow show ${plain(result.id)}`].join(EOL) + EOL,
+      [format(table), "", format(tasksTable), "", `Details: orb flow show ${result.id}`].join(EOL) + EOL,
     )
   }),
 )

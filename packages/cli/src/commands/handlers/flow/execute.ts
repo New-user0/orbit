@@ -84,10 +84,10 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
     process.stderr.write(
       [
         "",
-        `${plain(result.id)} is waiting for a decision:`,
+        `${result.id} is waiting for a decision:`,
         ...(result.waiting ?? []).map((item) => `  ${plain(item.gate)}: ${plain(item.message)}`),
         "",
-        `Approve with \`orb flow approve ${plain(result.id)} <gate>\` (or add --reject), then run \`orb flow resume ${plain(result.id)}\`.`,
+        `Approve with \`orb flow approve ${result.id} <gate>\` (or add --reject), then run \`orb flow resume ${result.id}\`.`,
         "",
       ].join("\n"),
     )
