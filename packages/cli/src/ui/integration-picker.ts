@@ -11,6 +11,8 @@ export type IntegrationChoice = {
   hint?: string
 }
 
+// The picker draws its own rows, so it writes out the label and the hint as `Clack` writes out what it draws: an MCP
+// server's name is a key of a config file, and an integration's comes from a plugin or a server (class 9).
 export async function selectIntegration(choices: IntegrationChoice[], kind = "integration", streams?: CommonOptions) {
   const result = await new AutocompletePrompt<IntegrationChoice>({
     input: streams?.input,
@@ -20,8 +22,6 @@ export async function selectIntegration(choices: IntegrationChoice[], kind = "in
     filter: (search, choice) =>
       [choice.label, choice.value, choice.category].some((value) => value.toLowerCase().includes(search.toLowerCase())),
     validate: (value) => (value ? undefined : `Select an ${kind}`),
-    // The picker draws its own rows, so it writes out the label and the hint as `Clack` writes out what it draws: an MCP
-    // server's name is a key of a config file, and an integration's comes from a plugin or a server (class 9).
     render() {
       const title = `${color.gray(S_BAR)}\n${symbol(this.state)}  Select ${kind}`
       if (this.state === "submit") {
