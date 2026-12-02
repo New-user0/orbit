@@ -1,6 +1,6 @@
 import { define } from "@orbit/plugin/effect/plugin"
 import type { Entry } from "@orbit/schema/config"
-import { Duration, Effect, Schedule, Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
@@ -122,8 +122,8 @@ ${current.modelsEndpoint}`
         yield* ctx.provider.reload()
       })
 
-      // Keep the last successful inventory through transient outages instead of flickering model availability.
-      yield* refresh().pipe(Effect.ignore, Effect.repeat(Schedule.spaced(interval)), Effect.forkScoped)
+      // Subscribe before the first discovery is awaited: a config change published while it runs moves the source, and
+      // the answer from the old source is then dropped by refresh.
       const reload = Effect.fn("VLLMPlugin.reload")(function* () {
         const next = configured(yield* config.entries(), origin)
         if (
@@ -145,6 +145,19 @@ ${current.modelsEndpoint}`
         Stream.runForEach(reload),
         Effect.forkScoped({ startImmediately: true }),
       )
+      // The first discovery is awaited, so the Location's plugins count as applied only once a running vLLM's
+      // models are in the catalog: the first session of a folder whose only models come from here, such as an ACP
+      // `session/new` that reads the catalog once, finds them. Each request has its own 1 second limit. When a config
+      // change moved the source during that discovery, its answer was dropped and the new source's discovery runs in the
+      // reload fiber, which nothing waits for: discovery is awaited again until it read the source that is current.
+      const read = { source: source.current }
+      yield* refresh().pipe(Effect.ignore)
+      while (read.source !== source.current) {
+        read.source = source.current
+        yield* refresh().pipe(Effect.ignore)
+      }
+      // Keep the last successful inventory through transient outages instead of flickering model availability.
+      yield* refresh().pipe(Effect.ignore, Effect.delay(interval), Effect.forever, Effect.forkScoped)
     }),
   } satisfies PluginInternal.InternalPlugin)
 }
