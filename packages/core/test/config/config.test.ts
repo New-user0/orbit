@@ -2816,9 +2816,36 @@ describe("Config global config re-entry", () => {
   const entriesOf = (input: Parameters<typeof loaderLayer>[0]) =>
     Config.Service.use((config) => config.entries()).pipe(Effect.provide(loaderLayer(input)))
 
+  // What discovery lists, files and roots that are not there yet included: a watch plan is built from them.
+  const sourcesOf = (input: {
+    readonly global: string
+    readonly home: string
+    readonly directory: string
+    readonly project: string
+    readonly options?: Config.Options
+  }) =>
+    ConfigDiscovery.discover(input.options).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          recordedFileSystem().layer,
+          Layer.succeed(Global.Service, Global.Service.of(Global.make({ config: input.global, home: input.home }))),
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make(input.directory) },
+                { projectDirectory: AbsolutePath.make(input.project) },
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+
+  // On a folder that is there, the native real path spells it as the disk does, and the case-folded comparison would
+  // match it without that, so the rows of a folder that is there pin the outcome alone. The comparisons are pinned by
+  // the rows of a folder or file not there yet, whose path keeps the spelling it is given.
   describe.skipIf(process.platform !== "win32")("on Windows, where case does not name another folder", () => {
-    // Mutation: `===` in place of the real-path comparison in `reentersGlobal` and at the walk's start reads the
-    // folder's file a second time, as the project's `.orbit` root or as a direct file of the walk.
     it.live("reads the global config once when the walk spells its folder in another case", () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -2840,8 +2867,7 @@ describe("Config global config re-entry", () => {
     )
 
     // Started in the global folder, there is no project walk at all, so a `.orbit` folder kept inside it is not read
-    // as a project's root. Mutation: `===` in place of the real-path comparison at the walk's start walks the folder and
-    // loads the nested file at project scope.
+    // as a project's root.
     it.live("walks no project from the global config folder spelled in another case", () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -2858,8 +2884,7 @@ describe("Config global config re-entry", () => {
     )
 
     // Started below the global folder, the walk passes through it: its own files are the user's, matched however the
-    // walk spells them. Mutation: `includes` in place of the real-path comparison for the global folder's files loads
-    // its `orbit.json` a second time, as a direct file of the walk.
+    // walk spells them.
     it.live("reads the global config's files once when the walk passes through its folder in another case", () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -2875,7 +2900,6 @@ describe("Config global config re-entry", () => {
 
     // The same comparison guards the roots of other products (`CompatRoots.discover`): a global config folder that is
     // the project's `.agents` root, typed in another case, is the user's and is not listed as the project's.
-    // Mutation: `includes` in place of the real-path comparison for the reserved roots lists it as a project root.
     it.live("does not list the global config folder as a project's root of another product in another case", () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -2897,8 +2921,7 @@ describe("Config global config re-entry", () => {
     )
 
     // With global config off, nothing at or below the global folder is read, however the walk spells it: a project kept
-    // inside it supplies no file and no root of another product. Mutation: `startsWith` in place of `FSUtil.contains`
-    // in `reentersGlobal` loads the project's file, and in `CompatRoots.discover` lists its `.agents` root.
+    // inside it supplies no file and no root of another product.
     it.live("reads nothing below the global config folder spelled in another case with global config off", () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -2923,6 +2946,91 @@ describe("Config global config re-entry", () => {
         expect(documentLabels(root, entries)).toEqual([])
         const roots = yield* compatRoots(root).pipe(Effect.provide(layer))
         expect(roots.map((item) => item.path)).toEqual([])
+      }),
+    )
+
+    // Discovery lists folders and files that are not there yet, so a watch sees them appear. A global folder spelled
+    // in another case that is not there yet keeps that spelling, and the walk keeps its own: only the case-folded
+    // comparison keeps the project's `.orbit` and `.agents` from being listed as the project's, with global config on
+    // and off. Mutations: `===` for the root in `reentersGlobal` and `startsWith` in place of `FSUtil.contains` there
+    // list `.orbit`; `includes` and `startsWith` for the reserved roots in `CompatRoots.discover` list `.agents`.
+    for (const name of [".orbit", CompatNames.agents])
+      it.live(`lists no ${name} the global config folder will be as the project's before it is there`, () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const project = path.join(root, "work", "repo")
+          yield* write({ [path.join(project, ".keep")]: "" })
+          const folder = path.join(project, name)
+          const listed = (sources: ConfigDiscovery.Sources) => [
+            ...sources.project.map((item) => item.path),
+            ...sources.compat.filter((item) => item.scope === "project").map((item) => item.path),
+          ]
+          for (const global of [true, false])
+            expect(
+              listed(
+                yield* sourcesOf({
+                  global: folder.toUpperCase(),
+                  home: path.join(root, "home"),
+                  directory: project,
+                  project,
+                  options: { global },
+                }),
+              ),
+            ).not.toContain(AbsolutePath.make(folder))
+          // The control: with the global config folder elsewhere, the folder is listed as the project's before it is
+          // there.
+          expect(
+            listed(
+              yield* sourcesOf({
+                global: path.join(root, "config"),
+                home: path.join(root, "home"),
+                directory: project,
+                project,
+              }),
+            ),
+          ).toContain(AbsolutePath.make(folder))
+        }),
+      )
+
+    // A walk that passes through the global folder lists the files it does not hold yet as well. Those keep the
+    // spelling they are given, so only the case-folded comparison keeps them the user's. Mutation: `includes` for the
+    // global folder's files lists them as the project's.
+    it.live("lists none of the global config folder's files as the project's before they are there", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, ".orbit")
+        const below = path.join(folder, "below")
+        yield* write({ [path.join(folder, "orbit.json")]: marker("global"), [path.join(below, ".keep")]: "" })
+        const sources = yield* sourcesOf({
+          global: folder.toUpperCase(),
+          home: path.join(root, "home"),
+          directory: below,
+          project,
+        })
+        // The folders whose files are listed: the one below the global folder and the project, never the global folder.
+        expect([...new Set([...sources.direct, ...sources.local].map((item) => path.dirname(item)))]).toEqual([
+          project,
+          below,
+        ])
+      }),
+    )
+
+    // A walk that starts in the global folder walks no project, even before the folder is there and spelled in
+    // another case: the project's own files are not listed. Mutation: `===` at the walk's start walks the project.
+    it.live("walks no project from the global config folder before it is there", () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "work", "repo")
+        const folder = path.join(project, ".orbit")
+        yield* write({ [path.join(project, "orbit.json")]: marker("project") })
+        const direct = (directory: string) =>
+          sourcesOf({ global: folder, home: path.join(root, "home"), directory, project }).pipe(
+            Effect.map((sources) => sources.direct),
+          )
+        expect(yield* direct(folder.toUpperCase())).toEqual([])
+        // The control: started in the project, its file is listed.
+        expect(yield* direct(project)).toContain(AbsolutePath.make(path.join(project, "orbit.json")))
       }),
     )
   })
@@ -3091,6 +3199,27 @@ describe("Config global config re-entry", () => {
               project: sources.project,
               compat: sources.compat.filter((item) => item.scope === "project"),
             }).toEqual({ direct: [], local: [], project: [], compat: [] })
+          }),
+        )
+
+        // Discovery lists a root home does not hold yet, so a watcher sees it appear. A missing path keeps the spelling
+        // it is given, so only home itself, compared on its native real path, keeps such a root from being listed again
+        // as the project's.
+        it.live("lists home's roots once when the walk starts in home and they are not there yet", () =>
+          Effect.gen(function* () {
+            const root = (yield* tmpdirScoped()).path
+            const home = path.join(root, "workfolder", "homefolder")
+            yield* write({ [path.join(home, "orbit.json")]: marker("home") })
+            const names = yield* spell(spelled, home)
+            const sources = yield* sourcesOf({
+              global: path.join(root, "config"),
+              home: names.configured,
+              directory: names.walked,
+              project: names.walked,
+            })
+            expect(sources.compat.map((item) => `${item.scope}:${item.path}`)).toEqual(
+              compatNames.map((name) => `user:${path.join(names.configured, name)}`),
+            )
           }),
         )
       })
