@@ -12,6 +12,7 @@ import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
+import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -77,6 +78,7 @@ const start = Effect.fn("start")(function* (
   return {
     llm,
     sessions,
+    execution: Context.get(context, SessionExecution.Service),
     bus,
     policy: Context.get(context, ManagedPolicy.Service),
     sessionID,
@@ -209,31 +211,46 @@ describe("a run's selection is undone when its busy period ends", () => {
     ROW_LIMIT,
   )
 
-  // §2.11: the busy period ends when the claim is released, and the person's interruption releases it. Mutations: undo
-  // only when the busy period succeeds or fails; undo after the interruption that ends the busy period is written.
-  it.live(
-    "a busy period that the person interrupts is undone too",
-    () =>
-      Effect.gen(function* () {
-        const s = yield* start()
-        const never = yield* Deferred.make<void>()
-        yield* s.llm.push(s.step("first", never))
-        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
-        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
-        yield* s.ran
-        yield* s.sessions.interrupt(s.sessionID)
-        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+  // §2.11: the busy period ends when the claim is released, and every interruption but shutdown releases it: the
+  // person's, and LocationActivity's for each active session of a Location that has been quiet for its time to live (a
+  // run holding an approval for an hour, say). Mutations: undo only when the busy period succeeds or fails, and undo
+  // after the interruption that ends the busy period is written, which both rows catch; undo only after the person's
+  // interruption (`reason !== "shutdown"` -> `reason === "user"` in execution.ts), which the inactivity row catches.
+  const interruptions: ReadonlyArray<{
+    readonly name: string
+    readonly interrupt: (s: Effect.Success<ReturnType<typeof start>>) => Effect.Effect<boolean>
+  }> = [
+    { name: "the person interrupts", interrupt: (s) => s.sessions.interrupt(s.sessionID) },
+    {
+      name: "inactivity interrupts",
+      // The call LocationActivity makes for each active session of a quiet Location.
+      interrupt: (s) => s.execution.interrupt(s.sessionID, { reason: "inactivity", awaitSettlement: true }),
+    },
+  ]
+  for (const row of interruptions)
+    it.live(
+      `a busy period that ${row.name} is undone too`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start()
+          const never = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", never))
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+          expect(yield* row.interrupt(s)).toBe(true)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
 
-        expect(s.observed).toEqual(["accept-edits"])
-        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
-        expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
-        // Written before the interruption that ends the busy period, read once both are written.
-        const log = yield* s.log()
-        expect(log).toContain(INTERRUPTED_EVENT)
-        expect(log.lastIndexOf(MODE_EVENT)).toBeLessThan(log.indexOf(INTERRUPTED_EVENT))
-      }),
-    ROW_LIMIT,
-  )
+          expect(s.observed).toEqual(["accept-edits"])
+          expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
+          // Written before the interruption that ends the busy period, read once both are written.
+          const log = yield* s.log()
+          expect(log).toContain(INTERRUPTED_EVENT)
+          expect(log.lastIndexOf(MODE_EVENT)).toBeLessThan(log.indexOf(INTERRUPTED_EVENT))
+        }),
+      ROW_LIMIT,
+    )
 
   // A failure releases the claim too. Mutation: undo only when the busy period succeeds or the person stops it.
   it.live(
