@@ -2384,8 +2384,9 @@ names, or, for ripgrep, copy it to the `bin` folder that the message names.
 
 Each program that Orbit starts used to be logged at the default level with all its arguments, which could hold the text
 of a shell command that you declined or that never ran, such as the script Orbit hands PowerShell to parse a command.
-The line now holds the program, the number of arguments and the folder. The arguments are logged at Debug only. A
-configured OTLP endpoint gets the same lines as the local log.
+The line now holds the program, the number of arguments and the folder. The arguments are logged at Debug only. The
+lines Orbit writes when it runs a formatter on a file and when it opens a terminal also name the program and the number
+of arguments, with the arguments at Debug only. A configured OTLP endpoint gets the same lines as the local log.
 
 **Affects:** people who read the log, or an OTLP collector, for the arguments of started programs.
 

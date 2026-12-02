@@ -3116,7 +3116,11 @@ kind in turn.
   only at Debug (`ORBIT_LOG_LEVEL=DEBUG`): an argument can be the text of a command that was declined or never runs,
   such as the PowerShell parse script, and the log can reach a configured OTLP endpoint (class 8). Proof:
   `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments at INFO", with "logs arguments only at Debug" as
-  the control).
+  the control). The formatter's "formatting file" line and the terminal's "creating session" line name the program and
+  the number of arguments at INFO, and the arguments only at Debug. Proof: `packages/core/test/formatter.test.ts` ("logs
+  the formatter's arguments not at INFO", with "logs the formatter's arguments at Debug" as the control) and
+  `packages/core/test/pty.test.ts` ("logs a terminal's arguments not at INFO", with "logs a terminal's arguments at
+  Debug" as the control).
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with

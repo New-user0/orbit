@@ -72,7 +72,9 @@ const layer = Layer.effect(
         const enabled = yield* command(formatter)
         if (enabled === false) continue
         const cmd = enabled.map((argument) => argument.replace("$FILE", filepath))
-        yield* Effect.logInfo("formatting file", { file: filepath, command: cmd })
+        // Class 8: the arguments come from the folder's config and are logged only at Debug, as the spawner does.
+        yield* Effect.logInfo("formatting file", { file: filepath, command: cmd[0], argc: cmd.length - 1 })
+        yield* Effect.logDebug("formatting file arguments", { command: cmd[0], args: cmd.slice(1) })
         const result = yield* processes
           .run(
             ChildProcess.make(cmd[0], cmd.slice(1), {
