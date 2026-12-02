@@ -1340,8 +1340,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
   write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
   parentheses and `!`. A file that reaches the terminal another way is listed there too: a stream, `process` or
-  `console` handed to other code, a writing function taken off its call, the process module imported, Bun's streams,
-  file descriptor 1 or 2, or a terminal device. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `console` handed to other code (also as `globalThis.process`), a writing function taken off its call, the process
+  module imported, a member of `process` outside a short read-only list, Bun's streams, a literal 1 or 2 given to a
+  call named write, append, createWriteStream, WriteStream or file, or set as `fd`, `/dev` and `/proc` entries of
+  descriptor 1 or 2, a terminal device, or Effect's `Stdio`, `Console` or `Terminal` imported. The fill of `padEnd` and
+  `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
   `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
   server, a plugin's package or a session file named. Proof:
   `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, one per rule of the guard, and the table's
