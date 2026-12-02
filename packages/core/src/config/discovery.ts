@@ -128,11 +128,22 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   // The project's MCP file is project discovery like the orbit files are: wherever the walk is skipped, it is too, and
   // it stays out of reach of a disabled global config directory the same way.
   const mcp = directories.length === 0 ? [] : yield* probe(location.project.directory, [CompatNames.mcp])
-  // The explicit file (`--settings <file>` or ORBIT_CONFIG) is judged as typed, before path.resolve, which on POSIX makes
-  // `//host/x` a local `/host/x`. A share or device spelling (two separators, or the NT `\??\`) cannot be matched to the
-  // local file it may name without connecting, so it is refused before any disk access, as permissions-23 refuses such
-  // spellings (class 4), and the load goes on without it. Leaving it unset also keeps the watch off it.
-  const shareFile = options?.file !== undefined && LinkShare.isShare(options.file)
+  // The explicit file (`--settings <file>` or ORBIT_CONFIG) cannot be matched to the local file it may name when it
+  // reaches a share or a device without connecting, so it is refused before any disk access, as permissions-23 refuses
+  // such spellings (class 4), and the load goes on without it. It is judged as typed (on POSIX path.resolve makes
+  // `//host/x` a local `/host/x`), and as resolved from the working folder, which can be a share, with the links on its
+  // way only read (`blocked`): a local link to a share, or a chain of links not followed to its end, is refused too.
+  // Only then is its native real path asked for, the one the identity in config.ts takes, which names the share behind a
+  // mapped network drive (the runtime's own link resolution keeps the drive letter): that is the person's own drive, so
+  // asking connects only where they chose, and the file is refused as the --settings door refuses it. Leaving it unset
+  // also keeps the watch off it.
+  const explicit = options?.file ? path.resolve(options.file) : undefined
+  const shareFile =
+    options?.file !== undefined &&
+    explicit !== undefined &&
+    (LinkShare.isShare(options.file) ||
+      (yield* LinkShare.blocked(fs, explicit)) ||
+      LinkShare.isShare(FSUtil.normalizePath(explicit)))
   if (shareFile)
     yield* Effect.logWarning("explicit config file not read", {
       file: options?.file,
@@ -141,7 +152,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   return {
     global: globalEnabled ? globalDirectory : undefined,
     home: homeVisible ? yield* level(homeVisible) : undefined,
-    explicit: options?.file && !shareFile ? AbsolutePath.make(path.resolve(options.file)) : undefined,
+    explicit: explicit && !shareFile ? AbsolutePath.make(explicit) : undefined,
     ...(yield* level(visible)),
     compat,
     compatSettings: CompatSettings.files(yield* Effect.filter(compat, (root) => fs.isDir(root.path))).map(

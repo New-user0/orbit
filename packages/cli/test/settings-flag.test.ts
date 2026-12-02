@@ -1,11 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Global } from "@orbit/util/global"
 import { Effect } from "effect"
 import { ConfigOverlay } from "../src/config-overlay"
+import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { canLinkFile } from "../../core/test/fixture/symlink"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -41,6 +44,12 @@ const shortName = async (target: string) => {
 // Decided at load so a volume without short names reports a skip and not a pass. The project folder does not exist until
 // the e2e rows' beforeAll, so the root (which does) is probed and the rest appended.
 const rootShort = await shortName(root)
+
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
+// where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
+const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
+const hasMappedDrive =
+  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
 
 beforeAll(async () => {
   await fs.mkdir(typed, { recursive: true })
@@ -231,6 +240,66 @@ describe("a file", () => {
       )
     // The control: the same file by its own path travels by its real path.
     expect((await build([real]))?.file).toBe(await fs.realpath(real))
+  })
+
+  // Class 3 and 4: a local spelling that reaches a share. Core refuses each as the explicit file, so this door refuses it
+  // too, with the same one line, and never hands the server a path it would drop with a warning only in its log. A link
+  // on the way is read and not followed, so the stat never connects: the share is not there, and without the rule the
+  // stat fails with another message. A file on a mapped network drive has the share as its real path, and is refused
+  // before it is read. Mutations: dropping the link check gives the link rows "is not a file that exists"; dropping the
+  // real-path check builds the mapped-drive row with the share as its file.
+  const share = "\\\\127.0.0.1\\orbit-no-such-share$"
+  // Only Windows has links to a share; elsewhere the target is a relative name like any other.
+  const windowsLinks = process.platform === "win32" && canLinkFile
+  const reached: ReadonlyArray<
+    readonly [string, boolean, () => Promise<{ value: string; cwd?: string; done?: () => Promise<unknown> }>]
+  > = [
+    [
+      "a local file link to a share",
+      windowsLinks,
+      async () => {
+        await fs.symlink(`${share}\\s.json`, path.join(typed, "share-file.json"), "file")
+        return { value: "share-file.json" }
+      },
+    ],
+    [
+      "a local link to a folder on a share",
+      windowsLinks,
+      async () => {
+        await fs.symlink(share, path.join(typed, "share-folder"), "dir")
+        return { value: path.join("share-folder", "s.json") }
+      },
+    ],
+    [
+      "a file on a mapped network drive",
+      hasMappedDrive,
+      async () => {
+        await Bun.write(path.join(typed, "mapped.json"), "{}")
+        const mapped = await mapDrive(driveShare)
+        expect(mapped).toBeDefined()
+        return { value: "mapped.json", cwd: `${mapped!.drive}${typed.slice(2)}`, done: mapped!.unmap }
+      },
+    ],
+  ]
+  reached.forEach(([name, available, spell]) =>
+    test.skipIf(!available)(`${name} is refused in one line`, async () => {
+      const spelled = await spell()
+      try {
+        expect(await refused([spelled.value], { cwd: spelled.cwd ?? typed })).toBe(
+          `--settings: ${spelled.value} is a network or device path; copy the file to a local drive`,
+        )
+      } finally {
+        await spelled.done?.()
+      }
+    }),
+  )
+
+  // The control: a local file link to a local file travels by the file's real path.
+  test.skipIf(!canLinkFile)("a local file link to a local file travels by its real path", async () => {
+    const real = path.join(typed, "linked-real.json")
+    await Bun.write(real, "{}")
+    await fs.symlink(real, path.join(typed, "linked-file.json"), "file")
+    expect((await build(["linked-file.json"]))?.file).toBe(await fs.realpath(real))
   })
 
   test("a third value reaches the handler and is refused in one line", async () => {

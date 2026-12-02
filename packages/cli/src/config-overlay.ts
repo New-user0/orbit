@@ -434,9 +434,12 @@ async function settingsFile(value: string, cwd: string) {
   // A share or device spelling (two separators or the NT `\??\`, as typed or once a share working folder is put in
   // front) is refused before anything opens it, as core refuses it for ORBIT_CONFIG: opening it connects to the host it
   // names, and core cannot match it to the local file it may name without connecting (class 4). The value is checked as
-  // typed too, since on POSIX path.resolve makes `//host/x` a local `/host/x`.
-  if ([value, typed].some((spelling) => LinkShare.isShare(spelling)))
-    throw refuse("is a network or device path; copy the file to a local drive")
+  // typed too, since on POSIX path.resolve makes `//host/x` a local `/host/x`. A local link on the way to a share or a
+  // device, or a chain of links not followed to its end, is found by reading the links alone, as core finds it, and is
+  // refused before the stat that would follow it.
+  const share = "is a network or device path; copy the file to a local drive"
+  if ([value, typed].some((spelling) => LinkShare.isShare(spelling)) || LinkShare.ofSync(typed) !== undefined)
+    throw refuse(share)
   const device =
     process.platform === "win32"
       ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, ""))
@@ -446,13 +449,18 @@ async function settingsFile(value: string, cwd: string) {
   if (!stat?.isFile()) throw refuse("is not a file that exists and is not JSON")
   if (stat.size > MAX_BYTES) throw refuse(`is ${stat.size} bytes; the most one run takes is ${MAX_BYTES}`)
   // A failure after the stat (permission denied, a file another program holds open, a file removed since) names the
-  // flag, like the rest, whether resolving the file or reading it fails.
+  // flag, like the rest, whether resolving the file or reading it fails. A real path that is a share (a file on a mapped
+  // network drive) is not read: core would refuse it as the explicit file, so the run would start without it.
   const read = await fs
     .realpath(typed)
-    .then(async (file) => ({ file, bytes: new Uint8Array(await Bun.file(file).arrayBuffer()) }))
+    .then(async (file) => ({
+      file,
+      bytes: LinkShare.isShare(file) ? undefined : new Uint8Array(await Bun.file(file).arrayBuffer()),
+    }))
     .catch((error) => {
       throw refuse(`could not be read: ${errorMessage(error)}`)
     })
+  if (read.bytes === undefined) throw refuse(share)
   if ((read.bytes[0] === 0xff && read.bytes[1] === 0xfe) || (read.bytes[0] === 0xfe && read.bytes[1] === 0xff))
     throw refuse("is UTF-16; save it as UTF-8")
   const text = new TextDecoder().decode(read.bytes)

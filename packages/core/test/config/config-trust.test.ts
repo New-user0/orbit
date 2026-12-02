@@ -3,7 +3,7 @@ import fs from "fs/promises"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Logger, Stream } from "effect"
+import { Effect, Fiber, Layer, Logger, Scope, Stream } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Document, Event, type Entry } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
@@ -26,8 +26,10 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { grantFolder } from "../fixture/grant"
 import { location } from "../fixture/location"
-import { recordedFileSystem } from "../fixture/recorded-fs"
+import { canMapDrive, mapDrive } from "../fixture/mapped-drive"
+import { recordedFileSystem, sharesTouched } from "../fixture/recorded-fs"
 import { runProgram } from "../fixture/run-program"
+import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
@@ -678,6 +680,9 @@ const hasLinks = (() => {
 // account may open it.
 const adminShare = (host: string, file: string) => `\\\\${host}\\${file.slice(0, 1)}$${file.slice(2)}`
 const hasAdminShare = process.platform === "win32" && nodeFs.existsSync(adminShare("localhost", probeFile))
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it.
+const driveShare = `\\\\localhost\\${probeFile.slice(0, 1)}$`
+const hasMappedDrive = hasAdminShare && (await canMapDrive(driveShare))
 nodeFs.rmSync(probe, { recursive: true, force: true })
 
 describe("Config explicit file", () => {
@@ -813,6 +818,130 @@ describe("Config explicit file", () => {
             expect(result.warnings[0]).toContain("a network or device path")
           }),
         ),
+      ),
+    )
+
+    // A local spelling of a share (class 4): a link on the way that leads to one, read without being followed, and a
+    // mapped network drive, whose native real path is the share. The admin-share rows name the project's own file of the
+    // untrusted folder, which each spelling loaded at flag scope with no warning; the missing-share row names a share
+    // that is not there, so only reading the links finds it. The control is a local link to a local file, which loads.
+    // Mutations: dropping `blocked` leaves the missing-share row with no warning (the admin-share rows are then refused
+    // only by their real path, after connecting); dropping the real-path check loads the mapped-drive row.
+    const reached: ReadonlyArray<
+      readonly [string, boolean, (folders: Folders) => Effect.Effect<string, never, Scope.Scope>]
+    > = [
+      [
+        "a local file link to a share that is not there",
+        process.platform === "win32" && canLinkFile,
+        (folders) =>
+          Effect.promise(async () => {
+            const link = path.join(folders.work, "team.json")
+            await fs.symlink("\\\\127.0.0.1\\orbit-no-such-share$\\team.json", link, "file")
+            return link
+          }),
+      ],
+      [
+        "a local file link to the admin share of the project's file",
+        canLinkFile && hasAdminShare,
+        (folders) =>
+          Effect.promise(async () => {
+            const link = path.join(folders.work, "team.json")
+            await fs.symlink(adminShare("localhost", path.join(folders.repo, "orbit.json")), link, "file")
+            return link
+          }),
+      ],
+      [
+        "a local link to the admin share of the project's folder",
+        canLinkFile && hasAdminShare,
+        (folders) =>
+          Effect.promise(async () => {
+            const link = path.join(folders.work, "shared")
+            await fs.symlink(adminShare("localhost", folders.repo), link, "dir")
+            return path.join(link, "orbit.json")
+          }),
+      ],
+      [
+        "a mapped network drive on the admin share",
+        hasMappedDrive,
+        (folders) =>
+          Effect.acquireRelease(
+            Effect.promise(() => mapDrive(driveShare)),
+            (mapped) => Effect.promise(async () => void (await mapped?.unmap())),
+          ).pipe(
+            Effect.map((mapped) => {
+              expect(mapped).toBeDefined()
+              return `${mapped!.drive}${path.join(folders.repo, "orbit.json").slice(2)}`
+            }),
+          ),
+      ],
+    ]
+    reached.forEach(([name, available, spell]) =>
+      describe.skipIf(!available)(`through ${name}`, () =>
+        it.live("is not loaded, and the share is never named", () =>
+          Effect.gen(function* () {
+            const folders = yield* layout
+            const file = yield* spell(folders)
+            const recorded = recordedFileSystem()
+            const result = yield* refusals(entriesOf(folders, { file, fs: recorded.layer }))
+            expect(
+              documents(result.entries).filter((entry) => entry.scope === "flag" && entry.path !== undefined),
+            ).toEqual([])
+            expect(JSON.stringify(result.entries)).not.toContain("echo project")
+            expect(result.warnings).toHaveLength(1)
+            expect(result.warnings[0]).toContain("a network or device path")
+            // Nothing named the share: the links were read, never followed, and the file was never read.
+            expect(sharesTouched(recorded.touched)).toEqual([])
+            expect(recorded.calls.filter((call) => call.endsWith(file) && !call.startsWith("readLink "))).toEqual([])
+
+            // The control: a local link to a local file no scope reached loads at flag scope, with no warning.
+            const other = path.join(folders.work, "local.json")
+            const link = path.join(folders.work, "local-link.json")
+            yield* Effect.promise(() => write(other, { model: "team/model" }))
+            if (canLinkFile) yield* Effect.promise(() => fs.symlink(other, link, "file"))
+            const control = canLinkFile ? link : other
+            const loaded = yield* refusals(entriesOf(folders, { file: control }))
+            expect(named(loaded.entries, control)).toMatchObject({ scope: "flag" })
+            expect(named(loaded.entries, control)?.info.model).toMatchObject({ providerID: "team", model: "model" })
+            expect(loaded.warnings).toEqual([])
+          }),
+        ),
+      ),
+    )
+
+    // A relative name is resolved from the working folder, which can be a share: the name as typed is local, the path
+    // it gives is not. The control is the same name from the local folder. Mutation: judging only the typed name (no
+    // `blocked` and no real-path check) reads the file through the share.
+    describe.skipIf(!hasAdminShare)("a relative name in a working folder on a share", () =>
+      it.live("is refused before any disk access", () =>
+        Effect.gen(function* () {
+          const folders = yield* layout
+          const other = path.join(folders.work, "team.json")
+          yield* Effect.promise(() => write(other, { model: "team/model" }))
+          const from = (directory: string) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() => {
+                const before = process.cwd()
+                process.chdir(directory)
+                return before
+              }),
+              () => {
+                const recorded = recordedFileSystem()
+                return refusals(entriesOf(folders, { file: "team.json", fs: recorded.layer })).pipe(
+                  Effect.map((result) => ({ ...result, touched: recorded.touched })),
+                )
+              },
+              (before) => Effect.sync(() => process.chdir(before)),
+            )
+          const shared = yield* from(adminShare("localhost", folders.work))
+          expect(JSON.stringify(shared.entries)).not.toContain("team/model")
+          expect(shared.warnings).toHaveLength(1)
+          expect(shared.warnings[0]).toContain("a network or device path")
+          expect(shared.touched.filter((touched) => touched.includes("team.json"))).toEqual([])
+
+          const local = yield* from(folders.work)
+          expect(named(local.entries, other)).toMatchObject({ scope: "flag" })
+          expect(local.warnings).toEqual([])
+        }),
       ),
     )
 
