@@ -249,6 +249,6 @@ test.each(prompted)("$command draws a server's error with no control character",
 
   expect(output).not.toContain("\u0007")
   expect(output).not.toContain("\u001b]0;pwned")
-  expect(output).not.toContain("‮")
+  expect(output).not.toContain("\u202e")
   expect(output).toContain("\\x1b]0;pwned")
 })

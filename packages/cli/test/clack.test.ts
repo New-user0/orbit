@@ -23,8 +23,8 @@ import { printError } from "../src/util/error"
 // store: a session title, an MCP server's name, a credential label, a form field, an authentication command's output
 // (class 9). Each row hands one field a set-title sequence, a C1 control sequence, DEL and a right-to-left override, and
 // reads what Clack wrote to its output stream. The escaped `\x1b]0;pwned` is the control that shows the field was drawn.
-const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f‮end"
-const raw = ["\u001b]0;pwned", "\u0007", "\u009b", "\u007f", "‮"]
+const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
+const raw = ["\u001b]0;pwned", "\u0007", "\u009b", "\u007f", "\u202e"]
 const deadline = 10_000
 
 afterEach(() => {
