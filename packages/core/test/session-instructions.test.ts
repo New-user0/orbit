@@ -1906,7 +1906,7 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
             yield* read(sessionID, `${name}/a.ts`)
             return [sessionID, performance.now() - started] as const
           })
-        const sessions: Array<readonly [string, string]> = []
+        const sessions: Array<readonly [string, Effect.Success<ReturnType<typeof sessionIn>>]> = []
         let control = Infinity
         for (let attempt = 0; attempt < 3; attempt++) {
           const [sessionID, ms] = yield* timed("letters")
