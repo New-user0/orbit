@@ -263,6 +263,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    // What the catalog resolves the fallback model to.
+    fallbackResolved: replacementModel,
     toolsEnabled: true,
     modelCost: [] as Model.Info["cost"],
     // What the catalog lists for the session model; unset lists nothing.
@@ -556,7 +558,7 @@ const makeLayer = (persist: boolean, real = false) =>
           Effect.map(() => {
             const selected =
               session.model?.id === "replacement"
-                ? replacementModel
+                ? state.fallbackResolved
                 : session.model?.variant === "none"
                   ? unreasonedModel
                   : state.currentModel
@@ -8369,6 +8371,37 @@ describe("SessionRunnerLLM", () => {
         description: "Switched from fake/fake-model to fake/replacement after repeated overloads",
         metadata: { notice: "fallback", model: fallbackModel, previous: primaryRef },
       },
+    ])
+  })
+
+  // A provider ID comes from config that a person or a clone wrote, and the notice is stored and drawn by every client, so
+  // the description is escaped when it is written (class 9). The scenario above, with ordinary names, is the control.
+  scenario("stores a provider ID with control characters written out in the fallback notice", function* (s) {
+    const hostile = LanguageModel.make({ id: "fake-model", provider: "fake\u001b]0;x\u0007", route: OpenAIChat.route })
+    s.currentModel = hostile
+    yield* s.session.prompt({ sessionID, text: "Overloaded", turn: { fallbackModel }, resume: false })
+    yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
+    yield* s.llm.push(TestLLM.text("Recovered", "fallback-hostile"))
+    yield* retriesBefore(s, 2)
+
+    expect(s.requests.map((request) => request.model)).toEqual([hostile, hostile, hostile, replacementModel])
+    expect(yield* fallbackNotices(s)).toMatchObject([
+      { description: "Switched from fake\\x1b]0;x\\x07/fake-model to fake/replacement after repeated overloads" },
+    ])
+  })
+
+  // The fallback model comes from --fallback-model or config, so it is as untrusted as the first (class 9). The model that
+  // is replaced is ordinary here, so only the second plain() decides this row.
+  scenario("stores a fallback provider ID with control characters written out in the fallback notice", function* (s) {
+    const hostileReplacement = LanguageModel.make({ id: "replacement", provider: "fake\u001b]0;y\u0007", route: OpenAIChat.route })
+    s.fallbackResolved = hostileReplacement
+    yield* s.session.prompt({ sessionID, text: "Overloaded", turn: { fallbackModel }, resume: false })
+    yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
+    yield* s.llm.push(TestLLM.text("Recovered", "fallback-hostile-target"))
+    yield* retriesBefore(s, 2)
+
+    expect(yield* fallbackNotices(s)).toMatchObject([
+      { description: "Switched from fake/fake-model to fake\\x1b]0;y\\x07/replacement after repeated overloads" },
     ])
   })
 

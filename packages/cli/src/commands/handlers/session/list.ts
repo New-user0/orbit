@@ -6,7 +6,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
-import { errorMessage } from "../../../util/error"
+import { printError } from "../../../util/error"
 
 const handler = Effect.fn("cli.session.list")(function* (
   input: Runtime.Input<typeof Commands.commands.session.commands.list>,
@@ -86,12 +86,7 @@ const handler = Effect.fn("cli.session.list")(function* (
 
 export default Runtime.handler(Commands.commands.session.commands.list, (input) =>
   handler(input).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )
 

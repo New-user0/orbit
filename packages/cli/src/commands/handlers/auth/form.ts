@@ -1,4 +1,4 @@
-import { confirm, log, multiselect, password, select, text, type Option } from "@clack/prompts"
+import { confirm, log, multiselect, password, select, text, type Option } from "../../../ui/clack"
 import { Effect, Schema } from "effect"
 import { Form } from "@orbit/schema/form"
 import { formValidateValue } from "@orbit/tui/util/form"

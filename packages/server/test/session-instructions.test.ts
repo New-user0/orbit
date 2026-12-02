@@ -577,7 +577,11 @@ it.live("keeps the source available when a rescan cannot read a project file", (
     yield* s.write(file, "changed rules")
     const rescanned = yield* s.until(
       (yield* s.session()).id,
-      (preview) => !preview.status.available || !preview.status.files.some((item) => item.path === file),
+      // The file list and the baseline are read one after the other, so under load the list can show the rescan a moment
+      // before the baseline does: wait for what the assertions below read, not for the list alone.
+      (preview) =>
+        !preview.status.available ||
+        (!preview.status.files.some((item) => item.path === file) && preview.initial?.includes("next rules") === true),
     )
 
     expect(rescanned.status.available).toBe(true)
