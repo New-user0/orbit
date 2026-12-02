@@ -13,10 +13,10 @@ import { heldLines } from "../src/util/trust"
 // text cannot hide code from it, and a file the parser cannot read fails. It reads each call that writes to stdout or
 // stderr (see `sink`), whatever the spelling of its callee, and keeps the parts of its text that are not literals,
 // Orbit's terminal styles, counts or one of those calls. A part that only feeds a call (the array a `map` walks, the
-// condition of a `?:`) is not written, so it is not kept. A file that reaches the terminal any other way (a stream or a
-// writing function handed on, a stream imported, a member of `process` outside a short read-only list, Effect's Stdio,
-// Console or Terminal, a literal 1 or 2 given to a call that writes or opens a file or a stream, a terminal device) is
-// listed in `handedOn`.
+// condition of a `?:`) is not written, so it is not kept.
+//
+// Every other way to reach the terminal is banned (see `handsOn`): each place in a file that reaches it past those calls
+// is listed in `handedOn` by its text, once for each time it is there, with what writes there.
 
 const src = path.join(import.meta.dir, "..", "src")
 
@@ -247,6 +247,17 @@ test.each(
       values: ["name", "fill"],
     },
     { name: "a write through globalThis", source: "globalThis.process.stdout.write(x)", values: ["x"] },
+    {
+      name: "a write through globalThis by a quoted member",
+      source: 'globalThis["process"].stdout.write(x)',
+      values: ["x"],
+    },
+    { name: "a write to a cast stream", source: "(process.stdout as NodeJS.WriteStream).write(x)", values: ["x"] },
+    {
+      name: "a write to a stream that satisfies a type",
+      source: "(process.stderr satisfies Writable).write(x)",
+      values: ["x"],
+    },
     { name: "a raw value padded", source: "process.stdout.write(`${name.padEnd(width)} x`)", values: ["name"] },
     { name: "both branches of a condition", source: 'process.stdout.write(ok ? `a ${x}` : "b")', values: ["x"] },
     { name: "a multi-line call with a trailing comma", source: "process.stderr.write(\n  `x ${y}`,\n)", values: ["y"] },
@@ -369,16 +380,274 @@ test.each(
   expect(writes(row.source, row.file).flatMap((write) => write.values)).toEqual([...row.values])
 })
 
+// Each way the decision of 2 December bans (and each that joined it since) has a row that fails when its rule goes.
 test.each([
-  { name: "a stream passed on", source: "f(process.stdout)", handed: true },
-  { name: "process destructured", source: "const { stdout } = process", handed: true },
+  // fs: its writers by descriptor, and every spelling that reaches them.
+  { name: "fs.writeSync", source: 'import fs from "node:fs"\nfs.writeSync(fd, x)', handed: true },
+  { name: "writeSync imported by name", source: 'import { writeSync } from "node:fs"\nwriteSync(2, x)', handed: true },
+  { name: "writeFileSync to descriptor 1", source: 'import fs from "node:fs"\nfs.writeFileSync(1, x)', handed: true },
+  {
+    name: "appendFileSync to a descriptor in a variable",
+    source: 'import fs from "fs"\nfs.appendFileSync(fd, x)',
+    handed: true,
+  },
+  {
+    name: "createWriteStream with fd 2",
+    source: 'import fs from "node:fs"\nfs.createWriteStream("", { fd: 2 })',
+    handed: true,
+  },
+  { name: "an fd option of any value", source: "makeStream({ fd })", handed: true },
+  { name: "fs required and written", source: 'require("node:fs").writeSync(2, x)', handed: true },
+  { name: "fs imported at run time", source: 'const fs = await import("node:fs")\nfs.writeSync(2, x)', handed: true },
+  { name: "fs imported with import =", source: 'import fs = require("node:fs")\nfs.writeSync(2, x)', handed: true },
+  { name: "an fd option named by a string", source: 'makeStream({ "fd": 2 })', handed: true },
+  {
+    name: "fs destructured from require",
+    source: 'const { writeSync } = require("fs")\nwriteSync(2, x)',
+    handed: true,
+  },
+  {
+    name: "a writer of fs taken off its call",
+    source: 'import fs from "node:fs"\nconst w = fs.writeFileSync',
+    handed: true,
+  },
+  { name: "fs handed on", source: 'import fs from "node:fs"\nf(fs)', handed: true },
+  { name: "fs re-exported", source: 'import fs from "node:fs"\nexport { fs }', handed: true },
+  { name: "a member of fs by a computed key", source: 'import fs from "node:fs"\nfs[name](2, x)', handed: true },
+  { name: "fs's WriteStream", source: 'import { WriteStream } from "node:fs"\nnew WriteStream(file)', handed: true },
+  { name: "a writer of fs re-exported", source: 'export { writeSync } from "node:fs"', handed: true },
+  {
+    name: "a file written by a path",
+    source: 'import fs from "node:fs"\nimport path from "node:path"\nfs.writeFileSync(path.join(dir, "a"), x)',
+    handed: false,
+  },
+  {
+    name: "a file written by a literal path",
+    source: 'import fs from "node:fs"\nfs.writeFileSync("out.txt", x)',
+    handed: false,
+  },
+  {
+    name: "a file appended by a constant path",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nconst target = path.join(a, "b")\nfs.appendFileSync(target, x)',
+    handed: false,
+  },
+  {
+    name: "a file appended by a variable path",
+    source:
+      'import fs from "node:fs"\nimport path from "node:path"\nlet target = path.join(a, "b")\nfs.appendFileSync(target, x)',
+    handed: true,
+  },
+  {
+    name: "fs imported at run time and a folder made",
+    source: 'const fs = await import("node:fs")\nfs.mkdirSync(dir)',
+    handed: false,
+  },
+  { name: "fs required and a folder made", source: 'const fs = require("node:fs")\nfs.mkdirSync(dir)', handed: false },
+  { name: "a module required by name", source: 'const path = require("node:path")', handed: false },
+  { name: "fs's writer read off an awaited import", source: '(await import("node:fs")).writeSync(2, x)', handed: true },
+  { name: "an fd option with a computed name", source: 'makeStream({ ["fd"]: 2 })', handed: true },
+  { name: "a folder made", source: 'import fs from "node:fs"\nfs.mkdirSync(dir, { recursive: true })', handed: false },
+  {
+    name: "fs/promises' writeFile, which takes no descriptor",
+    source: 'import { writeFile } from "node:fs/promises"\nwriteFile(file, x)',
+    handed: false,
+  },
+  { name: "a local value named fs", source: "const fs = files()\nfs.writeSync(2, x)", handed: false },
+  { name: "a file read by descriptor", source: 'import fs from "node:fs"\nfs.readFileSync(0)', handed: false },
+  // Bun.file and Bun.write by descriptor.
+  { name: "Bun.write to Bun.file(1)", source: "Bun.write(Bun.file(1), x)", handed: true },
+  { name: "a writer of Bun.file(2)", source: "Bun.file(2).writer().write(x)", handed: true },
+  { name: "Bun.file of a descriptor in a variable", source: "Bun.file(fd).writer()", handed: true },
+  { name: "Bun.write to a descriptor", source: "Bun.write(fd, x)", handed: true },
+  { name: "Bun.file taken off its call", source: "const open = Bun.file", handed: true },
+  { name: "Bun's file imported from bun", source: 'import { file } from "bun"', handed: true },
+  { name: "a file read by name", source: 'Bun.file("a").text()', handed: false },
+  { name: "a file read through a variable", source: "await Bun.file(file).text()", handed: false },
+  {
+    name: "a file written by a path",
+    source: 'import path from "node:path"\nBun.write(path.join(dir, "a"), x)',
+    handed: false,
+  },
+  // tty's WriteStream, whatever descriptor it is given.
+  { name: "a tty write stream", source: 'import tty from "node:tty"\nnew tty.WriteStream(1)', handed: true },
+  {
+    name: "a tty write stream of a descriptor in a variable",
+    source: 'import tty from "node:tty"\nnew tty.WriteStream(fd)',
+    handed: true,
+  },
+  {
+    name: "tty's WriteStream imported",
+    source: 'import { WriteStream } from "node:tty"\nnew WriteStream(fd)',
+    handed: true,
+  },
+  { name: "tty required inline", source: 'new (require("node:tty").WriteStream)(fd).write(x)', handed: true },
+  { name: "tty handed on", source: 'import * as tty from "node:tty"\nf(tty)', handed: true },
+  { name: "a terminal asked about", source: 'import { isatty } from "node:tty"\nisatty(1)', handed: false },
+  { name: "a tty read stream", source: 'import { ReadStream } from "node:tty"\nnew ReadStream(fd)', handed: false },
+  // process.emitWarning, process._rawDebug and every other member of process outside a short read-only list.
+  { name: "emitWarning", source: "process.emitWarning(x)", handed: true },
+  { name: "_rawDebug", source: "process._rawDebug(x)", handed: true },
+  { name: "emitWarning taken off its call", source: "const warn = process.emitWarning", handed: true },
+  { name: "a member of process by a computed key", source: "process[name](x)", handed: true },
+  { name: "the process's arguments", source: "const a = process.argv.slice(2)", handed: false },
+  { name: "process's environment by a computed key", source: "const v = process.env[name]", handed: false },
+  { name: "an exit code", source: "process.exit(1)", handed: false },
+  // globalThis.process and every other alias of process.
+  { name: "a member of process through globalThis", source: "globalThis.process.emitWarning(x)", handed: true },
+  { name: 'globalThis["process"] bound', source: 'const p = globalThis["process"]\np.emitWarning(x)', handed: true },
+  { name: 'a stream of globalThis["process"]', source: 'f(globalThis["process"].stdout)', handed: true },
+  { name: "global.process bound", source: "const p = global.process\np.emitWarning(x)", handed: true },
+  { name: "a stream of global.process", source: "f(global.process.stdout)", handed: true },
+  { name: "self.process", source: "const p = self.process", handed: true },
+  { name: "window.process", source: "const p = window.process", handed: true },
+  { name: "globalThis cast", source: '(globalThis as any)["process"].emitWarning(x)', handed: true },
+  { name: "globalThis handed on", source: "const g = globalThis\ng.process.emitWarning(x)", handed: true },
+  { name: "a member of globalThis by a computed key", source: "const p = globalThis[name]", handed: true },
+  { name: "process destructured from globalThis", source: "const { process: p } = globalThis", handed: true },
   { name: "process passed on", source: "f(process)", handed: true },
-  { name: "console passed on", source: "const c = console\nc.log(x)", handed: true },
+  { name: "process destructured", source: "const { stdout } = process", handed: true },
+  { name: "process in an object", source: "run({ process })", handed: true },
+  { name: "process exported", source: "export default process", handed: true },
   { name: "a stream imported", source: 'import { stderr } from "node:process"', handed: true },
   { name: "process required", source: 'const p = require("process")', handed: true },
-  { name: "console.log passed on", source: "lines.forEach(console.log)", handed: true },
-  { name: "UI.println passed on", source: "items.forEach(UI.println)", handed: true },
+  { name: "process imported at run time", source: 'const p = await import("node:process")', handed: true },
+  { name: "process re-exported", source: 'export { stdout } from "node:process"', handed: true },
+  { name: "process loaded through import.meta.require", source: 'import.meta.require("node:process")', handed: true },
+  { name: "import.meta handed on", source: "const meta = import.meta", handed: true },
+  { name: "import.meta.require taken off its call", source: "const load = import.meta.require", handed: true },
+  { name: "module.require", source: 'const fs = module.require("node:fs")', handed: true },
+  {
+    name: "process through two names of the global object",
+    source: "const p = globalThis.global.process",
+    handed: true,
+  },
+  { name: "process's type", source: "type P = typeof process", handed: false },
+  {
+    name: "a property named process destructured from a local value",
+    source: "const { process: p } = options",
+    handed: false,
+  },
+  { name: "a stream passed on", source: "f(process.stdout)", handed: true },
+  { name: "a stream passed on through globalThis", source: "f(globalThis.process.stdout)", handed: true },
+  { name: "a stream cast and passed on", source: "f(process.stdout as Writable)", handed: true },
+  { name: "a stream's descriptor", source: "fs.writeSync(process.stdout.fd, x)", handed: true },
   { name: "a bound write", source: "const w = process.stdout.write.bind(process.stdout)", handed: true },
+  { name: "a stream's method taken off its call", source: "const listen = process.stdout.on", handed: true },
+  { name: "a write called through call", source: "process.stdout.write.call(undefined, x)", handed: true },
+  { name: "a local value named global", source: "const global = load()\nglobal.config", handed: false },
+  { name: "a parameter named process", source: "function f(process: P) {\n  process.emitWarning(x)\n}", handed: false },
+  { name: "the environment through globalThis", source: "const home = globalThis.process.env.HOME", handed: false },
+  { name: "a global other than process", source: "globalThis.fetch(url)", handed: false },
+  { name: "process in a type", source: "type E = typeof process.env", handed: false },
+  { name: "a stream in a type", source: "let s: typeof process.stdout", handed: false },
+  { name: "process's environment", source: "const home = process.env.HOME", handed: false },
+  { name: "the folder of this module", source: "const dir = import.meta.dir", handed: false },
+  // Bun.stdout, Bun.stderr and the other members of Bun outside a short list.
+  { name: "Bun's stdout", source: "Bun.write(Bun.stdout, x)", handed: true },
+  { name: "a writer of Bun's stderr", source: "Bun.stderr.writer().write(x)", handed: true },
+  {
+    name: "Bun's streams imported from bun",
+    source: 'import { stdout, write } from "bun"\nwrite(stdout, x)',
+    handed: true,
+  },
+  { name: "bun required", source: 'const { stderr } = require("bun")', handed: true },
+  { name: "Bun through globalThis", source: 'f(globalThis["Bun"].stdout)', handed: true },
+  { name: "Bun handed on", source: "const b = Bun\nb.stdout", handed: true },
+  { name: "a member of Bun by a computed key", source: "Bun[name]", handed: true },
+  { name: "Bun's shell, which prints what it runs", source: "await Bun.$`echo ${x}`", handed: true },
+  { name: "Bun.spawn, whose stderr is the terminal's", source: 'Bun.spawn(["a"])', handed: true },
+  { name: "a computed member of Bun.file called", source: 'Bun.file[name]("a.json")', handed: true },
+  { name: "a file of Bun bound by its path", source: 'const f = Bun.file("a.json")', handed: false },
+  { name: "Bun.write to Bun.file of a path", source: 'Bun.write(Bun.file("a.json"), x)', handed: false },
+  { name: "a pause", source: "await Bun.sleep(10)", handed: false },
+  { name: "Bun's stdin read", source: "const s = Bun.stdin.stream()", handed: false },
+  // console, whose methods the guard reads as writes, only as a call.
+  { name: "console passed on", source: "const c = console\nc.log(x)", handed: true },
+  { name: "console.log passed on", source: "lines.forEach(console.log)", handed: true },
+  { name: "console through globalThis", source: "const c = globalThis.console", handed: true },
+  { name: "console's module imported", source: 'import { log } from "node:console"', handed: true },
+  { name: "console replaced", source: "console.log = f", handed: true },
+  { name: "a method of console by a computed key", source: "console[name](x)", handed: true },
+  { name: "console.log called through call", source: "console.log.call(console, x)", handed: true },
+  { name: "a computed member of console.log called", source: "console.log[name](x)", handed: true },
+  // A module that runs code from a string, starts a child or names a module at run time.
+  { name: "a module loaded by a computed name", source: "const m = require(name)", handed: true },
+  { name: "a module imported by a computed name", source: "const m = await import(name)", handed: true },
+  { name: "eval", source: "eval(code)", handed: true },
+  { name: "a new Function", source: "const f = new Function(code)", handed: true },
+  { name: "vm imported", source: 'import vm from "node:vm"', handed: true },
+  { name: "createRequire imported", source: 'import { createRequire } from "node:module"', handed: true },
+  { name: "child_process imported", source: 'import { spawn } from "node:child_process"', handed: true },
+  { name: "a worker started", source: 'import { Worker } from "node:worker_threads"', handed: true },
+  { name: "a REPL started", source: 'import repl from "node:repl"', handed: true },
+  { name: "a cluster worker started", source: 'import cluster from "node:cluster"', handed: true },
+  { name: "a child given the terminal", source: 'run(command, { stdout: "inherit" })', handed: true },
+  { name: "a child given descriptors", source: "run(command, { stdio: [0, 1, 2] })", handed: true },
+  {
+    name: "a child whose output is piped",
+    source: 'run(command, { stdout: "pipe", stderr: "ignore" })',
+    handed: false,
+  },
+  // util's writers.
+  { name: "util's debuglog", source: 'import { debuglog } from "node:util"\ndebuglog("x")(y)', handed: true },
+  { name: "util's deprecate, which warns", source: 'import util from "node:util"\nutil.deprecate(f, m)', handed: true },
+  {
+    name: "util's comparison",
+    source: 'import { isDeepStrictEqual } from "node:util"\nisDeepStrictEqual(a, b)',
+    handed: false,
+  },
+  // What draws to the terminal on its own: Effect's services and logger, Clack, OpenTUI and the TUI.
+  { name: "Effect's Console imported", source: 'import { Console } from "effect"', handed: true },
+  { name: "Effect's Stdio imported", source: 'import { Effect, Stdio } from "effect"', handed: true },
+  {
+    name: "Effect's Terminal imported by path",
+    source: 'import { Terminal as T } from "@effect/platform"',
+    handed: true,
+  },
+  { name: "Effect's Stdio module imported", source: 'import * as S from "effect/Stdio"', handed: true },
+  { name: "Effect's Logger imported", source: 'import { Logger } from "effect"', handed: true },
+  { name: "Effect's namespace imported", source: 'import * as E from "effect"', handed: true },
+  { name: "Clack imported", source: 'import { log } from "@clack/prompts"', handed: true },
+  { name: "OpenTUI imported", source: 'import { createCliRenderer } from "@opentui/core"', handed: true },
+  { name: "the TUI imported", source: 'import { run } from "@orbit/tui"', handed: true },
+  { name: "Mini imported at run time", source: 'const mini = import("@orbit/tui/mini")', handed: true },
+  { name: "Clack's types imported", source: 'import type { CommonOptions } from "@clack/prompts"', handed: false },
+  {
+    name: "nothing but Clack's types imported",
+    source: 'import { type CommonOptions } from "@clack/prompts"',
+    handed: false,
+  },
+  { name: "Effect's Console re-exported", source: 'export { Console } from "effect"', handed: true },
+  { name: "process imported with import =", source: 'import p = require("node:process")', handed: true },
+  { name: "every export of fs re-exported", source: 'export * from "node:fs"', handed: true },
+  { name: "a reader of fs re-exported", source: 'export { readFileSync } from "node:fs"', handed: false },
+  { name: "a writer of util re-exported", source: 'export { debuglog } from "node:util"', handed: true },
+  { name: "a writer of tty re-exported", source: 'export { WriteStream } from "node:tty"', handed: true },
+  { name: "Mini's types imported", source: 'import type { MiniFrontendInput } from "@orbit/tui/mini"', handed: false },
+  {
+    name: "a helper of the TUI imported",
+    source: 'import { toolOutputText } from "@orbit/tui/mini/tool"',
+    handed: false,
+  },
+  { name: "Effect imported", source: 'import { Effect, Option } from "effect"', handed: false },
+  { name: "UI imported", source: 'import { UI } from "./ui"', handed: false },
+  // Terminal devices, named in a string or a template.
+  { name: "a terminal device", source: 'fs.openSync("/dev/tty", "w")', handed: true },
+  { name: "the proc entry of descriptor 1", source: 'fs.writeFileSync("/proc/self/fd/1", x)', handed: true },
+  { name: "the proc entry of a pid", source: "const p = `/proc/${pid}/fd/2`", handed: true },
+  { name: "the Windows console", source: 'const t = "CONOUT$"', handed: true },
+  { name: "the Windows console device", source: 'const t = "CON"', handed: true },
+  { name: "the Windows console's error stream", source: 'const t = "conerr$"', handed: true },
+  { name: "the Windows console by its device path", source: 'const t = "\\\\\\\\.\\\\CON"', handed: true },
+  {
+    name: "a stream named in a comment or a string",
+    source: '// f(process.stdout)\nconst s = "process.stderr"',
+    handed: false,
+  },
+  // The calls the guard reads as writes, and the file's own helpers that forward to them.
+  { name: "UI.println passed on", source: "items.forEach(UI.println)", handed: true },
+  { name: "UI handed on", source: "const ui = UI", handed: true },
   {
     name: "a file's print passed on",
     source: "function print(line: string) {\n  process.stdout.write(line)\n}\nlines.forEach(print)",
@@ -390,43 +659,11 @@ test.each([
     source: "const out = (line: string) => process.stdout.write(line)\nitems.forEach(out)",
     handed: true,
   },
-  { name: "a stream's method taken off its call", source: "const listen = process.stdout.on", handed: true },
-  { name: "Bun's stdout", source: "Bun.write(Bun.stdout, x)", handed: true },
-  { name: "a write to descriptor 2", source: "fs.writeSync(2, x)", handed: true },
-  { name: "a stream's descriptor", source: "fs.writeSync(process.stdout.fd, x)", handed: true },
-  { name: "a terminal device", source: 'fs.openSync("/dev/tty", "w")', handed: true },
   {
     name: "a stream passed on after a regex literal",
     source: String.raw`s.replace(/"/g, ""); f(process.stdout)`,
     handed: true,
   },
-  { name: "writeFileSync to descriptor 1", source: "fs.writeFileSync(1, x)", handed: true },
-  { name: "appendFileSync to descriptor 2", source: "fs.appendFileSync(2, x)", handed: true },
-  { name: "Bun.write to Bun.file(1)", source: "Bun.write(Bun.file(1), x)", handed: true },
-  { name: "a writer of Bun.file(2)", source: "Bun.file(2).writer().write(x)", handed: true },
-  { name: "a write stream of fd 2", source: 'fs.createWriteStream("", { fd: 2 })', handed: true },
-  { name: "a stream with fd 1", source: "makeStream({ fd: 1 })", handed: true },
-  { name: "a tty write stream", source: "new tty.WriteStream(1)", handed: true },
-  { name: "the proc entry of descriptor 1", source: 'fs.writeFileSync("/proc/self/fd/1", x)', handed: true },
-  { name: "the proc entry of a pid", source: 'const p = "/proc/42/fd/2"', handed: true },
-  { name: "a stream through globalThis", source: "f(globalThis.process.stdout)", handed: true },
-  { name: "console through globalThis", source: "const c = globalThis.console", handed: true },
-  { name: "emitWarning", source: "process.emitWarning(x)", handed: true },
-  { name: "_rawDebug", source: "process._rawDebug(x)", handed: true },
-  { name: "a member of process through globalThis", source: "globalThis.process.emitWarning(x)", handed: true },
-  { name: "Effect's Console imported", source: 'import { Console } from "effect"', handed: true },
-  { name: "Effect's Stdio imported", source: 'import { Effect, Stdio } from "effect"', handed: true },
-  {
-    name: "Effect's Terminal imported by path",
-    source: 'import { Terminal as T } from "@effect/platform"',
-    handed: true,
-  },
-  { name: "Effect's Stdio module imported", source: 'import * as S from "effect/Stdio"', handed: true },
-  { name: "a file read by descriptor", source: "fs.readFileSync(0)", handed: false },
-  { name: "an exit code", source: "process.exit(1)", handed: false },
-  { name: "a file read by name", source: 'Bun.file("a").text()', handed: false },
-  { name: "a stream with another fd", source: "makeStream({ fd: 3 })", handed: false },
-  { name: "the process's arguments", source: "const a = process.argv.slice(2)", handed: false },
   { name: "a write", source: "process.stdout.write(x)\nconsole.log(x)\nUI.println(x)", handed: false },
   {
     name: "a file's print called",
@@ -435,16 +672,10 @@ test.each([
   },
   { name: "a stream's size", source: "if (process.stdout.isTTY) f(process.stderr.columns)", handed: false },
   { name: "a stream's listener", source: 'process.stdout.on("error", f)', handed: false },
-  {
-    name: "a stream named in a comment or a string",
-    source: '// f(process.stdout)\nconst s = "process.stderr"',
-    handed: false,
-  },
-  { name: "UI imported", source: 'import { UI } from "./ui"', handed: false },
-  { name: "process in a type", source: "type E = typeof process.env", handed: false },
-  { name: "process's environment", source: "const home = process.env.HOME", handed: false },
   { name: "a write to a parenthesised stream", source: "(process.stdout)!.write(x)", handed: false },
   { name: "a write through ?.", source: "process.stdout?.write(x)", handed: false },
+  { name: "a write to a cast stream", source: "(process.stdout as NodeJS.WriteStream).write(x)", handed: false },
+  { name: 'a write through globalThis["process"]', source: 'globalThis["process"].stdout.write(x)', handed: false },
 ])("the guard finds a terminal reached past it: $name", (row) => {
   expect(handsOn(row.source).length > 0).toBe(row.handed)
 })
@@ -495,21 +726,84 @@ test("every value the table lists is still written in its file", () => {
   ).toEqual([])
 })
 
-// A file that reaches the terminal other than through a call this guard reads (see `handsOn`) is listed with what
-// writes there.
-const handedOn = [
-  ["commands/handlers/acp.ts", "ACP's channel to the editor that started it, which reads JSON-RPC, not a terminal"],
-  ["commands/handlers/session/export.ts", "the output of a Clack call, which ui/clack.ts escapes (clack.test.ts)"],
-  ["commands/handlers/trust.ts", "the stream of the file's print, whose calls this guard reads as writes"],
-  ["mini-host.ts", "the terminal device, which it opens only to read keys from (a ReadStream)"],
-  ["ssh-askpass.ts", "ssh's pipe, which gets the person's own answer through Effect's Stdio"],
-  ["ui/timeline.tsx", "the stream of createTimelineHost, which has no caller"],
+// Each place that reaches the terminal other than through a call this guard reads (see `handsOn`), with what writes
+// there. A place is its text, once for each time the file has it, so a new one in a file already listed fails too.
+const clack =
+  'the Clack wrapper, which escapes each text it hands Clack (clack.test.ts "Clack $sink writes out the characters that act on a terminal")'
+const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: string]> = [
+  [
+    "commands/handlers/acp.ts",
+    "process.stdout",
+    "ACP's channel to the editor that started it, which reads JSON-RPC, not a terminal",
+  ],
+  [
+    "commands/handlers/default.ts",
+    'import "@orbit/tui"',
+    "the terminal UI, which draws its own frames (the terminal UI's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
+  ],
+  ...Array.from(
+    { length: 6 },
+    () => ["commands/handlers/session/export.ts", "process.stderr", `the output of a Clack call: ${clack}`] as const,
+  ),
+  ...Array.from(
+    { length: 2 },
+    () =>
+      [
+        "commands/handlers/session/list.ts",
+        '"inherit"',
+        "the pager's output, which is the file's own output, listed above as escaped",
+      ] as const,
+  ),
+  ...["process.stderr", "process.stderr", "process.stdout"].map(
+    (place) =>
+      [
+        "commands/handlers/trust.ts",
+        place,
+        "the stream of the file's print, whose calls this guard reads as writes",
+      ] as const,
+  ),
+  ...['"/dev/tty"', '"CONIN$"'].map(
+    (place) =>
+      ["mini-host.ts", place, "the terminal device, which it opens only to read keys from (a ReadStream)"] as const,
+  ),
+  [
+    "mini.ts",
+    'import("@orbit/tui/mini")',
+    "Mini, which draws its own frames (Mini's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
+  ],
+  [
+    "run/output-schema.ts",
+    "Bun.file(path)",
+    "the schema file --output-schema names, which it only reads (exists, bytes)",
+  ],
+  [
+    "services/standalone.ts",
+    '"inherit"',
+    "the server's stderr with --print-logs, where it writes log lines that util's logging escapes (util/test/logging.test.ts \"a log value with control characters is written as JSON, in the file and on stderr\")",
+  ],
+  [
+    "ssh-askpass.ts",
+    'import { Stdio } from "effect"',
+    "ssh's pipe, which gets the person's own answer through Effect's Stdio",
+  ],
+  ["ui/clack.ts", 'import "@clack/prompts"', clack],
+  ...['import "@clack/core"', 'import "@clack/prompts"'].map(
+    (place) =>
+      [
+        "ui/integration-picker.ts",
+        place,
+        'the picker, which draws its own rows with plain on each label and hint (clack.test.ts "Clack $sink writes out the characters that act on a terminal", the integration picker rows)',
+      ] as const,
+  ),
+  ...['import "@opentui/core"', 'import "@opentui/solid"', "process.stdout"].map(
+    (place) => ["ui/timeline.tsx", place, "createTimelineHost, which has no caller (this file)"] as const,
+  ),
 ]
 
-test("no file reaches the terminal past the guard, except the ones the table lists", () => {
-  expect(sources.filter((item) => handsOn(item.text, item.file).length > 0).map((item) => item.file)).toEqual(
-    handedOn.map((entry) => entry[0]).toSorted(),
-  )
+test("each place that reaches the terminal past the guard is one the table lists", () => {
+  expect(
+    sources.flatMap((item) => handsOn(item.text, item.file).map((place) => `${item.file}: ${place}`)).toSorted(),
+  ).toEqual(handedOn.map((entry) => `${entry[0]}: ${entry[1]}`).toSorted())
 })
 
 // Two reasons of the table that no other file pins.
@@ -587,13 +881,46 @@ function unescaped(node: ts.Expression): string[] {
   return [node.getText().replace(/\s+/g, " ")]
 }
 
+// The ban list. A global, or a module a file imports or requires, that can reach the terminal is a root. The guard
+// follows each reference to a root through every spelling of it (an import, a require, `import()`, a destructuring,
+// `globalThis` and its other names, `["name"]`, `?.`, `!`, parentheses and `as`) to the members it reads, and each use
+// outside the short lists below is a place the table has to list. A computed member, a root handed to other code and a
+// module named at run time cannot be followed, so each is such a place too.
+
+// The names of the global object.
+const globalNames = /^(?:globalThis|global|self|window)$/
+// The globals that are roots; a member of the global object outside them is not.
+const globalRoots = /^(?:process|console|Bun|require|module|eval|Function|globalThis)$/
+// The members of process that read or end the process; `stdout` and `stderr` are read in `place`.
+const processReads =
+  /^(?:env|argv|argv0|execArgv|execPath|cwd|chdir|platform|arch|pid|ppid|exit|exitCode|version|versions|on|off|once|kill|stdin|hrtime|uptime|title|umask|nextTick|getuid|getgid|memoryUsage|cpuUsage)$/
+// The members of Bun that neither write nor start a child; `file` and `write` are read in `place`.
+const bunReads =
+  /^(?:stdin|env|sleep|sleepSync|which|version|revision|hash|nanoseconds|Glob|argv|main|inspect|deepEquals|stringWidth|fileURLToPath|pathToFileURL|resolveSync|randomUUIDv7|semver|password|CryptoHasher|gc|peek|escapeHTML|TOML|YAML)$/
+// The modules a file may import, read member by member: the members of each that neither write nor take a descriptor.
+const moduleReads: Record<string, RegExp> = {
+  fs: /^(?:read|stat|lstat|exists|mkdir|mkdtemp|rm|unlink|rename|realpath|access|open|close|watch|unwatch|chmod|copyFile|cp|symlink|link|readlink|truncate|utimes|opendir|glob)\w*$|^(?:constants|promises|Stats|Dirent|Dir)$/,
+  tty: /^(?:isatty|ReadStream)$/,
+  util: /^(?:isDeepStrictEqual|inspect|format|formatWithOptions|promisify|callbackify|types|parseArgs|stripVTControlCharacters|styleText|TextEncoder|TextDecoder|getSystemErrorName|aborted|MIMEType|parseEnv)$/,
+}
+// The writers of fs that take a path or a descriptor: a path is fine, anything else may be descriptor 1 or 2.
+const pathWriters = /^(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream)$/
+// The modules that reach the terminal however they are used: the process, console and Bun modules, the ones that run
+// code from a string or start a child, and the packages that draw to the terminal themselves.
+const terminalModules =
+  /^(?:process|console|bun|child_process|vm|module|worker_threads|repl|cluster|@clack\/.+|@opentui\/.+|@orbit\/tui|@orbit\/tui\/mini|(?:effect|@effect\/.+)\/(?:Stdio|Console|Terminal|Logger))$/
+// The services of Effect that write to the streams, whatever module they come from.
+const effectWriters = /^(?:Stdio|Console|Terminal|Logger)$/
+// Paths that open a terminal or a descriptor of the process, on Linux, macOS and Windows.
+const devices = /^(?:\/dev\/|\/proc\/|\\\\[.?]\\)|^(?:CON|CONIN\$|CONOUT\$|CONERR\$)(?:\..*)?$/i
+
 /**
- * Each place in `source` that reaches stdout, stderr or the terminal other than through a call `writes` reads: a stream,
- * `process` or `console` handed to other code, a writing function taken off its call, the process module imported,
- * Bun's streams, file descriptor 1 or 2, or a terminal device.
+ * Each place in `source` that reaches stdout, stderr or the terminal other than through a call `writes` reads, as its
+ * text. `file` names the file, which decides whether it is read as TSX.
  */
 function handsOn(source: string, file = "row.ts") {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+  const checker = bind(tree)
   const all = nodes(tree)
   // The file's own helpers that forward to a stream, such as `print` in doctor.ts.
   const helpers = all.flatMap((node) =>
@@ -607,73 +934,294 @@ function handsOn(source: string, file = "row.ts") {
       ? [node.name.text]
       : [],
   )
-  return all
-    .filter((node) => reaches(node, helpers))
-    .map((node) => `${tree.getLineAndCharacterOfPosition(node.getStart()).line + 1}: ${node.getText()}`)
+  return all.flatMap((node) => place(node, { tree, checker, helpers }).map((text) => text.replace(/\s+/g, " ")))
 }
 
-/** Whether `node` reaches the terminal past the calls `writes` reads; `helpers` are the file's own forwarding helpers. */
-function reaches(node: ts.Node, helpers: string[]) {
-  if (ts.isStringLiteralLike(node))
-    return /^(?:\/dev\/(?:tty|stdout|stderr|fd\/[12])|\/proc\/(?:self|\d+)\/fd\/[12]|CONOUT\$)$/.test(node.text)
-  if (ts.isImportDeclaration(node)) {
-    const imported = node.importClause?.namedBindings
-    // Effect's Stdio, Console and Terminal services write to the streams without a call this guard reads.
-    return (
-      (ts.isStringLiteral(node.moduleSpecifier) &&
-        /^(?:(?:node:)?process|effect\/(?:Stdio|Console|Terminal))$/.test(node.moduleSpecifier.text)) ||
-      (imported !== undefined &&
-        ts.isNamedImports(imported) &&
-        imported.elements.some((element) =>
-          /^(?:Stdio|Console|Terminal)$/.test((element.propertyName ?? element.name).text),
-        ))
-    )
+type Scope = { tree: ts.SourceFile; checker: ts.TypeChecker; helpers: string[] }
+
+/** The place `node` is, if it reaches the terminal past the guard. */
+function place(node: ts.Node, scope: Scope): string[] {
+  if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node))
+    return devices.test(node.text) || node.text === "inherit" ? [node.getText()] : []
+  // A descriptor handed to a stream, and a child given the terminal by descriptor.
+  if (
+    (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+    (key(node.name) === "fd" ||
+      (ts.isPropertyAssignment(node) &&
+        /^(?:stdio|stdout|stderr)$/.test(key(node.name)) &&
+        nodes(node.initializer).some(ts.isNumericLiteral)))
+  )
+    return [node.getText()]
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return brought(node)
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference))
+    return terminalModules.test(moduleName(node.moduleReference.expression)) ? [node.getText()] : []
+  if (ts.isCallExpression(node) && loads(node)) {
+    const name = moduleName(node.arguments[0])
+    if (!name || terminalModules.test(name)) return [node.getText()]
+    // A module read member by member that a declaration binds is followed through the names it binds.
+    if (!(name in moduleReads) || ts.isVariableDeclaration(outer(node).parent)) return []
+    return follow(node, [name], scope)
   }
-  if (
-    ts.isCallExpression(node) &&
-    (node.expression.kind === ts.SyntaxKind.ImportKeyword || member(node.expression) === "require")
-  )
-    return /^(?:node:)?process$/.test(
-      node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) ? node.arguments[0].text : "",
-    )
-  // A literal 1 or 2 given to a call that writes, appends, opens a stream or a file by descriptor, or as `fd`.
-  if (
-    (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
-    /(?:^|\.)(?:write\w*|append\w*|createWriteStream|WriteStream|file)$/.test(member(node.expression) ?? "")
-  )
-    return /^[12]$/.test(node.arguments?.[0]?.getText() ?? "")
-  if (ts.isPropertyAssignment(node) && member(node.name) === "fd") return /^[12]$/.test(node.initializer.getText())
+  if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+    const use = outer(node).parent
+    return ts.isPropertyAccessExpression(use) && use.name.text !== "require" ? [] : [use.getText()]
+  }
+  if (ts.isIdentifier(node) && reference(node)) {
+    const root = origin(node, scope)
+    if (root && (globalRoots.test(root[0]!) || root[0]! in moduleReads)) {
+      // `require("x")` is read as the module it loads.
+      if (root[0] === "require" && root.length === 1 && loads(outer(node).parent)) return []
+      return follow(node, root, scope)
+    }
+  }
+  // A call the guard reads as a write, or a helper of the file that forwards to one, handed to other code.
+  if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isIdentifier(node))) return []
+  if (ts.isIdentifier(node) && !reference(node)) return []
   const name = member(node)
-  if (!name || !(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || reference(node)))
-    return false
+  if (!name) return []
   const use = outer(node)
-  if (/^Bun\.std(?:out|err)$/.test(name)) return true
-  if (/^process\.std(?:out|err)$/.test(name)) {
-    // A stream's size and listeners are read, and its `write` is a call the guard reads.
-    const read = member(use.parent)?.slice(name.length + 1) ?? ""
-    const call = outer(use.parent)
-    if (/^(?:isTTY|columns|rows)$/.test(read)) return false
-    return !(
-      /^(?:write|on|off|once)$/.test(read) &&
-      ts.isCallExpression(call.parent) &&
-      call.parent.expression === call
-    )
-  }
-  if (/^(?:process|console|UI)$/.test(name)) return member(use.parent) === undefined
-  // Any member of process but a short read-only few can write (`emitWarning`, `_rawDebug`).
-  if (
-    name.startsWith("process.") &&
-    !/^process\.(?:env|argv|argv0|execPath|cwd|platform|arch|pid|ppid|exit|exitCode|version|versions|isTTY|columns|rows|on|off|once|kill|stdin|stdout|stderr|hrtime|uptime|title|umask|nextTick|chdir|getuid|getgid|execArgv|memoryUsage|cpuUsage|release|features|config|report)(?:\.|$)/.test(
-      name,
-    )
-  )
-    return !ts.isPropertyAccessExpression(node.parent) && !ts.isElementAccessExpression(node.parent)
-  if (!name.includes(".") && !helpers.includes(name)) return false
-  return sink.test(name) && !(ts.isCallExpression(use.parent) && use.parent.expression === use)
+  if (name === "UI")
+    return (ts.isPropertyAccessExpression(use.parent) || ts.isElementAccessExpression(use.parent)) &&
+      use.parent.expression === use
+      ? []
+      : [node.getText()]
+  if (!name.includes(".") && !scope.helpers.includes(name)) return []
+  return sink.test(name) && !(ts.isCallExpression(use.parent) && use.parent.expression === use) ? [node.getText()] : []
 }
 
-/** Every node of a parsed file. */
-function nodes(tree: ts.SourceFile) {
+/** What an import or an export brings in that reaches the terminal. */
+function brought(node: ts.ImportDeclaration | ts.ExportDeclaration) {
+  if (!node.moduleSpecifier) return []
+  const name = moduleName(node.moduleSpecifier)
+  const clause = ts.isImportDeclaration(node) ? node.importClause : undefined
+  if (clause?.isTypeOnly || (ts.isExportDeclaration(node) && node.isTypeOnly)) return []
+  const bindings = ts.isImportDeclaration(node) ? clause?.namedBindings : node.exportClause
+  const named =
+    bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
+      ? bindings.elements
+          .filter((element) => !element.isTypeOnly)
+          .map((element) => (element.propertyName ?? element.name).text)
+      : []
+  // An import of nothing but types loads nothing.
+  if (clause && !clause.name && bindings && ts.isNamedImports(bindings) && named.length === 0) return []
+  const whole = ts.isImportDeclaration(node)
+    ? !clause || (bindings !== undefined && ts.isNamespaceImport(bindings))
+    : !bindings || ts.isNamespaceExport(bindings)
+  const keyword = ts.isImportDeclaration(node) ? "import" : "export"
+  const from = node.moduleSpecifier.getText()
+  if (terminalModules.test(name)) return [`${keyword} ${from}`]
+  if (whole && (/^(?:effect|@effect\/.+)$/.test(name) || (ts.isExportDeclaration(node) && name in moduleReads)))
+    return [`${keyword} * from ${from}`]
+  // An export of a module read member by member hands on what it exports.
+  const handed = named.filter(
+    (item) =>
+      effectWriters.test(item) ||
+      (ts.isExportDeclaration(node) && name in moduleReads && !moduleReads[name]!.test(item)),
+  )
+  return handed.length > 0 ? [`${keyword} { ${handed.join(", ")} } from ${from}`] : []
+}
+
+/** The places a use of `root` (a global, or a module with the member a binding took) reaches past the guard. */
+function follow(node: ts.Node, root: string[], scope: Scope) {
+  const read = chain(node)
+  return reaches([...root, ...read.names], read.top, scope)
+}
+
+/** Whether reading `path` at `top` reaches the terminal past the guard, as the place it is. */
+function reaches(path: string[], top: ts.Node, scope: Scope): string[] {
+  const use = outer(top)
+  const call = ts.isCallExpression(use.parent) && use.parent.expression === use ? use.parent : undefined
+  const argument = call?.arguments[0]
+  const at = [top.getText()]
+  const given = [`${top.getText()}(${argument?.getText() ?? ""})`]
+  const [name, ...rest] = path
+  if (name === "globalThis") {
+    // A member of the global object is the global it names; the object itself, or a computed member of it, is not
+    // followed.
+    if (rest[0] === undefined || rest[0] === "") return at
+    const global = globalNames.test(rest[0]) ? "globalThis" : rest[0]
+    return globalRoots.test(global) ? reaches([global, ...rest.slice(1)], top, scope) : []
+  }
+  if (name === "process") {
+    if (rest[0] === "stdout" || rest[0] === "stderr") {
+      // A stream's size is read, and its `write` is a call the guard reads (one taken off its call is found below).
+      if (/^(?:isTTY|columns|rows)$/.test(rest[1] ?? "")) return []
+      return /^(?:write|on|off|once)$/.test(rest[1] ?? "") && call ? [] : at
+    }
+    return rest[0] !== undefined && processReads.test(rest[0]) ? [] : at
+  }
+  // A method of console taken off its call is a call the guard reads handed on, found below `follow` in `place`.
+  if (name === "console") return rest.length > 0 && rest[0] !== "" ? [] : at
+  if (name === "Bun") {
+    if (rest.length === 1 && rest[0] === "file")
+      return call && (pathLike(argument, scope) || readOnly(call)) ? [] : given
+    if (rest.length === 1 && rest[0] === "write")
+      return call && (pathLike(argument, scope) || bunFileOfPath(argument, scope)) ? [] : given
+    return rest[0] !== undefined && bunReads.test(rest[0]) ? [] : at
+  }
+  if (name !== undefined && name in moduleReads) {
+    if (name === "fs" && rest.length === 1 && pathWriters.test(rest[0]!))
+      return call && pathLike(argument, scope) ? [] : given
+    return rest[0] !== undefined && moduleReads[name]!.test(rest[0]) ? [] : at
+  }
+  // `require`, `module`, `eval` and `Function` run or load code the guard cannot read.
+  return at
+}
+
+/** The static members read off `node` (`.name`, `["name"]`, through `?.`, `!`, parentheses and `as`), and the access that reads the last. */
+function chain(node: ts.Node) {
+  const names: string[] = []
+  let top = node
+  for (;;) {
+    const access = outer(top).parent
+    if (ts.isPropertyAccessExpression(access) && access.expression === outer(top)) {
+      names.push(access.name.text)
+      top = access
+      continue
+    }
+    if (ts.isElementAccessExpression(access) && access.expression === outer(top)) {
+      top = access
+      // A computed member cannot be followed, so it ends the chain unread.
+      if (!ts.isStringLiteralLike(access.argumentExpression)) return { names: [...names, ""], top }
+      names.push(access.argumentExpression.text)
+      continue
+    }
+    return { names, top }
+  }
+}
+
+/**
+ * What an identifier names: a global (the global object under any of its names is `globalThis`), or the module a
+ * binding imports or requires with the member it takes. A value the file declares otherwise names nothing.
+ */
+function origin(node: ts.Identifier, scope: Scope): string[] | undefined {
+  const symbol = ts.isShorthandPropertyAssignment(node.parent)
+    ? scope.checker.getShorthandAssignmentValueSymbol(node.parent)
+    : ts.isExportSpecifier(node.parent)
+      ? scope.checker.getExportSpecifierLocalTargetSymbol(node.parent)
+      : scope.checker.getSymbolAtLocation(node)
+  const declaration = symbol?.declarations?.find((item) => item.getSourceFile() === scope.tree)
+  if (!declaration) return [globalNames.test(node.text) ? "globalThis" : node.text]
+  if (ts.isImportSpecifier(declaration))
+    return [
+      moduleName(declaration.parent.parent.parent.moduleSpecifier),
+      (declaration.propertyName ?? declaration.name).text,
+    ]
+  if (ts.isNamespaceImport(declaration)) return [moduleName(declaration.parent.parent.moduleSpecifier)]
+  if (ts.isImportClause(declaration)) return [moduleName(declaration.parent.moduleSpecifier)]
+  if (ts.isImportEqualsDeclaration(declaration) && ts.isExternalModuleReference(declaration.moduleReference))
+    return [moduleName(declaration.moduleReference.expression)]
+  if (ts.isVariableDeclaration(declaration) && declaration.initializer && ts.isIdentifier(declaration.name))
+    return required(declaration.initializer)
+  if (
+    ts.isBindingElement(declaration) &&
+    ts.isObjectBindingPattern(declaration.parent) &&
+    ts.isVariableDeclaration(declaration.parent.parent) &&
+    declaration.parent.parent.initializer
+  ) {
+    const module = required(declaration.parent.parent.initializer)
+    return module && [...module, (declaration.propertyName ?? declaration.name).getText()]
+  }
+  return undefined
+}
+
+/** The module an expression loads, through `await`, parentheses and `as`. */
+function required(node: ts.Expression) {
+  const inner = unwrap(node)
+  if (!ts.isCallExpression(inner) || !loads(inner)) return undefined
+  const name = moduleName(inner.arguments[0])
+  return name ? [name] : undefined
+}
+
+/**
+ * Whether a node is a call of `require` or `import()`. (`module.require` and `import.meta.require` are places of their
+ * own, see `place`.)
+ */
+function loads(node: ts.Node): node is ts.CallExpression {
+  if (!ts.isCallExpression(node)) return false
+  const callee = unwrap(node.expression)
+  return callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")
+}
+
+/** The name of a property in an object literal, or "" when it is computed from something other than a literal. */
+function key(name: ts.PropertyName) {
+  const inner = ts.isComputedPropertyName(name) ? name.expression : name
+  return ts.isIdentifier(inner) || ts.isStringLiteralLike(inner) ? inner.text : ""
+}
+
+/** A module's name without `node:`, or "" when it is not a literal. */
+function moduleName(node: ts.Node | undefined) {
+  return node && ts.isStringLiteralLike(node) ? node.text.replace(/^node:/, "") : ""
+}
+
+/** Whether an argument is a path for certain: a string, a template, or what the path module returns. */
+function pathLike(node: ts.Expression | undefined, scope: Scope) {
+  if (!node) return false
+  const inner = unwrap(node)
+  if (ts.isStringLiteralLike(inner) || ts.isTemplateExpression(inner)) return true
+  // A constant is the path it was set to.
+  const declaration = ts.isIdentifier(inner)
+    ? scope.checker.getSymbolAtLocation(inner)?.declarations?.find(ts.isVariableDeclaration)
+    : undefined
+  if (declaration?.initializer && ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const)
+    return pathLike(declaration.initializer, scope)
+  const root = ts.isCallExpression(inner) ? first(inner.expression) : undefined
+  return root !== undefined && origin(root, scope)?.[0] === "path"
+}
+
+/** Whether an argument is `Bun.file` of a path. */
+function bunFileOfPath(node: ts.Expression | undefined, scope: Scope) {
+  const inner = node && unwrap(node)
+  return (
+    inner !== undefined &&
+    ts.isCallExpression(inner) &&
+    member(inner.expression) === "Bun.file" &&
+    pathLike(inner.arguments[0], scope)
+  )
+}
+
+/** Whether what a call returns is only read: `Bun.file(x).text()` and the like cannot write. */
+function readOnly(call: ts.CallExpression) {
+  const use = outer(call).parent
+  return (
+    ts.isPropertyAccessExpression(use) &&
+    /^(?:text|json|arrayBuffer|bytes|exists|stream|size|type)$/.test(use.name.text)
+  )
+}
+
+/** The identifier an access starts from. */
+function first(node: ts.Node): ts.Identifier | undefined {
+  const inner = unwrap(node)
+  if (ts.isIdentifier(inner)) return inner
+  if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner) || ts.isCallExpression(inner))
+    return first(inner.expression)
+  return undefined
+}
+
+/** A checker for one file alone, with no library and no other module, so a name it cannot resolve is a global. */
+function bind(tree: ts.SourceFile) {
+  const host: ts.CompilerHost = {
+    getSourceFile: (name) => (name.endsWith(tree.fileName) ? tree : undefined),
+    getDefaultLibFileName: () => "lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (name) => name.endsWith(tree.fileName),
+    readFile: () => undefined,
+  }
+  return ts
+    .createProgram({
+      rootNames: [tree.fileName],
+      options: { noLib: true, noResolve: true, types: [], moduleDetection: ts.ModuleDetectionKind.Force },
+      host,
+    })
+    .getTypeChecker()
+}
+
+/** Every node of a parsed tree. */
+function nodes(tree: ts.Node) {
   const all: ts.Node[] = []
   const visit = (node: ts.Node) => {
     all.push(node)
@@ -683,10 +1231,10 @@ function nodes(tree: ts.SourceFile) {
   return all
 }
 
-/** The dotted name an identifier or a member access reads, such as `process.stdout.write`, through `()`, `!`, `?.` and `["x"]`. */
+/** The dotted name an identifier or a member access reads, such as `process.stdout.write`, through `()`, `!`, `as`, `?.` and `["x"]`. */
 function member(node: ts.Node): string | undefined {
   if (ts.isIdentifier(node)) return node.text
-  if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return member(node.expression)
+  if (wraps(node)) return member(node.expression)
   if (ts.isPropertyAccessExpression(node)) {
     const object = member(node.expression)
     // `globalThis.process` is `process`.
@@ -699,14 +1247,42 @@ function member(node: ts.Node): string | undefined {
   return undefined
 }
 
-/** `node` with the parentheses and `!` around it. */
+/** Whether a node only wraps the expression in it: parentheses, `!`, `as`, `satisfies`, a type assertion or `await`. */
+function wraps(
+  node: ts.Node,
+): node is
+  | ts.ParenthesizedExpression
+  | ts.NonNullExpression
+  | ts.AsExpression
+  | ts.SatisfiesExpression
+  | ts.TypeAssertion
+  | ts.AwaitExpression {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isAwaitExpression(node)
+  )
+}
+
+/** The expression inside the wrappers around it. */
+function unwrap(node: ts.Node): ts.Node {
+  return wraps(node) ? unwrap(node.expression) : node
+}
+
+/** `node` with the wrappers around it. */
 function outer(node: ts.Node): ts.Node {
-  return ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) ? outer(node.parent) : node
+  return wraps(node.parent) ? outer(node.parent) : node
 }
 
 /** Whether an identifier is a value read in code, rather than a name being declared, a property's name or a type's. */
-function reference(node: ts.Node) {
-  if (!ts.isIdentifier(node) || ts.isQualifiedName(node.parent)) return false
+function reference(node: ts.Identifier) {
+  if (ts.findAncestor(node, (item) => ts.isTypeNode(item) && !ts.isExpressionWithTypeArguments(item))) return false
   if (ts.isShorthandPropertyAssignment(node.parent)) return true
+  if (ts.isBindingElement(node.parent) && node.parent.propertyName === node) return false
+  if (ts.isExportSpecifier(node.parent))
+    return node.parent.propertyName === undefined || node.parent.propertyName === node
   return !("name" in node.parent && node.parent.name === node)
 }

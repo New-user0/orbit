@@ -1339,16 +1339,30 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
   that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
   write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
-  parentheses and `!`. A file that reaches the terminal another way is listed there too: a stream, `process` or
-  `console` handed to other code (also as `globalThis.process`), a writing function taken off its call, the process
-  module imported, a member of `process` outside a short read-only list, Bun's streams, a literal 1 or 2 given to a
-  call named write, append, createWriteStream, WriteStream or file, or set as `fd`, `/dev` and `/proc` entries of
-  descriptor 1 or 2, a terminal device, or Effect's `Stdio`, `Console` or `Terminal` imported. The fill of `padEnd` and
+  parentheses, `!`, `as` and `satisfies`. Every other way to reach the terminal is banned: each place that does is
+  listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
+  fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
+  `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs`, `tty` or `util`,
+  resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
+  a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
+  exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a
+  member of `Bun` that neither writes nor starts a child, `Bun.file` read at once or given a path, `Bun.write` to a path,
+  or a member of `fs`, `tty` or `util` that neither writes nor takes a descriptor (`fs`'s `writeFile`,
+  `writeFileSync`, `appendFile`, `appendFileSync` and `createWriteStream` only with a path: a string, a template, a
+  call of the path module or a constant set to one). The global object, a root handed to other code, a computed
+  member, `import.meta` other than a read of a member that is not `require`, and a module named at run time are places
+  too. So is
+  an import, require, `import()` or re-export of `process`, `console`, `bun`, `child_process`, `vm`, `module`,
+  `worker_threads`, `repl`, `cluster`, Clack, OpenTUI, the terminal UI or Mini, of Effect's `Stdio`, `Console`,
+  `Terminal` or `Logger` from any module, of the whole of Effect, and a re-export of a writer of `fs`, `tty` or `util`.
+  So are an `fd` option, a `stdio`, `stdout` or `stderr` option that holds a number, the string `inherit`, and a
+  string that names `/dev/`, `/proc/`, `\\.\`, `CON`, `CONIN$`, `CONOUT$` or `CONERR$`. The fill of `padEnd` and
   `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
   `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
   server, a plugin's package or a session file named. Proof:
-  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, one per rule of the guard, and the table's
-  own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, a row per spelling of each banned way
+  that fails when its rule goes, with a control row beside each, and the two tables' own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
   no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
