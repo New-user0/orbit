@@ -4,7 +4,7 @@ import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { createClient, loadIntegrations, request, resolveIntegration } from "./shared"
-import { errorMessage } from "../../../util/error"
+import { printError } from "../../../util/error"
 
 export default Runtime.handler(
   Commands.commands.auth.commands.export,
@@ -22,11 +22,6 @@ export default Runtime.handler(
         )
       process.stdout.write(json(credentials) + EOL)
     },
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )

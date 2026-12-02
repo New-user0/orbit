@@ -1,5 +1,6 @@
 import { AutocompletePrompt } from "@clack/core"
-import { S_BAR, S_BAR_END, S_RADIO_ACTIVE, S_RADIO_INACTIVE, symbol } from "@clack/prompts"
+import { S_BAR, S_BAR_END, S_RADIO_ACTIVE, S_RADIO_INACTIVE, symbol, type CommonOptions } from "@clack/prompts"
+import { plain } from "@orbit/flow/plain"
 import color from "picocolors"
 
 export type IntegrationChoice = {
@@ -10,17 +11,26 @@ export type IntegrationChoice = {
   hint?: string
 }
 
-export async function selectIntegration(choices: IntegrationChoice[], kind = "integration") {
+export async function selectIntegration(
+  choices: IntegrationChoice[],
+  kind = "integration",
+  streams: CommonOptions = {},
+) {
   const result = await new AutocompletePrompt<IntegrationChoice>({
+    input: streams.input,
+    output: streams.output,
+    signal: streams.signal,
     options: choices,
     filter: (search, choice) =>
       [choice.label, choice.value, choice.category].some((value) => value.toLowerCase().includes(search.toLowerCase())),
     validate: (value) => (value ? undefined : `Select an ${kind}`),
+    // The picker draws its own rows, so it writes out the label and the hint as `Clack` writes out what it draws: an MCP
+    // server's name is a key of a config file, and an integration's comes from a plugin or a server (class 9).
     render() {
       const title = `${color.gray(S_BAR)}\n${symbol(this.state)}  Select ${kind}`
       if (this.state === "submit") {
         const choice = choices.find((item) => item.value === this.value)
-        return `${title}\n${color.gray(S_BAR)}  ${color.dim(choice?.label ?? "")}`
+        return `${title}\n${color.gray(S_BAR)}  ${color.dim(plain(choice?.label ?? ""))}`
       }
       if (this.state === "cancel")
         return `${title}\n${color.gray(S_BAR)}  ${color.strikethrough(color.dim(this.userInput))}`
@@ -38,8 +48,8 @@ export async function selectIntegration(choices: IntegrationChoice[], kind = "in
           ? [...(compact ? [] : [`${color.cyan(S_BAR)}  `]), `${color.cyan(S_BAR)}  ${color.bold(choice.category)}`]
           : []),
         `${color.cyan(S_BAR)}  ${start + index === this.cursor ? color.green(S_RADIO_ACTIVE) : color.dim(S_RADIO_INACTIVE)} ${
-          start + index === this.cursor ? choice.label : color.dim(choice.label)
-        }${choice.connected ? ` ${color.green("✓")}` : ""}${choice.hint ? ` ${color.dim(`(${choice.hint})`)}` : ""}`,
+          start + index === this.cursor ? plain(choice.label) : color.dim(plain(choice.label))
+        }${choice.connected ? ` ${color.green("✓")}` : ""}${choice.hint ? ` ${color.dim(`(${plain(choice.hint)})`)}` : ""}`,
       ])
       return [
         title,

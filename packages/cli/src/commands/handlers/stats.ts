@@ -8,7 +8,7 @@ import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
-import { errorMessage } from "../../util/error"
+import { printError } from "../../util/error"
 
 const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Commands.commands.stats>) {
   const days = Option.getOrUndefined(input.days)
@@ -61,12 +61,7 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
 
 export default Runtime.handler(Commands.commands.stats, (input) =>
   handler(input).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )
 

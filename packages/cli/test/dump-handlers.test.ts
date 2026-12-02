@@ -5,11 +5,17 @@ import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import authImport from "../src/commands/handlers/auth/import"
 import authList from "../src/commands/handlers/auth/list"
+import authLogin from "../src/commands/handlers/auth/login"
+import authLogout from "../src/commands/handlers/auth/logout"
+import authSwitch from "../src/commands/handlers/auth/switch"
 import debugAgents from "../src/commands/handlers/debug/agents"
 import authExport from "../src/commands/handlers/auth/export"
 import debugConfig from "../src/commands/handlers/debug/config"
+import sessionDelete from "../src/commands/handlers/session/delete"
 import sessionExport from "../src/commands/handlers/session/export"
+import sessionList from "../src/commands/handlers/session/list"
 import stats from "../src/commands/handlers/stats"
 import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
@@ -72,6 +78,17 @@ const server = Bun.serve({
     return answer === undefined ? new Response("not found", { status: 404 }) : Response.json(answer)
   },
 })
+// A server that refuses every request with the hostile text as its message, which the client hands on as the error's
+// message, so each command prints it as its error line.
+const failing = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    if (new URL(request.url).pathname === "/api/info")
+      return Response.json({ version: ORBIT_VERSION, pid: process.pid })
+    return Response.json({ message: `first line\n${hostile}` }, { status: 400 })
+  },
+})
 
 beforeAll(async () => {
   // `orb debug config` finds the background service by its registration file, which this one points at the server above.
@@ -84,14 +101,18 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server.stop(true)
+  await failing.stop(true)
   await removeTree(root)
 })
 
 const connection = { server: Option.some(server.url.origin), standalone: false, trust: false }
 
-const written = async (effect: Effect.Effect<unknown, unknown, Global.Service>) => {
+const written = async (
+  effect: Effect.Effect<unknown, unknown, Global.Service>,
+  stream: NodeJS.WriteStream = process.stdout,
+) => {
   const chunks: string[] = []
-  const write = spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+  const write = spyOn(stream, "write").mockImplementation((chunk: string | Uint8Array) => {
     chunks.push(String(chunk))
     return true
   })
@@ -170,4 +191,64 @@ test.each([
   }
   expect(output).toContain("\\x1b]0;pwned")
   expect(output).toContain("\\x1b]0;integration")
+})
+
+// Every command that prints its failure as one error line goes through `printError`, and every interactive command's
+// failure goes through Clack's `log.error`: both write the server's message out, keeping its line break (class 9).
+const refused = { server: Option.some(failing.url.origin), standalone: false, trust: false }
+const errorLines = [
+  { command: "orb auth export", run: () => authExport({ ...refused, target: Option.none() }) },
+  {
+    command: "orb auth import",
+    run: () => authImport({ ...refused, file: Option.some(path.join(root, "credentials.json")) }),
+  },
+  { command: "orb auth list", run: () => authList({ ...refused, format: "default" }) },
+  { command: "orb session delete", run: () => sessionDelete({ ...refused, sessionID: "ses_dump" }) },
+  {
+    command: "orb session export",
+    run: () => sessionExport({ ...refused, session: Option.some("ses_dump"), sanitize: false }),
+  },
+  { command: "orb session list", run: () => sessionList({ ...refused, maxCount: Option.none(), format: "table" }) },
+  { command: "orb stats", run: () => stats({ ...statsInput, ...refused }) },
+]
+
+test.each(errorLines)("$command prints a server's error with no control character", async (row) => {
+  await Bun.write(path.join(root, "credentials.json"), "[]")
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>, process.stderr).finally(
+    () => {
+      expect(process.exitCode).toBe(1)
+      process.exitCode = 0
+    },
+  )
+
+  expect(output.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  expect(output).toContain("first line\n")
+  expect(output).toContain("\\x1b]0;pwned")
+})
+
+const prompted = [
+  {
+    command: "orb auth login",
+    run: () => authLogin({ ...refused, target: Option.some("dump"), method: Option.none(), answer: [] }),
+  },
+  {
+    command: "orb auth logout",
+    run: () => authLogout({ ...refused, target: Option.some("dump"), credential: Option.some("cred_dump") }),
+  },
+  {
+    command: "orb auth switch",
+    run: () => authSwitch({ ...refused, target: Option.some("dump"), credential: Option.some("cred_dump") }),
+  },
+]
+
+test.each(prompted)("$command draws a server's error with no control character", async (row) => {
+  const output = await written(row.run() as Effect.Effect<unknown, unknown, Global.Service>).finally(() => {
+    expect(process.exitCode).toBe(1)
+    process.exitCode = 0
+  })
+
+  expect(output).not.toContain("\u0007")
+  expect(output).not.toContain("\u001b]0;pwned")
+  expect(output).not.toContain("‮")
+  expect(output).toContain("\\x1b]0;pwned")
 })

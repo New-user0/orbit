@@ -1311,6 +1311,16 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/flow/test/git.test.ts`, `packages/cli/test/flow.test.ts`.
 - Text printed to a terminal or stored in a title or a commit: `plain`, `progress` and `json` from `@orbit/flow/plain`.
   Proof: `packages/util/src/plain.test.ts`, `packages/cli/test/flow.test.ts`.
+- The CLI's prompts, pickers and status lines: every Clack call goes through `packages/cli/src/ui/clack.ts`, which
+  exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
+  validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
+  with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
+  label and hint. No other file of the CLI imports Clack, and a command's error line goes through `printError`
+  (`util/error.ts`, `body`), so a session title, an MCP server's name, a credential label, a form field, an
+  authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`, `orb session`
+  or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the two source guards) and
+  `packages/cli/test/dump-handlers.test.ts` (the error-line rows of seven commands and the `orb auth login`, `logout`
+  and `switch` rows).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a

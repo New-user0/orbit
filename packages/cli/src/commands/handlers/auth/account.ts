@@ -1,4 +1,4 @@
-import { autocomplete } from "@clack/prompts"
+import { autocomplete } from "../../../ui/clack"
 import { Effect } from "effect"
 import type { IntegrationInfo } from "@orbit/client"
 import { prompt } from "../../../ui/prompt"
