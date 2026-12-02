@@ -75,7 +75,7 @@ const answers = new Map<string, unknown>([
       data: [
         {
           id: hostile,
-          source: { type: "package", target: "hostile-plugin", version: "1.0.0" },
+          source: { type: "package", target: `hostile-plugin${hostile}`, version: hostile },
           state: { status: "loaded" },
         },
         {
@@ -92,7 +92,7 @@ const answers = new Map<string, unknown>([
       data: [
         {
           id: hostile,
-          source: { type: "package", target: "hostile-plugin", version: "1.0.0", outdated: true },
+          source: { type: "package", target: "hostile-plugin", version: hostile, outdated: true },
           state: { status: "failed", error: hostile },
         },
         {
@@ -377,7 +377,12 @@ const plugins = Layer.mergeAll(
   LayerNode.compile(LayerNode.group([Npm.node]), { replacements: [Global.node.replace(Global.layerWith(folders))] }),
 )
 const listings = [
-  { command: "orb mcp list", run: () => mcpList({}), lines: [`\u2717 ${shown}  failed: ${shown}`, "plain-server"] },
+  {
+    command: "orb mcp list",
+    run: () => mcpList({}),
+    // The names are padded to the width of the name as it is written.
+    lines: [`\u2717 ${shown}  failed: ${shown}`, `\u2713 ${"plain-server".padEnd(shown.length)}  connected`],
+  },
   {
     command: "orb models",
     run: () => models({ server: connection.server, standalone: false }),
@@ -386,12 +391,12 @@ const listings = [
   {
     command: "orb plugin list",
     run: () => pluginList({ builtin: false }).pipe(Effect.provide(plugins)),
-    lines: [`${shown}  1.0.0    hostile-plugin`, "plain-plugin"],
+    lines: [`${shown}  ${shown}  hostile-plugin${shown}`, "plain-plugin"],
   },
   {
     command: "orb plugin check",
     run: () => pluginCheck({ target: Option.none() }).pipe(Effect.provide(plugins)),
-    lines: [`  ${shown} 1.0.0 (check failed)`, "  plain-plugin 1.0.0 (update available)"],
+    lines: [`  ${shown} ${shown} (check failed)`, "  plain-plugin 1.0.0 (update available)"],
   },
   {
     command: "orb plugin update",

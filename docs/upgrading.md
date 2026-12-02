@@ -5980,14 +5980,21 @@ and integration names, credential labels, form fields, the output of an authenti
 error line that `orb auth export`, `orb auth import`, `orb auth list`, `orb session delete`, `orb session export`,
 `orb session list` and `orb stats` print on failure keeps its line breaks and writes the rest out.
 
+`orb mcp list` (server names and errors), `orb models` (model IDs), `orb plugin list` and `orb plugin check` (plugin IDs,
+versions and sources), `orb plugin update` (plugin IDs, a failed check and a failed update, whose line breaks stay),
+`orb session import` (the imported session's ID), `orb eval`, `orb flow run`, `orb flow resume` and `orb flow trace` (run
+IDs), and `orb api` (the status line and the version that a server reports) write the same characters out as
+`\x1b`-style escapes. `orb mcp list` pads its names to their written-out width.
+
 The descriptions that a session stores for the "switched to a fallback model" notice and the "Loaded <paths>" notice of
 nested instruction files write out control characters in the model names and in the paths. A log value or key that is not
 printable ASCII without a space, `=`, `"`, `\` or a backtick is written as quoted JSON in the log file and with
 `--print-logs`. `plain` and `progress` also write out U+2028 and U+2029, so a title or file name holding one shows as
 `\u{2028}`.
 
-**Affects:** scripts that read the default `orb run` output or the text of `orb auth list` or `orb stats` for control
-characters, and anything that matches a log value with such characters or a backtick.
+**Affects:** scripts that read the default `orb run` output or the text of `orb auth list`, `orb stats`, `orb mcp list`,
+`orb models` or `orb plugin list`, `check` or `update` for control characters, and anything that matches a log value with
+such characters or a backtick.
 
 **What to do:** Read `--format json` or `stream-json` when you need the exact text of the answer, and the JSON formats of
 the other commands when you need the exact stored value.

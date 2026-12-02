@@ -246,6 +246,11 @@ test.each([
     values: ["JSON.stringify(value)"],
   },
   { name: "Orbit's styles", source: "UI.println(UI.Style.TEXT_DIM + label + UI.Style.TEXT_NORMAL)", values: ["label"] },
+  {
+    name: "an error's message",
+    source: "process.stderr.write(errorMessage(error) + EOL)",
+    values: ["errorMessage(error)"],
+  },
   { name: "a call inside a comment", source: "// process.stdout.write(x)\nprocess.stdout.write(y)", values: ["y"] },
 ])("the guard keeps $name", (row) => {
   expect(writes(row.source).flatMap((write) => write.values)).toEqual([...row.values])

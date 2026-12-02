@@ -1315,12 +1315,24 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
   validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
   with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
-  label and hint. No other file of the CLI imports Clack, and a command's error line goes through `printError`
-  (`util/error.ts`, `body`), so a session title, an MCP server's name, a credential label, a form field, an
-  authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`, `orb session`
-  or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the two source guards) and
-  `packages/cli/test/dump-handlers.test.ts` (the error-line rows of seven commands and the `orb auth login`, `logout`
-  and `switch` rows).
+  label and hint. No other file of the CLI imports Clack. `orb auth export`, `orb auth import`, `orb auth list`,
+  `orb session delete`, `orb session export`, `orb session list` and `orb stats` print their error line through
+  `printError` (`util/error.ts`, `body`). So a session title, an MCP server's name, a credential label, a form field,
+  an authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`,
+  `orb session` or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the Clack
+  source guard) and `packages/cli/test/dump-handlers.test.ts` (the error-line rows of those seven commands and the
+  `orb auth login`, `logout` and `switch` rows).
+- Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
+  (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
+  literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts` with
+  its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
+  that. A file that hands a stream itself on is listed there too. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `check` and `update`, `orb session import`, `orb eval`, `orb flow run`, `resume` and `trace`, and the status line and
+  server version of `orb api` write out what a server, a plugin's package, a session file or a run store named. Proof:
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, one per rule of the guard, and the table's
+  own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a
