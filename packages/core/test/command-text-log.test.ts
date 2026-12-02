@@ -217,7 +217,7 @@ const rows: ReadonlyArray<Row> = [
       const processes = yield* AppProcess.Service
       return yield* Effect.flip(
         processes.run(ChildProcess.make(process.execPath, ["-e", "setTimeout(() => {}, 30000)", marker]), {
-          timeout: "200 millis",
+          timeout: "2 seconds",
         }),
       )
     }),
