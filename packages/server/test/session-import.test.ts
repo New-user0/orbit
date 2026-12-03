@@ -124,7 +124,12 @@ it.live("refuses an imported session ID Orbit could not have made, as an invalid
       { info: { ...template.data, id: forged }, messages: [] },
       400,
     )
-    expect(refused).toMatchObject({ _tag: "InvalidRequestError", field: "info.id" })
+    // The person reads the reason the import was refused and what to do about it, not only the field.
+    expect(refused).toMatchObject({
+      _tag: "InvalidRequestError",
+      field: "info.id",
+      message: expect.stringContaining("Give the file a new generated session ID"),
+    })
     yield* request(`/api/session/${forged}`, undefined, 404)
   }).pipe(Effect.scoped),
 )
