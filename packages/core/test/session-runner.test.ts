@@ -10168,6 +10168,24 @@ describe("SessionRunnerLLM", () => {
       expect((yield* handIns(s))[0]?.error?.type).toBe("tool.input-truncated")
     })
 
+    // D3: the reference ends a run at its turn limit even after a structured answer was handed in. An accepted hand-in
+    // still needs one more request to close the turn, and the limit is checked before that request.
+    scenario(
+      "fails with the step limit when the step after an accepted hand-in passes maxSteps, as the reference does",
+      function* (s) {
+        yield* admitOutput(s, { schema: answer }, { maxSteps: 1 })
+        yield* s.llm.push(handIn(good), TestLLM.stop())
+
+        expect(yield* failure(s)).toMatchObject({ type: "limit.steps" })
+
+        expect(s.requests).toHaveLength(1)
+        const calls = yield* handIns(s)
+        expect(calls.map((call) => call.status)).toEqual(["completed"])
+        expect(calls[0]?.input).toEqual(good)
+        expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 0 })
+      },
+    )
+
     scenario("lets the turn's step limit win over a missing hand-in", function* (s) {
       yield* admitOutput(s, { schema: answer }, { maxSteps: 2 })
       yield* s.llm.push(...Array.from({ length: 6 }, (_, index) => TestLLM.text(`Prose ${index}`, `steps-${index}`)))

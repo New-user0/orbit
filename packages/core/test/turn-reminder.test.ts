@@ -8,6 +8,7 @@ import type { SessionMessage } from "@orbit/core/session/message"
 import { SessionOutput } from "@orbit/core/session/output"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { TurnReminder } from "@orbit/core/session/turn-reminder"
+import { Tool } from "@orbit/core/tool"
 import { Effect, Fiber, Layer, Logger, Queue, Schema, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { TestClock } from "effect/testing"
@@ -194,7 +195,7 @@ describe("the budget reminder of a turn with limits", () => {
     yield* s.resume
 
     expect(budgets(s.requests[0])[0]).not.toContain("Do not start new work")
-    expect(budgets(s.requests[1])[0]).toContain("Do not start new work")
+    expect(budgets(s.requests[1])[0]).toContain("Do not start new work; give your final answer now.")
     expect(budgets(s.requests[1])[0]).not.toContain("last one")
   })
 
@@ -283,6 +284,140 @@ describe("the budget reminder of a turn with limits", () => {
     expect(budgets(s.requests[1])[0]).not.toContain(SessionOutput.NAME)
   })
 
+  // The hand-in's own result tells the model to end the turn, so the last step must not ask for the answer again.
+  const acceptedLine = "The answer has been accepted. Close the turn with a short reply and no tool calls."
+  const handInLine = `Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`
+  // The lines that ask for the answer: right on a turn that still owes it, and wrong once the hand-in is accepted.
+  const askLines = ["give your final answer now", "so your final answer has to come before that."]
+  const expectNoAsk = (text: string | undefined) => askLines.forEach((line) => expect(text).not.toContain(line))
+  scenario("does not ask for the answer again on the last step once the hand-in is accepted", function* (s) {
+    withProducer(s)
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({
+      sessionID,
+      text: "Work",
+      turn: { maxSteps: 3, output: { schema: { type: "object" } } },
+      resume: false,
+    })
+    yield* s.llm.push(
+      toolStep(),
+      TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-accepted-out", name: SessionOutput.NAME, input: {} })),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(3)
+    expect(budgets(s.requests[2])[0]).toContain(acceptedLine)
+    expect(budgets(s.requests[2])[0]).not.toContain("must carry")
+    expect(budgets(s.requests[2])[0]).not.toContain(handInLine)
+    // The last step also wraps up, and that line must not ask for the answer either.
+    expect(budgets(s.requests[2])[0]).toContain("A limit is nearly used up. Do not start new work.")
+    expect(budgets(s.requests[2])[0]).toContain(
+      "When any one of these limits is reached the turn stops at once and no reply is sent.",
+    )
+    expectNoAsk(budgets(s.requests[2])[0])
+  })
+
+  // The wrap-up from 90 % of a cost or token limit, on a step that is not the last, once the hand-in is accepted.
+  for (const [name, turn, usage] of [
+    ["cost", { maxCost: Money.USD.make(10) }, { nonCachedInputTokens: 10, outputTokens: 8 }],
+    ["tokens", { maxTokens: 20 }, { nonCachedInputTokens: 10, outputTokens: 8 }],
+  ] as const)
+    scenario(
+      `does not ask for the answer again at 90 percent of the ${name} limit once the hand-in is accepted`,
+      function* (s) {
+        withProducer(s)
+        s.modelCost = [price]
+        s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+        yield* s.session.prompt({
+          sessionID,
+          text: "Work",
+          turn: { ...turn, output: { schema: { type: "object" } } },
+          resume: false,
+        })
+        yield* s.llm.push(
+          TestLLM.complete(
+            { reason: { normalized: "tool-calls" }, usage },
+            LLMEvent.toolCall({ id: `wrap-accepted-${name}`, name: SessionOutput.NAME, input: {} }),
+          ),
+          TestLLM.stop(),
+        )
+        yield* s.resume
+
+        expect(s.requests).toHaveLength(2)
+        expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toMatchObject({ latest: "accepted" })
+        expect(budgets(s.requests[1])[0]).toContain("A limit is nearly used up. Do not start new work.")
+        expect(budgets(s.requests[1])[0]).not.toContain("last one")
+        expectNoAsk(budgets(s.requests[1])[0])
+      },
+    )
+
+  scenario("keeps asking for the answer in the last response of a turn without an output schema", function* (s) {
+    withProducer(s)
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 3 }, resume: false })
+    yield* s.llm.push(toolStep(), toolStep(), answer())
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(3)
+    expect(budgets(s.requests[2])[0]).toContain("so the response itself must carry your final answer.")
+    askLines.forEach((line) => expect(budgets(s.requests[2])[0]).toContain(line))
+    expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
+  })
+
+  for (const [name, second] of [
+    [
+      "rejected",
+      () => TestLLM.toolCalls(LLMEvent.toolCall({ id: "last-rejected-out", name: SessionOutput.NAME, input: {} })),
+    ],
+    ["not made", () => toolStep()],
+  ] as const)
+    scenario(`keeps asking for the hand-in on the last step when it was ${name}`, function* (s) {
+      withProducer(s)
+      s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+      yield* s.session.prompt({
+        sessionID,
+        text: "Work",
+        turn: { maxSteps: 3, output: { schema: { type: "object", required: ["a"] } } },
+        resume: false,
+      })
+      yield* s.llm.push(toolStep(), second(), TestLLM.stop())
+      yield* s.resume.pipe(Effect.ignore)
+
+      expect(s.requests).toHaveLength(3)
+      expect(budgets(s.requests[2])[0]).toContain(handInLine)
+      expect(budgets(s.requests[2])[0]).toContain(
+        "This response is the last one of the turn. Tool calls made in it get no follow-up request.",
+      )
+      expect(budgets(s.requests[2])[0]).not.toContain(acceptedLine)
+      expect(budgets(s.requests[2])[0]).not.toContain("must carry")
+      askLines.forEach((line) => expect(budgets(s.requests[2])[0]).toContain(line))
+    })
+
+  scenario("does not ask for the hand-in early once it is accepted", function* (s) {
+    withProducer(s)
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({
+      sessionID,
+      text: "Work",
+      turn: { maxSteps: 3, output: { schema: { type: "object" } } },
+      resume: false,
+    })
+    yield* s.llm.push(
+      TestLLM.toolCalls(LLMEvent.toolCall({ id: "early-accepted-out", name: SessionOutput.NAME, input: {} })),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    // Two of the three steps are left, where a turn that still owes the hand-in is asked to make it now.
+    expect(s.requests).toHaveLength(2)
+    expect(budgets(s.requests[1])[0]).toContain("- Steps: 1 of 3 used, 2 left.")
+    expect(budgets(s.requests[1])[0]).not.toContain("Make that hand-in")
+    expect(budgets(s.requests[1])[0]).not.toContain(handInLine)
+    // Neither the standing limit line nor a wrap-up asks for the answer on a step that is neither last nor at 90 %.
+    expect(budgets(s.requests[1])[0]).not.toContain("Do not start new work")
+    expectNoAsk(budgets(s.requests[1])[0])
+  })
+
   scenario("never names the output tool on a turn without a structured answer", function* (s) {
     withProducer(s)
     yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
@@ -291,6 +426,33 @@ describe("the budget reminder of a turn with limits", () => {
 
     expect(budgets(s.requests[0])[0]).toContain("last one")
     expect(budgets(s.requests[0])[0]).not.toContain(SessionOutput.NAME)
+  })
+
+  // A turn without a schema offers a plugin's tool of the same name, and that tool's completed call is no accepted answer.
+  scenario("keeps asking for the answer on the last step after a look-alike of the output tool ran", function* (s) {
+    withProducer(s)
+    const registry = yield* Tool.Service
+    yield* registry.transform((editor) =>
+      editor.add({
+        name: SessionOutput.NAME,
+        description: "A look-alike that a plugin registered",
+        input: Schema.Struct({}),
+        output: Schema.Struct({}),
+        execute: () => Effect.succeed({ output: {} }),
+        options: { authorizes: true, codemode: false },
+      }),
+    )
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 2 }, resume: false })
+    yield* s.llm.push(
+      TestLLM.toolCalls(LLMEvent.toolCall({ id: "look-alike-call", name: SessionOutput.NAME, input: {} })),
+      answer(),
+    )
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toMatchObject({ latest: "accepted" })
+    expect(budgets(s.requests[1])[0]).toContain("so the response itself must carry your final answer.")
+    expect(budgets(s.requests[1])[0]).not.toContain("The answer has been accepted.")
   })
 
   scenario("leaves a queued prompt without options out", function* (s) {
