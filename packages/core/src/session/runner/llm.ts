@@ -46,6 +46,7 @@ import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { ToolNames } from "../../tool/names.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
+import { toLLMMessages } from "./to-llm-message.js"
 
 const CONTINUE_AFTER_INCOMPLETE_STREAM =
   "The previous response was interrupted. Continue from where you left off without repeating completed content."
@@ -146,7 +147,7 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
-      yield* settleStaleSteps(sessionID)
+      yield* settleStaleSteps(sessionID, true)
       yield* settleStaleDescendants(sessionID)
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
@@ -802,8 +803,11 @@ const layer = Layer.effect(
     // subagent below it that a process death cut off, so its recovered turn counts what they sent. A subagent that holds
     // an execution claim (one that is running, or a background subagent the start resumes) settles itself and what is
     // below it when its own drain starts, so the walk stops there and no row is settled twice. The query finds the
-    // Sessions with a row the settle takes, so a drain reads no other subagent's history. A subagent whose context no
-    // longer loads keeps its rows, with one log line, and costs only itself.
+    // Sessions with a row the settle takes, so a drain reads no other subagent's history. A subagent is settled from its
+    // stored history and never loaded: its context belongs to its own folder, which it can leave for another
+    // (EnterWorktree, a session move), and a load in the parent's folder would interrupt the parent's drain on every
+    // start. A subagent whose history cannot be read keeps its rows, with one log line, and costs only itself; only an
+    // interruption of the drain itself ends the drain.
     const settleStaleDescendants = Effect.fn("SessionRunner.settleStaleDescendants")(function* (
       sessionID: SessionSchema.ID,
     ) {
@@ -828,7 +832,7 @@ const layer = Layer.effect(
       for (const child of stale)
         yield* Effect.gen(function* () {
           yield* settleStaleToolCalls(child.id)
-          yield* settleStaleSteps(child.id)
+          yield* settleStaleSteps(child.id, false)
         }).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
@@ -844,14 +848,19 @@ const layer = Layer.effect(
     // always sets one, with its finish). Its request was sent, so it was probably billed: the row is settled with an
     // estimate, and the recovered turn counts it before its next request. The estimate is the context the next step
     // would send, prepared once as that step prepares it, which holds the cut-off request and what streamed of its
-    // reply. Each row is priced at its own model (the turn's fallback when a switch moved the response there), or at the
-    // Session's when that no longer resolves. A response that streamed to its end (the death came while its tools ran)
+    // reply. A subagent's context is not loaded (see settleStaleDescendants), and a drain's own context may no longer
+    // load: those take the size of their stored history alone. Each row is priced at its own model (the turn's fallback
+    // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier when
+    // neither does. A response that streamed to its end (the death came while its tools ran)
     // is complete, so its row ends with an unknown finish and no error, which keeps its provider state for the next
     // request; a row cut off mid-stream fails. One drain runs a Session at a time, so no row of this Session is streaming
     // as its drain starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front
     // of an idle marker (an interruption ends its busy period with one), one that a later response closed (the draft a
     // fallback switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
-    const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (sessionID: SessionSchema.ID) {
+    const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (
+      sessionID: SessionSchema.ID,
+      own: boolean,
+    ) {
       const messages = yield* store.context(sessionID)
       const stale = messages
         .slice(messages.findLastIndex((row) => row.type === "idle") + 1)
@@ -860,13 +869,28 @@ const layer = Layer.effect(
             row.type === "assistant" && row.time.completed === undefined && row.retry === undefined,
         )
       if (stale.length === 0) return
-      const loaded = yield* context.load(yield* prepareContext(sessionID))
-      const size = { input: estimate(loaded), output: 0 }
+      const session = yield* store.get(sessionID)
+      if (!session) return
+      const stored = () => storedSize(messages, stale.at(-1)!.model, toolOutput.root)
+      const size = {
+        input: own
+          ? yield* prepareContext(sessionID).pipe(
+              Effect.flatMap(context.load),
+              Effect.map(estimate),
+              Effect.orElseSucceed(stored),
+            )
+          : stored(),
+        output: 0,
+      }
+      const sessionCost = yield* context.resolveModel(session).pipe(
+        Effect.map((resolved) => resolved.cost),
+        Effect.orElseSucceed(() => SessionUsage.FIXED_TIER),
+      )
       for (const message of stale) {
         const spent = SessionUsage.estimate(
-          yield* context.resolveModel({ ...loaded.session, model: message.model }).pipe(
+          yield* context.resolveModel({ ...session, model: message.model }).pipe(
             Effect.map((resolved) => resolved.cost),
-            Effect.orElseSucceed(() => loaded.model.cost),
+            Effect.orElseSucceed(() => sessionCost),
           ),
           size,
         )
@@ -893,6 +917,23 @@ const layer = Layer.effect(
 )
 
 const modelName = (ref: Model.Ref) => `${ref.providerID}/${ref.id}`
+
+/**
+ * The size of a cut-off request from the stored history alone, reading nothing of its Session's folder: what the
+ * latest response on the request's provider measured, plus what was sent after it, its own tool results among them.
+ * It leaves out the system prompt and the tools, which belong to the folder.
+ */
+const storedSize = (messages: ReadonlyArray<SessionMessage.Info>, model: Model.Ref, toolOutput: string) => {
+  const anchorIndex = SessionCompaction.measuredAnchor(messages, model)
+  const anchor = messages[anchorIndex]
+  const tokens = anchor?.type === "assistant" ? anchor.tokens : undefined
+  return toLLMMessages(messages.slice(Math.max(0, anchorIndex)), model, undefined, [], { toolOutput })
+    .filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
+    .reduce(
+      (sum, message) => sum + SessionCompaction.estimateMessage(message),
+      tokens ? tokens.input + tokens.cache.read + tokens.cache.write + tokens.output + tokens.reasoning : 0,
+    )
+}
 
 export const node = makeLocationNode({
   service: Service,

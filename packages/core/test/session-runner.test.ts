@@ -12889,6 +12889,13 @@ describe("clients-ux-26 part 1 restart settle", () => {
     })
   const setChildModel = (s: Scenario) =>
     s.db.update(SessionTable).set({ model: childModel }).where(eq(SessionTable.id, otherSessionID)).run().pipe(Effect.orDie)
+  const moveChild = (s: Scenario) =>
+    s.db
+      .update(SessionTable)
+      .set({ directory: "/project/worktree" })
+      .where(eq(SessionTable.id, otherSessionID))
+      .run()
+      .pipe(Effect.orDie)
   // How the child stands when the parent's drain starts again.
   const children = {
     "cut off": (_s: Scenario, _id: SessionMessage.ID) => Effect.void,
@@ -12912,7 +12919,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
     // A child that an interruption ended has an idle marker after its row, so nothing of it is in flight.
     interrupted: (s: Scenario, _id: SessionMessage.ID) =>
       s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID: otherSessionID, reason: "user" }),
-    // A child whose context no longer loads keeps its rows, and the parent goes on.
+    // A child whose own model no longer resolves is settled from its stored history, priced at its response's model.
     "no longer loading": (s: Scenario, _id: SessionMessage.ID) =>
       Effect.gen(function* () {
         s.modelHooks.set(
@@ -12923,6 +12930,9 @@ describe("clients-ux-26 part 1 restart settle", () => {
         )
         yield* setChildModel(s)
       }),
+    // A child that moved to another folder (EnterWorktree, a session move) cannot be loaded in the parent's Location,
+    // so it is settled from its stored history, and the parent's drain is not interrupted.
+    "in another folder": (s: Scenario, _id: SessionMessage.ID) => moveChild(s),
   } as const
   for (const limit of [
     { name: "cost", turn: { maxCost: Money.USD.make(1) }, expected: "limit.cost" },
@@ -12933,7 +12943,8 @@ describe("clients-ux-26 part 1 restart settle", () => {
       ["ended control", false, true],
       ["claimed", false, false],
       ["interrupted", false, false],
-      ["no longer loading", false, false],
+      ["no longer loading", true, true],
+      ["in another folder", true, true],
     ] as const)
       scenario(`a subagent cut off by a restart counts toward its parent's ${limit.name} limit (${name})`, function* (s) {
         s.modelCost = [cheap]
@@ -13011,21 +13022,108 @@ describe("clients-ux-26 part 1 restart settle", () => {
     yield* s.session.prompt({ sessionID, text: "Work", resume: false })
     yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
     yield* childOf(s)
-    yield* setChildModel(s)
-    s.modelHooks.set("child-model", Effect.interrupt)
+    // The child's response is priced at its own model, whose resolution is interrupted.
+    s.modelHooks.set("replacement", Effect.interrupt)
     const exit = yield* s.resume.pipe(Effect.exit)
 
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
     expect(s.requests).toHaveLength(0)
   })
 
+  // A subagent that moved to another folder is settled once, from its stored history, and neither the drain that
+  // settles it nor the next one is interrupted: the parent runs both times.
+  scenario("a subagent in another folder cut off by a restart does not interrupt its parent's drains", function* (s) {
+    s.modelCost = [cheap]
+    s.modelCosts.set("replacement", [price])
+    yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    const cut = yield* childOf(s)
+    yield* moveChild(s)
+    yield* s.llm.push(TestLLM.text("Answered", "after-moved-restart"), TestLLM.text("Again", "after-moved-second"))
+    const first = yield* s.resume.pipe(Effect.exit)
+
+    expect(limitOf(first)).toBeUndefined()
+    expect(s.requests).toHaveLength(1)
+    const settled = yield* row(s, otherSessionID, cut)
+    expect(settled?.type === "assistant" ? settled.error?.type : "missing").toBe("aborted")
+    // Priced at the child's response's own model.
+    expect(settled?.type === "assistant" ? settled.cost : undefined).toBeGreaterThan(1)
+
+    yield* s.session.prompt({ sessionID, text: "More", resume: false })
+    const second = yield* s.resume.pipe(Effect.exit)
+
+    expect(limitOf(second)).toBeUndefined()
+    expect(s.requests).toHaveLength(2)
+    expect(yield* row(s, otherSessionID, cut)).toEqual(settled)
+  })
+
+  // A subagent's cut-off request is sized from its stored history: what its latest measured response counted
+  // (10,001), plus what was sent after it, which is that response's own tool result (about 10,000). The prompt before the
+  // measured response and that response's own text are inside its count, so neither is counted again; each mistake moves
+  // the size by about 10,000 tokens.
+  scenario("a subagent's cut-off request is sized from its latest measured response and what followed it", function* (s) {
+    s.modelCost = [cheap]
+    yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    const measured = yield* childOf(s)
+    yield* s.bus.publish(SessionEvent.Text.Started, { sessionID: otherSessionID, assistantMessageID: measured, ordinal: 0 })
+    yield* s.bus.publish(SessionEvent.Text.Ended, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      ordinal: 0,
+      text: "z".repeat(40_000),
+    })
+    const id = "measured-echo-call"
+    yield* s.bus.publish(SessionEvent.Tool.Input.Started, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      id,
+      name: "echo",
+    })
+    yield* s.bus.publish(SessionEvent.Tool.Input.Ended, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      id,
+      text: '{"text":"y"}',
+    })
+    yield* s.bus.publish(SessionEvent.Tool.Called, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      id,
+      input: { text: "y" },
+      executed: false,
+    })
+    yield* s.bus.publish(SessionEvent.Step.Ended, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      finish: "tool-calls",
+      cost: Money.USD.make(0.01),
+      tokens: { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    yield* s.bus.publish(SessionEvent.Tool.Success, {
+      sessionID: otherSessionID,
+      assistantMessageID: measured,
+      id,
+      content: [{ type: "text", text: "y".repeat(40_000) }],
+      executed: false,
+    })
+    const cut = yield* started(s, otherSessionID, expensive)
+    yield* s.llm.push(TestLLM.text("Answered", "after-measured-restart"))
+    yield* s.resume
+
+    const settled = yield* row(s, otherSessionID, cut)
+    expect(settled?.type === "assistant" ? settled.error?.type : "missing").toBe("aborted")
+    expect(tokensOf(settled)).toBeGreaterThan(19_500)
+    expect(tokensOf(settled)).toBeLessThan(22_000)
+  })
+
   // A cut-off row is priced at its own model. In a switched turn that is the fallback, whose price alone puts the turn
   // over its limit; a row on the Session's model is under it, and a row whose model no longer resolves is priced at the
   // Session's.
-  for (const [name, model, refused] of [
-    ["on the turn's fallback", expensive, true],
-    ["on the Session's model", sessionModel, false],
-    ["on a model that no longer resolves", { id: ID.make("removed"), providerID: Provider.ID.make("fake") }, false],
+  for (const [name, model, refused, rate] of [
+    ["on the turn's fallback", expensive, true, [price]],
+    ["on the Session's model", sessionModel, false, [cheap]],
+    ["on a model that no longer resolves", { id: ID.make("removed"), providerID: Provider.ID.make("fake") }, false, [cheap]],
   ] as const)
     scenario(`a response cut off by a restart is priced at its own model (${name})`, function* (s) {
       s.modelCost = [cheap]
@@ -13057,6 +13155,63 @@ describe("clients-ux-26 part 1 restart settle", () => {
       expect(s.requests).toHaveLength(refused ? 0 : 1)
       const settled = yield* row(s, sessionID, cut)
       expect(settled?.type === "assistant" ? settled.error?.type : undefined).toBe("aborted")
+      const input = settled?.type === "assistant" ? (settled.tokens?.input ?? 0) : 0
+      expect(input).toBeGreaterThan(0)
+      expect(settled?.type === "assistant" ? settled.cost : undefined).toBe(
+        SessionUsage.estimate(rate, { input, output: 0 }).cost,
+      )
+    })
+
+  // A turn that moved to its fallback because the Session's model no longer resolves: the drain's own context does not
+  // load on the Session's model, so its cut-off row is sized from its stored history and priced at its own model, and
+  // the turn goes on on the fallback. A response whose own model is gone too is priced at the fixed tier. Control: a
+  // Session whose model resolves loads its context as before.
+  const gone = { id: ID.make("removed"), providerID: Provider.ID.make("fake") }
+  for (const [name, removed, response, rate] of [
+    ["no longer resolves", true, sessionModel, [cheap]],
+    ["no longer resolves, nor the response's", true, gone, SessionUsage.FIXED_TIER],
+    ["resolves", false, sessionModel, [cheap]],
+  ] as const)
+    scenario(`a drain whose Session's model ${name} settles its cut-off response and goes on`, function* (s) {
+      s.modelCost = [cheap]
+      for (const model of removed ? [childModel, gone] : [gone])
+        s.modelHooks.set(
+          model.id,
+          Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: model.providerID, modelID: model.id })),
+        )
+      yield* s.db
+        .update(SessionTable)
+        .set({ model: childModel })
+        .where(eq(SessionTable.id, sessionID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.session.prompt({
+        sessionID,
+        text: "Work",
+        turn: { fallbackModel: sessionModel, maxCost: Money.USD.make(1) },
+        resume: false,
+      })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      yield* s.bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: "The previous model was unavailable, so this turn continues on a different model.",
+        description: "Switched after repeated overloads",
+        metadata: { notice: "fallback", model: sessionModel, previous: childModel },
+      })
+      const cut = yield* started(s, sessionID, response)
+      yield* s.llm.push(TestLLM.text("Answered", "after-unresolved-restart"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(s.requests).toHaveLength(1)
+      const settled = yield* row(s, sessionID, cut)
+      expect(settled?.type).toBe("assistant")
+      if (settled?.type !== "assistant") return
+      expect(settled.error?.type).toBe("aborted")
+      // A loaded context carries the system prompt and the tools; the stored history holds only the short prompt.
+      const input = settled.tokens?.input ?? 0
+      expect(removed ? input > 0 && input < 100 : input > 1_000).toBe(true)
+      expect(settled.cost).toBe(SessionUsage.estimate(rate, { input, output: 0 }).cost)
     })
 
   // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
