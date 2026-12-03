@@ -312,6 +312,20 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
 })
 
 /**
+ * The selection a new top-level session writes for its start, if any. Plan is written as the plan agent instead, so its
+ * selection keeps default, and a session in default with bypass unavailable needs none.
+ */
+export const startSelection = (sessionID: SessionSchema.ID, start: Start) =>
+  (start.mode !== "default" && start.mode !== "plan") || start.allowBypass
+    ? {
+        sessionID,
+        mode: start.mode === "plan" ? "default" : start.mode,
+        source: start.source,
+        ...(start.allowBypass ? { allow_bypass: true } : {}),
+      }
+    : undefined
+
+/**
  * The Location's config entries. They are read without starting the Location's services, so creating a session runs
  * none of them. A Location whose config cannot be read gives no entries, with one log line; its first prompt reports why
  * the Location failed.
