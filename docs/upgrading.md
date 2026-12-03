@@ -4323,7 +4323,8 @@ list no price for it (`session-turn.test.ts`, "a model with zero rates (a free m
 step with tokens from an unpriced model is counted"; `models-dev.test.ts`, "lists the catalog's price of acme-unpriced"
 and "... of acme-free"; `modal/models.test.ts`, "maps live Modal models onto catalog templates"; the billing-batch
 catalog's `models.test.ts`, "defensively syncs advertised ... models"; `session-runner.test.ts`, "runs a model with a
-catalog price of zero under a cost limit at zero"). A response or usage record that reported no tokens records an
+catalog price of zero under a cost limit at zero"). So the model picker no longer marks a catalog model with no price
+as "Free" or sorts it first among its provider's models; a free model keeps both. A response or usage record that reported no tokens records an
 estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
 what they recorded. So a run with a cost limit goes on, through a fallback switch to an unpriced model too, and stops
 with `limit.cost` when the counted spend reaches the limit; the fallback notice is published only once the limit check
@@ -4349,15 +4350,23 @@ the history with no end and counted as free, so the recovered turn could send on
 The next run of that session now ends the response before its first step and records an estimate of its request,
 priced at the model the response ran on (the turn's fallback after a switch), which the turn's cost and token limits
 count. A response cut off mid-stream ends with an error. A response that had streamed to its end, when the process
-stopped while its tools ran, ends with an unknown finish and no error, so the next request still sends its reasoning
-as it came. A foreground subagent that was running when the process stopped is ended the same way by its parent's next
-run, and so is every subagent below it, so the parent's turn counts what they sent; a background subagent that restart
-recovery resumes ends its own. A response that nothing was waiting on keeps its state: one before an interruption, the
+stopped while its tools ran, ends with no error, so the next request still sends its reasoning as it came, and it
+counts as a step under `--max-steps`: it ends with `tool-calls` when it called a tool and with `stop` otherwise. A
+compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
+priced at the session's model (at the fixed tier when that no longer resolves), which the turn's cost and token limits
+count. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
+its responses and its compaction, and so is every subagent below it, so the parent's turn counts what they sent; a
+background subagent that restart recovery resumes ends its own. A subagent is ended from its stored history, without
+loading its folder, so one that moved to another folder does not stop its parent's run. A response or compaction that
+nothing was waiting on keeps its state, or for a compaction fails with no estimate: one before an interruption, the
 draft that a fallback switch closed, and one waiting for a retry (`session-runner.test.ts`, "a step cut off by a
-restart counts its estimate", "the next drain settles an unfinished row only when it was ...", "a subagent cut off by a
-restart counts toward its parent's cost limit (cut off)" and its controls, "a subagent's subagent counts toward the top
-turn's limit after a restart", "a response cut off by a restart is priced at its own model" and "a response that
-streamed to its end before a restart keeps its provider state").
+restart counts its estimate", "a compaction cut off by a restart counts its estimate" with its own and subagent rows,
+"a compaction cut off by a restart when ...", "the next drain settles an unfinished row only when it was ...", "a
+subagent cut off by a restart counts toward its parent's cost limit (cut off)" and its controls, "a subagent in another
+folder cut off by a restart does not interrupt its parent's drains", "a subagent's subagent counts toward the top
+turn's limit after a restart", "a response cut off by a restart is priced at its own model", "a response that
+streamed to its end before a restart keeps its provider state" and "a response that streamed to its end with a tool
+call before a restart counts toward the step limit" with its text-alone and mid-stream rows).
 
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
 the session and in its subagents.
