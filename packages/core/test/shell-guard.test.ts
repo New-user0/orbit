@@ -1460,7 +1460,8 @@ describe("ShellGuard.facts: the bare-repository probe and links to shares", () =
 // file-system command (`ShellPaths.Facts.fileEdit`) and every place it names really is in the session's folder or the
 // project's (class 4). A place the sandbox may write elsewhere is no working directory, nor is a worktree that is the
 // root of a drive, which FileAccess leaves out of the project's folders too. Mutations: take the guard's status for
-// containment (the sandbox row then reads true), or keep a root worktree as a working directory (the root row does).
+// containment (the sandbox row then reads true), keep a root worktree as a working directory (the root row does), or
+// take one place inside for all of them (the row with one place inside and one outside does).
 describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
   const prepare = (command: string, options: { cwd: string; project?: string; writable?: string[] }) =>
     Effect.gen(function* () {
@@ -1510,6 +1511,9 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
           { cwd: sub, project },
         ),
         outside: yield* prepare(away, { cwd: project }),
+        "one place inside and one outside": yield* prepare(`mkdir made ${slash(path.join(outside, "x"))}`, {
+          cwd: project,
+        }),
         "outside, where the sandbox may write": yield* prepare(away, { cwd: project, writable: [outside] }),
         "outside, under a worktree at the root of the drive": yield* prepare(away, {
           cwd: sub,
@@ -1535,6 +1539,7 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
         inside: true,
         "in the project's folder, from a folder below it": true,
         outside: false,
+        "one place inside and one outside": false,
         "outside, where the sandbox may write": false,
         "outside, under a worktree at the root of the drive": false,
         "a command that is not one of them": false,

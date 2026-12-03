@@ -399,6 +399,11 @@ describe("fileEdit in bash", () => {
   test.each(["touch 'x. '", "rm 'f.txt:s'", "rm 'PROGRA~1/x'", "rm '.../x'", "rm '\\\\srv\\s\\x'", "echo a > 'x. '"])("%s on Windows", (text) => {
     expect(bash(text, windows()).paths.fileEdit).toBe(false)
   })
+  // Windows finds a program whatever the case of its name and with or without `.exe`, so these are the same commands.
+  // Mutation: take the command's name as written (each row reads false).
+  test.each(["RM x", "Mkdir made", "rm.exe x", "SED.EXE -i s/a/b/ f"])("%s on Windows", (text) => {
+    expect(bash(text, windows()).paths.fileEdit).toBe(true)
+  })
 
   // Class 4: a reader's operands are reads whatever its redirects are, and a program in the working folder is no `rm`.
   const reading = (text: string, ctx = linux()) =>

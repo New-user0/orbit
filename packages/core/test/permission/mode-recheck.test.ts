@@ -336,6 +336,48 @@ describe("permissions-7 T8: a mode change settles a pending question once", () =
     }),
   )
 
+  // Forced timing: an always reply decides the session's other questions again, and its decision of one is held in a hook
+  // after the saved rule allows it; the person answers that question meanwhile, and then the always reply goes on. The
+  // question is settled once, by the person. Mutation: let the always reply settle a question it allows without the claim
+  // (the question gets a second reply, "always").
+  it.live("a person's reply that lands while an always reply decides a question settles it once", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const root = yield* sessions.create({ location: setup.location })
+        yield* agentRules(root.id, { "t-posture": [postureRule({ action: "Edit", resource: "*", effect: "ask" })] })
+        const seen = yield* observe(root.id)
+
+        const other = editOf(root.id, "o.txt")
+        const answered = yield* waiting(other)
+        const saving: TraitInput = { ...editOf(root.id, "s.txt"), save: ["*"] }
+        const saved = yield* waiting(saving)
+        const gate = yield* seen.hold("o.txt", seen.evaluated("o.txt") + 1)
+        const always = yield* inSession(
+          root.id,
+          Permission.Service.use((permission) => permission.reply({ requestID: saving.id!, reply: "always" })),
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(gate.entered).pipe(
+          Effect.timeoutOption("20 seconds"),
+          Effect.flatMap((entered) =>
+            Option.isSome(entered)
+              ? Effect.void
+              : Effect.die(new Error("the always reply never evaluated the question")),
+          ),
+        )
+        yield* reply(root.id, other.id!, "once")
+        yield* Deferred.succeed(gate.release, undefined)
+        yield* Fiber.join(always)
+
+        expect(repliesTo(seen.events, other.id!)).toEqual(["once"])
+        expect(repliesTo(seen.events, saving.id!)).toEqual(["always"])
+        expect(Exit.isSuccess(yield* Fiber.join(answered))).toBe(true)
+        expect(Exit.isSuccess(yield* Fiber.join(saved))).toBe(true)
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // The re-check takes only the questions of the root whose mode changed. The rules allow every edit once both questions
   // are pending, so a re-check of either settles it. Mutation: decide every pending question again (the other root's
   // question is settled too).

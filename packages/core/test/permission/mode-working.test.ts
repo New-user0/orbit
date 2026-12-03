@@ -414,6 +414,22 @@ describe("permissions-7-p1: what a mode lifts", () => {
       })
     }),
   )
+
+  // Each resource of a check is lifted by its own place: an edit that names a file in the session folder and one outside
+  // the working directories still asks in accept-edits, in either order. Mutation: decide every resource by the first
+  // one's place (the row that names the inside file first reads allow).
+  it.effect("each resource of an edit by its own place", () =>
+    Effect.gen(function* () {
+      state.mode = "accept-edits"
+      yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })])
+      const outside = path.join(root, "orbit-mode-working-elsewhere", "x.txt")
+      expect({
+        "inside alone": yield* decide(edit("notes.txt")),
+        "inside, then outside": yield* decide({ ...edit("notes.txt"), resources: ["notes.txt", outside] }),
+        "outside, then inside": yield* decide({ ...edit("notes.txt"), resources: [outside, "notes.txt"] }),
+      }).toEqual({ "inside alone": "allow", "inside, then outside": "ask", "outside, then inside": "ask" })
+    }),
+  )
 })
 
 describe("permissions-7-p1: the traits a check is decided by", () => {
@@ -546,6 +562,31 @@ describe("permissions-7-p1: a hook's allow", () => {
         }),
       )
       expect({ decided: yield* decide(edit("hooked.txt")), handed }).toEqual({ decided: "ask", handed: ["allow"] })
+    }),
+  )
+
+  // No mode lifts an ask that a rule wrote, so the hooks are handed it as an ask in bypass too, while the posture ask
+  // beside it is handed as the allow bypass makes it. Mutation: let a mode lift a written ask (the hooks are handed an
+  // allow for it).
+  it.effect("is handed a written ask as an ask in bypass", () =>
+    Effect.gen(function* () {
+      state.mode = "bypass"
+      yield* setup([
+        Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" }),
+        { action: "Edit", resource: "written.txt", effect: "ask" },
+      ])
+      const hooks = yield* PluginHooks.Service
+      const handed: Record<string, string> = {}
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => void (handed[event.resources.join(",")] = event.effect)),
+      )
+      expect({
+        decided: { posture: yield* decide(edit("notes.txt")), written: yield* decide(edit("written.txt")) },
+        handed,
+      }).toEqual({
+        decided: { posture: "allow", written: "ask" },
+        handed: { "notes.txt": "allow", "written.txt": "ask" },
+      })
     }),
   )
 })
