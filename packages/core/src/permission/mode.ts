@@ -1,11 +1,12 @@
 export * as PermissionMode from "./mode.js"
 
 import { eq, isNotNull, sql } from "drizzle-orm"
-import { Context, Effect, Exit, Option, Schema } from "effect"
+import { Context, Effect, Exit, Layer, Option, Schema } from "effect"
 import { Agent } from "@orbit/schema/agent"
-import type { Document } from "@orbit/schema/config"
+import type { Document, Entry } from "@orbit/schema/config"
 import type { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { plain } from "@orbit/util/plain"
 import type { Bus } from "../bus.js"
 import { Config } from "../config.js"
@@ -18,6 +19,7 @@ import type { NotFoundError } from "../session/error.js"
 import { SessionEvent } from "../session/event.js"
 import { SessionSchema } from "../session/schema.js"
 import { SessionTable } from "../session/sql.js"
+import { PermissionPolicy } from "./policy.js"
 
 /**
  * The permission mode is a durable fact of a top-level session: `session.permission.mode.selected` keeps it, so a
@@ -26,12 +28,83 @@ import { SessionTable } from "../session/sql.js"
  * its top-level session's at each check.
  */
 
-export class UnavailableError extends Schema.TaggedError<UnavailableError>()("PermissionMode.UnavailableError", {
-  mode: Permission.Mode,
-}) {
-  override get message() {
-    return `The ${this.mode} permission mode is turned off by organization policy`
-  }
+/** A mode that cannot be used now, with why. The class lives in `@orbit/schema` so that clients decode it too. */
+export const UnavailableError = Permission.ModeUnavailableError
+export type UnavailableError = Permission.ModeUnavailableError
+
+/**
+ * Why a mode cannot be used, checked in this order and reported one at a time: the server runs as root outside a
+ * sandbox, policy turns the mode off, the session was not given bypass, or nothing can run the mode yet.
+ */
+export type Reason = "environment" | "managed" | "not_allowed" | "unsupported"
+
+/** The process the root guard reads: its platform, its user ID (none on Windows) and its environment. */
+export interface Process {
+  readonly platform: NodeJS.Platform
+  readonly uid: number | undefined
+  readonly env: Readonly<Record<string, string | undefined>>
+}
+
+/** The server's own process, read once when the server starts. */
+export class Probe extends Context.Service<Probe, Process>()("@orbit/PermissionMode/Probe") {}
+
+export const probeNode = makeGlobalNode({
+  service: Probe,
+  layer: Layer.sync(Probe, () =>
+    Probe.of({
+      platform: process.platform,
+      uid: process.getuid?.(),
+      env: { ORBIT_SANDBOXED: process.env.ORBIT_SANDBOXED },
+    }),
+  ),
+  deps: [],
+})
+
+/** What decides whether a mode is available, read at the moment of the check. */
+export interface Inputs {
+  readonly process: Process
+  readonly policy: ManagedPolicy.Current
+  /** The config entries of the session's Location, for their `permission.mode` statements. */
+  readonly entries: ReadonlyArray<Entry>
+  /** Whether the session may use bypass: it was created in bypass or with `allow_bypass`, or this is its creation. */
+  readonly allowBypass: boolean
+}
+
+/**
+ * Why `mode` cannot be used, or undefined when it can. Only bypass and auto can be unavailable. The server decides this
+ * for every door that sets a mode, since it is the server that runs the tools.
+ */
+export function availability(mode: Permission.Mode, inputs: Inputs): UnavailableError | undefined {
+  if (mode !== "bypass" && mode !== "auto") return undefined
+  const refuse = (reason: Reason, message: string) => new UnavailableError({ mode, reason, message })
+  const host = inputs.process
+  // The root guard: a sandbox says so explicitly, as `1` or `true` in any case. Nothing is guessed from the machine.
+  const sandboxed = host.env.ORBIT_SANDBOXED === "1" || host.env.ORBIT_SANDBOXED?.toLowerCase() === "true"
+  if (mode === "bypass" && host.platform !== "win32" && host.uid === 0 && !sandboxed)
+    return refuse(
+      "environment",
+      "The bypass permission mode cannot be used while the server runs as root; set ORBIT_SANDBOXED=1 in the server's environment when it runs in a sandbox",
+    )
+  const organization = inputs.policy.organization
+  const by = organization ? `${plain(organization)}'s policy` : "organization policy"
+  const flag =
+    mode === "bypass"
+      ? inputs.policy.restrictions.disable_bypass_permissions
+      : inputs.policy.restrictions.disable_auto_mode
+  if (flag === true) return refuse("managed", `The ${mode} permission mode is turned off by ${by}`)
+  // A managed file that could not be read may have turned the mode off, so it stays off until the file can be read.
+  if (inputs.policy.unreadable)
+    return refuse(
+      "managed",
+      `The ${mode} permission mode is turned off because the organization's managed settings could not be read`,
+    )
+  const statement = PermissionPolicy.modeRefusal(PermissionPolicy.statements(inputs.entries, inputs.policy), mode)
+  if (statement !== undefined) return refuse("managed", statement)
+  if (mode === "bypass" && !inputs.allowBypass)
+    return refuse("not_allowed", "The bypass permission mode was not made available when this session was created")
+  if (mode === "auto")
+    return refuse("unsupported", "The auto permission mode cannot be used yet: nothing here can decide its requests")
+  return undefined
 }
 
 export class ChildError extends Schema.TaggedError<ChildError>()("PermissionMode.ChildError", {
@@ -199,13 +272,16 @@ export const parse = (value: string, origin: string): Effect.Effect<Permission.M
 
 /**
  * The starting mode of a new top-level session in `location`: the requested one, else the configured
- * `permission_mode`, else default. A requested mode that policy turns off fails; a configured one starts the session in
- * default instead, with one log line and a notice in `state`. A requested mode needs no config, so it is kept whatever
- * state the Location is in.
+ * `permission_mode`, else default. A requested mode that is unavailable fails; a configured one starts the session in
+ * default instead, with one log line and a notice in `state`. A request in bypass makes bypass available to the session,
+ * as `allowBypass` does, so only the server's environment and policy refuse it. The Location's config is read for its
+ * `permission.mode` statements only when a mode that they can turn off is asked for; a requested mode is kept when that
+ * config cannot be read, with one log line, since the Location then runs nothing until it can be read.
  */
 export const starting = Effect.fn("PermissionMode.starting")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
   policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
+  host: Process,
   location: Location.Ref,
   input: {
     readonly sessionID: SessionSchema.ID
@@ -213,49 +289,65 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
     readonly allowBypass?: boolean
   },
 ) {
-  const bypassOff = policy.current().restrictions.disable_bypass_permissions === true
-  if (input.requested === "bypass" && bypassOff) return yield* new UnavailableError({ mode: "bypass" })
-  const found = input.requested === undefined ? yield* configured(locations, location, input.sessionID) : undefined
+  const asks =
+    input.requested === undefined || input.allowBypass === true || PermissionPolicy.switchable.includes(input.requested)
+  const entries = asks ? yield* read(locations, location, input.sessionID, input.requested === undefined) : []
+  const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
-  const allowBypass = (mode === "bypass" || input.allowBypass === true) && !bypassOff
+  const inputs = { process: host, policy: policy.current(), entries, allowBypass: true }
+  const bypass = availability("bypass", inputs) === undefined
+  const allowBypass = (mode === "bypass" || input.allowBypass === true) && bypass
   const source = found === undefined ? "create" : "config"
-  if (mode !== "bypass" || !bypassOff) return { mode, allowBypass, source } satisfies Start
-  notices.set(input.sessionID, "Bypass is turned off by organization policy, so the session started in default.")
-  yield* Effect.logWarning("configured bypass permission mode is turned off by organization policy", {
+  const refused = availability(mode, inputs)
+  if (refused === undefined) return { mode, allowBypass, source } satisfies Start
+  if (found === undefined) return yield* refused
+  notices.set(input.sessionID, `${refused.message}, so the session started in default.`)
+  yield* Effect.logWarning("configured permission mode is unavailable, so the session starts in default", {
     sessionID: input.sessionID,
-    from: found?.origin,
+    mode,
+    reason: refused.reason,
+    from: found.origin,
   })
   return { mode: "default", allowBypass, source } satisfies Start
 })
 
 /**
- * The Location's configured mode and the file that set it. The config is read without starting the Location's
- * services, so creating a session runs none of them. A Location whose config cannot be read gives none, with one log
- * line; its first prompt reports why the Location failed.
+ * The Location's config entries. They are read without starting the Location's services, so creating a session runs
+ * none of them. A Location whose config cannot be read gives no entries, with one log line; its first prompt reports why
+ * the Location failed.
  */
-const configured = Effect.fn("PermissionMode.configured")(function* (
+const read = Effect.fn("PermissionMode.read")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
   location: Location.Ref,
   sessionID: SessionSchema.ID,
+  unrequested: boolean,
 ) {
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const read = yield* Effect.exit(
-        locations.config?.(location) ?? locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service))),
+        (
+          locations.config?.(location) ??
+          locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service)))
+        ).pipe(Effect.flatMap((config) => config.entries())),
       )
-      if (Exit.isFailure(read)) {
-        yield* Effect.logWarning("location config was not read, so the session starts in the default permission mode", {
-          sessionID,
-          directory: location.directory,
-        })
-        return undefined
-      }
-      const document = (yield* read.value.entries()).findLast(
-        (entry): entry is Document => entry.type === "document" && entry.info.permission_mode !== undefined,
+      if (Exit.isSuccess(read)) return read.value
+      yield* Effect.logWarning(
+        unrequested
+          ? "location config was not read, so the session starts in the default permission mode"
+          : "location config could not be read, so no permission.mode statement of it applies to the requested mode",
+        { sessionID, directory: location.directory },
       )
-      if (document?.info.permission_mode === undefined) return undefined
-      const origin = document.path ?? `${document.scope ?? "user"} config`
-      return { mode: yield* parse(document.info.permission_mode, origin), origin }
+      return []
     }),
   )
+})
+
+/** The configured mode, from the last document that sets one, and the file that set it. */
+const configured = Effect.fnUntraced(function* (entries: ReadonlyArray<Entry>) {
+  const document = entries.findLast(
+    (entry): entry is Document => entry.type === "document" && entry.info.permission_mode !== undefined,
+  )
+  if (document?.info.permission_mode === undefined) return undefined
+  const origin = document.path ?? `${document.scope ?? "user"} config`
+  return { mode: yield* parse(document.info.permission_mode, origin), origin }
 })

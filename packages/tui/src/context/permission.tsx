@@ -8,11 +8,24 @@ import { useLog } from "./log"
 
 export type PermissionMode = "prompt" | "autoaccept"
 
+// What the toast says for each answer that leaves auto-accept off. Only the server's refusal names causes, and all of
+// them, since its no covers its settings, a `permission.mode` statement of any scope and its root guard alike. An answer
+// that is missing or could not be read says only that it cannot be confirmed (class 13).
+const NOT_IN_FORCE = {
+  refused:
+    "Auto-accept is not available on this server: its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1. Permission prompts stay on.",
+  unreported:
+    "Cannot confirm that this server allows auto-accept (the server does not report it), so permission prompts stay on.",
+  unreachable:
+    "Cannot confirm that this server allows auto-accept (it could not be asked), so permission prompts stay on until it answers.",
+}
+
 /**
  * The permission mode in force. Auto-accept is what was asked for (the --auto flag or the setting) only while the
- * server says that managed settings leave it open. It starts as prompt, stays at the last answer when a later read
- * fails, and a server that does not report it counts as refusing, so a guess never skips a prompt. When auto-accept was
- * asked for and is refused, a toast says so once.
+ * server says it leaves it open. It starts as prompt; a server that does not report it, or a first read that fails,
+ * leaves it at prompt, so a guess never skips a prompt, and a read that fails after an answer keeps that answer. When
+ * auto-accept was asked for and is not in force, a toast says why, once for each reason, so an answer that follows a
+ * failed first read is told too, and a refusal that comes back after the server lifted it is not told again.
  */
 export function createPermissionMode(input: {
   client: Pick<ReturnType<typeof useClient>, "api" | "event">
@@ -21,25 +34,30 @@ export function createPermissionMode(input: {
   toast: Pick<ReturnType<typeof useToast>, "show">
 }) {
   const log = useLog({ component: "permission" })
-  const [answer, setAnswer] = createSignal<"unknown" | "open" | "closed">("unknown")
+  const [answer, setAnswer] = createSignal<"pending" | "open" | keyof typeof NOT_IN_FORCE>("pending")
   const refresh = () =>
     input.client.api.config
       .effective({ location: { directory: input.directory } })
-      .then((effective) => setAnswer(effective.permissions?.bypass === true ? "open" : "closed"))
-      .catch((error) => log.warn("failed to read the effective configuration", { error }))
+      .then((effective) =>
+        setAnswer(
+          effective.permissions === undefined ? "unreported" : effective.permissions.bypass ? "open" : "refused",
+        ),
+      )
+      .catch((error) => {
+        log.warn("failed to read the effective configuration", { error })
+        if (answer() === "pending") setAnswer("unreachable")
+      })
 
   void refresh()
   onCleanup(input.client.event.on("server.connected", refresh))
   onCleanup(input.client.event.on("config.updated", refresh))
 
-  let told = false
+  const told = new Set<string>()
   createEffect(() => {
-    if (told || input.requested() !== "autoaccept" || answer() !== "closed") return
-    told = true
-    input.toast.show({
-      message: "Auto-accept is turned off by your organization's managed settings, so permission prompts stay on.",
-      variant: "warning",
-    })
+    const current = answer()
+    if (input.requested() !== "autoaccept" || current === "pending" || current === "open" || told.has(current)) return
+    told.add(current)
+    input.toast.show({ message: NOT_IN_FORCE[current], variant: "warning" })
   })
 
   return () => (input.requested() === "autoaccept" && answer() === "open" ? "autoaccept" : "prompt")

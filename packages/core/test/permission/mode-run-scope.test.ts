@@ -389,7 +389,7 @@ describe("another client's selection during the run wins", () => {
 // kept mode as the restore target, with and without bypass availability, with policy on and off), and one busy period
 // the person interrupts. Mutations, each failing the rows named (from, availability, policy): write the restore target's
 // mode as recorded (`withheld = false`), and bypass/allowed/off ends in bypass; withhold every target whatever its mode
-// (`withheld = bypassOff`), and accept-edits, dont-ask and auto with policy off end in default; withhold bypass whatever
+// (`withheld = bypassOff`), and accept-edits and dont-ask with policy off end in default; withhold bypass whatever
 // policy says (`withheld = mode === "bypass"`), and bypass/allowed/on ends in default; write its bypass availability as
 // recorded (`&& !bypassOff` dropped), and every allowed/off row keeps it; write policy alone (`!bypassOff`), and every
 // not-allowed/on row turns it on; read policy as off (`bypassOff = false`) or on (`bypassOff = true`), and the off or on

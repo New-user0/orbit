@@ -387,7 +387,7 @@ describe("a run's re-send that entered plan, across a restart", () => {
 // The rows are every cell of `policyCells`, the same table the end of a busy period runs (mode-run-scope.test.ts), with
 // the managed settings written while the server is stopped. Mutations, each failing the rows named (from, availability,
 // policy): write the restore target's mode as recorded (`withheld = false`), and bypass/allowed/off resumes in bypass;
-// withhold every target whatever its mode (`withheld = bypassOff`), and accept-edits, dont-ask and auto with policy off
+// withhold every target whatever its mode (`withheld = bypassOff`), and accept-edits and dont-ask with policy off
 // resume in default; withhold bypass whatever policy says (`withheld = mode === "bypass"`), and bypass/allowed/on resumes
 // in default; write its bypass availability as recorded, and every allowed/off row keeps it; write policy alone, and
 // every not-allowed/on row turns it on; drop `ManagedSettings.node` from SessionRestart's deps, and every allowed/on row

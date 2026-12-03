@@ -47,8 +47,12 @@ export const armed = (db: Database.Interface["db"], sessionID: Session.ID) =>
     .get()
     .pipe(Effect.orDie)
 
-/** A mode a run's selection can record as what its undo returns to: every mode but plan, which is never kept. */
-type Kept = Exclude<Permission.Mode, "plan">
+/**
+ * A mode a run's selection can record as what its undo returns to: every mode but plan, which is never kept, and auto,
+ * which the server refuses to select while nothing can decide its requests, and which the revocation pass moves a kept
+ * session out of when its Location starts, so no run arms with it.
+ */
+type Kept = Exclude<Permission.Mode, "plan" | "auto">
 type Cell = Exclude<
   `${Kept}, bypass ${"allowed" | "not allowed"}, ${"policy leaves bypass on" | "policy turns bypass off"}`,
   `bypass, bypass not allowed, ${string}`
@@ -76,10 +80,6 @@ const undoUnderPolicy = {
   "dont-ask, bypass allowed, policy turns bypass off": { mode: "dont-ask", allow_bypass: false },
   "dont-ask, bypass not allowed, policy leaves bypass on": { mode: "dont-ask", allow_bypass: false },
   "dont-ask, bypass not allowed, policy turns bypass off": { mode: "dont-ask", allow_bypass: false },
-  "auto, bypass allowed, policy leaves bypass on": { mode: "auto", allow_bypass: true },
-  "auto, bypass allowed, policy turns bypass off": { mode: "auto", allow_bypass: false },
-  "auto, bypass not allowed, policy leaves bypass on": { mode: "auto", allow_bypass: false },
-  "auto, bypass not allowed, policy turns bypass off": { mode: "auto", allow_bypass: false },
 } satisfies Record<Cell, { readonly mode: Permission.Mode; readonly allow_bypass: boolean }>
 
 /**
@@ -88,7 +88,7 @@ const undoUnderPolicy = {
  * organization policy turns bypass off before the undo runs.
  */
 export const policyCells = Permission.Mode.literals
-  .filter((mode): mode is Kept => mode !== "plan")
+  .filter((mode): mode is Kept => mode !== "plan" && mode !== "auto")
   .flatMap((from) =>
     [true, false].flatMap((allowBypass) => [false, true].map((policy) => ({ from, allowBypass, policy }))),
   )
