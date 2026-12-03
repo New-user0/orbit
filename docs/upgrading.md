@@ -3333,9 +3333,11 @@ Two more changes come with this:
   the family runs (a child that entered a worktree included). One that is now allowed is answered as approved once, and
   closes for clients like a reply; one that would now be refused, or still asks, stays for the person. A person's reply
   and this re-check never both answer the same question. A check that was waiting in a plugin hook when the mode
-  changed is decided by the new mode, whichever way it moved: one that bypass or accept-edits allowed before the hook
-  is asked in default and refused in don't-ask, and one that default asked about runs in bypass. The hooks are handed
-  the new mode's answer and decide again, and a question that is still asked names that mode.
+  changed is decided by the new mode, whichever way it moved: the hooks are handed the new mode's answer and decide
+  again, a managed allow then lifts a question no rule wrote, and only then does don't-ask refuse what is still asked.
+  So one that bypass or accept-edits allowed before the hook is asked in default and refused in don't-ask unless a
+  plugin hook or a managed allow answers it, and one that default asked about runs in bypass. A question that is still
+  asked names the new mode.
 
 `Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
 older than this leaves it out.

@@ -720,22 +720,22 @@ const layer = Layer.effect(
         return { effect: lifted ? "allow" : answered, message: answer.message, rules: all }
       }
       // Don't-ask runs last, after the hooks and the managed layer, and reads the mode again: a mode selected while a hook
-      // ran decides the call. What is still an ask is refused, with nothing asked, and so is an allow that only the first
-      // reading's lift gave (`liftedFirst`), since the rules ask in don't-ask. When the rules (`fromRules`, not a managed
-      // ask) give something else under the mode read now than what the hooks were handed, the hooks are handed what the
-      // rules give now and decide again, as they would have: an ask the new mode lifts is handed the allow, which a hook
-      // may still ask about or refuse, and an allow the new mode no longer lifts is handed the ask, which a hook's allow
-      // answers only where it answers any ask (`outcome`). So a call is decided by one mode, the one an ask names
-      // (`Request.mode`).
+      // ran decides the call. When the rules (`fromRules`, not a managed ask) give something else under the mode read now
+      // than what the hooks were handed, the hooks are handed what the rules give now and decide again, as they would
+      // have, and a managed allow lifts that answer as it lifts any (`outcome`): an ask the new mode lifts is handed the
+      // allow, which a hook may still ask about or refuse, and an allow the new mode no longer lifts (an allow that only
+      // the first reading's lift gave, `liftedFirst`) is handed the ask, which a hook's allow answers only where it answers
+      // any ask. Only then does don't-ask convert what is still an ask, refusing it with nothing asked. So a call is
+      // decided by one mode, the one an ask names (`Request.mode`).
       const settle = Effect.fnUntraced(function* (result: Result, fromRules: boolean) {
         // A managed ask (`fromRules` false) hands settle an ask or a deny, never an allow, so this reads only the rules.
         const liftedFirst = asks && effect === "allow"
         if (result.effect === "deny" || (result.effect === "allow" && !liftedFirst)) return result
         const now = (yield* modes.resolve(input.sessionID))?.rootMode
-        if (now === "dont-ask")
-          return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
         const handed = ruled(now)
         const again = !fromRules || handed === effect ? result : outcome(handed, yield* judge(handed))
+        if (now === "dont-ask" && again.effect === "ask")
+          return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
         return again.effect === "ask" ? { ...again, mode: now } : again
       })
       // denied_domains binds every URL-bearing action and beats grants, config allows and hook allows. Only the deny list

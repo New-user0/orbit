@@ -940,26 +940,29 @@ describe("permissions-7 T7: every tool door gets the transform", () => {
 
 describe("permissions-7 T12: a child's check reads the root's mode at that moment", () => {
   // Forced timing. The only point inside one evaluation that can wait without a stand-in is a plugin's
-  // `permission.evaluate` hook, which sits after the rules and the mode lift and before don't-ask. A child's check (an ask
-  // nobody wrote, the fallthrough) is held there while its root selects a mode, then released: the stages after the hold
-  // must read the mode then, as the reference reads its mode at each check, and decide the check by that one reading,
-  // whichever mode the root started in. Don't-ask refuses it and asks nobody; bypass and accept-edits (an edit inside the
-  // project) lift it, so nothing is left pending under a mode that would have allowed it; default asks about a check that
-  // bypass or accept-edits lifted before the hold, so nothing runs under a mode that would have asked. The hooks are then
-  // handed what the new mode gives: a hook that asks about the allow still asks, and its question names the mode it was
-  // asked in, and a hook that refuses or answers the question decides it as it would any ask nobody wrote. The next check
+  // `permission.evaluate` hook, which sits after the rules and the mode lift and before don't-ask. A child's check (an
+  // ask nobody wrote, the fallthrough) is held there while its root selects a mode, then released: the stages after the
+  // hold must read the mode then, as the reference reads its mode at each check, and decide the check by that one
+  // reading, whichever mode the root started in. Don't-ask refuses what is still an ask once the hooks and a managed
+  // allow have decided again under it, and asks nobody; bypass and accept-edits (an edit inside the project) lift it,
+  // so nothing is left pending under a mode that would have allowed it; default asks about a check that bypass or
+  // accept-edits lifted before the hold, so nothing runs under a mode that would have asked. The hooks are then handed
+  // what the new mode gives: a hook that asks about the allow still asks, and its question names the mode it was asked
+  // in, and a hook that refuses or answers the question decides it as it would any ask nobody wrote. The next check
   // agrees. Mutations: read the mode once when the evaluation starts (the don't-ask row asks); lift by the mode read
-  // before the hooks only (the bypass and accept-edits rows leave a question pending, labelled with the new mode); lift by
-  // the new reading without asking the hooks again (the row whose hook asks runs); take a hook's refusal of that allow
-  // for an ask (the row whose hook refuses leaves a question pending); keep the allow the reading before the hooks gave
-  // (every row begun in bypass or accept-edits runs); ask in default without handing the hooks the ask (the rows whose
-  // hook refuses or answers the question ask); hand the hooks the new mode's answer after they refused (the bypass row
-  // whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask (`!fromRules ||` removed
-  // from `again` in `settle`: the row held over a managed ask runs); let a managed allow lift only what the hooks were
-  // handed before the hold (`handed === "ask"` read as `effect === "ask"` in `outcome`: the row begun in bypass under a
-  // managed allow asks in default). A managed ask binds in every mode but don't-ask, which refuses it, so the hooks are
-  // not asked again under it. A managed allow lifts the default ask the hooks are handed after the hold, as it lifts that
-  // ask when default was in force all along.
+  // before the hooks only (the bypass and accept-edits rows leave a question pending, labelled with the new mode); lift
+  // by the new reading without asking the hooks again (the row whose hook asks runs); take a hook's refusal of that
+  // allow for an ask (the row whose hook refuses leaves a question pending); keep the allow the reading before the
+  // hooks gave (every row begun in bypass or accept-edits runs); ask in default without handing the hooks the ask (the
+  // rows whose hook refuses or answers the question ask); hand the hooks the new mode's answer after they refused (the
+  // bypass row whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask
+  // (`!fromRules ||` removed from `again` in `settle`: the row held over a managed ask runs); let a managed allow lift
+  // only what the hooks were handed before the hold (`handed === "ask"` read as `effect === "ask"` in `outcome`: the
+  // row begun in bypass under a managed allow asks in default); refuse in don't-ask before handing the hooks the ask
+  // (`again.effect === "ask"` dropped from the don't-ask check in `settle`: the rows begun in bypass whose hook answers
+  // the question, or under a managed allow, are refused, while the same rows begun in default run). A managed ask binds
+  // in every mode but don't-ask, which refuses it, so the hooks are not asked again under it. A managed allow lifts the
+  // default ask the hooks are handed after the hold, as it lifts that ask when default was in force all along.
   const rows = [
     { from: "default", mode: "dont-ask", hook: "", held: "refused", next: "deny" },
     { from: "default", mode: "bypass", hook: "", held: "ran", next: "allow" },
@@ -981,6 +984,10 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
       next: "allow",
     },
     { from: "bypass", mode: "default", hook: " under a managed allow", managed: "allow", held: "ran", next: "ask" },
+    { from: "bypass", mode: "dont-ask", hook: " that answers a question", held: "ran", next: "deny" },
+    { from: "default", mode: "dont-ask", hook: " that answers a question", held: "ran", next: "deny" },
+    { from: "bypass", mode: "dont-ask", hook: " under a managed allow", managed: "allow", held: "ran", next: "deny" },
+    { from: "default", mode: "dont-ask", hook: " under a managed allow", managed: "allow", held: "ran", next: "deny" },
   ] as const
   for (const row of rows)
     it.live(`${row.mode} selected while a child's check begun in ${row.from} waits in a hook${row.hook}`, () =>
