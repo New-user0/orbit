@@ -1,9 +1,11 @@
 import { asc, eq } from "drizzle-orm"
-import { Effect, Schema } from "effect"
+import { type Context, Effect, Schema } from "effect"
+import { ConfigPolicy } from "@orbit/schema/config/policy"
 import { Event } from "@orbit/schema/event"
 import { Permission } from "@orbit/schema/permission"
 import type { Database } from "@orbit/core/database/database"
 import { EventTable } from "@orbit/core/event/sql"
+import type { ManagedPolicy } from "@orbit/core/managed-policy"
 import type { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionTable } from "@orbit/core/session/sql"
@@ -98,3 +100,102 @@ export const policyCells = Permission.Mode.literals
       `${cell.from}, bypass ${cell.allowBypass ? "allowed" : "not allowed"}, ${cell.policy ? "policy turns bypass off" : "policy leaves bypass on"}` as Cell
     return { ...cell, name, revert: undoUnderPolicy[name] }
   })
+
+/** The server's process as the root guard reads it, which a row of `refusalCells` changes while the server runs. */
+export interface Host {
+  platform: NodeJS.Platform
+  uid: number | undefined
+  env: Record<string, string | undefined>
+}
+
+/** A process that is not root, on a platform where the root guard applies, which a row can make root. */
+export const host = (): Host => ({ platform: "linux", uid: 1000, env: {} })
+
+/** What a row of `refusalCells` changes to refuse bypass, and what lifting every reason changes back. */
+export interface Levers {
+  readonly policy: Context.Service.Shape<typeof ManagedPolicy.Service>
+  readonly host: Host
+  /** Writes the person's config, which the session's Location reads, and has the Location read it again if it runs. */
+  readonly config: (body: Record<string, unknown>) => Effect.Effect<void>
+}
+
+const denyBypass = Schema.decodeUnknownSync(ConfigPolicy.Info)({
+  action: "permission.mode",
+  resource: "bypass",
+  effect: "deny",
+})
+
+/**
+ * Every reason the server refuses bypass for (`PermissionMode.availability`: the root guard and each managed reason),
+ * each with what turns it on, and a control the root guard lets through. Auto is no row: no session is kept in auto, so
+ * no run arms with it (the undo of an arming of auto is pinned directly, in mode-run-scope.test.ts).
+ */
+const reasons: ReadonlyArray<{
+  readonly name: string
+  readonly refused: boolean
+  readonly off: (levers: Levers) => Effect.Effect<void>
+}> = [
+  {
+    name: "disable_bypass_permissions in the managed settings",
+    refused: true,
+    off: (levers) => levers.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } }),
+  },
+  {
+    name: "a permission.mode statement in the managed settings",
+    refused: true,
+    off: (levers) => levers.policy.set("file", { statements: [denyBypass], restrictions: {} }),
+  },
+  {
+    name: "managed settings that cannot be read",
+    refused: true,
+    off: (levers) => levers.policy.set("file", { statements: [], restrictions: {}, unreadable: true }),
+  },
+  {
+    name: "a permission.mode statement in the config the session's folder reads",
+    refused: true,
+    off: (levers) => levers.config({ experimental: { policies: [denyBypass] } }),
+  },
+  {
+    name: "a server that runs as root without ORBIT_SANDBOXED",
+    refused: true,
+    off: (levers) =>
+      Effect.sync(() => {
+        levers.host.uid = 0
+      }),
+  },
+  {
+    name: "control: a server that runs as root with ORBIT_SANDBOXED=1",
+    refused: false,
+    off: (levers) =>
+      Effect.sync(() => {
+        levers.host.uid = 0
+        levers.host.env = { ORBIT_SANDBOXED: "1" }
+      }),
+  },
+]
+
+/** Lifts every reason of `reasons`, as an organization, a person, or a restart as another user would. */
+export const lift = (levers: Levers) =>
+  Effect.gen(function* () {
+    yield* levers.policy.set("file", { statements: [], restrictions: {} })
+    yield* levers.config({})
+    levers.host.uid = 1000
+    levers.host.env = {}
+  })
+
+/**
+ * Every reason of `reasons` against a run armed to restore bypass and one armed to restore dont-ask, both with bypass
+ * available, and the undo each expects: a refused bypass is undone to default, any refusal turns bypass availability
+ * off, and the control puts back both. Lifting the reason afterwards puts back nothing, so `revert` is also the state
+ * after `lift`.
+ */
+export const refusalCells = reasons.flatMap((reason) =>
+  (["bypass", "dont-ask"] as const).map((from) => ({
+    name: `${from}, bypass allowed: ${reason.name}`,
+    from,
+    off: reason.off,
+    revert: reason.refused
+      ? { mode: from === "bypass" ? ("default" as const) : from, allow_bypass: false }
+      : { mode: from, allow_bypass: true },
+  })),
+)

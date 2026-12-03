@@ -8,7 +8,9 @@ import { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
+import { Config } from "@orbit/core/config"
 import { Instance } from "@orbit/core/instance"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
@@ -23,7 +25,10 @@ import {
   SYNTHETIC_EVENT,
   armed,
   eventRows,
+  host,
+  lift,
   policyCells,
+  refusalCells,
 } from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
@@ -385,14 +390,10 @@ describe("a run's re-send that entered plan, across a restart", () => {
 // bypass off while the server is stopped. Startup recovery decides the restore target's availability when it undoes the
 // run, before it resumes the claimed execution, so the resumed step never runs in bypass that policy turned off.
 // The rows are every cell of `policyCells`, the same table the end of a busy period runs (mode-run-scope.test.ts), with
-// the managed settings written while the server is stopped. Mutations, each failing the rows named (from, availability,
-// policy): write the restore target's mode as recorded (`withheld = false`), and bypass/allowed/off resumes in bypass;
-// withhold every target whatever its mode (`withheld = bypassOff`), and accept-edits and dont-ask with policy off
-// resume in default; withhold bypass whatever policy says (`withheld = mode === "bypass"`), and bypass/allowed/on resumes
-// in default; write its bypass availability as recorded, and every allowed/off row keeps it; write policy alone, and
-// every not-allowed/on row turns it on; drop `ManagedSettings.node` from SessionRestart's deps, and every allowed/on row
-// keeps bypass availability (bypass/allowed/on resumes in bypass), since the server's group, like `modeServer`'s, reads
-// the managed settings only with the first Location, after recovery's undo.
+// the managed settings written while the server is stopped. Every other reason the server refuses bypass for runs in
+// "every reason the server refuses the restore target, at startup recovery" below. Mutations, each failing the rows
+// named (from, availability, policy): write the restore target's mode whatever `availability` says, and bypass/allowed/off
+// resumes in bypass; write its bypass availability as recorded, and every allowed/off row keeps it.
 describe("a run's undo across a restart, after policy turned bypass off", () => {
   for (const row of policyCells)
     it.live(
@@ -483,6 +484,121 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
             .select({ sessionID: created.id, mode: "bypass", source: "api" })
             .pipe(Effect.flip)
           expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+        }),
+      60_000,
+    )
+})
+
+// Class 8, every reason the server refuses the restore target (the coordinator decision of 3 Dec), at the second door:
+// the reason turns on while the server is stopped (the root guard and the folder's statement as the next server's process
+// and files, the managed reasons as the policy it holds before recovery), and startup recovery decides the target with
+// `PermissionMode.availability` before it resumes the claimed execution. The rows are `refusalCells`, the table the end of
+// a busy period runs (mode-run-scope.test.ts). Lifting the reason once the work has ended puts back nothing. Mutations,
+// each failing the rows named: decide the target from disable_bypass_permissions alone (every other refused bypass row
+// resumes in bypass, and every other refused dont-ask row keeps bypass available); read no folder entries (the folder
+// rows); pass recovery a Probe the undo does not read (the root rows); write the target's mode whatever `availability`
+// says (every refused bypass row); write bypass availability as recorded (every refused row keeps it).
+describe("every reason the server refuses the restore target, at startup recovery", () => {
+  for (const row of refusalCells)
+    it.live(
+      `startup recovery puts back only what the server allows: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {})
+          const process = host()
+          const writeConfig = (body: Record<string, unknown>) =>
+            Effect.promise(() => fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(body)))
+
+          // The first server: the run's selection is armed from `from`, then the step is held until the server stops.
+          const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const held = yield* Deferred.make<void>()
+          yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+          const before = yield* Scope.make()
+          const running = yield* Layer.buildWithScope(modeServer(root, first, process), before)
+          const sessions = Context.get(running, Session.Service)
+          const created = yield* sessions.create({
+            location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          yield* selecting.select({ sessionID: created.id, mode: row.from, source: "api" })
+          yield* selecting.select({ sessionID: created.id, mode: "accept-edits", source: "api", scope: "run" })
+          yield* sessions.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+          yield* first.wait(1)
+          yield* Scope.close(before, Exit.void)
+
+          // The second server turns the reason on before recovery. Its Location has not started, so its config is read
+          // from the files when recovery asks.
+          const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const after = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second, process), after)
+          const again = Context.get(restarted, Session.Service)
+          const db = Context.get(restarted, Database.Service).db
+          const policy = Context.get(restarted, ManagedPolicy.Service)
+          yield* row.off({ policy, host: process, config: writeConfig })
+          const inLocation = Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))
+          const observed: Permission.Mode[] = []
+          yield* second.push(
+            Stream.fromEffect(
+              PermissionMode.Service.use((modes) => modes.resolve(created.id)).pipe(
+                inLocation,
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+          )
+          yield* second.always(TestLLM.text("Done.", "text-done"))
+          expect((yield* armed(db, created.id))?.run).toEqual({ mode: row.from, allow_bypass: true, moved: false })
+
+          yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+          yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+          yield* again.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+          expect(observed).toEqual([row.revert.mode])
+          const reverts = () =>
+            eventRows(db, created.id).pipe(
+              Effect.map((events) =>
+                events
+                  .filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
+                  .map((event) => event.data),
+              ),
+            )
+          expect(yield* reverts()).toEqual([{ sessionID: created.id, source: "revert", ...row.revert }])
+          expect(yield* armed(db, created.id)).toEqual({ run: null, mode: row.revert.mode })
+          const modes = yield* PermissionMode.Service.use(Effect.succeed).pipe(inLocation)
+          const ended = yield* modes.state(created.id)
+          expect([ended.mode, ended.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+          if (!row.revert.allow_bypass) {
+            // The second server refuses a selection of bypass for the same reason.
+            const refused = yield* modes
+              .select({ sessionID: created.id, mode: "bypass", source: "api" })
+              .pipe(Effect.flip)
+            expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+          }
+
+          // The Location runs now, so lifting the folder's statement has it read its config again.
+          const config = yield* Config.Service.use(Effect.succeed).pipe(inLocation)
+          yield* lift({
+            policy,
+            host: process,
+            config: (body) =>
+              writeConfig(body).pipe(
+                Effect.andThen(
+                  config.reload === undefined
+                    ? Effect.die(new Error("the Location's config cannot reload"))
+                    : config.reload(),
+                ),
+              ),
+          })
+          const lifted = yield* modes.state(created.id)
+          expect([lifted.mode, lifted.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+          expect(yield* reverts()).toHaveLength(1)
         }),
       60_000,
     )

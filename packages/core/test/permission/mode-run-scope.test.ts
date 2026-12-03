@@ -1,13 +1,19 @@
 import { describe, expect } from "bun:test"
+import fs from "fs/promises"
+import path from "path"
 import { eq, sql } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Logger, Queue, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import type { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
+import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
 import { Instance } from "@orbit/core/instance"
+import type { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
+import type { LocationServices } from "@orbit/core/location-services"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
@@ -23,11 +29,15 @@ import {
   INTERRUPTED_EVENT,
   MODE_EVENT,
   SUCCEEDED_EVENT,
+  type Host,
   armed,
   eventRows,
+  host,
   isRevert,
+  lift,
   modeEvents,
   policyCells,
+  refusalCells,
 } from "../lib/permission-run"
 
 // permissions-5b-p3 (§2.11, owner answer of 29 Nov, clients-ux-18 C9): a selection made with `scope: "run"` is undone
@@ -52,6 +62,7 @@ const start = Effect.fn("start")(function* (
     readonly agent?: string
     readonly withoutAgent?: boolean
     readonly config?: Record<string, unknown>
+    readonly host?: Host
   } = {},
 ) {
   const root = (yield* tmpdirScoped()).path
@@ -59,7 +70,7 @@ const start = Effect.fn("start")(function* (
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
   const scope = yield* Scope.make()
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-  const context = yield* Layer.buildWithScope(modeServer(root, llm), scope)
+  const context = yield* Layer.buildWithScope(modeServer(root, llm, options.host), scope)
   const sessions = Context.get(context, Session.Service)
   const bus = Context.get(context, Bus.Service)
   const db = Context.get(context, Database.Service).db
@@ -70,19 +81,36 @@ const start = Effect.fn("start")(function* (
     ...(options.withoutAgent ? {} : { agent: Agent.ID.make(options.agent ?? "build") }),
     allowBypass: options.allowBypass,
   })
-  const modes = yield* Context.get(context, Instance.Service).provide(created)(
-    PermissionMode.Service.use(Effect.succeed),
-  )
+  const inLocation = Context.get(context, Instance.Service).provide(created)
+  const modes = yield* inLocation(PermissionMode.Service.use(Effect.succeed))
   const sessionID = created.id
   const observed: Permission.Mode[] = []
   const ran = yield* Queue.unbounded<void>()
+  const policy = Context.get(context, ManagedPolicy.Service)
   return {
     llm,
     sessions,
     execution: Context.get(context, SessionExecution.Service),
     bus,
-    policy: Context.get(context, ManagedPolicy.Service),
+    policy,
+    /** What the undo of a run reads, as the server passes it. */
+    undo: {
+      bus,
+      db,
+      policy,
+      host: Context.get(context, PermissionMode.Probe),
+      locations: Context.get(context, LocationServiceMap.Service),
+    },
+    /** Writes the person's config and has the session's Location read it again. */
+    config: (body: Record<string, unknown>) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(body)))
+        const config = yield* inLocation(Config.Service.use(Effect.succeed))
+        if (config.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
+        yield* config.reload()
+      }),
     sessionID,
+    directory: location.directory,
     modes,
     observed,
     /** Waits until the next scripted step has recorded its mode, which a request's arrival alone does not mean. */
@@ -387,13 +415,10 @@ describe("another client's selection during the run wins", () => {
 // run's step is held. The undo decides the restore target's availability when it runs, as starting a session does, so it
 // never writes bypass that a selection at the same moment is refused. The rows are every cell of `policyCells` (every
 // kept mode as the restore target, with and without bypass availability, with policy on and off), and one busy period
-// the person interrupts. Mutations, each failing the rows named (from, availability, policy): write the restore target's
-// mode as recorded (`withheld = false`), and bypass/allowed/off ends in bypass; withhold every target whatever its mode
-// (`withheld = bypassOff`), and accept-edits and dont-ask with policy off end in default; withhold bypass whatever
-// policy says (`withheld = mode === "bypass"`), and bypass/allowed/on ends in default; write its bypass availability as
-// recorded (`&& !bypassOff` dropped), and every allowed/off row keeps it; write policy alone (`!bypassOff`), and every
-// not-allowed/on row turns it on; read policy as off (`bypassOff = false`) or on (`bypassOff = true`), and the off or on
-// rows fail.
+// the person interrupts. Every other reason the server refuses bypass for runs in "every reason the server refuses the
+// restore target" below. Mutations, each failing the rows named (from, availability, policy): write the restore
+// target's mode whatever `availability` says, and both bypass/allowed/off rows end in bypass; write its bypass
+// availability as recorded, and every allowed/off row keeps it.
 const revoked = [
   ...policyCells.map((cell) => ({ ...cell, end: "succeeded" as const })),
   ...policyCells
@@ -442,6 +467,60 @@ describe("policy that turns bypass off during the run", () => {
           const state = yield* s.modes.state(s.sessionID)
           expect([state.mode, state.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
           expect((yield* s.modes.resolve(s.sessionID)).rootMode).toBe(row.revert.mode)
+        }),
+      ROW_LIMIT,
+    )
+})
+
+// Class 8, every reason the server refuses the restore target (the coordinator decision of 3 Dec): the undo decides the
+// target with `PermissionMode.availability`, the one decision every door that sets a mode makes, so each reason it knows
+// (the root guard, disable_bypass_permissions, a managed or a folder's permission.mode statement, managed settings that
+// cannot be read) refuses the undo as it refuses a selection at that moment. The reason turns on while the run's step is
+// held, and is lifted once the busy period has ended; lifting it puts back nothing, as 5c's revocation does not.
+// Mutations, each failing the rows named: decide the target from disable_bypass_permissions alone (every other refused
+// bypass row ends in bypass, and every other refused dont-ask row keeps bypass available); read no folder entries (the
+// folder rows); pass a Probe the undo does not read (the root rows); write the target's mode whatever `availability`
+// says (every refused bypass row); write bypass availability as recorded (every refused row keeps it).
+describe("every reason the server refuses the restore target, at the end of the busy period", () => {
+  for (const row of refusalCells)
+    it.live(
+      `the undo puts back only what the server allows: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const process = host()
+          const s = yield* start({ allowBypass: true, host: process })
+          const levers = { policy: s.policy, host: process, config: s.config }
+          const held = yield* Deferred.make<void>()
+          yield* s.llm.push(s.step("first", held))
+          yield* s.select({ sessionID: s.sessionID, mode: row.from, source: "api" })
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          const arming = { mode: row.from, allow_bypass: true, moved: false }
+          expect((yield* s.armed())?.run).toEqual(arming)
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
+          yield* s.ran
+
+          yield* row.off(levers)
+          if (!row.revert.allow_bypass) {
+            // A selection of bypass at this moment is refused for the same reason, and leaves the run's undo armed.
+            const refused = yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" }).pipe(Effect.flip)
+            expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
+            expect((yield* s.armed())?.run).toEqual(arming)
+          }
+          yield* Deferred.succeed(held, undefined)
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
+
+          expect(s.observed).toEqual(["accept-edits"])
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toEqual([
+            { sessionID: s.sessionID, source: "revert", ...row.revert },
+          ])
+          expect(yield* s.armed()).toEqual({ run: null, mode: row.revert.mode })
+          const ended = yield* s.modes.state(s.sessionID)
+          expect([ended.mode, ended.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+
+          yield* lift(levers)
+          const lifted = yield* s.modes.state(s.sessionID)
+          expect([lifted.mode, lifted.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
+          expect((yield* s.events()).filter((data) => data.source === "revert")).toHaveLength(1)
         }),
       ROW_LIMIT,
     )
@@ -997,40 +1076,116 @@ describe("an arming this build cannot read", () => {
     )
 
   // Class 7: each undo that cannot put back what its run recorded says so in one warning that names the session, and an
-  // undo that can logs nothing. The undo runs in the test's fiber here, so its log lines reach the test's logger.
-  // Mutations: drop the warning for an arming this build cannot read, or for a bypass that policy withholds, and that
-  // row logs nothing; log the withheld warning whatever the target, and the control under policy logs it.
+  // undo that can logs nothing. The undo runs in the test's fiber here, so its log lines reach the test's logger. Auto is
+  // a target no run arms with (no session is kept in it), so its rows write the arming: `availability` refuses it for
+  // disable_auto_mode, and for nothing that can decide its requests without it. Mutations: drop the warning for an arming
+  // this build cannot read, or for a target the server refuses, and those rows log nothing; decide the target from
+  // disable_bypass_permissions alone, and both auto rows are undone to auto; write a mode this build does not know as
+  // recorded, and that row stores it and logs nothing; let a folder whose config cannot be read fail the undo, and that
+  // row dies.
   const undoLogs: ReadonlyArray<{
     readonly name: string
     readonly arming: string
-    readonly policy: boolean
-    readonly message?: string
+    readonly restrictions?: { readonly disable_bypass_permissions?: true; readonly disable_auto_mode?: true }
+    readonly brokenFolder?: true
+    readonly lines: (session: { readonly sessionID: Session.ID; readonly directory: string }) => unknown[]
     readonly after: Permission.Mode
   }> = [
     {
       name: "an arming this build cannot read",
       arming: `{"allow_bypass":false,"moved":false}`,
-      policy: false,
-      message: "unreadable run-scoped permission mode, undone to default",
+      lines: (session) => [
+        ["Warn", ["unreadable run-scoped permission mode, undone to default", { sessionID: session.sessionID }]],
+      ],
       after: "default",
     },
     {
       name: "a target of bypass that policy turned off",
       arming: `{"mode":"bypass","allow_bypass":true,"moved":false}`,
-      policy: true,
-      message: "a run's undo to bypass is turned off by organization policy, undone to default",
+      restrictions: { disable_bypass_permissions: true },
+      lines: (session) => [
+        [
+          "Warn",
+          [
+            "a run's undo target is unavailable, undone to default",
+            { sessionID: session.sessionID, mode: "bypass", reason: "managed" },
+          ],
+        ],
+      ],
       after: "default",
+    },
+    {
+      name: "a target of auto that policy turned off",
+      arming: `{"mode":"auto","allow_bypass":false,"moved":false}`,
+      restrictions: { disable_auto_mode: true },
+      lines: (session) => [
+        [
+          "Warn",
+          [
+            "a run's undo target is unavailable, undone to default",
+            { sessionID: session.sessionID, mode: "auto", reason: "managed" },
+          ],
+        ],
+      ],
+      after: "default",
+    },
+    {
+      name: "a target of auto, which nothing here can decide",
+      arming: `{"mode":"auto","allow_bypass":false,"moved":false}`,
+      lines: (session) => [
+        [
+          "Warn",
+          [
+            "a run's undo target is unavailable, undone to default",
+            { sessionID: session.sessionID, mode: "auto", reason: "unsupported" },
+          ],
+        ],
+      ],
+      after: "default",
+    },
+    {
+      name: "a target this build does not know",
+      arming: `{"mode":"run-scope-unknown","allow_bypass":false,"moved":false}`,
+      lines: (session) => [
+        [
+          "Warn",
+          [
+            "unknown permission mode, read as default",
+            {
+              value: "run-scope-unknown",
+              from: `the run-scoped permission mode of session ${session.sessionID}`,
+            },
+          ],
+        ],
+      ],
+      after: "default",
+    },
+    {
+      name: "a folder whose config cannot be read, where no statement of it applies",
+      arming: `{"mode":"bypass","allow_bypass":true,"moved":false}`,
+      brokenFolder: true,
+      lines: (session) => [
+        [
+          "Warn",
+          [
+            "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+            { sessionID: session.sessionID, directory: session.directory },
+          ],
+        ],
+      ],
+      after: "bypass",
     },
     {
       name: "control: a target other than bypass under the same policy",
       arming: `{"mode":"dont-ask","allow_bypass":true,"moved":false}`,
-      policy: true,
+      restrictions: { disable_bypass_permissions: true },
+      lines: () => [],
       after: "dont-ask",
     },
     {
       name: "control: a target of bypass that policy allows",
       arming: `{"mode":"bypass","allow_bypass":true,"moved":false}`,
-      policy: false,
+      lines: () => [],
       after: "bypass",
     },
   ]
@@ -1047,13 +1202,18 @@ describe("an arming this build cannot read", () => {
             .where(eq(SessionTable.id, s.sessionID))
             .run()
             .pipe(Effect.orDie)
-          if (row.policy)
-            yield* s.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+          if (row.restrictions !== undefined)
+            yield* s.policy.set("file", { statements: [], restrictions: row.restrictions })
+          const broken = yield* LayerMap.make(
+            (_: Location.Ref) =>
+              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+              Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<LocationServices>,
+          )
           const lines: unknown[] = []
-          yield* PermissionMode.revert(s.bus, s.db, s.policy, s.sessionID).pipe(
+          yield* PermissionMode.revert(row.brokenFolder ? { ...s.undo, locations: broken } : s.undo, s.sessionID).pipe(
             Effect.provide(Logger.layer([Logger.make((entry) => lines.push([entry.logLevel, entry.message]))])),
           )
-          expect(lines).toEqual(row.message === undefined ? [] : [["Warn", [row.message, { sessionID: s.sessionID }]]])
+          expect(lines).toEqual(row.lines({ sessionID: s.sessionID, directory: s.directory }))
           expect(yield* s.armed()).toEqual({ run: null, mode: row.after })
         }),
       ROW_LIMIT,
@@ -1068,7 +1228,7 @@ describe("an arming this build cannot read", () => {
       Effect.gen(function* () {
         const s = yield* start()
         const gone = Session.ID.make("ses_permission_run_gone")
-        yield* PermissionMode.revert(s.bus, s.db, s.policy, gone)
+        yield* PermissionMode.revert(s.undo, gone)
         expect(yield* eventRows(s.db, gone)).toEqual([])
         expect(yield* s.events()).toEqual([])
       }),

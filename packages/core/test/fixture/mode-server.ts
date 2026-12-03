@@ -13,8 +13,10 @@ import { Instance } from "@orbit/core/instance"
 import { Job } from "@orbit/core/job"
 import { KV } from "@orbit/core/kv"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionExecution } from "@orbit/core/session/execution"
@@ -57,9 +59,9 @@ export const modeServerFiles = Effect.fn("modeServerFiles")(function* (root: str
 /**
  * One server process over the files under `root`. Two built in turn over the same `root` are a restart. Like the
  * server's application group, its group does not list the managed settings: they are read when a service in it depends
- * on them, or else with the first Location.
+ * on them, or else with the first Location. `host`, when given, is the process the root guard reads, read at each check.
  */
-export const modeServer = (root: string, llm: TestLLM.TestInterface) =>
+export const modeServer = (root: string, llm: TestLLM.TestInterface, host?: PermissionMode.Process) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -73,6 +75,9 @@ export const modeServer = (root: string, llm: TestLLM.TestInterface) =>
       KV.node,
       ManagedPolicy.node,
       Instance.node,
+      // Listed so that a test can pass the undo of a run what the server passes it.
+      PermissionMode.probeNode,
+      LocationServiceMap.node,
     ]),
     [
       Database.node.replace(Database.configured({ path: path.join(root, "orbit.sqlite") })),
@@ -93,5 +98,8 @@ export const modeServer = (root: string, llm: TestLLM.TestInterface) =>
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) }),
       ),
+      ...(host === undefined
+        ? []
+        : [PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(host)))]),
     ],
   )

@@ -4,8 +4,9 @@ import { eq, isNotNull, sql } from "drizzle-orm"
 import { Context, Effect, Exit, Layer, Option, Schema } from "effect"
 import { Agent } from "@orbit/schema/agent"
 import type { Document, Entry } from "@orbit/schema/config"
-import type { Location } from "@orbit/schema/location"
+import { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
+import { AbsolutePath } from "@orbit/schema/schema"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { plain } from "@orbit/util/plain"
 import type { Bus } from "../bus.js"
@@ -162,26 +163,35 @@ const notices = new Map<SessionSchema.ID, string>()
  */
 export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
+/** What the undo of a run reads, as starting a session reads it: the server's process, policy and the session's config. */
+export interface Undo {
+  readonly bus: Bus.Interface
+  readonly db: Database.Interface["db"]
+  readonly policy: Context.Service.Shape<typeof ManagedPolicy.Service>
+  readonly host: Process
+  readonly locations: Context.Service.Shape<typeof LocationServiceMap.Service>
+}
+
 /**
  * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when the run
  * armed, then to the mode and bypass availability it had before. A run's selections change the agent only by entering or
  * leaving plan, so the agent goes back only when the session is now on the other side of plan from it, whichever of the
  * run's selections crossed. It goes back only while no agent switch came after the run's latest selection, so that
- * another client's or a plan tool's switch outlives the run; the mode is undone either way. Bypass is put back only
- * while organization policy still allows it: policy that turned it off during the run undoes a target of bypass to
- * default, and bypass availability to off, as starting a session does.
+ * another client's or a plan tool's switch outlives the run; the mode is undone either way. The mode and bypass
+ * availability are put back only while `availability` allows them, decided as starting a session decides them: a
+ * target the server would refuse at that moment, for any reason, is undone to default, and bypass availability to off.
  */
-export const revert = Effect.fn("PermissionMode.revert")(function* (
-  bus: Bus.Interface,
-  db: Database.Interface["db"],
-  policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
-  sessionID: SessionSchema.ID,
-) {
+export const revert = Effect.fn("PermissionMode.revert")(function* (undo: Undo, sessionID: SessionSchema.ID) {
   yield* locks.withLock(sessionID)(
     Effect.gen(function* () {
       // Read as written and decoded here, so that an arming this build cannot read costs only its own session.
-      const row = yield* db
-        .select({ agent: SessionTable.agent, run: sql<string | null>`${SessionTable.permission_run}` })
+      const row = yield* undo.db
+        .select({
+          agent: SessionTable.agent,
+          directory: SessionTable.directory,
+          workspace_id: SessionTable.workspace_id,
+          run: sql<string | null>`${SessionTable.permission_run}`,
+        })
         .from(SessionTable)
         .where(eq(SessionTable.id, sessionID))
         .get()
@@ -190,21 +200,42 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (
       const restore = decodeRestore(row.run)
       if (Option.isNone(restore)) {
         yield* Effect.logWarning("unreadable run-scoped permission mode, undone to default", { sessionID })
-        return yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "default", source: "revert" })
-      }
-      // Decided when the undo runs, since policy can turn bypass off after the run's selection recorded its target.
-      const bypassOff = policy.current().restrictions.disable_bypass_permissions === true
-      const withheld = restore.value.mode === "bypass" && bypassOff
-      if (withheld)
-        yield* Effect.logWarning("a run's undo to bypass is turned off by organization policy, undone to default", {
+        return yield* undo.bus.publish(SessionEvent.PermissionModeSelected, {
           sessionID,
+          mode: "default",
+          source: "revert",
         })
-      const undo = [
+      }
+      // Decided when the undo runs, since policy, the folder's config or the server's process can turn a mode off after
+      // the run's selection recorded its target.
+      const inputs = {
+        process: undo.host,
+        policy: undo.policy.current(),
+        entries: yield* read(
+          undo.locations,
+          Location.Ref.make({
+            directory: AbsolutePath.make(row.directory),
+            workspaceID: row.workspace_id ?? undefined,
+          }),
+          sessionID,
+          "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+        ),
+        allowBypass: true,
+      }
+      const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
+      const refused = availability(target, inputs)
+      if (refused !== undefined)
+        yield* Effect.logWarning("a run's undo target is unavailable, undone to default", {
+          sessionID,
+          mode: target,
+          reason: refused.reason,
+        })
+      const reverted = [
         SessionEvent.PermissionModeSelected,
         {
           sessionID,
-          mode: withheld ? "default" : restore.value.mode,
-          allow_bypass: restore.value.allow_bypass && !bypassOff,
+          mode: refused === undefined ? target : "default",
+          allow_bypass: restore.value.allow_bypass && availability("bypass", inputs) === undefined,
           source: "revert",
         },
       ] as const
@@ -218,10 +249,10 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (
         row.agent === null ||
         (row.agent === PlanMode.agent) === (back === PlanMode.agent)
       )
-        return yield* bus.publishAll([undo])
-      yield* bus.publishAll([
+        return yield* undo.bus.publishAll([reverted])
+      yield* undo.bus.publishAll([
         [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
-        undo,
+        reverted,
       ])
     }),
   )
@@ -243,18 +274,14 @@ const decodeRestore = Schema.decodeUnknownOption(
  * Undoes every run's selection still armed. A server does this when it starts, before it resumes any execution: the
  * runs that made them ended with the server that stopped.
  */
-export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (
-  bus: Bus.Interface,
-  db: Database.Interface["db"],
-  policy: Context.Service.Shape<typeof ManagedPolicy.Service>,
-) {
-  const armed = yield* db
+export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (undo: Undo) {
+  const armed = yield* undo.db
     .select({ id: SessionTable.id })
     .from(SessionTable)
     .where(isNotNull(SessionTable.permission_run))
     .all()
     .pipe(Effect.orDie)
-  yield* Effect.forEach(armed, (row) => revert(bus, db, policy, row.id), { discard: true })
+  yield* Effect.forEach(armed, (row) => revert(undo, row.id), { discard: true })
 })
 
 /** Why a top-level session started in default instead of its configured mode, when it did. */
@@ -291,7 +318,16 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
 ) {
   const asks =
     input.requested === undefined || input.allowBypass === true || PermissionPolicy.switchable.includes(input.requested)
-  const entries = asks ? yield* read(locations, location, input.sessionID, input.requested === undefined) : []
+  const entries = asks
+    ? yield* read(
+        locations,
+        location,
+        input.sessionID,
+        input.requested === undefined
+          ? "location config was not read, so the session starts in the default permission mode"
+          : "location config could not be read, so no permission.mode statement of it applies to the requested mode",
+      )
+    : []
   const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
   const inputs = { process: host, policy: policy.current(), entries, allowBypass: true }
@@ -334,7 +370,7 @@ const read = Effect.fn("PermissionMode.read")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
   location: Location.Ref,
   sessionID: SessionSchema.ID,
-  unrequested: boolean,
+  warning: string,
 ) {
   return yield* Effect.scoped(
     Effect.gen(function* () {
@@ -345,12 +381,7 @@ const read = Effect.fn("PermissionMode.read")(function* (
         ).pipe(Effect.flatMap((config) => config.entries())),
       )
       if (Exit.isSuccess(read)) return read.value
-      yield* Effect.logWarning(
-        unrequested
-          ? "location config was not read, so the session starts in the default permission mode"
-          : "location config could not be read, so no permission.mode statement of it applies to the requested mode",
-        { sessionID, directory: location.directory },
-      )
+      yield* Effect.logWarning(warning, { sessionID, directory: location.directory })
       return []
     }),
   )
