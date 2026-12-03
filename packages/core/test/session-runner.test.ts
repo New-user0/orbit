@@ -13055,4 +13055,166 @@ describe("clients-ux-26 part 1 restart settle", () => {
         expect(reasoning?.providerMetadata).toEqual(streamed ? { openai: { signature: "sig_restart" } } : undefined)
       },
     )
+
+  // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
+  // unfinished row means nothing of it is in flight.
+  scenario("a subagent cut off by a restart after an earlier idle counts toward its parent's limit", function* (s) {
+    s.modelCost = [cheap]
+    s.modelCosts.set("replacement", [price])
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { maxCost: Money.USD.make(1) }, resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* insertSession(otherSessionID)
+    yield* s.db
+      .update(SessionTable)
+      .set({ parent_id: sessionID })
+      .where(eq(SessionTable.id, otherSessionID))
+      .run()
+      .pipe(Effect.orDie)
+    yield* s.session.prompt({ sessionID: otherSessionID, text: "First task", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+    yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID: otherSessionID, reason: "user" })
+    yield* s.session.prompt({ sessionID: otherSessionID, text: "x".repeat(40_000), resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+    const cut = yield* started(s, otherSessionID, expensive)
+    yield* s.llm.push(TestLLM.text("Answered", "after-idle-restart"))
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(limitOf(exit)).toBe("limit.cost")
+    expect(s.requests).toHaveLength(0)
+    const settled = yield* row(s, otherSessionID, cut)
+    expect(settled?.type === "assistant" ? settled.error?.type : "missing").toBe("aborted")
+  })
+
+  // The tool a cut-off subagent was running ends as aborted with its row. Control: a subagent that holds a claim
+  // settles its own tool when its drain starts, so the parent's drain leaves it running.
+  for (const claimed of [false, true])
+    scenario(`a subagent cut off by a restart has its running tool ${claimed ? "left running" : "failed"}`, function* (s) {
+      s.modelCost = [cheap]
+      yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const cut = yield* childOf(s)
+      const id = "restart-child-call"
+      yield* s.bus.publish(SessionEvent.Tool.Input.Started, {
+        sessionID: otherSessionID,
+        assistantMessageID: cut,
+        id,
+        name: "echo",
+      })
+      yield* s.bus.publish(SessionEvent.Tool.Input.Ended, {
+        sessionID: otherSessionID,
+        assistantMessageID: cut,
+        id,
+        text: '{"text":"x"}',
+      })
+      yield* s.bus.publish(SessionEvent.Tool.Called, {
+        sessionID: otherSessionID,
+        assistantMessageID: cut,
+        id,
+        input: { text: "x" },
+        executed: false,
+      })
+      if (claimed) yield* children.claimed(s, cut)
+      const toolOf = (message: SessionMessage.Info | undefined) =>
+        message?.type === "assistant"
+          ? message.content.find((part) => part.type === "tool" && part.id === id)
+          : undefined
+      const before = toolOf(yield* row(s, otherSessionID, cut))
+      expect(before?.type === "tool" ? before.state.status : "missing").toBe("running")
+      yield* s.llm.push(TestLLM.text("Answered", "after-tool-restart"))
+      yield* s.resume
+
+      const after = toolOf(yield* row(s, otherSessionID, cut))
+      expect(after?.type === "tool" ? after.state.status : "missing").toBe(claimed ? "running" : "error")
+    })
+})
+
+// FU-M4-293: the parent's drain reads the history only of a subagent that holds a row the restart settle takes, so a
+// parent with many finished subagents reads none of theirs. A subagent whose history cannot be decoded shows a read:
+// the settle logs that it could not settle it. Control: a cut-off subagent's history is read, so its bad row is logged.
+describe("clients-ux-26 part 1 restart settle reads", () => {
+  // The coordinator forks the drain when the layer is built, so the logger joins the layer rather than the test body.
+  const warnings: string[] = []
+  const readIt = testEffect(
+    layer.pipe(
+      Layer.provideMerge(
+        Logger.layer([
+          Logger.make(({ message }) => {
+            if (Array.isArray(message) && message[0] === "could not settle a subagent cut off by a restart")
+              warnings.push(message[0])
+          }),
+        ]),
+      ),
+    ),
+  )
+  const sessionModel = { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") }
+  const childStates = {
+    "cut off": (_s: Scenario, _id: SessionMessage.ID) => Effect.void,
+    // Between two steps: its response ended and nothing after it closed the busy period.
+    "between steps": (s: Scenario, id: SessionMessage.ID) =>
+      s.bus.publish(SessionEvent.Step.Ended, {
+        sessionID: otherSessionID,
+        assistantMessageID: id,
+        finish: "tool-calls",
+        cost: Money.USD.make(0.01),
+        tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    "waiting for a retry": (s: Scenario, id: SessionMessage.ID) =>
+      s.bus.publish(SessionEvent.RetryScheduled, {
+        sessionID: otherSessionID,
+        assistantMessageID: id,
+        attempt: 1,
+        at: 60_000,
+        error: { type: "provider.overloaded", message: "Overloaded" },
+      }),
+  } as const
+  for (const [state, read] of [
+    ["cut off", true],
+    ["between steps", false],
+    ["waiting for a retry", false],
+  ] as const)
+    readIt.effect(
+      `the parent's drain ${read ? "reads" : "does not read"} the history of a subagent ${state}`,
+      Effect.gen(function* () {
+        warnings.length = 0
+        const s = yield* setup
+        yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        yield* insertSession(otherSessionID)
+        yield* s.db
+          .update(SessionTable)
+          .set({ parent_id: sessionID })
+          .where(eq(SessionTable.id, otherSessionID))
+          .run()
+          .pipe(Effect.orDie)
+        yield* s.session.prompt({ sessionID: otherSessionID, text: "Child work", resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+        const response = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          sessionID: otherSessionID,
+          assistantMessageID: response,
+          agent: Agent.ID.make("build"),
+          model: sessionModel,
+          started: 0,
+        })
+        yield* childStates[state](s, response)
+        // A completed row that does not decode: reading the subagent's history fails on it.
+        yield* s.db
+          .insert(SessionMessageTable)
+          .values({
+            id: SessionMessage.ID.create(),
+            session_id: otherSessionID,
+            type: "assistant",
+            seq: 1_000_000,
+            time_created: 0,
+            data: { time: { created: 0, completed: 0 } } as never,
+          })
+          .run()
+          .pipe(Effect.orDie)
+        yield* s.llm.push(TestLLM.text("Answered", "after-read-restart"))
+        yield* s.resume
+
+        expect(s.requests).toHaveLength(1)
+        expect(warnings).toHaveLength(read ? 1 : 0)
+      }),
+    )
 })
