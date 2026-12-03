@@ -767,15 +767,15 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
       if (rows.length === 0) return
+      // A message row belongs to its Session (the delete cascades), so a Session with rows to settle is there.
+      const session = yield* store.get(sessionID)
+      if (!session) return
       const messages = yield* store.context(sessionID)
       const busy = messages.findLastIndex((message) => message.type === "idle") + 1
-      const session = yield* store.get(sessionID)
-      const resolved = session
-        ? yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined))
-        : undefined
+      const resolved = yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined))
       const model =
         resolved?.ref ??
-        session?.model ??
+        session.model ??
         messages.findLast((message): message is SessionMessage.Assistant => message.type === "assistant")?.model
       for (const row of rows) {
         const message = yield* SessionHistory.decodeMessageRow(row)
