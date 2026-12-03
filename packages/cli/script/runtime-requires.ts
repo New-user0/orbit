@@ -27,9 +27,10 @@ import type { BunPlugin } from "bun"
  * in verify-artifact.ts, and the build fails on any other one (`verifyExternals`) and on a static import of a `//` or URL
  * specifier. It also fails on each lookup in the source of an input that the bundler did not resolve, whatever its
  * argument, unless `lookupsInDependencies` below holds it with its reason (`verifyRuntimeLookups` in
- * runtime-lookups.ts). Neither check sees a loader that the source reaches through a name it computes and binds to a
- * name that is not a loader's (`const load = globalThis[name]`), or code built from a string (`eval`, `new Function`),
- * so look for those in the unminified bundle when a dependency changes (FU-M6-005 in docs/follow-ups.md).
+ * runtime-lookups.ts, whose loaders are those that runtime-surface.ts classifies). Neither check sees a loader that the
+ * source reaches through reflection (`const load = globalThis[name]`, `Object.getPrototypeOf`), or code built from a
+ * string or bytes (`eval`, `new Function`, `node:vm`, `WebAssembly`), so look for those in the unminified bundle when a
+ * dependency changes (FU-M6-005 in docs/follow-ups.md).
  */
 const replacements = [
   {
@@ -62,7 +63,8 @@ const replacements = [
 /**
  * The lookups in the CLI's graph that the rules of `verifyRuntimeLookups` (runtime-lookups.ts) fail, and why each loads
  * nothing from the folder the binary starts in. The check denies every lookup that the bundler did not resolve, so a
- * computed name, a resolver, a `Worker` or a `dlopen` passes only through an entry here. Each entry names the end of one
+ * computed name, a resolver, a `Worker`, a `dlopen` or another loader of runtime-surface.ts passes only through an entry
+ * here, and so does a use of an owner it follows that it cannot follow further. Each entry names the end of one
  * input's path (so it covers each copy of a package that ends there) and the exact lookup, as the build's error prints
  * it. Another lookup in the same input fails until an entry of its own gives its reason, and "the cli build graph has no
  * external outside the table" fails on an entry that no input of the graph uses.
@@ -109,10 +111,25 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
       `dlopen("kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" }, GetLastError: { args: [], retu`,
     ],
   ),
+  ...held(
+    "Orbit's SQLite client offers loadExtension because @effect/sql's clients do; no code of Orbit calls it",
+    ["packages/core/src/database/sqlite.bun.ts", "native.loadExtension(path)"],
+    ["packages/core/src/database/sqlite.bun.ts", "_.loadExtension(path)"],
+  ),
   // OpenTUI, the terminal UI's renderer.
   ...held(
     "OpenTUI asks for node:ffi only when the runtime is not Bun, so the compiled binary never asks for it; Bun would look a node: name that it does not know up in the folder's node_modules",
     ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", `requireModule("node:ffi")`],
+  ),
+  ...held(
+    "hands bun:ffi to OpenTUI's backend, which reads only its dlopen (each call held below), JSCallback, ptr, suffix and toArrayBuffer",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", 'createBunBackend(requireModule("bun:ffi"))'],
+  ),
+  ...["chunk-bun-sjw2d9bq.js", "parser.worker.js"].flatMap((file) =>
+    held("OpenTUI's getBuiltinModule, which the file calls only with node:worker_threads, node:path and node:url", [
+      `node_modules/@opentui/core/${file}`,
+      "loader(id)",
+    ]),
   ),
   ...held(
     "OpenTUI's importModule, which the file calls only with bun:ffi, and with node:ffi when the runtime is not Bun",
@@ -234,6 +251,17 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
       `((v, w) => (v = v.split("."), w = w.split("."), +v[0] > +w[0] || v[0] == w[0] && +v[1] >= +w[1]))(process.versions.node,`,
     ]),
   ),
+  ...["plugins.js", "configuration.js"].flatMap((file) =>
+    held(
+      "Babel's fallback resolver for a Node older than 8.9, which the version test above never takes; it finds plugins, presets and config files that the solid transform does not ask for",
+      [`node_modules/@babel/core/lib/config/files/${file}`, 'M = require("module")'],
+      [`node_modules/@babel/core/lib/config/files/${file}`, "M._findPath(r, M._nodeModulePaths(b).concat(b))"],
+    ),
+  ),
+  ...held(
+    "Babel's lazy getters each return the module they require; the one of node:module is read only for builtinModules",
+    ["node_modules/@babel/core/lib/vendor/import-meta-resolve.js", "return data;"],
+  ),
   ...held(
     "a method of Babel's import builder named require, which writes a require into the code it generates and loads nothing",
     ["node_modules/@babel/helper-module-imports/lib/import-injector.js", "builder.require()"],
@@ -256,6 +284,25 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ],
     ["node_modules/browserslist/node.js", "require('caniuse-lite/data/regions/' + code + '.js')"],
     ["node_modules/browserslist/node.js", "require('caniuse-lite/data/features/' + name + '.js')"],
+  ),
+  ...held(
+    "registers OpenTUI's runtime plugin, which maps the modules that a terminal UI plugin imports to the binary's own objects and transforms its JSX; the loader of a terminal UI plugin is gated on trust (class 1), and the lookups of the runtime plugin are held on their own",
+    [
+      "node_modules/@opentui/solid/scripts/runtime-plugin-support-configure.js",
+      'import { plugin as registerBunPlugin } from "bun";',
+    ],
+    ["node_modules/@opentui/solid/scripts/solid-plugin.js", 'import { plugin as registerBunPlugin } from "bun";'],
+  ),
+  ...held("drizzle asks for node:crypto, a module of the runtime", [
+    "node_modules/drizzle-orm/cache/core/cache.js",
+    'globalThis.process?.getBuiltinModule?.("node:crypto")',
+  ]),
+  ...held(
+    "provider-utils asks for node:module and node:dns, the two ids its one caller gives, and only when the runtime is Node, which the compiled binary is not",
+    [
+      "node_modules/@ai-sdk/provider-utils/dist/index.mjs",
+      "processWithBuiltins == null ? void 0 : processWithBuiltins.getBuiltinModule",
+    ],
   ),
   ...held(
     "npmPath is the folder above the URL of packages/util/src/npm-config.ts, inside the binary, so this names no file of the folder the binary starts in",

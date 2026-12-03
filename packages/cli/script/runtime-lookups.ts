@@ -3,6 +3,7 @@ import path from "node:path"
 import type { BuildMetafile } from "bun"
 import ts from "typescript"
 import { lookupsInDependencies } from "./runtime-requires"
+import { inertModules, runtimeModules, runtimeSurface } from "./runtime-surface"
 
 /**
  * Fails when a module of the build reaches a loader or a resolver of the runtime in a way that the bundler did not
@@ -16,19 +17,23 @@ import { lookupsInDependencies } from "./runtime-requires"
  *   and that kind, the name that the argument spells with string literals, parentheses and `+`: the bundler resolved
  *   it, and `verifyExternals` judges what it left to the runtime.
  * - A call of any other `require`, of `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns
- *   or its `.resolve`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, pass when their one argument is a
- *   plain string literal that names a module of the runtime.
- * - `new Worker(...)` and `dlopen(...)` pass only through an entry.
+ *   or its `.resolve`, of `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, pass when
+ *   their one argument is a plain string literal that names a module of the runtime.
+ * - Every other loader passes only through an entry.
  *
- * The loaders are `require`, `createRequire`, `Worker`, `dlopen`, `resolveSync` and `Bun`: a name, a member of that
- * name (`.x` or `["x"]`), an import or destructuring renamed from one, or a name that a declaration anywhere in the
- * same file binds one to. A name is held as its loader even where a parameter or a declaration of its own shadows it.
- * A loader also passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`, and `Bun` for
- * any member but `resolve` or in a destructuring that does not take `resolve`.
+ * The loaders are the members that runtime-surface.ts classifies as loaders. One of them is a name, a member of that
+ * name (`.x` or `["x"]`), an import or destructuring renamed from one, or a name that a declaration anywhere in the same
+ * file binds one to. A name is held as its loader even where a parameter or a declaration of its own shadows it. A
+ * loader also passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`.
+ * An owned loader (`cc`, `Bun.build`) fails where it is read from its owner. The check follows such an owner from its
+ * module's specifier, from a member that is the owner (`default`, `Bun`), and through an import, a destructuring, a
+ * binding, a `require`, an `await import()` or `getBuiltinModule`; any other use of it fails. A module of the runtime
+ * passes only when runtime-surface.ts classifies it.
  * `import.meta` passes only as a read of a name in `metaReads`, a destructuring of only those names, or one of the
- * calls above. Every other use (an argument, a return, an assignment, a property value, an export under another name,
- * `.call`, parentheses or a comma around it) fails, because the loader leaves what the check can follow. Returns the
- * entries whose lookup is in the sources of the build, whether the entry held it or the metafile listed it.
+ * calls above. Every other use (an argument, a return, an assignment, a property value, an export under another name
+ * or in an exported declaration, `.call`, parentheses or a comma around it) fails, because the loader leaves what the
+ * check can follow. Returns the entries whose lookup is in the sources of the build, whether the entry held it or the
+ * metafile listed it.
  */
 export async function verifyRuntimeLookups(metafile: BuildMetafile) {
   const held = new Set<(typeof lookupsInDependencies)[number]>()
@@ -68,7 +73,27 @@ export async function verifyRuntimeLookups(metafile: BuildMetafile) {
 const script = /\.[cm]?[jt]sx?$/
 // The names the metafile lists for one input, each as `<kind> <name>`, and the lookups that passed for being listed.
 type Listed = { names: ReadonlySet<string>; seen: string[] }
-const loaders = new Set(["require", "createRequire", "Worker", "dlopen", "resolveSync", "Bun"])
+const members = Object.values(runtimeSurface).flatMap((entry) => Object.entries(entry.members))
+// The loaders that fail by their name, through whatever object they are read.
+const loaders = new Set(members.flatMap(([name, kind]) => (kind === "loader" ? [name] : [])))
+// The loaders that pass a plain string literal naming a module of the runtime; the first two return that module.
+const moduleLoaders = new Set(["require", "getBuiltinModule", "resolveSync"])
+// The entries that the check follows, which are those that hold an owned loader.
+const followed = new Set(
+  Object.entries(runtimeSurface).flatMap(([key, entry]) =>
+    Object.values(entry.members).includes("owned loader") ? [key] : [],
+  ),
+)
+// A followed entry that an entry the check does not follow holds is found by its name, wherever it is read (`Bun`).
+const namedOwners = new Map(
+  Object.entries(runtimeSurface).flatMap(([key, entry]) =>
+    followed.has(key)
+      ? []
+      : Object.entries(entry.members).flatMap(([name, kind]) =>
+          typeof kind === "object" && followed.has(kind.owner) ? [[name, kind.owner] as const] : [],
+        ),
+  ),
+)
 const metaReads = new Set(["url", "dir", "dirname", "file", "filename", "path", "main", "env"])
 // Members that load nothing. A `.require` read from one of them is a loader of its own.
 const loaderReads = new Set(["cache", "extensions", "main"])
@@ -84,8 +109,8 @@ function lookups(text: string, file: string, listed: Listed) {
   const errors = (source as ts.SourceFile & { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics
   if (errors.length > 0)
     return [`a file that does not parse (${ts.flattenDiagnosticMessageText(errors[0].messageText, " ")})`]
-  // The names that hold a loader in this file, each with the loader it holds. A pass may find another one assigned, so
-  // the passes run until none is new.
+  // The names that hold a loader or a followed owner in this file, each with what it holds. A pass may find another one
+  // assigned, so the passes run until none is new.
   const aliases = new Map<string, string>()
   while (true) {
     const known = aliases.size
@@ -96,8 +121,10 @@ function lookups(text: string, file: string, listed: Listed) {
           ? metaUse(node)
           : undefined
         : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
-          ? loads(node, true, listed, "dynamic-import")
-          : judged(node, aliases, listed)
+          ? (loads(node, true, listed, "dynamic-import") ?? imports(node, aliases))
+          : ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isImportEqualsDeclaration(node)
+            ? declared(node, aliases)
+            : judged(node, aliases, listed)
       if (refused) found.push(refused)
       ts.forEachChild(node, visit)
     }
@@ -106,7 +133,7 @@ function lookups(text: string, file: string, listed: Listed) {
   }
 }
 
-// What the rules say of `node` when it names a loader, after recording a loader that it renames.
+// What the rules say of `node` when it names a loader or a followed owner, after recording one that it renames.
 function judged(node: ts.Node, aliases: Map<string, string>, listed: Listed) {
   const renamed = renamedLoader(node)
   if (renamed) aliases.set(renamed.name, renamed.loader)
@@ -133,22 +160,26 @@ function metaUse(node: ts.MetaProperty) {
   return loads(call, true)
 }
 
-// The local name that an import or a destructuring gives a loader under another name, and that loader.
+// The local name that an import or a destructuring gives a loader or a named owner under another name, and what it is.
 function renamedLoader(node: ts.Node) {
   if (!(ts.isImportSpecifier(node) || ts.isBindingElement(node)) || !node.propertyName) return
-  const loader = keyText(node.propertyName)
-  if (loader === undefined || !loaders.has(loader) || !ts.isIdentifier(node.name)) return
+  const name = keyText(node.propertyName)
+  const loader = name === undefined ? undefined : named(name)
+  if (loader === undefined || !ts.isIdentifier(node.name)) return
   return { name: node.name.text, loader }
 }
 
-/** The loader that `node` names, or undefined. */
+/** The loader or followed owner that `name` names wherever it is read. */
+function named(name: string) {
+  return loaders.has(name) ? name : namedOwners.get(name)
+}
+
+/** The loader or followed owner that `node` names, or undefined. */
 function loaderOf(node: ts.Node, aliases: Map<string, string>) {
   if (ts.isIdentifier(node))
-    return isReference(node, aliases)
-      ? (aliases.get(node.text) ?? (loaders.has(node.text) ? node.text : undefined))
-      : undefined
+    return isReference(node, aliases) ? (aliases.get(node.text) ?? named(node.text)) : undefined
   const name = memberName(node)
-  return name !== undefined && loaders.has(name) ? name : undefined
+  return name === undefined ? undefined : named(name)
 }
 
 // The name of the member that `node` reads, when the source fixes it.
@@ -189,38 +220,161 @@ function judge(
   listed: Listed | undefined,
   aliases: Map<string, string>,
 ): string | undefined {
+  if (followed.has(loader)) return owned(reference, loader, aliases)
   const parent = reference.parent
   if (ts.isTypeOfExpression(parent)) return
   if (ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken) return
   if (calls(parent, reference)) {
     // `createRequire` returns a `require` that the bundler does not follow.
     if (loader === "createRequire") return judge(parent, "require", undefined, aliases)
-    return loads(parent, loader === "require" || loader === "resolveSync", listed, "require-call")
+    return (
+      loads(parent, moduleLoaders.has(loader), listed, "require-call") ??
+      (loader === "resolveSync" ? undefined : obtained(parent, aliases))
+    )
   }
   if (
     (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
     parent.expression === reference
   ) {
-    const member = memberName(parent)
-    if (member === "resolve" && (loader === "require" || loader === "Bun"))
+    if (memberName(parent) === "resolve" && loader === "require")
       return calls(parent.parent, parent) ? loads(parent.parent, true, listed, "require-resolve") : shown(parent.parent)
-    // `Bun.resolveSync` is judged as a loader of its own.
-    if (loader === "Bun" && member !== undefined) return
     // The loader cannot be the name of the member, which is a loader of its own.
     if (ts.isPropertyAccessExpression(parent) && loaderReads.has(parent.name.text)) return
   }
-  // A destructuring of `Bun` that does not take `resolve` by its own name leaves only members that look nothing up, and
-  // `resolveSync`, which is a loader of the file by its name or by the one it is renamed to.
-  if (loader === "Bun" && ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name))
+  // A declaration that binds the loader to a name makes that name a loader of the file, so each use of it is judged.
+  return bound(parent, loader, aliases)
+}
+
+/**
+ * What the rules say of a use of `owner`, an entry that holds an owned loader: a read of a member that is not one, a
+ * destructuring that takes none, and a binding to a name, which the check then follows, pass.
+ */
+function owned(reference: ts.Node, owner: string, aliases: Map<string, string>): string | undefined {
+  const parent = reference.parent
+  if (ts.isTypeOfExpression(parent)) return
+  if (ts.isPrefixUnaryExpression(parent) && parent.operator === ts.SyntaxKind.ExclamationToken) return
+  // A statement that drops the owner, such as a `require` of the module for its effect, hands it to nothing.
+  if (ts.isExpressionStatement(parent)) return
+  const ownerMembers = runtimeSurface[owner].members
+  if (
+    (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+    parent.expression === reference
+  ) {
+    const member = memberName(parent)
+    if (member === undefined) return shown(parent)
+    const kind = ownerMembers[member]
+    if (kind === "owned loader") {
+      if (ts.isTypeOfExpression(parent.parent)) return
+      // `Bun.resolve` returns a path, as `require.resolve` does.
+      if (owner === "Bun" && member === "resolve")
+        return calls(parent.parent, parent) ? loads(parent.parent, true) : shown(parent.parent)
+      return shown(calls(parent.parent, parent) ? parent.parent : parent)
+    }
+    if (typeof kind === "object" && followed.has(kind.owner)) return owned(parent, kind.owner, aliases)
+    return
+  }
+  // A destructuring follows each owner it takes, and fails when it takes an owned loader out of its owner.
+  if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name))
     return parent.name.elements.every((element) => {
       const key = element.dotDotDotToken ? undefined : keyText(element.propertyName ?? element.name)
-      return key !== undefined && key !== "resolve"
+      const kind = key === undefined ? "owned loader" : ownerMembers[key]
+      if (kind === "owned loader") return false
+      if (typeof kind !== "object" || !followed.has(kind.owner)) return true
+      if (!ts.isIdentifier(element.name)) return false
+      aliases.set(element.name.text, kind.owner)
+      return true
     })
       ? undefined
       : shown(parent)
-  // A declaration that binds the loader to a name makes that name a loader of the file, so each use of it is judged.
+  return bound(parent, owner, aliases)
+}
+
+// Binds `held` to the name a declaration gives it, which the check then follows, or fails on any other use.
+function bound(parent: ts.Node, held: string, aliases: Map<string, string>) {
   if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name)) return shown(parent)
-  aliases.set(parent.name.text, loader)
+  // An exported declaration passes the name on to the modules that import it, where the check would not know it.
+  const statement = parent.parent.parent
+  if (
+    ts.isVariableStatement(statement) &&
+    statement.modifiers?.some((item) => item.kind === ts.SyntaxKind.ExportKeyword)
+  )
+    return shown(parent)
+  aliases.set(parent.name.text, held)
+}
+
+/**
+ * What the rules say of the module that a call of `require` or `getBuiltinModule` returns, when its one argument names
+ * a module of the runtime: one that runtime-surface.ts does not classify fails, and one the check follows is judged as
+ * that owner.
+ */
+function obtained(call: ts.CallExpression | ts.NewExpression, aliases: Map<string, string>) {
+  const argument = call.arguments?.[0]
+  if (!argument || !ts.isStringLiteralLike(argument) || !isBuiltin(argument.text)) return
+  const entry = runtimeEntry(argument.text)
+  if (entry === undefined) return shown(call)
+  if (followed.has(entry)) return owned(call, entry, aliases)
+}
+
+// The same for an `import()`, whose promise is followed only through `await`.
+function imports(call: ts.CallExpression, aliases: Map<string, string>) {
+  const argument = call.arguments[0]
+  if (!ts.isStringLiteralLike(argument) || !isBuiltin(argument.text)) return
+  const entry = runtimeEntry(argument.text)
+  if (entry === undefined) return shown(call)
+  if (!followed.has(entry)) return
+  return ts.isAwaitExpression(call.parent) ? owned(call.parent, entry, aliases) : shown(call)
+}
+
+/**
+ * What the rules say of an import or an export from a module of the runtime: one that runtime-surface.ts does not
+ * classify fails, and for one the check follows, each owner imported is followed, and an import of an owned loader, or
+ * an export of one or of an owner, fails.
+ */
+function declared(
+  node: ts.ImportDeclaration | ts.ExportDeclaration | ts.ImportEqualsDeclaration,
+  aliases: Map<string, string>,
+) {
+  const specifier = ts.isImportEqualsDeclaration(node)
+    ? ts.isExternalModuleReference(node.moduleReference)
+      ? node.moduleReference.expression
+      : undefined
+    : node.moduleSpecifier
+  const typeOnly = ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly
+  if (!specifier || !ts.isStringLiteral(specifier) || !isBuiltin(specifier.text) || typeOnly) return
+  const entry = runtimeEntry(specifier.text)
+  if (entry === undefined) return shown(node)
+  if (!followed.has(entry)) return
+  const ownerMembers = runtimeSurface[entry].members
+  // What an imported or exported member is: `taken` for an owned loader or a followed owner, which an export passes on.
+  const taken = (member: string) => {
+    const kind = ownerMembers[member]
+    return kind === "owned loader" || (typeof kind === "object" && followed.has(kind.owner))
+  }
+  if (ts.isExportDeclaration(node))
+    return !node.exportClause ||
+      ts.isNamespaceExport(node.exportClause) ||
+      node.exportClause.elements.some((element) => taken(keyText(element.propertyName ?? element.name) ?? ""))
+      ? shown(node)
+      : undefined
+  if (ts.isImportEqualsDeclaration(node)) return void aliases.set(node.name.text, entry)
+  const clause = node.importClause
+  if (!clause) return
+  const imported = ownerMembers.default
+  if (clause.name && typeof imported === "object") aliases.set(clause.name.text, imported.owner)
+  const bindings = clause.namedBindings
+  if (!bindings) return
+  if (ts.isNamespaceImport(bindings)) return void aliases.set(bindings.name.text, entry)
+  for (const element of bindings.elements) {
+    const kind = element.isTypeOnly ? undefined : ownerMembers[keyText(element.propertyName ?? element.name) ?? ""]
+    if (kind === "owned loader") return shown(node)
+    if (typeof kind === "object" && followed.has(kind.owner)) aliases.set(element.name.text, kind.owner)
+  }
+}
+
+// The entry of runtime-surface.ts that a module of the runtime is, or undefined when that file does not classify it.
+function runtimeEntry(name: string) {
+  const canonical = name.replace(/^node:/, "")
+  return runtimeModules[canonical] ?? (canonical in inertModules ? "" : undefined)
 }
 
 function calls(node: ts.Node, callee: ts.Node): node is ts.CallExpression | ts.NewExpression {
@@ -230,7 +384,7 @@ function calls(node: ts.Node, callee: ts.Node): node is ts.CallExpression | ts.N
 /**
  * The text of a call of a loader, unless it has one argument, is not called with `?.`, and that argument either spells a
  * name the metafile lists for the input with `kind`, or is a plain string literal that names a module of the runtime
- * and the loader loads modules.
+ * that runtime-surface.ts classifies, and the loader loads modules.
  */
 function loads(call: ts.CallExpression | ts.NewExpression, modules: boolean, listed?: Listed, kind?: string) {
   const args = call.arguments ?? []
@@ -239,7 +393,8 @@ function loads(call: ts.CallExpression | ts.NewExpression, modules: boolean, lis
   if ((args.length !== 1 && !attributes) || (ts.isCallExpression(call) && call.questionDotToken)) return shown(call)
   const name = spelled(args[0])
   if (listed && name !== undefined && listed.names.has(`${kind} ${name}`)) return void listed.seen.push(shown(call))
-  if (modules && ts.isStringLiteralLike(args[0]) && isBuiltin(args[0].text)) return
+  if (modules && ts.isStringLiteralLike(args[0]) && isBuiltin(args[0].text) && runtimeEntry(args[0].text) !== undefined)
+    return
   return shown(call)
 }
 

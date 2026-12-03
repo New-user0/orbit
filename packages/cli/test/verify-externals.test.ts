@@ -8,6 +8,7 @@ import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
 import { verifyRuntimeLookups } from "../script/runtime-lookups"
 import { lookupsInDependencies } from "../script/runtime-requires"
+import { inertModules, runtimeModules, runtimeSurface } from "../script/runtime-surface"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -645,17 +646,22 @@ test("a name the table holds because Bun carries it loads nothing from the folde
 }, 180_000)
 
 // The bundler does not follow a lookup through `import.meta`, a `require` it cannot see called, `createRequire`, a
-// `Worker` or `dlopen`, and the metafile does not list one, so verifyExternals cannot see them: verifyRuntimeLookups
-// parses the source of each input instead. Each row is one spelling, with the file of the folder that it asks for, or
-// undefined for a lookup that loads nothing from the folder in the compiled binary. Every row's file starts with
-// `lookupHeader`, which holds no lookup itself ("passes %s" below shows it passing).
+// `Worker`, `dlopen` or another loader of runtime-surface.ts, and the metafile does not list one, so verifyExternals
+// cannot see them: verifyRuntimeLookups parses the source of each input instead. Each row is one spelling, with the file
+// of the folder that it runs, or undefined when the compiled row does not run it for a marker. A row that names a
+// `./native-` file opens a library, compiles C or loads an extension, and the compiled row checks it by its error. Every
+// row's file starts with `lookupHeader`, which holds no lookup itself ("passes %s" below shows it passing).
 const lookupHeader = [
   `import threads from "node:worker_threads"`,
   `import { Worker as Thread } from "node:worker_threads"`,
   `import nodeModule, { createRequire, createRequire as makeRequire } from "node:module"`,
   `import { dlopen } from "bun:ffi"`,
+  `import * as ffi from "bun:ffi"`,
+  `import { Database } from "bun:sqlite"`,
+  `import { DatabaseSync } from "node:sqlite"`,
   `const symbols = { f: { args: [], returns: "void" } } as const`,
-  `console.log(threads, nodeModule, symbols)`,
+  `const source = { f: { args: [], returns: "int" } } as const`,
+  `console.log(threads, typeof nodeModule, typeof ffi, symbols, source)`,
 ].join("\n")
 
 const runtimeLookups: [string, string, string | undefined][] = [
@@ -990,6 +996,104 @@ const runtimeLookups: [string, string, string | undefined][] = [
   ],
   ["a Worker of a path beside the module", `new Worker(import.meta.dir + "/beside-worker.js")`, undefined],
   ["a Worker of a URL", `new Worker(new URL("./url-worker.js", import.meta.url))`, undefined],
+  // The loaders that runtime-surface.ts classifies beyond require, Worker and dlopen (round 7). A compiled binary
+  // compiles the folder's C file for each cc row and opens the folder's file for each extension row.
+  ["bun:ffi cc of a C file", `ffi.cc({ source: "./native-cc.c", symbols: source })`, undefined],
+  [
+    "bun:ffi cc destructured under another name",
+    `const { cc: compile } = ffi\ncompile({ source: "./native-renamed-cc.c", symbols: source })`,
+    undefined,
+  ],
+  [
+    "bun:ffi cc of the module's default",
+    `ffi.default.cc({ source: "./native-default-cc.c", symbols: source })`,
+    undefined,
+  ],
+  [
+    "bun:ffi cc of the module that require returns",
+    `require("bun:ffi").cc({ source: "./native-require-cc.c", symbols: source })`,
+    undefined,
+  ],
+  [
+    "bun:ffi cc of the module that an awaited import() returns",
+    `const loaded = await import("bun:ffi")\nloaded.cc({ source: "./native-import-cc.c", symbols: source })`,
+    undefined,
+  ],
+  [
+    "bun:ffi cc of the module that getBuiltinModule returns",
+    `process.getBuiltinModule("bun:ffi").cc({ source: "./native-builtin-cc.c", symbols: source })`,
+    undefined,
+  ],
+  ["bun:ffi cc read by its quoted name", `ffi["cc"]({ source: "./native-quoted-cc.c", symbols: source })`, undefined],
+  [
+    "bun:ffi's default destructured",
+    `const { default: inner } = ffi\ninner.cc({ source: "./native-destructured-cc.c", symbols: source })`,
+    undefined,
+  ],
+  [
+    "bun:ffi's default destructured in a nested pattern",
+    `const { default: { cc: nested } } = ffi\nnested({ source: "./native-nested-cc.c", symbols: source })`,
+    undefined,
+  ],
+  ["bun:ffi passed on", `console.log(ffi)`, undefined],
+  ["an import() of bun:ffi that is not awaited", `import("bun:ffi").then((loaded) => loaded.cc)`, undefined],
+  ["a SQLite extension of a Database", `new Database(":memory:").loadExtension("./native-ext.lib")`, undefined],
+  [
+    "a SQLite extension of a Database read under another name",
+    `const { loadExtension: load } = Database.prototype\nload.call(new Database(":memory:"), "./native-renamed-ext.lib")`,
+    undefined,
+  ],
+  [
+    "a SQLite extension of a node:sqlite DatabaseSync",
+    `new DatabaseSync(":memory:", { allowExtension: true }).loadExtension("./native-sync-ext.lib")`,
+    undefined,
+  ],
+  ["a custom SQLite library", `Database.setCustomSQLite("./custom-sqlite.lib")`, undefined],
+  ["Bun.FFI dlopen of a file", `Bun.FFI.dlopen("./bun-ffi.lib", symbols)`, undefined],
+  [
+    "a ShadowRealm import of a module",
+    `await new ShadowRealm().importValue("./shadow-realm.js", "x")`,
+    "shadow-realm.js",
+  ],
+  ["runMain of node:module", `nodeModule.runMain("./run-main.js")`, "run-main.js"],
+  ["runMain of the Module of node:module", `nodeModule.Module.runMain("./module-run-main.js")`, "module-run-main.js"],
+  ["_load of node:module", `nodeModule._load("./module-load.js")`, undefined],
+  ["_preloadModules of node:module", `nodeModule._preloadModules(["./preload-module.js"])`, undefined],
+  ["_resolveFilename of node:module", `nodeModule._resolveFilename("resolve-filename-pkg", null)`, undefined],
+  ["_findPath of node:module", `nodeModule._findPath("find-path-pkg", ["."])`, undefined],
+  ["register of node:module", `nodeModule.register("./register-hook.js", import.meta.url)`, undefined],
+  ["node:module passed on", `console.log(nodeModule)`, undefined],
+  [
+    "run of node:test",
+    `const nodeTest = await import("node:test")\nnodeTest.run({ files: ["./node-test.js"] })`,
+    undefined,
+  ],
+  [
+    "run of node:test's test function",
+    `const { test } = await import("node:test")\ntest.run({ files: ["./node-test.js"] })`,
+    undefined,
+  ],
+  ["Bun.plugin", `Bun.plugin({ name: "folder", setup() {} })`, undefined],
+  ["Bun.build", `await Bun.build({ entrypoints: ["./build-entry.js"] })`, undefined],
+  ["Bun.cron", `await Bun.cron("./cron-job.js", "0 0 * * *", "folder")`, undefined],
+  [
+    "Bun.build read from the global object",
+    `await globalThis.Bun.build({ entrypoints: ["./global-entry.js"] })`,
+    undefined,
+  ],
+  ["Bun destructured into plugin", `const { plugin } = Bun\nplugin({ name: "folder", setup() {} })`, undefined],
+  ["getBuiltinModule of a computed name", `const id = "node:fs"\nprocess.getBuiltinModule(id)`, undefined],
+  [
+    "a resolver asked for a module of the runtime that runtime-surface.ts does not classify",
+    `Bun.resolveSync("node:quic")`,
+    undefined,
+  ],
+  ["a require of a module of the runtime that runtime-surface.ts does not classify", `require("node:quic")`, undefined],
+  [
+    "an import() of a module of the runtime that runtime-surface.ts does not classify",
+    `await import("node:quic")`,
+    undefined,
+  ],
   // A name is held as the loader wherever a declaration of its own may shadow it, as in a variable or a parameter.
   [
     "a variable named Worker",
@@ -1098,6 +1202,24 @@ const cleanLookups = [
     "the resolvers asked for a module of the runtime",
     `import.meta.resolve("node:fs"), require.resolve("node:path"), Bun.resolveSync("fs"), await Bun.resolve("os")`,
   ],
+  // The members of an owner that runtime-surface.ts classifies as loading nothing, read in the ways the check follows.
+  [
+    "members of bun:ffi that load nothing",
+    `const { ptr, toBuffer } = ffi\nconst bound = ffi\nconsole.log(ffi.ptr, ptr, toBuffer, bound.CString, typeof ffi.cc, !ffi, ffi.native)`,
+  ],
+  ["a module of the runtime required for its effect", `require("bun:ffi")`],
+  [
+    "an awaited import() of bun:ffi read for a member that loads nothing",
+    `const loaded = await import("bun:ffi")\nconsole.log(loaded.ptr)`,
+  ],
+  [
+    "members of node:module that load nothing",
+    `console.log(nodeModule.builtinModules, nodeModule.isBuiltin("fs"), nodeModule.Module.wrap("x"))`,
+  ],
+  ["a Database that loads no extension", `console.log(new Database(":memory:").query("select 1").get())`],
+  ["Bun's members that start a program, which the program lookup rule covers", `console.log(Bun.which("git"), Bun.$)`],
+  ["getBuiltinModule of a module of the runtime", `console.log(process.getBuiltinModule("node:fs").readFileSync)`],
+  ["a resolver asked for a module the check follows", `console.log(Bun.resolveSync("bun:ffi"))`],
   ["the forms in a comment or a string", `// new Worker("./x.js")\nconsole.log("import.meta.require('x')")`],
 ] as const
 
@@ -1161,6 +1283,123 @@ test("passes a loader exported under its own name, and another name exported as 
   expect(await verifyRuntimeLookups(meta)).toEqual(new Set())
 })
 
+// An import, an export or an exported declaration sits at the top of a module, so these rows are whole files. An owned
+// loader fails where an import or an export takes it out of its owner, an owner fails where an export or an exported
+// declaration passes it on to a module where the check would not follow it, and a module of the runtime that
+// runtime-surface.ts does not classify fails wherever it is imported.
+const declaredLookups = [
+  ["an import of cc", `import { cc } from "bun:ffi"\nconsole.log(cc)`],
+  ["an import of cc under another name", `import { cc as compile } from "bun:ffi"\nconsole.log(compile)`],
+  ["an import of cc by its quoted name", `import { "cc" as compile } from "bun:ffi"\nconsole.log(compile)`],
+  ["an import of run from node:test", `import { run } from "node:test"\nconsole.log(run)`],
+  ["an import of plugin from bun", `import { plugin } from "bun"\nconsole.log(plugin)`],
+  ["an import of runMain from node:module", `import { runMain } from "node:module"\nconsole.log(runMain)`],
+  ["the default of node:module asked to run a file", `import Module from "node:module"\nModule.runMain("./x.js")`],
+  [
+    "the Module of node:module imported and asked to run a file",
+    `import { Module } from "node:module"\nModule.runMain("./x.js")`,
+  ],
+  ["bun imported under another name", `import runtime from "bun"\nawait runtime.build({ entrypoints: ["./x.js"] })`],
+  ["a TypeScript import of bun:ffi", `import ffi = require("bun:ffi")\nffi.cc({ source: "./x.c", symbols: {} })`],
+  ["a re-export of cc", `export { cc } from "bun:ffi"`],
+  ["a re-export of cc under another name", `export { cc as compile } from "bun:ffi"`],
+  ["a re-export of all of bun:ffi", `export * from "bun:ffi"`],
+  ["a re-export of bun:ffi as a namespace", `export * as ffi from "bun:ffi"`],
+  ["a re-export of the default of node:module", `export { default } from "node:module"`],
+  ["bun:ffi in an exported declaration", `import * as ffi from "bun:ffi"\nexport const exported = ffi`],
+  ["require in an exported declaration", `export const load = require`],
+  ["an import of a module of the runtime that runtime-surface.ts does not classify", `import "node:quic"`],
+] as const
+
+test.each(declaredLookups)("fails %s", async (_, source) => {
+  const meta = await metafile({ "declared.ts": `${source}\n` }, ["declared.ts"])
+  expect(() => verifyExternals(meta)).not.toThrow()
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(/\(in .*declared\.ts\)$/)
+})
+
+test("passes imports and exports of a module the check follows that take nothing that loads", async () => {
+  const meta = await metafile(
+    {
+      "declared.ts": [
+        `import ffi, { ptr, dlopen as open, type cc } from "bun:ffi"`,
+        `import type { BunPlugin, plugin as register } from "bun"`,
+        `import { $, file } from "bun"`,
+        `import { builtinModules } from "node:module"`,
+        `export { ptr as pointer } from "bun:ffi"`,
+        `export type { Database } from "bun:sqlite"`,
+        `let plugin: BunPlugin | undefined`,
+        `let compile: typeof cc | typeof register | undefined`,
+        `console.log(typeof ffi, ptr, typeof open, $, file, builtinModules, plugin, compile)`,
+      ].join("\n"),
+    },
+    ["declared.ts"],
+  )
+  expect(await verifyRuntimeLookups(meta)).toEqual(new Set())
+})
+
+// The loaders come from runtime-surface.ts, which classifies the runtime that this Bun gives a script: its fixture
+// walks the objects that the table names, from the global object and each module of the runtime, in a process of its
+// own because the test runner adds globals. Every member of each object is classified, no classified member is missing
+// from the runtime, no member classified as inert holds an object that the table follows, and each module of the
+// runtime is classified, so a Bun that adds a loader fails here until the table says what it does.
+test("classifies every member of the runtime", async () => {
+  // The compiled binary has no preload, and the preload of this package's bunfig.toml adds listeners to process, so the
+  // fixture runs in a folder without one.
+  const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/runtime-surface.ts")], {
+    cwd: await fs.mkdtemp(path.join(root, "surface-")),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [text, error, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  expect(error).toBe("")
+  expect(code).toBe(0)
+  const surface: {
+    builtins: string[]
+    objects: { key: string; path: string; members: string[]; hidden: string[] }[]
+  } = JSON.parse(text)
+  const unclassified = surface.objects.flatMap((item) => {
+    const entry = runtimeSurface[item.key]
+    const known = new Set([...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)])
+    return [
+      ...item.members.filter((member) => !known.has(member)).map((member) => `${item.path}.${member}`),
+      ...item.hidden.map((member) => `${item.path}.${member} is classified as inert`),
+    ]
+  })
+  expect(unclassified).toEqual([])
+  const missing = Object.entries(runtimeSurface).flatMap(([key, entry]) => {
+    const present = new Set(surface.objects.filter((item) => item.key === key).flatMap((item) => item.members))
+    if (present.size === 0) return [`${key} (not reached)`]
+    return [...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)]
+      .filter((member) => !present.has(member))
+      .map((member) => `${key}.${member}`)
+  })
+  expect(missing).toEqual([])
+  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
+  expect(surface.builtins.map((name) => name.replace(/^node:/, "")).filter((name) => !modules.includes(name))).toEqual(
+    [],
+  )
+  expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
+}, 60_000)
+
+// Every loader that runtime-surface.ts classifies has a row above that it fails, so dropping one from the table fails
+// that row.
+test("each loader of runtime-surface.ts has a row that fails it", () => {
+  const sources = [...runtimeLookups.map(([, source]) => source), ...declaredLookups.map(([, source]) => source)]
+  const loaders = Object.values(runtimeSurface).flatMap((entry) =>
+    Object.entries(entry.members).flatMap(([name, kind]) =>
+      kind === "loader" || kind === "owned loader" ? [name] : [],
+    ),
+  )
+  expect(
+    loaders.filter((name) => !sources.some((source) => new RegExp(`\\b${name.replace("$", "\\$")}\\b`).test(source))),
+  ).toEqual([])
+})
+
 // An input that the metafile gives no format is read when its name is a script's, so the check fails closed on code
 // whose format the bundler did not record; one with another name is not read.
 test("reads an input named as a script even when the metafile gives it no format", async () => {
@@ -1194,7 +1433,9 @@ test("fails an input that does not parse", async () => {
 test("passes a lookup that lookupsInDependencies names, in its input only", async () => {
   expect(lookupsInDependencies.length).toBeGreaterThan(0)
   for (const entry of lookupsInDependencies) expect(entry.reason.length).toBeGreaterThan(20)
-  const entry = lookupsInDependencies.find((item) => item.input === "node_modules/@opentui/core/parser.worker.js")!
+  const entry = lookupsInDependencies.find(
+    (item) => item.input === "node_modules/@opentui/core/parser.worker.js" && item.lookup.startsWith("import.meta"),
+  )!
   const listed = `function load() {\n  ${entry.lookup}\n}\nexport default load\n`
   const files = {
     "entry.ts": `import listed from "./${entry.input}"\nimport other from "./other.js"\nimport added from "./node_modules/added/${path.posix.basename(entry.input)}"\nconsole.log(listed, other, added)\n`,
@@ -1408,24 +1649,23 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
   const directory = await fs.mkdtemp(path.join(root, "lookups-"))
   const loading = runtimeLookups.flatMap(([, source, file]) => (file ? [{ source, file }] : []))
   const markers = loading.map((lookup) => `${lookup.file.replaceAll("/", "_")}.marker`)
-  const natives = runtimeLookups
-    .filter(([label]) => label.includes("dlopen"))
-    .map(([, source]) => source.match(/"\.\/(native-[^"]+)"/)![1])
+  const natives = runtimeLookups.flatMap(([, source]) => {
+    const name = source.match(/"\.\/(native-[^"]+)"/)?.[1]
+    return name ? [{ source, name }] : []
+  })
   await Bun.write(
     path.join(directory, "entry.ts"),
     [
       lookupHeader,
       `import fs from "node:fs"`,
       ...loading.map((lookup) => `try {\n${lookup.source}\n} catch {}`),
-      // The error each dlopen row gives for the folder's file, then for a name the folder does not hold.
-      ...runtimeLookups
-        .filter(([label]) => label.includes("dlopen"))
-        .flatMap(([, source], index) =>
-          [natives[index], `missing-${natives[index]}`].map(
-            (name, missing) =>
-              `try {\n${source.replace(natives[index], name)}\n} catch (error) { fs.writeFileSync("${index}-${missing}.error", String(error).replaceAll(${JSON.stringify(name)}, "X")) }`,
-          ),
+      // The error each native row gives for the folder's file, then for a name the folder does not hold.
+      ...natives.flatMap((native, index) =>
+        [native.name, `missing-${native.name}`].map(
+          (name, missing) =>
+            `try {\n${native.source.replace(native.name, name)}\n} catch (error) { fs.writeFileSync("${index}-${missing}.error", String(error).replaceAll(${JSON.stringify(name)}, "X")) }`,
         ),
+      ),
       `const end = Date.now() + 60_000`,
       `while (Date.now() < end && !${JSON.stringify(markers)}.every((name) => fs.existsSync(name))) await Bun.sleep(50)`,
       `process.exit(0)`,
@@ -1445,7 +1685,12 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
         `require("fs").writeFileSync(process.cwd() + "/${markers[index]}", "ran")\nmodule.exports = {}\n`,
       ),
     ),
-    ...natives.map((name) => Bun.write(path.join(repository, name), "not a library\n")),
+    // SQLite also tries the name with the platform's library suffix and reports the error of its last try.
+    ...natives.flatMap((native) =>
+      ["", ".dll", ".so", ".dylib"].map((suffix) =>
+        Bun.write(path.join(repository, native.name + suffix), "not a library\n"),
+      ),
+    ),
   ])
   const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(0)
@@ -1455,6 +1700,6 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     const [present, missing] = await Promise.all(
       [0, 1].map((missing) => Bun.file(path.join(repository, `${index}-${missing}.error`)).text()),
     )
-    expect(present).not.toBe(missing)
+    expect({ row: natives[index].source, error: present }).not.toEqual({ row: natives[index].source, error: missing })
   }
 }, 180_000)
