@@ -28,7 +28,7 @@ import { lookupsInDependencies } from "./runtime-requires"
  * `import.meta` passes only as a read of a name in `metaReads`, a destructuring of only those names, or one of the
  * calls above. Every other use (an argument, a return, an assignment, a property value, an export under another name,
  * `.call`, parentheses or a comma around it) fails, because the loader leaves what the check can follow. Returns the
- * entries that held a lookup of the build.
+ * entries whose lookup is in the sources of the build, whether the entry held it or the metafile listed it.
  */
 export async function verifyRuntimeLookups(metafile: BuildMetafile) {
   const held = new Set<(typeof lookupsInDependencies)[number]>()
@@ -42,14 +42,19 @@ export async function verifyRuntimeLookups(metafile: BuildMetafile) {
         if (!(await source.exists())) return [`${input} (not a file, so its lookups cannot be read)`]
         if (!script.test(input) && item.format !== "esm" && item.format !== "cjs") return []
         const normal = file.replaceAll("\\", "/")
-        const listed = new Set(item.imports.map((record) => `${record.kind} ${record.original ?? record.path}`))
-        return lookups(await source.text(), file, listed).flatMap((lookup) => {
-          const entry = lookupsInDependencies.find(
-            (item) => item.lookup === lookup && normal.endsWith(`/${item.input}`),
-          )
-          if (entry) held.add(entry)
-          return entry ? [] : [`${lookup} (in ${input})`]
-        })
+        const listed: Listed = {
+          names: new Set(item.imports.map((record) => `${record.kind} ${record.original ?? record.path}`)),
+          seen: [],
+        }
+        const entry = (lookup: string) =>
+          lookupsInDependencies.find((item) => item.lookup === lookup && normal.endsWith(`/${item.input}`))
+        const refused = lookups(await source.text(), file, listed)
+        // An entry for a lookup that this build resolved still holds it in the build of another target, which drops it.
+        for (const lookup of [...refused, ...listed.seen]) {
+          const used = entry(lookup)
+          if (used) held.add(used)
+        }
+        return refused.filter((lookup) => !entry(lookup)).map((lookup) => `${lookup} (in ${input})`)
       }),
     )
   ).flat()
@@ -61,13 +66,18 @@ export async function verifyRuntimeLookups(metafile: BuildMetafile) {
 }
 
 const script = /\.[cm]?[jt]sx?$/
+// The names the metafile lists for one input, each as `<kind> <name>`, and the lookups that passed for being listed.
+type Listed = { names: ReadonlySet<string>; seen: string[] }
 const loaders = new Set(["require", "createRequire", "Worker", "dlopen", "resolveSync", "Bun"])
 const metaReads = new Set(["url", "dir", "dirname", "file", "filename", "path", "main", "env"])
 // Members that load nothing. A `.require` read from one of them is a loader of its own.
 const loaderReads = new Set(["cache", "extensions", "main"])
 
-/** The lookups in one source file that no rule passes, each as the text the build's error prints. */
-function lookups(text: string, file: string, listed: ReadonlySet<string>) {
+/**
+ * The lookups in one source file that no rule passes, each as the text the build's error prints. Each lookup that
+ * passes because the metafile lists it is added to `listed.seen`.
+ */
+function lookups(text: string, file: string, listed: Listed) {
   const kind = /x$/.test(file) ? ts.ScriptKind.TSX : /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JS
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind)
   // The parser recovers from a syntax error by guessing, and a guess can hide a lookup.
@@ -97,7 +107,7 @@ function lookups(text: string, file: string, listed: ReadonlySet<string>) {
 }
 
 // What the rules say of `node` when it names a loader, after recording a loader that it renames.
-function judged(node: ts.Node, aliases: Map<string, string>, listed: ReadonlySet<string>) {
+function judged(node: ts.Node, aliases: Map<string, string>, listed: Listed) {
   const renamed = renamedLoader(node)
   if (renamed) aliases.set(renamed.name, renamed.loader)
   const loader = loaderOf(node, aliases)
@@ -176,7 +186,7 @@ function isReference(node: ts.Identifier, aliases: Map<string, string>) {
 function judge(
   reference: ts.Node,
   loader: string,
-  listed: ReadonlySet<string> | undefined,
+  listed: Listed | undefined,
   aliases: Map<string, string>,
 ): string | undefined {
   const parent = reference.parent
@@ -222,18 +232,13 @@ function calls(node: ts.Node, callee: ts.Node): node is ts.CallExpression | ts.N
  * name the metafile lists for the input with `kind`, or is a plain string literal that names a module of the runtime
  * and the loader loads modules.
  */
-function loads(
-  call: ts.CallExpression | ts.NewExpression,
-  modules: boolean,
-  listed?: ReadonlySet<string>,
-  kind?: string,
-) {
+function loads(call: ts.CallExpression | ts.NewExpression, modules: boolean, listed?: Listed, kind?: string) {
   const args = call.arguments ?? []
   // An `import()` may carry its attributes, which the bundler reads along with the name.
   const attributes = kind === "dynamic-import" && args.length === 2 && literalAttributes(args[1])
   if ((args.length !== 1 && !attributes) || (ts.isCallExpression(call) && call.questionDotToken)) return shown(call)
   const name = spelled(args[0])
-  if (listed && name !== undefined && listed.has(`${kind} ${name}`)) return
+  if (listed && name !== undefined && listed.names.has(`${kind} ${name}`)) return void listed.seen.push(shown(call))
   if (modules && ts.isStringLiteralLike(args[0]) && isBuiltin(args[0].text)) return
   return shown(call)
 }

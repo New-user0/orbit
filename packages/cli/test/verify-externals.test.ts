@@ -1174,6 +1174,53 @@ test("passes a lookup that lookupsInDependencies names, in its input only", asyn
   )
 })
 
+// A compiled build folds process.platform and drops the branches of other targets, so the metafile of a build for
+// Windows does not list isexe's `require('./mode.js')`, and the entry holds it there. A build for another platform lists
+// it, and the check still counts the entry as one the build's sources use, so the real graph row keeps it. The same
+// lookup in another input fails where it is dropped.
+test("an entry holds a lookup that the build for one target drops and the build for another lists", async () => {
+  const entry = lookupsInDependencies.find((item) => item.input === "node_modules/isexe/index.js")!
+  const isexe = [
+    `var core`,
+    `if (process.platform === 'win32' || globalThis.TESTING_WINDOWS) {`,
+    `  core = require('./windows.js')`,
+    `} else {`,
+    `  ${entry.lookup}`,
+    `}`,
+    `module.exports = core`,
+  ].join("\n")
+  const files = (input: string) => ({
+    "entry.ts": `import core from "./${input}"\nconsole.log(core)\n`,
+    [input]: isexe.replace(entry.lookup, `core = ${entry.lookup}`),
+    [input.replace("index.js", "windows.js")]: "module.exports = 1\n",
+    [input.replace("index.js", "mode.js")]: "module.exports = 2\n",
+  })
+  const built = async (input: string, platform: string) => {
+    const directory = await fs.mkdtemp(path.join(root, "target-"))
+    await Promise.all(Object.entries(files(input)).map(([name, text]) => Bun.write(path.join(directory, name), text)))
+    const result = await Bun.build({
+      entrypoints: [path.join(directory, "entry.ts")],
+      outdir: path.join(directory, "out"),
+      target: "bun",
+      metafile: true,
+      define: { "process.platform": JSON.stringify(platform) },
+    })
+    expect(result.success).toBe(true)
+    return result.metafile!
+  }
+  const listed = (meta: BuildMetafile) =>
+    Object.values(meta.inputs).flatMap((item) => item.imports.map((record) => record.original ?? record.path))
+  const windows = await built(entry.input, "win32")
+  expect(listed(windows)).not.toContain("./mode.js")
+  expect(await verifyRuntimeLookups(windows)).toEqual(new Set([entry]))
+  const linux = await built(entry.input, "linux")
+  expect(listed(linux)).toContain("./mode.js")
+  expect(await verifyRuntimeLookups(linux)).toEqual(new Set([entry]))
+  await expect(verifyRuntimeLookups(await built("node_modules/other/index.js", "win32"))).rejects.toThrow(
+    `${entry.lookup} (in `,
+  )
+})
+
 // Two reasons of lookupsInDependencies are about the runtime: OpenTUI asks for `node:ffi` only when the runtime is not
 // Bun, and Orbit opens kernel32.dll only on Windows, which maps it from System32. A compiled binary that loads the real
 // OpenTUI and opens kernel32.dll runs in a folder that holds a file of each name (a `node:` folder only where the file

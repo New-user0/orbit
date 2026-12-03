@@ -160,6 +160,28 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     "resolves the imports of a terminal UI plugin that Orbit loads on purpose, against that plugin's module; the TUI plugin loader is gated on trust (class 1)",
     ["node_modules/@opentui/core/runtime-plugin.js", "import.meta.resolve(specifier, parent)"],
   ),
+  // Branches for another target, which a compiled build drops: the build of each target lists its own branch's lookup,
+  // and verifyExternals judges what that leaves to the runtime.
+  ...held(
+    "OpenTUI imports the native package of each target in a branch on process.platform, process.arch and OPENTUI_LIBC, which a compiled build folds, dropping the branches of the other targets",
+    ...[
+      "darwin-x64",
+      "darwin-arm64",
+      "linux-x64-musl",
+      "linux-x64",
+      "linux-arm64-musl",
+      "linux-arm64",
+      "win32-x64",
+      "win32-arm64",
+    ].map((target): [string, string] => [
+      "node_modules/@opentui/core/chunk-bun-sjw2d9bq.js",
+      `import("@opentui/core-${target}")`,
+    ]),
+  ),
+  ...held(
+    "isexe asks for ./mode.js only when process.platform is not win32, which a compiled build for Windows folds, dropping the branch",
+    ["node_modules/isexe/index.js", "require('./mode.js')"],
+  ),
   // The native libraries that the compiled binary embeds.
   ...held(
     "in a compiled build Bun folds process.platform and process.arch of the target, and FFF_LIBC by define, embeds the library and lists it in the metafile, so the import returns a path inside the binary",
