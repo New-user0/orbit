@@ -1,6 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect } from "bun:test"
+import { dlopen, FFIType } from "bun:ffi"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Event, type Document, type Info } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
@@ -444,39 +445,44 @@ const secured = process.platform !== "win32" && process.getuid?.() !== 0
 // icacls by its full path: a bare name is looked for in the working folder first on Windows (class 10).
 const icacls = (...args: string[]) =>
   runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), ...args])
-// Windows PowerShell by its full path (class 10), running `command` with `file` in its environment.
-const powershell = (command: string, file: string) =>
-  Bun.spawn(
-    [
-      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      // A failed .NET call ends only its own statement unless errors stop the script, so without this the helper would
-      // go on to say it locked a file it never opened.
-      `$ErrorActionPreference = 'Stop'; ${command}`,
-    ],
-    { env: { ...process.env, ORBIT_HELD_FILE: file }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  )
-// Locks the whole of `file` from a PowerShell child until the scope ends. Windows checks a lock on every read, whatever
-// the account and however the reader opened the file, so no reader gets the file's bytes while the child runs.
+// Locks the whole of `file` through a handle of this process until the scope ends. Windows checks a byte-range lock on
+// every read through any other handle, this process's own included, whatever the account and however the reader opened
+// the file, so no reader gets the file's bytes while it is held. It is taken in this process, not by a PowerShell child
+// that holds it: on a loaded Windows runner that child alone once took the row past 15 s before it said it held the lock.
 const lock = (file: string) =>
   Effect.acquireRelease(
-    Effect.promise(async () => {
-      // It waits on a timer, not on its input, so nothing but the release below ends it, and the lock with it.
-      const child = powershell(
-        "$held = [System.IO.File]::Open($env:ORBIT_HELD_FILE, 'Open', 'Read', 'ReadWrite'); $held.Lock(0, [Int64]::MaxValue); [Console]::Out.WriteLine('locked ' + $held.Name); [Console]::Out.Flush(); Start-Sleep -Seconds 300",
-        file,
-      )
-      const said = new TextDecoder().decode((await child.stdout.getReader().read()).value)
-      if (!said.startsWith("locked "))
-        throw new Error(`Could not lock ${file}: ${said}${await new Response(child.stderr).text()}`)
-      return child
+    Effect.sync(() => {
+      const kernel32 = dlopen("kernel32.dll", {
+        CreateFileW: {
+          args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr],
+          returns: FFIType.i64,
+        },
+        LockFileEx: {
+          args: [FFIType.i64, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        CloseHandle: { args: [FFIType.i64], returns: FFIType.i32 },
+      })
+      // GENERIC_READ, sharing reads and writes as a plain reader expects, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+      const handle = kernel32.symbols.CreateFileW(Buffer.from(`${file}\0`, "utf16le"), 0x80000000, 3, null, 3, 0x80, null)
+      // INVALID_HANDLE_VALUE
+      if (handle === -1n) {
+        kernel32.close()
+        throw new Error(`Could not open ${file} to lock it`)
+      }
+      // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY over every byte from the offset of a zeroed OVERLAPPED.
+      if (kernel32.symbols.LockFileEx(handle, 3, 0, 0xffffffff, 0xffffffff, new Uint8Array(32)) === 0) {
+        kernel32.symbols.CloseHandle(handle)
+        kernel32.close()
+        throw new Error(`Could not lock ${file}`)
+      }
+      return { kernel32, handle }
     }),
-    (child) =>
-      Effect.promise(async () => {
-        child.kill()
-        await child.exited
+    // Closing the handle releases its lock.
+    (held) =>
+      Effect.sync(() => {
+        held.kernel32.symbols.CloseHandle(held.handle)
+        held.kernel32.close()
       }),
   )
 // Whether this account's backup privilege is enabled, which lets it open a file past an access list that denies it.
@@ -534,7 +540,8 @@ describe("ManagedSettings.read unreadable input", () => {
       skip: process.platform !== "win32",
       setup: (directory: string) =>
         write(directory, { "managed-settings.json": base }).pipe(
-          // Locked first: the deny below would keep the helper out too.
+          // Locked first: Windows checks the access list only when a file is opened, so the handle the lock is taken
+          // through must be open before the deny below.
           Effect.andThen(lock(path.join(directory, "managed-settings.json"))),
           // The row is about a file this account cannot read, so each step must be seen to bind before the product
           // reads. The lock alone stops a plain read: the open succeeds and the read fails.
@@ -599,10 +606,8 @@ describe("ManagedSettings.read unreadable input", () => {
           )
           expect(snapshot.sources.includes(row.at(tmp.path))).toBe(row.listed)
         }),
-        // The Windows row starts a helper that locks the file and runs icacls twice and whoami before the read. It took
-        // up to 3.6 s in 22 CI runs and 20 loaded local runs, and once ran past the default 5 s on CI. Twice 5 s is
-        // 10 s; the limit is 15 s so that it also holds a run of up to 7.5 s.
-        15_000,
+        // The Windows row locks the file in this process and runs icacls twice and whoami before the read: at most
+        // 0.11 s in 40 local runs beside six busy loops and two test workers, so the default 5 s limit holds it.
       ),
     )
 
