@@ -1938,6 +1938,7 @@ export type PermissionRequest = {
   source?: PermissionSource
   message?: string
   revisable?: boolean
+  mode?: PermissionMode
 }
 
 export type PermissionAsked = {
@@ -1956,6 +1957,7 @@ export type PermissionAsked = {
     source?: PermissionSource
     message?: string
     revisable?: boolean
+    mode?: PermissionMode
   }
 }
 

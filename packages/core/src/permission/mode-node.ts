@@ -261,7 +261,7 @@ const layer = Layer.effect(
     )
     yield* revoke.pipe(Effect.forkScoped({ startImmediately: true }))
 
-    return PermissionMode.Service.of({
+    const service = PermissionMode.Service.of({
       select: Effect.fn("PermissionMode.select")((input) =>
         locks.withLock(input.sessionID)(
           Effect.gen(function* () {
@@ -326,6 +326,10 @@ const layer = Layer.effect(
         }
       }),
     })
+    // Permission reads the mode in force at each check from here (`PermissionMode.Reader`).
+    const reader = yield* PermissionMode.Reader
+    yield* reader.install(service.resolve)
+    return service
   }),
 )
 
@@ -339,6 +343,7 @@ export const node: LayerNode.Provider<
   layer,
   deps: [
     PermissionMode.probeNode,
+    PermissionMode.readerNode,
     Bus.node,
     Database.node,
     Config.node,

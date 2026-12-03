@@ -1895,9 +1895,11 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
         for (const [name, lead, tail, run] of rows) yield* folder(name, lead, tail, run)
         yield* writeAgents(path.resolve(dir, "top.ts"), "top")
         // One read is timed in a session of its own, after that session's first read (which pays for what any read starts).
-        // A read that is slow once because the machine was busy is slow for that read only, so a row is timed again, up to
-        // twice, until one read is within the limit, and the control is the fastest of three reads. A read that compiles
-        // again what it should not stays slow every time (17 to 39 seconds), so it fails all three.
+        // Each read of a row is timed right after a read of the control, and compared with that read: a busy runner can
+        // stall for tens of seconds, which slows every read in that time, so a row compared with a control read before the
+        // stall reads as slow while one compared with the read beside it does not. A pair that is slow because the machine
+        // was busy is timed again, up to twice. A read that compiles again what it should not stays slow every time (17 to
+        // 39 seconds beside a control of about a second), so it fails all three pairs.
         const timed = (name: string) =>
           Effect.gen(function* () {
             const sessionID = yield* sessionIn(dir)
@@ -1907,21 +1909,17 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
             return [sessionID, performance.now() - started] as const
           })
         const sessions: Array<readonly [string, Effect.Success<ReturnType<typeof sessionIn>>]> = []
-        let control = Infinity
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const [sessionID, ms] = yield* timed("letters")
-          if (attempt === 0) sessions.push(["letters", sessionID])
-          control = Math.min(control, ms)
-        }
         const slow: string[] = []
         for (const [name] of rows) {
-          let best = Infinity
-          for (let attempt = 0; attempt < 3 && best >= control * 4 + 1_000; attempt++) {
+          let within = false
+          for (let attempt = 0; attempt < 3 && !within; attempt++) {
+            const [controlID, control] = yield* timed("letters")
             const [sessionID, ms] = yield* timed(name)
+            if (sessions.length === 0) sessions.push(["letters", controlID])
             if (attempt === 0) sessions.push([name, sessionID])
-            best = Math.min(best, ms)
+            within = ms < control * 4 + 1_000
           }
-          if (best >= control * 4 + 1_000) slow.push(name)
+          if (!within) slow.push(name)
         }
         // Mutation: putting back `body.replace(/\/+$/, "")` in `compile` takes the reads below `slashes` and `negated` from
         // about a second to 17 to 29 seconds, and putting back `raw.replace(/_+$/, "")` in `tokens` takes the read below
