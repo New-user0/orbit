@@ -68,9 +68,6 @@ const layer = Layer.effect(
     const here = LocationServiceMap.canonical(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
-    // The sessions whose select holds their lock: one that passed its check before a policy change may not have written
-    // its mode yet when the revocation pass lists the roots kept in bypass or auto, so the pass takes these too.
-    const selecting = new Set<SessionSchema.ID>()
     const host = yield* PermissionMode.Probe
 
     // Read at the moment of each check, so a select made after policy changed is decided by the new policy even before
@@ -204,11 +201,13 @@ const layer = Layer.effect(
     // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
     // runs when the services start, for a policy that changed while the server was down, and when a session moves into
     // or out of this Location, since a folder's own statements apply only to the roots in it. Lifting the policy
-    // restores nothing. Only the roots kept in bypass or auto, and those a select holds, are listed and read again.
+    // restores nothing. Only the roots kept in bypass or auto, and those a select or a run's undo holds, are listed and
+    // read again.
     const revoke = Effect.gen(function* () {
-      // Copied before the rows are read: a select leaves the set only once its mode is written, so it is in this copy
-      // or its mode is in the rows.
-      const held = [...selecting]
+      // Copied before the rows are read: a select or a run's undo leaves the set only once its mode is written, so it is
+      // in this copy or its mode is in the rows. The set holds the sessions of every Location; the filters below keep
+      // this Location's.
+      const held = [...PermissionMode.selecting]
       const roots = yield* db
         .select({ id: SessionTable.id, directory: SessionTable.directory })
         .from(SessionTable)
@@ -264,7 +263,7 @@ const layer = Layer.effect(
       select: Effect.fn("PermissionMode.select")((input) =>
         PermissionMode.locks.withLock(input.sessionID)(
           Effect.gen(function* () {
-            selecting.add(input.sessionID)
+            PermissionMode.selecting.add(input.sessionID)
             const row = yield* require(input.sessionID)
             if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
             const refused = yield* unavailable(input.mode, row)
@@ -330,7 +329,7 @@ const layer = Layer.effect(
                   ]
             const [first, ...rest] = [...switches, ...change]
             if (first !== undefined) yield* bus.publishAll([first, ...rest])
-          }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(input.sessionID)))),
+          }).pipe(Effect.ensuring(Effect.sync(() => PermissionMode.selecting.delete(input.sessionID)))),
         ),
       ),
       resolve: Effect.fn("PermissionMode.resolve")(function* (sessionID) {

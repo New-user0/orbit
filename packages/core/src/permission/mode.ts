@@ -163,6 +163,14 @@ const notices = new Map<SessionSchema.ID, string>()
  */
 export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
+/**
+ * The sessions whose mode a select or the undo of a run is deciding under their lock. Policy's revocation pass lists the
+ * roots kept in bypass or auto, and one of these may have read policy before a change without having written its mode
+ * yet, so the pass takes these too. It belongs to the process, as `locks` does, because the undo runs outside every
+ * Location.
+ */
+export const selecting = new Set<SessionSchema.ID>()
+
 /** What the undo of a run reads, as starting a session reads it: the server's process, policy and the session's config. */
 export interface Undo {
   readonly bus: Bus.Interface
@@ -184,6 +192,7 @@ export interface Undo {
 export const revert = Effect.fn("PermissionMode.revert")(function* (undo: Undo, sessionID: SessionSchema.ID) {
   yield* locks.withLock(sessionID)(
     Effect.gen(function* () {
+      selecting.add(sessionID)
       // Read as written and decoded here, so that an arming this build cannot read costs only its own session.
       const row = yield* undo.db
         .select({
@@ -207,21 +216,19 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (undo: Undo, 
         })
       }
       // Decided when the undo runs, since policy, the folder's config or the server's process can turn a mode off after
-      // the run's selection recorded its target.
-      const inputs = {
-        process: undo.host,
-        policy: undo.policy.current(),
-        entries: yield* read(
-          undo.locations,
-          Location.Ref.make({
-            directory: AbsolutePath.make(row.directory),
-            workspaceID: row.workspace_id ?? undefined,
-          }),
-          sessionID,
-          "location config could not be read, so no permission.mode statement of it applies to a run's undo",
-        ),
-        allowBypass: true,
-      }
+      // the run's selection recorded its target. Policy is read after the folder's config, which can take a while to
+      // load, so only the decision comes between that read and the write; a change that still lands in between is the
+      // revocation pass's, which takes this session from `selecting`.
+      const entries = yield* read(
+        undo.locations,
+        Location.Ref.make({
+          directory: AbsolutePath.make(row.directory),
+          workspaceID: row.workspace_id ?? undefined,
+        }),
+        sessionID,
+        "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+      )
+      const inputs = { process: undo.host, policy: undo.policy.current(), entries, allowBypass: true }
       const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
       const refused = availability(target, inputs)
       if (refused !== undefined)
@@ -254,7 +261,7 @@ export const revert = Effect.fn("PermissionMode.revert")(function* (undo: Undo, 
         [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
         reverted,
       ])
-    }),
+    }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(sessionID)))),
   )
 })
 
@@ -271,8 +278,9 @@ const decodeRestore = Schema.decodeUnknownOption(
 )
 
 /**
- * Undoes every run's selection still armed. A server does this when it starts, before it resumes any execution: the
- * runs that made them ended with the server that stopped.
+ * Undoes every run's selection still armed. A server that recovers does this when it starts
+ * (`SessionRestart.revertRuns`), before it admits any request or resumes any execution: the runs that made them ended
+ * with the server that stopped.
  */
 export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (undo: Undo) {
   const armed = yield* undo.db

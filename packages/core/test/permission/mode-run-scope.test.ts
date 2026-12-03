@@ -1,8 +1,9 @@
 import { describe, expect } from "bun:test"
 import { eq, sql } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Logger, Queue, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Logger, Queue, Schedule, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
+import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
@@ -101,6 +102,8 @@ const start = Effect.fn("start")(function* (
       locations: Context.get(context, LocationServiceMap.Service),
     },
     root,
+    location,
+    inLocation,
     /** Has the session's Location read its config again. */
     reload: Effect.gen(function* () {
       const config = yield* inLocation(Config.Service.use(Effect.succeed))
@@ -1271,4 +1274,130 @@ describe("the folder config the undo reads", () => {
       }),
     ROW_LIMIT,
   )
+})
+
+// Class 7 timing, review round 9: a policy change that lands while a run's undo is being decided. Both doors that undo a
+// run run the same `revert`: the end of a busy period calls it for its session, and startup recovery calls `revertAll`
+// (what `SessionRestart.revertRuns` runs). Each row holds the undo inside its read of the folder's config, through the
+// Location map it is given, so the change lands at that moment every time.
+//
+// "while the undo reads the folder's config": policy turns bypass off during that read. The undo reads policy after it,
+// so it puts back default with bypass availability off, and lifting the policy later puts back neither. Mutation: read
+// policy before the folder's config, and the undo writes bypass with availability on, which state reads once policy is
+// lifted.
+//
+// "after the undo read policy, as the revocation pass runs": the undo is given the policy as it was before the change,
+// as one that read it just before the change would be, so it writes bypass. The change reaches the Location as its
+// `config.updated`, and its revocation pass runs while the undo still holds the session's lock. An older root kept in
+// bypass is moved first, which shows that the pass has listed its roots before the undo is released. The pass takes the
+// session from `PermissionMode.selecting` and moves it to default once the undo has written. Mutation: leave the session
+// out of `selecting` in `revert`, and the pass lists no such root, so the session stays in bypass and the wait for its
+// move ends at its limit.
+const doors = [
+  { name: "the end of a busy period", undo: PermissionMode.revert },
+  { name: "startup recovery", undo: (undo: PermissionMode.Undo) => PermissionMode.revertAll(undo) },
+] as const
+
+/** The undo's view of the server, with its read of the folder's config held until `release`. */
+const holding = (
+  undo: PermissionMode.Undo,
+  entered: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+): PermissionMode.Undo => ({
+  ...undo,
+  locations: {
+    ...undo.locations,
+    config: (ref) =>
+      Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.andThen(
+          Effect.suspend(() => undo.locations.config?.(ref) ?? Effect.die(new Error("the map reads no config"))),
+        ),
+      ),
+  },
+})
+
+describe("a policy change while a run's undo is being decided", () => {
+  for (const door of doors) {
+    it.live(
+      `${door.name}: policy turns bypass off while the undo reads the folder's config`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start({ allowBypass: true })
+          yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" })
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          const entered = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const undoing = yield* door
+            .undo(holding(s.undo, entered, release), s.sessionID)
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(entered).pipe(Effect.timeout("30 seconds"))
+          yield* s.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(undoing).pipe(Effect.timeout("30 seconds"))
+
+          expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+          expect((yield* s.events()).at(-1)).toEqual({
+            sessionID: s.sessionID,
+            mode: "default",
+            allow_bypass: false,
+            source: "revert",
+          })
+          yield* s.policy.set("file", { statements: [], restrictions: {} })
+          const lifted = yield* s.modes.state(s.sessionID)
+          expect([lifted.mode, lifted.allow_bypass]).toEqual(["default", false])
+        }),
+      ROW_LIMIT,
+    )
+
+    it.live(
+      `${door.name}: policy turns bypass off after the undo read it, as the revocation pass runs`,
+      () =>
+        Effect.gen(function* () {
+          // The session `start` creates is the older root, kept in bypass.
+          const s = yield* start({ allowBypass: true })
+          yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" })
+          const created = yield* s.sessions.create({
+            location: s.location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          yield* s.select({ sessionID: created.id, mode: "bypass", source: "api" })
+          yield* s.select({ sessionID: created.id, mode: "accept-edits", source: "api", scope: "run" })
+          const before = s.policy.current()
+          const entered = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const undoing = yield* door
+            .undo(
+              holding({ ...s.undo, policy: { ...s.undo.policy, current: () => before } }, entered, release),
+              created.id,
+            )
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.await(entered).pipe(Effect.timeout("30 seconds"))
+          yield* s.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+          yield* s.inLocation(s.bus.publish(Event.Updated, {}))
+          const moved = (sessionID: Session.ID) =>
+            modeEvents(s.db, sessionID).pipe(
+              Effect.map((events) => events.some((data) => data.source === "policy")),
+              Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("20 millis") }),
+            )
+          yield* moved(s.sessionID).pipe(Effect.timeout("30 seconds"))
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(undoing).pipe(Effect.timeout("30 seconds"))
+          yield* moved(created.id).pipe(Effect.timeout("10 seconds"))
+
+          expect(yield* armed(s.db, created.id)).toEqual({ run: null, mode: "default" })
+          expect((yield* modeEvents(s.db, created.id)).slice(-2)).toEqual([
+            { sessionID: created.id, mode: "bypass", allow_bypass: true, source: "revert" },
+            { sessionID: created.id, mode: "default", source: "policy" },
+          ])
+          // The undo leaves the set once it has written, as select does.
+          expect(PermissionMode.selecting.has(created.id)).toBe(false)
+          yield* s.policy.set("file", { statements: [], restrictions: {} })
+          expect((yield* s.modes.state(created.id)).mode).toBe("default")
+        }),
+      ROW_LIMIT,
+    )
+  }
 })
