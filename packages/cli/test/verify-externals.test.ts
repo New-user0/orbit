@@ -1094,6 +1094,17 @@ const runtimeLookups: [string, string, string | undefined][] = [
     `await import("node:quic")`,
     undefined,
   ],
+  // The runtime knows node:test and node:sqlite only with their prefix, so the bare names are packages of the folder.
+  [
+    "import.meta.require of test, a module of the runtime only as node:test",
+    `import.meta.require("test")`,
+    "node_modules/test/index.js",
+  ],
+  [
+    "import.meta.require of sqlite, a module of the runtime only as node:sqlite",
+    `import.meta.require("sqlite")`,
+    "node_modules/sqlite/index.js",
+  ],
   // A name is held as the loader wherever a declaration of its own may shadow it, as in a variable or a parameter.
   [
     "a variable named Worker",
@@ -1157,6 +1168,12 @@ test.each([
     `try { require("undefinedpkg") } catch {}\nexport function load(prefix: string) {\n  return require(prefix + "pkg")\n}`,
     `require(prefix + "pkg")`,
   ],
+  // The bundler folds `||` and lists the name, but the check takes only the names spelled with literals and `+`.
+  [
+    "a require of a name joined by an operator other than +, which the bundler folds and lists",
+    `export function load() {\n  return require("" || "./present.js")\n}`,
+    `require("" || "./present.js")`,
+  ],
 ])("fails %s", async (_, source, lookup) => {
   const meta = await metafile(
     {
@@ -1196,6 +1213,14 @@ const cleanLookups = [
   ["a require that the bundler lists, spelled in parts", `try { require(("listed-" + "parts-pkg")) } catch {}`],
   ["an import() of a module of the runtime with attributes", `await import("node:fs", { with: { type: "js" } })`],
   ["an alias of require asked for a module of the runtime", `const load = require\nload("fs")`],
+  [
+    "a require of a module of the runtime called with new, which is judged as its call",
+    `console.log(new require("node:path"))`,
+  ],
+  [
+    "a loader destructured under another name and only tested",
+    `const { Worker: Started } = globalThis\nconsole.log(typeof Started)`,
+  ],
   ["the path createRequire finds", `createRequire(import.meta.url).resolve("node:fs")`],
   ["a module of the runtime through createRequire", `createRequire(import.meta.url)("undici")`],
   [
@@ -1294,6 +1319,7 @@ const declaredLookups = [
   ["an import of run from node:test", `import { run } from "node:test"\nconsole.log(run)`],
   ["an import of plugin from bun", `import { plugin } from "bun"\nconsole.log(plugin)`],
   ["an import of runMain from node:module", `import { runMain } from "node:module"\nconsole.log(runMain)`],
+  ["an import of register from node:module", `import { register } from "node:module"\nconsole.log(register)`],
   ["the default of node:module asked to run a file", `import Module from "node:module"\nModule.runMain("./x.js")`],
   [
     "the Module of node:module imported and asked to run a file",
@@ -1405,6 +1431,16 @@ test("each loader of runtime-surface.ts has a row that fails it", () => {
   ).toEqual([])
 })
 
+// The check denies a loader by its name, through whatever object it is read, so a name is a loader in every entry that
+// lists it or in none: an entry that gives it another kind would claim a rule the check does not apply.
+test("a member that one entry of runtime-surface.ts classifies as a loader is a loader in each entry", () => {
+  const members = Object.entries(runtimeSurface).flatMap(([key, entry]) =>
+    Object.entries(entry.members).map(([name, kind]) => ({ key, name, kind })),
+  )
+  const loaders = new Set(members.flatMap((member) => (member.kind === "loader" ? [member.name] : [])))
+  expect(members.filter((member) => loaders.has(member.name) && member.kind !== "loader")).toEqual([])
+})
+
 // An input that the metafile gives no format is read when its name is a script's, so the check fails closed on code
 // whose format the bundler did not record; one with another name is not read.
 test("reads an input named as a script even when the metafile gives it no format", async () => {
@@ -1434,7 +1470,7 @@ test("fails an input that does not parse", async () => {
 })
 
 // Each entry passes only its own lookup in its own input: another lookup in that input, and the same lookup in another
-// input, fail.
+// input, even one whose path ends with the entry's text inside a longer folder name, fail.
 test("passes a lookup that lookupsInDependencies names, in its input only", async () => {
   expect(lookupsInDependencies.length).toBeGreaterThan(0)
   for (const entry of lookupsInDependencies) expect(entry.reason.length).toBeGreaterThan(20)
@@ -1463,6 +1499,15 @@ test("passes a lookup that lookupsInDependencies names, in its input only", asyn
     ["entry.ts"],
   )
   expect(await verifyRuntimeLookups(alone)).toEqual(new Set([entry]))
+  // An entry names whole folders: a path that ends with its text inside a longer folder name is another input.
+  const prefixed = await metafile(
+    {
+      "entry.ts": `import listed from "./prefixed${entry.input}"\nconsole.log(listed)\n`,
+      [`prefixed${entry.input}`]: listed,
+    },
+    ["entry.ts"],
+  )
+  await expect(verifyRuntimeLookups(prefixed)).rejects.toThrow(`${entry.lookup} (in `)
   const changed = await metafile(
     {
       ...files,
@@ -1522,6 +1567,40 @@ test("an entry holds a lookup that the build for one target drops and the build 
   await expect(verifyRuntimeLookups(await built("node_modules/other/index.js", "win32"))).rejects.toThrow(
     `${entry.lookup} (in `,
   )
+})
+
+// A compiled build for one target drops OpenTUI's import of the native package of every other target, so the metafile
+// lists none of them there, and an entry holds each one. The real chunk's metafile without the imports of the native
+// packages is that build for a target with no native package of its own: each one fails unless its entry holds it.
+test("the entries hold OpenTUI's import of the native package of each target, which a compiled build drops", async () => {
+  const entries = lookupsInDependencies.filter((item) => item.lookup.startsWith(`import("@opentui/core-`))
+  expect(entries.length).toBeGreaterThan(0)
+  const chunk = path.join(
+    path.dirname(Bun.resolveSync("@opentui/core/package.json", import.meta.dir)),
+    path.posix.basename(entries[0].input),
+  )
+  const result = await Bun.build({
+    entrypoints: [chunk],
+    outdir: await fs.mkdtemp(path.join(root, "opentui-")),
+    target: "bun",
+    metafile: true,
+    external: ["@opentui/core-*"],
+  })
+  expect(result.success).toBe(true)
+  const [input, item] = Object.entries(result.metafile!.inputs).find(([name]) => name.endsWith(entries[0].input))!
+  const native = (record: { path: string }) => record.path.startsWith("@opentui/core-")
+  expect(
+    item.imports
+      .filter(native)
+      .map((record) => `import("${record.path}")`)
+      .toSorted(),
+  ).toEqual(entries.map((entry) => entry.lookup).toSorted())
+  const dropped: BuildMetafile = {
+    inputs: { [input]: { ...item, imports: item.imports.filter((record) => !native(record)) } },
+    outputs: {},
+  }
+  const held = await verifyRuntimeLookups(dropped)
+  expect(entries.filter((entry) => !held.has(entry))).toEqual([])
 })
 
 // Two reasons of lookupsInDependencies are about the runtime: OpenTUI asks for `node:ffi` only when the runtime is not
