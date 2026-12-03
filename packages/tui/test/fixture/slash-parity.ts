@@ -62,6 +62,11 @@ export const slashParity: readonly SlashEntry[] = [
   pending("pr-comments", "agents-extensibility-41"),
   pending("plan", "agents-extensibility-19"),
   pending("security-review", "agents-extensibility-19"),
+  pending("tasks", "clients-ux-25"),
+  pending("color", "agents-extensibility-11"),
+  pending("sandbox", "shell-safety-17a"),
+  pending("insights", "clients-ux-62"),
+  present("reload-plugins", "reload-plugins"),
   // The other names and aliases of the commands above that Orbit registers.
   own("quit", "quit", "q"),
   own("usage", "usage"),

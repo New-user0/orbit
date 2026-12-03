@@ -62,6 +62,8 @@ const ollama = Bun.serve({
 })
 // Real, because the server names a folder by its real path and the refusals print it.
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-trust-first-")))
+// The exported session's ID, in the shape an import accepts: the prefix, twelve hex digits, then fourteen base62.
+const exported = "ses_0123456789abTrustFirstDoor"
 
 beforeAll(async () => {
   await Bun.write(
@@ -93,7 +95,7 @@ async function clone(name: string) {
     path.join(directory, "session.json"),
     JSON.stringify({
       info: {
-        id: `ses_trust_first_${name.replace(/\W+/g, "_")}`,
+        id: exported,
         projectID: "global",
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -157,7 +159,7 @@ const doors = [
     "orb session import",
     (folder: string) => ["session", "import", path.join(folder, "session.json")],
     () => ["--standalone"],
-    "Imported session: ses_trust_first_",
+    `Imported session: ${exported}`,
   ],
 ] as const
 

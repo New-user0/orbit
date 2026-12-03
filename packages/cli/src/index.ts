@@ -134,7 +134,6 @@ Effect.gen(function* () {
     version: ORBIT_VERSION,
     channel: ORBIT_CHANNEL,
     local: ORBIT_LOCAL,
-    args: process.argv.slice(2),
   })
   if (line.mode === "print") return yield* Runtime.run(Print, PrintHandlers, { version: ORBIT_VERSION }, line.args)
   return yield* Runtime.run(Commands, Handlers, { version: ORBIT_VERSION }, line.args)
@@ -142,7 +141,6 @@ Effect.gen(function* () {
   Effect.catchCause((cause) =>
     Effect.logError("cli process failed", {
       cause,
-      args: process.argv.slice(2),
     }).pipe(Effect.andThen(Effect.failCause(cause))),
   ),
   Effect.annotateLogs({ role: "cli" }),

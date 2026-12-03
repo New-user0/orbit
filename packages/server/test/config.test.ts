@@ -255,7 +255,7 @@ function assign(values: Record<string, string | undefined>) {
 // What the server reports as the effective configuration of a project, given the config files each scope holds. The
 // home directory is a fresh one, so the developer's own ~/.orbit cannot decide the outcome.
 const effective = (
-  files: { user?: unknown; project?: unknown; local?: unknown; managed?: unknown } = {},
+  files: { user?: unknown; project?: unknown; local?: unknown; managed?: unknown; managedUnreadable?: boolean } = {},
   env: Record<string, string | undefined> = {},
 ) =>
   Effect.scoped(
@@ -278,6 +278,9 @@ const effective = (
         write(path.join(project, "orbit.local.json"), files.local),
         write(path.join(managedDirectory, "managed-settings.json"), files.managed),
       ])
+      // A folder where the managed file should be is a managed file that cannot be read.
+      if (files.managedUnreadable)
+        yield* Effect.promise(() => fs.mkdir(path.join(managedDirectory, "managed-settings.json")))
       yield* environment({ ORBIT_TEST_HOME: home, ORBIT_DISABLE_COMPAT: undefined, ...env })
       const server = yield* startServer(global, { managed: managedDirectory })
       const url = new URL("/api/config/effective", server.base)
@@ -340,6 +343,43 @@ it.live("reports what managed settings leave open about permission prompts", () 
       bypass: true,
       always: true,
     })
+  }),
+)
+
+// permissions-5c (class 12): `permissions.bypass` is what creating a session in bypass would meet, so every client door
+// that reads it refuses what the server refuses. Each row is a refusal that managed `disable_bypass_permissions` alone
+// does not show. Mutation: report only that flag, as before, and every refusing row reads true.
+it.live("reports bypass as unavailable whenever creating a session in bypass would be refused", () =>
+  Effect.gen(function* () {
+    const deny = (resource: string) => ({
+      experimental: { policies: [{ action: "permission.mode", resource, effect: "deny" }] },
+    })
+    const rows: ReadonlyArray<{
+      readonly name: string
+      readonly files: Parameters<typeof effective>[0]
+      readonly bypass: boolean
+    }> = [
+      { name: "a user-scope permission.mode statement", files: { user: deny("bypass") }, bypass: false },
+      { name: "a project-scope permission.mode statement", files: { project: deny("bypass") }, bypass: false },
+      { name: "an organization statement", files: { managed: deny("bypass") }, bypass: false },
+      { name: "a managed file that cannot be read", files: { managedUnreadable: true }, bypass: false },
+      // Controls (class 14): a statement about another mode, and a user's allow over the project's deny.
+      { name: "a statement about auto", files: { user: deny("auto") }, bypass: true },
+      {
+        name: "a user-scope allow after a project-scope deny",
+        files: {
+          project: deny("bypass"),
+          user: { experimental: { policies: [{ action: "permission.mode", resource: "bypass", effect: "allow" }] } },
+        },
+        bypass: true,
+      },
+      { name: "no policy", files: {}, bypass: true },
+    ]
+    for (const row of rows)
+      expect({ name: row.name, permissions: (yield* effective(row.files)).permissions }).toEqual({
+        name: row.name,
+        permissions: { bypass: row.bypass, always: true },
+      })
   }),
 )
 
