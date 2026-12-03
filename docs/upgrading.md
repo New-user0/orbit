@@ -3315,7 +3315,9 @@ rewritten; the mode decides at the moment of the check.
   `Add-Content`, `Clear-Content` and `Remove-Item`), with arguments that can be read before it runs and every place
   it names inside. A command list that mixes in any other command, even a read-only one, or that reads a file by a
   redirect (`mkdir made < in`), is asked as before. The question for a folder outside the project is never answered by
-  accept-edits, and a worktree that is the root of a drive counts as no working directory.
+  accept-edits, and a session folder or worktree that is the root of a drive counts as no working directory, for the
+  file tools as for the shell. A plugin tool that does not ask about its own calls and is declared as an edit names no
+  place, so accept-edits keeps asking about it; bypass allows it.
 - **Don't-ask** refuses whatever would still be asked once the plugin hooks and the managed rules have spoken, with a
   message naming the mode that the model reads as the tool's result. Nobody is asked and no question is created. A
   plugin hook's allow of a call that no rule asks about still runs it.
@@ -3326,9 +3328,11 @@ Two more changes come with this:
 - A `permission.evaluate` plugin hook that sets `allow` no longer allows a call that an ask rule someone wrote covers, in
   any mode. Before, the hook's allow won over such a rule. A hook's allow still answers the question no rule wrote.
 - When a top-level session's mode or agent changes (a selection, leaving or entering plan, a move to default by policy),
-  each question still pending in its family is decided again, plugin hooks included. One that is now allowed is
-  answered as approved once, and closes for clients like a reply; one that would now be refused, or still asks, stays
-  for the person. A person's reply and this re-check never both answer the same question.
+  each question still pending in its family is decided again, plugin hooks included, in whichever folder a session of
+  the family runs (a child that entered a worktree included). One that is now allowed is answered as approved once, and
+  closes for clients like a reply; one that would now be refused, or still asks, stays for the person. A person's reply
+  and this re-check never both answer the same question. A check that was being decided when the mode changed is
+  decided by the new mode, and its question, if one is still asked, names that mode.
 
 `Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
 older than this leaves it out.
