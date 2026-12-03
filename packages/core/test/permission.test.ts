@@ -401,6 +401,23 @@ describe("Permission", () => {
     }),
   )
 
+  // A reject declines every other question of the session, and takes each out of pending, one that `ask` queued with no
+  // call waiting on it too. Mutation: decline the others without taking them out (the queued one stays listed).
+  it.effect("a reject takes the session's other questions out of pending, one queued by ask too", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const queued = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_queued"), resources: ["src/other.ts"] }),
+      )
+      expect(queued.effect).toBe("ask")
+      const { fiber, request } = yield* waitForRequest()
+      yield* service.reply({ requestID: request.id, reply: "reject" })
+      yield* Fiber.await(fiber)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("defects when an asked permission is declined", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -682,6 +699,28 @@ describe("Permission resource aliases", () => {
       yield* service.reply({ requestID: selected.request.id, reply: "always" })
       yield* Fiber.join(selected.fiber)
       expect((yield* service.list()).map((request) => request.id)).toEqual([Permission.ID.create("per_pastebin")])
+    }),
+  )
+
+  // An always reply settles each other question it now allows and takes it out of pending, one that `ask` queued with no
+  // call waiting on it too. Mutation: settle the others without taking them out (the queued one stays listed).
+  it.effect("an always reply takes a question queued by ask that it allows out of pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const queued = yield* service.ask(
+        webfetch({
+          id: Permission.ID.create("per_sibling"),
+          resources: ["example.org"],
+          aliases: { "example.org": ["https://example.org/"] },
+          save: ["example.org"],
+        }),
+      )
+      expect(queued.effect).toBe("ask")
+      const selected = yield* waitForRequest(webfetch({ save: ["*"] }))
+      yield* service.reply({ requestID: selected.request.id, reply: "always" })
+      yield* Fiber.join(selected.fiber)
+      expect(yield* service.list()).toEqual([])
     }),
   )
 

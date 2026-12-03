@@ -1,6 +1,8 @@
 import { describe, expect } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
-import { Effect, Fiber, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Agent } from "@orbit/core/agent"
@@ -21,6 +23,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionStore } from "@orbit/core/session/store"
 import { location } from "../fixture/location"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { until } from "../lib/permission-mode-transform"
 
@@ -32,9 +35,11 @@ const root = path.parse(process.cwd()).root
 // A session folder below a worktree that is the root of the drive, as a repository at `C:\` or `/` makes one.
 const folder = path.join(root, "orbit-mode-working", "sub")
 const sessionID = Session.ID.make("ses_mode_working")
+// A session whose root the stand-in reader does not know, as a session that was removed reads.
+const unknown = Session.ID.make("ses_mode_working_unknown")
 const state: { mode: Permission.Request["mode"] } = { mode: "accept-edits" }
 
-const it = testEffect(
+const stack = (directory: string, projectDirectory: string) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -52,7 +57,10 @@ const it = testEffect(
         Layer.succeed(
           Location.Service,
           Location.Service.of(
-            location({ directory: AbsolutePath.make(folder) }, { projectDirectory: AbsolutePath.make(root) }),
+            location(
+              { directory: AbsolutePath.make(directory) },
+              { projectDirectory: AbsolutePath.make(projectDirectory) },
+            ),
           ),
         ),
       ),
@@ -61,18 +69,21 @@ const it = testEffect(
           PermissionMode.Reader,
           PermissionMode.Reader.of({
             install: () => Effect.void,
-            resolve: () =>
+            resolve: (id) =>
               Effect.succeed(
-                state.mode === undefined ? undefined : { root: sessionID, rootMode: state.mode, chain: [sessionID] },
+                state.mode === undefined || id === unknown
+                  ? undefined
+                  : { root: sessionID, rootMode: state.mode, chain: [sessionID] },
               ),
           }),
         ),
       ),
     ],
-  ),
-)
+  )
 
-const setup = (rules: Permission.Ruleset) =>
+const it = testEffect(stack(folder, root))
+
+const setup = (rules: Permission.Ruleset, sessions: ReadonlyArray<Session.ID> = [sessionID]) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     yield* db
@@ -81,20 +92,21 @@ const setup = (rules: Permission.Ruleset) =>
       .onConflictDoNothing()
       .run()
       .pipe(Effect.orDie)
-    yield* db
-      .insert(SessionTable)
-      .values({
-        id: sessionID,
-        project_id: Project.ID.global,
-        slug: "mode-working",
-        directory: folder,
-        title: "mode working",
-        version: "test",
-        agent: "test",
-      })
-      .onConflictDoNothing()
-      .run()
-      .pipe(Effect.orDie)
+    for (const id of sessions)
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id,
+          project_id: Project.ID.global,
+          slug: "mode-working",
+          directory: folder,
+          title: "mode working",
+          version: "test",
+          agent: "test",
+        })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
     const agents = yield* Agent.Service
     yield* agents.transform((editor) =>
       editor.update(Agent.ID.make("test"), (agent) => {
@@ -184,6 +196,181 @@ describe("permissions-7-p1: the probes apply the mode", () => {
         rows[mode ?? "no mode read"] = yield* permission.allowed(edit("notes.txt"))
       }
       expect(rows).toEqual({ bypass: true, "dont-ask": false, "no mode read": false })
+    }),
+  )
+})
+
+describe("permissions-7-p1: the working directories as the disk has them", () => {
+  // A session folder reached through a link is a working directory both as written and where the link leads, since
+  // FileAccess names an edit by both: the resource as written, its lead as the disk has it. Mutation: keep the working
+  // directories as written only (the edit asks).
+  it.live("a session folder reached through a link", () =>
+    Effect.gen(function* () {
+      const tmp = (yield* tmpdirScoped()).path
+      const target = path.join(tmp, "real")
+      const linked = path.join(tmp, "linked")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(target)
+        await fs.symlink(target, linked, process.platform === "win32" ? "junction" : "dir")
+      })
+      const decided = yield* Effect.gen(function* () {
+        state.mode = "accept-edits"
+        yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })])
+        const lead = path.join(FSUtil.normalizePath(yield* Effect.promise(() => fs.realpath(target))), "notes.txt")
+        return yield* decide({ ...edit("notes.txt"), leads: { "notes.txt": [lead] } })
+      }).pipe(Effect.provide(stack(linked, linked), { local: true }))
+      expect(decided).toBe("allow")
+    }),
+  )
+})
+
+describe("permissions-7-p1: what a mode lifts", () => {
+  // A mode decides each resource of a question: one that a rule allows stays allowed beside one that the mode lifts. The
+  // shell's finding (`fileEdit`) lifts only a shell question, never the folder question. Mutations: read an allowed
+  // resource as one the mode cannot lift (the two-file row asks); let `fileEdit` lift a question that is not the shell's
+  // (the folder row reads allow).
+  it.effect("an allowed resource beside a lifted one, and the shell's finding on another question", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" }),
+        { action: "Edit", resource: "kept.txt", effect: "allow" },
+      ])
+      const finding = (action: string, resource: string): Permission.AssertInput => ({
+        id: Permission.ID.create(),
+        sessionID,
+        action,
+        resources: [resource],
+        traits,
+        fileEdit: true,
+      })
+      state.mode = "bypass"
+      const both = yield* decide({ ...edit("kept.txt"), resources: ["kept.txt", "notes.txt"] })
+      state.mode = "accept-edits"
+      expect({
+        "an allowed file and a posture ask in bypass": both,
+        "the shell, with its finding, in accept-edits": yield* decide(finding("Bash", "mkdir made")),
+        "the folder question, with the finding, in accept-edits": yield* decide(
+          finding("external_directory", path.join(root, "orbit-mode-working-elsewhere", "*")),
+        ),
+      }).toEqual({
+        "an allowed file and a posture ask in bypass": "allow",
+        "the shell, with its finding, in accept-edits": "allow",
+        "the folder question, with the finding, in accept-edits": "ask",
+      })
+    }),
+  )
+})
+
+describe("permissions-7-p1: the traits a check is decided by", () => {
+  // A check that names its own traits is decided by them; one that names none takes those of the tool call it is made in
+  // (`Permission.CallTraits`), and with neither it gets the strict answer (class 7). Mutation: let the call's traits
+  // replace those a check names (the first row asks).
+  it.effect("a check's own traits, else the call's, else none", () =>
+    Effect.gen(function* () {
+      state.mode = "bypass"
+      yield* setup([])
+      const person = { ...traits, requiresUserInteraction: true }
+      const bare = (): Permission.AssertInput => ({
+        id: Permission.ID.create(),
+        sessionID,
+        action: "Edit",
+        resources: ["notes.txt"],
+      })
+      const within = (call: Permission.Traits) => Effect.provideService(Permission.CallTraits, call)
+      expect({
+        "its own, in a call that needs a person": yield* decide(edit("notes.txt")).pipe(within(person)),
+        "none, in a call that needs a person": yield* decide(bare()).pipe(within(person)),
+        "none, in a call that needs nobody": yield* decide(bare()).pipe(within(traits)),
+        "none, outside a call": yield* decide(bare()),
+      }).toEqual({
+        "its own, in a call that needs a person": "allow",
+        "none, in a call that needs a person": "ask",
+        "none, in a call that needs nobody": "allow",
+        "none, outside a call": "ask",
+      })
+    }),
+  )
+})
+
+describe("permissions-7-p1: an event whose root is not known", () => {
+  // A mode event for a session whose root cannot be read (one that was removed) decides nothing, not even a question
+  // whose own root cannot be read either. Mutation: drop that guard (the unknown session's question, which the rules now
+  // allow, is settled by it).
+  it.live("settles nothing", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([], [sessionID, unknown])
+      const permission = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const stray = { ...edit("stray.txt"), sessionID: unknown }
+      const known = edit("known.txt")
+      const asked = yield* Effect.forEach([stray, known], (input) =>
+        permission.assert(input).pipe(Effect.exit, Effect.forkChild),
+      )
+      const pending = (id: Session.ID) =>
+        permission.forSession(id).pipe(Effect.map((list) => list.map((item) => item.id)))
+      yield* until(
+        Effect.all([pending(unknown), pending(sessionID)]).pipe(
+          Effect.map((lists) => lists.every((list) => list.length === 1)),
+        ),
+      )
+      // Every edit is allowed from now on, so a re-check of either question settles it.
+      yield* setup([{ action: "Edit", resource: "*", effect: "allow" }], [])
+      yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID: unknown, mode: "bypass", source: "api" })
+      // The re-checks run one event at a time, so the known root's question settling is the barrier.
+      yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "default", source: "api" })
+      yield* Fiber.join(asked[1]!).pipe(Effect.timeout("20 seconds"))
+      expect(yield* pending(unknown)).toEqual([stray.id!])
+      yield* permission.reply({ requestID: stray.id!, reply: "reject" })
+    }),
+  )
+})
+
+describe("permissions-7-p1: the mode reader", () => {
+  // The mode service installs its `resolve` for as long as its scope is open. Before any install and after the scope
+  // closes the reader reads no mode, and closing the scope of an earlier install leaves a later one in place. Mutation:
+  // keep a resolve after its scope closes (the read after the last close finds a mode).
+  it.effect("reads the resolve installed while its scope is open", () =>
+    Effect.gen(function* () {
+      const reader = yield* PermissionMode.Reader
+      const reading = (mode: NonNullable<Permission.Request["mode"]>) => () =>
+        Effect.succeed({ root: sessionID, rootMode: mode, chain: [sessionID] })
+      const read = () => reader.resolve(sessionID).pipe(Effect.map((resolved) => resolved?.rootMode))
+      const before = yield* read()
+      const first = yield* Scope.make()
+      const second = yield* Scope.make()
+      yield* reader.install(reading("bypass")).pipe(Scope.provide(first))
+      const installed = yield* read()
+      yield* reader.install(reading("dont-ask")).pipe(Scope.provide(second))
+      yield* Scope.close(first, Exit.void)
+      const replaced = yield* read()
+      yield* Scope.close(second, Exit.void)
+      expect({ before, installed, replaced, after: yield* read() }).toEqual({
+        before: undefined,
+        installed: "bypass",
+        replaced: "dont-ask",
+        after: undefined,
+      })
+    }).pipe(Effect.provide(AppNodeBuilder.build(PermissionMode.readerNode, []), { local: true })),
+  )
+})
+
+describe("permissions-7-p1: a hook's allow", () => {
+  // A plugin hook's allow answers an ask that nobody wrote, a posture-marked one included, and never one that a rule
+  // wrote, in default as in every mode. Mutation: count a posture ask as written (the posture row asks).
+  it.effect("answers the posture ask and keeps the written one", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([
+        Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" }),
+        { action: "Edit", resource: "written.txt", effect: "ask" },
+      ])
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("permission", "evaluate", (event) => Effect.sync(() => void (event.effect = "allow")))
+      expect({ posture: yield* decide(edit("notes.txt")), written: yield* decide(edit("written.txt")) }).toEqual({
+        posture: "allow",
+        written: "ask",
+      })
     }),
   )
 })

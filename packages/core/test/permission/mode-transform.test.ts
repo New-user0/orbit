@@ -816,6 +816,49 @@ describe("permissions-7 T7: every tool door gets the transform", () => {
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  // Bypass lifts the unwritten ask at every door, since each check a call makes brings its tool's traits (the registry
+  // gate's and the tool's own), and a tool that needs a person keeps its question. Mutations: leave the call's traits off
+  // the gate's check (the plugin tool asks); read every tool as needing nobody (the person's tool runs); mark an MCP call
+  // as needing a person (the MCP tools ask).
+  it.live("each door in bypass, and a tool that needs a person", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({ config: { mcp: { servers: { direct: server(false), deferred: server(true) } } } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* roots(setup.location)
+        const ran: string[] = []
+        const tool = plugin(ran)
+        yield* agentRules(sessions.bypass, { build: [rule("read", "*", "allow")] })
+        yield* inSession(
+          sessions.bypass,
+          Effect.gen(function* () {
+            const registry = yield* Tool.Service
+            yield* registry.transform((editor) => {
+              editor.add(tool("marker_direct", false))
+              editor.add(tool("marker_deferred"))
+              editor.add({ ...tool("marker_person", false), traits: { requiresUserInteraction: true } })
+            })
+            for (const name of ["Write", "marker_direct", "marker_person", "Execute", "direct_lookup"])
+              yield* waitForTool(registry, name).pipe(Effect.orDie)
+            for (const name of ["marker_deferred", "deferred.lookup"])
+              yield* waitForCodeModeTool(registry, name).pipe(Effect.orDie)
+          }),
+        )
+        const outcomes: Record<string, string> = {}
+        for (const door of doors)
+          outcomes[door.name] = kind(yield* callTool(sessions.bypass, build, door.tool, door.input))
+        outcomes["a plugin tool that needs a person"] = kind(
+          yield* callTool(sessions.bypass, build, "marker_person", {}),
+        )
+        expect(outcomes).toEqual({
+          ...Object.fromEntries(doors.map((door) => [door.name, "ran"])),
+          "a plugin tool that needs a person": "asked",
+        })
+        expect(ran).toEqual(["marker_direct", "marker_deferred"])
+        expect(yield* Effect.promise(() => fs.readFile(path.join(setup.repo, "door.txt"), "utf8"))).toBe("x")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
 })
 
 describe("permissions-7 T12: a child's check reads the root's mode at that moment", () => {

@@ -329,4 +329,112 @@ describe("permissions-7 T8: a mode change settles a pending question once", () =
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  // The re-check takes only the questions of the root whose mode changed. The rules allow every edit once both questions
+  // are pending, so a re-check of either settles it. Mutation: decide every pending question again (the other root's
+  // question is settled too).
+  it.live("a mode change of one root settles no question of another", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const other = yield* sessions.create({ location: setup.location })
+        const root = yield* sessions.create({ location: setup.location, allowBypass: true })
+        yield* agentRules(root.id, { "t-posture": [postureRule({ action: "Edit", resource: "*", effect: "ask" })] })
+        const seen = yield* observe(root.id)
+
+        // The other root's question is asked first, so the pass meets it before the one that settles.
+        const kept = editOf(other.id, "k.txt")
+        yield* waiting(kept)
+        const settles = editOf(root.id, "s.txt")
+        const asked = yield* waiting(settles)
+        yield* agentRules(root.id, { "t-posture": [{ action: "Edit", resource: "*", effect: "allow" }] })
+        yield* select(root.id, "bypass")
+        yield* eventually(
+          Effect.sync(() => asked.pollUnsafe() !== undefined),
+          "the root's question settling",
+        )
+        expect(repliesTo(seen.events, settles.id!)).toEqual(["once"])
+        expect(yield* pendingIn(other.id, kept.id!)).toBe(true)
+        expect(repliesTo(seen.events, kept.id!)).toEqual([])
+        yield* reply(other.id, kept.id!, "reject")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Leaving plan for the mode the root kept changes only its agent, so `session.agent.selected` is the one event, and it
+  // decides the pending questions again as a mode selection does. Mutation: re-check on a mode selection only (the
+  // question stays pending).
+  it.live("leaving plan for the mode the root kept settles a question on the agent change alone", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const root = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        yield* agentRules(root.id, { "t-posture": [postureRule({ action: "Edit", resource: "*", effect: "ask" })] })
+        yield* select(root.id, "plan")
+        const modes = yield* inSession(root.id, PermissionMode.Service.use(Effect.succeed))
+        expect((yield* modes.resolve(root.id)).rootMode).toBe("plan")
+        const seen = yield* observe(root.id)
+
+        const question = editOf(root.id, "h.txt")
+        const asked = yield* waiting(question)
+        yield* select(root.id, "accept-edits")
+        yield* eventually(
+          Effect.sync(() => asked.pollUnsafe() !== undefined),
+          "the question settling",
+        )
+        expect(Exit.isSuccess(yield* Fiber.join(asked))).toBe(true)
+        expect(repliesTo(seen.events, question.id!)).toEqual(["once"])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Forced timing: the re-check of a question is held in a hook after it has decided to allow, the person rejects the
+  // question meanwhile, and a new question is asked under the same ID before the re-check goes on. The re-check claims
+  // the question it decided, not the ID, so the new question stays pending for the person. Mutation: claim by ID alone
+  // (the new question is taken out of pending and never settled).
+  it.live("a question asked again under the same ID while the re-check decides the old one stays pending", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const root = yield* sessions.create({ location: setup.location })
+        yield* agentRules(root.id, { "t-posture": [postureRule({ action: "Edit", resource: "*", effect: "ask" })] })
+        const seen = yield* observe(root.id)
+
+        const old = editOf(root.id, "r.txt")
+        const racing = yield* waiting(old)
+        const gate = yield* seen.hold("r.txt", 2)
+        const selecting = yield* select(root.id, "accept-edits").pipe(Effect.forkChild)
+        yield* Deferred.await(gate.entered).pipe(
+          Effect.timeoutOption("20 seconds"),
+          Effect.flatMap((entered) =>
+            Option.isSome(entered) ? Effect.void : Effect.die(new Error("the re-check never evaluated the question")),
+          ),
+        )
+        yield* reply(root.id, old.id!, "reject")
+        // An edit outside the working directories, which accept-edits still asks about.
+        const again = { ...editOf(root.id, "../elsewhere.txt"), id: old.id }
+        yield* waiting(again)
+        yield* Deferred.succeed(gate.release, undefined)
+        yield* Fiber.join(selecting)
+
+        // One more pass, after the held one is over.
+        const barrier = editOf(root.id, "q.txt")
+        yield* select(root.id, "default")
+        const last = yield* waiting(barrier)
+        yield* select(root.id, "accept-edits")
+        yield* eventually(
+          Effect.sync(() => last.pollUnsafe() !== undefined),
+          "the barrier question settling",
+        )
+
+        expect(Exit.isFailure(yield* Fiber.join(racing))).toBe(true)
+        expect(repliesTo(seen.events, old.id!)).toEqual(["reject"])
+        expect(yield* pendingIn(root.id, old.id!)).toBe(true)
+        yield* reply(root.id, old.id!, "reject")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
 })
