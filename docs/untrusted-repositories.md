@@ -487,32 +487,31 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   otherwise is dropped with one log line. Its history decides no turn either: `SessionTurn.current` takes the next
   turn's limits and fallback model from the rows after the last idle marker, an import records none, and the person's
   next prompt steers into the file's last turn, so every imported prompt loses its `turn` and every imported synthetic
-  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row
-  into plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
+  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row into
+  plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
   `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
   hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
   exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
   on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
   chosen for the session as given, so the export of a session created under such an ID without that shape is refused
   too, and imports once its file's `info.id` holds a new generated ID and no stored session holds its messages. Message
-  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message
-  of the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
+  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message of
+  the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
   `messages.<index>.id` on the route, never the file's ID as text), rather than failing the insert as a defect (class
-  13). The fields that lowering sends to the model as user text without
-  escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
-  for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
-  a shell row's command. A prompt's skills' text and its text are escaped
-  together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat adapter joins a user
-  message's text parts with nothing: a tag cut across two of those fields is escaped in the field that holds its `<`,
-  whether the parts are joined with nothing or with a line break. An imported `system` row is stored as a synthetic row
-  with its text escaped, so it reaches the model as user text and never as a system message, and an imported native
-  compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line, so the
-  transcript it stands for is replayed in its place. A `location-switched` row names folders of the machine the file came
-  from, and `SessionDiff.turn` (the rewind picker's per-prompt diff and a turn's diff) starts the Location services of
-  the folder the move before a step names, or the move after it left, and runs git there, so a UNC name would make
-  Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the session is
-  imported into, with that folder's project and subpath, on both sides, and the session's own place is the caller's
-  folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
+  13). The fields that lowering sends to the model as user text without escaping them are stored through the envelope
+  escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows: a synthetic row's
+  text, a prompt's text and each of its skills' text, a skill row's text, a shell row's command. A prompt's skills' text
+  and its text are escaped together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat
+  adapter joins a user message's text parts with nothing: a tag cut across two of those fields is escaped in the field
+  that holds its `<`, whether the parts are joined with nothing or with a line break. An imported `system` row is stored
+  as a synthetic row with its text escaped, so it reaches the model as user text and never as a system message, and an
+  imported native compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line,
+  so the transcript it stands for is replayed in its place. A `location-switched` row names folders of the machine the
+  file came from, and `SessionDiff.turn` (the rewind picker's per-prompt diff and a turn's diff) starts the Location
+  services of the folder the move before a step names, or the move after it left, and runs git there, so a UNC name
+  would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
+  session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
+  caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
   workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
   `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
   controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an

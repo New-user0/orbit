@@ -36,6 +36,14 @@ const spans = [
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
 ]
 
+// The session import's notes, wrapped as the repository wraps prose, at 120 columns: no line is longer, and no line
+// ends where the next one's first word would have fitted, so a sentence joined or cut mid-way in an edit shows here.
+// A section runs from its heading to the next heading; a bullet, with the lines that continue it.
+const wrapped = [
+  { doc: "docs/upgrading.md", start: "### An imported session runs under your own rules, mode, model and agents" },
+  { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
+]
+
 const source = async (file: string) => {
   const found = Bun.file(path.join(root, file))
   return (await found.exists()) ? found.text() : ""
@@ -109,7 +117,31 @@ const problems = async (doc: string, start: string, read: (file: string) => Prom
   return [...missing.flat(), ...unlisted.flat()]
 }
 
+// The lines of a section or bullet that are too long or end early. A code span counts as one word, as it is never cut.
+const unwrapped = (doc: string, start: string) => {
+  const lines = doc.split(/\r?\n/)
+  const at = lines.findIndex((line) => line.startsWith(start))
+  if (at === -1) return [`${start} is not found`]
+  const end = lines.findIndex(
+    (line, index) => index > at && (start.startsWith("#") ? line.startsWith("#") : !line.startsWith("  ")),
+  )
+  const span = lines.slice(at, end === -1 ? undefined : end)
+  return span.flatMap((line, index) => {
+    const next = (span[index + 1] ?? "").trim().match(/^(`[^`]*`\S*|\S+)/)?.[0]
+    if (line.length > 120) return [`line ${at + index + 1} is ${line.length} columns`]
+    // A heading or a blank line ends its block, so the line after it starts a new one.
+    if (next && line.trim() !== "" && !line.startsWith("#") && line.length + 1 + next.length <= 120)
+      return [`line ${at + index + 1} ends before "${next}"`]
+    return []
+  })
+}
+
 describe("docs that name the tests pinning them", () => {
+  for (const note of wrapped)
+    test(`${note.doc}: ${note.start} is wrapped at 120 columns`, async () => {
+      expect(unwrapped(await source(note.doc), note.start)).toEqual([])
+    })
+
   for (const span of spans)
     test(`${span.doc}: ${span.start} names only tests and rows that exist, and every row of a table it names`, async () => {
       expect(await problems(await source(span.doc), span.start, source)).toEqual([])
@@ -136,6 +168,17 @@ describe("docs that name the tests pinning them", () => {
       ' `core/test/a.test.ts` "x" ',
     )
     expect(spanText("- one\n  two\n- three", "- one")).toBe("- one two")
+    // A line too long, a line that ends early (a code span measured whole), and a section or bullet that ends at the
+    // next heading or bullet.
+    const long = "word ".repeat(24) + "words"
+    expect(unwrapped(`# a\n\n${long}\n# b`, "# a")).toEqual(["line 3 is 125 columns"])
+    expect(unwrapped(`- one\n  two\n  three\n- ${"x".repeat(200)}`, "- one")).toEqual([
+      'line 1 ends before "two"',
+      'line 2 ends before "three"',
+    ])
+    expect(unwrapped(`# a\n${"x ".repeat(55)}\n\`${"y ".repeat(5)}\`\n\n# b\n${long}`, "# a")).toEqual([])
+    expect(unwrapped(`# a\n${"x ".repeat(55)}\n${"y ".repeat(5)}`, "# a")).toEqual(['line 2 ends before "y"'])
+    expect(unwrapped("# a", "# b")).toEqual(["# b is not found"])
     // A table's rows, a cited name the file lacks, a row of a cited table the span leaves out, a name cited before any
     // file, and a span not found once or citing nothing.
     const read = async (file: string) => (file === "packages/core/test/a.test.ts" ? code : "")
