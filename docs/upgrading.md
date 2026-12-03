@@ -4266,6 +4266,25 @@ sends synthetic messages to while they run: such a turn now ends at the limit. S
 **What to do:** Nothing for most setups. If an agent now stops at its limit while it waits on background work, raise
 its `steps`, or send a prompt of your own to give it a fresh allowance.
 
+### A structured-output schema with a long chain of references accepts answers
+
+A `turn.output` schema (from `--json-schema`, the HTTP prompt or a workflow) whose `$ref`s lead through hundreds of
+definitions before they reach the schema that checks the answer used to be admitted and then reject every hand-in with
+"is nested too deeply to check", because each reference it followed counted as a level of the answer's nesting. A
+reference now costs none of that depth. Definitions that hold only a `$ref` and annotations are followed however many
+there are, and a definition that also checks something adds to a separate count of at most 2,048 references on one path;
+past that, the hand-in is rejected with "is checked through too many references". A chain of such definitions that comes
+back to itself is rejected as a schema that refers to itself, as a single self-reference already was. An answer nested
+too deeply now gets that failure once, instead of once for each branch that reached the limit (`session-output.test.ts`,
+"validates through long reference chains without spending depth", "follows any number of plain references, and names a
+long cycle of them as one that refers to itself" and "counts only the references on the path being checked against the
+reference cap").
+
+**Affects:** callers whose schemas chain many `$defs` through `$ref`, which now get accepted answers, and anything that
+counted the "nested too deeply" failures of a rejected hand-in.
+
+**What to do:** Nothing.
+
 ## Prompts and instructions
 
 What the model is told about itself and the place it works in.
