@@ -208,6 +208,19 @@ export const defaultAsk = <A extends object>(rule: A) => {
 const orbitDefaultAsk = new WeakSet<object>()
 export const isDefaultAsk = (rule: object) => orbitDefaultAsk.has(rule)
 
+/**
+ * Marks a rule that the default posture gives an agent, and returns it. Like the default ask, it stands for "nobody
+ * decided this", so a permission mode may lift its ask (bypass, and accept-edits inside the working directories) and a
+ * plugin hook's allow is not held back by it. The mark is the rule object itself, as for `folders`: a rule of the same
+ * value that someone wrote is not marked.
+ */
+export const postureRule = <A extends object>(rule: A) => {
+  orbitPosture.add(rule)
+  return rule
+}
+const orbitPosture = new WeakSet<object>()
+export const isPostureRule = (rule: object) => orbitPosture.has(rule)
+
 export interface Selection {
   readonly id: ID
   readonly info: Info | undefined

@@ -2,6 +2,7 @@ import { Service, type Endpoint, type EnsureOptions } from "@orbit/client/effect
 import { ClientError, isUnauthorizedError, Orbit } from "@orbit/client/promise"
 import { ORBIT_VERSION } from "../version"
 import { Effect, Redacted } from "effect"
+import { plain } from "@orbit/flow/plain"
 import { Env } from "../env"
 import { ServiceConfig } from "./service-config"
 import { Standalone } from "./standalone"
@@ -45,7 +46,7 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
     })
     if (health.version !== ORBIT_VERSION)
       process.stderr.write(
-        `Warning: Server at ${endpoint.url} has version ${health.version}; this client is ${ORBIT_VERSION}. Continuing anyway.\n`,
+        `Warning: Server at ${endpoint.url} has version ${plain(health.version)}; this client is ${ORBIT_VERSION}. Continuing anyway.\n`,
       )
     return { endpoint } satisfies Resolved
   }

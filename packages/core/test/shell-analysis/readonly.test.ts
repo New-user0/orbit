@@ -460,6 +460,9 @@ const searchNotReadOnly = [
   "sed",
   "sed -n",
   "sed 's|a|b|'",
+  "sed 1s/a/b/",
+  "sed 's/a/b/;s/c/d/'",
+  "sed s/a/b/10",
   "sed 's/a/b/w out'",
   // xargs: unlisted targets and options
   "xargs rm",

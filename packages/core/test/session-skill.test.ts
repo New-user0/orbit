@@ -26,6 +26,7 @@ import { Event } from "@orbit/schema/event"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { trustedProject } from "./fixture/project-trust"
+import { defaultPermissionMode } from "./fixture/permission-mode"
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const info = Skill.Info.make({
@@ -52,6 +53,7 @@ const locations = makeGlobalNode({
           Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
           // A drain starts only in a trusted folder (trust-first).
           trustedProject,
+          defaultPermissionMode,
         ) as unknown as Layer.Layer<LocationServices>,
     ),
   ),

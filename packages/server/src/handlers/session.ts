@@ -157,7 +157,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
                   : { parentID: ctx.payload.parentID }),
               })
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                // The route asks for no starting mode yet, and only a requested mode can be refused.
+                Effect.catchTag("PermissionMode.UnavailableError", Effect.die),
+              ),
           }
         }),
       )
@@ -175,6 +179,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag(
+                  "SessionTransfer.InvalidError",
+                  (error) => new InvalidRequestError({ message: error.message, field: "info.id" }),
+                ),
+                // A 400 rather than a 409, which clients read as the session itself being stored already.
+                Effect.catchTag(
+                  "SessionTransfer.MessageConflictError",
+                  (error) => new InvalidRequestError({ message: error.message, field: `messages.${error.index}.id` }),
+                ),
                 Effect.catchTag(
                   "SessionTransfer.ImportConflictError",
                   (error) =>

@@ -447,7 +447,7 @@ const layer = Layer.effect(
         yield* bus.publish(SessionEvent.Synthetic, {
           sessionID,
           text: "The previous model was overloaded, so this turn continues on a different model.",
-          description: `Switched from ${modelName(loaded.model.ref)} to ${modelName(fallback.ref)} after repeated overloads`,
+          description: `Switched from ${plain(modelName(loaded.model.ref))} to ${plain(modelName(fallback.ref))} after repeated overloads`,
           metadata: { notice: "fallback", model: fallback.ref, previous: loaded.model.ref },
         })
         yield* modelTransport.close(sessionID)

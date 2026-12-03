@@ -1,15 +1,21 @@
-import { Context, Effect, Exit, Layer, LayerMap, RcMap } from "effect"
+import { Context, Effect, Exit, Layer, LayerMap, RcMap, type Scope } from "effect"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Node } from "@orbit/util/effect/app-node"
 import { AbsolutePath } from "@orbit/schema/schema"
 import path from "path"
 import { Location } from "./location.js"
+import type { Config } from "./config.js"
 import type { Instance } from "./instance.js"
 
-export class Service extends Context.Service<
-  Service,
-  LayerMap.LayerMap<Location.Ref, Instance.Services, Instance.Error>
->()("@orbit/example/LocationServiceMap") {
+export interface Map extends LayerMap.LayerMap<Location.Ref, Instance.Services, Instance.Error> {
+  /**
+   * A Location's config alone, read without starting its services (its plugins, MCP servers and git probes), for the
+   * borrow's scope. A map that cannot build it starts the Location to read it.
+   */
+  readonly config?: (ref: Location.Ref) => Effect.Effect<Config.Interface, never, Scope.Scope>
+}
+
+export class Service extends Context.Service<Service, Map>()("@orbit/example/LocationServiceMap") {
   static get(ref: Location.Ref) {
     return Layer.unwrap(Effect.map(Service, (locations) => locations.get(ref)))
   }
