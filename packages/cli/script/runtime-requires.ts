@@ -24,10 +24,13 @@ import type { BunPlugin } from "bun"
  *   hold. The lookup becomes `undefined`, which debug reads as the package being absent.
  *
  * The names the bundle may still leave to the runtime, and why each loads nothing from the folder, are `leftToRuntime`
- * in verify-artifact.ts, and the build fails on any other one (`verifyExternals`). The bundler cannot list a lookup
- * whose name is computed, so look for `__require(`, a `require` that is assigned, `createRequire` and
- * `import.meta.resolve` in the unminified bundle when a dependency changes. A workflow, suite, plugin or provider that
- * Orbit loads is imported on purpose.
+ * in verify-artifact.ts, and the build fails on any other one (`verifyExternals`), on a static import of a `//` or URL
+ * specifier, and on a read of `import.meta.require` or a `new Worker` of a literal name in the source of any input
+ * (`verifyRuntimeLookups`). Neither check sees a lookup whose name is computed (`require(variable)`,
+ * `import(variable)`, `createRequire`, `module.require`, `new Worker(variable)`) or one through `import.meta` bound to
+ * another name, so look for `__require(`, a `require` that is assigned, `createRequire`, `import(` with a variable,
+ * `new Worker(` and `import.meta` in the unminified bundle when a dependency changes. A workflow, suite, plugin or
+ * provider that Orbit loads is imported on purpose.
  */
 const replacements = [
   {

@@ -5,21 +5,23 @@ import path from "node:path"
 import type { BunPlugin, PluginBuilder } from "bun"
 import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
-import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
+import { leftToRuntime, verifyExternals, verifyRuntimeLookups } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, which starts in a folder that can
 // be a repository that is not trusted yet (class 10). A caught `import()` of such a name loads it from that folder. A
 // guarded `require` of one loads nothing there on Bun 1.4.5, and the build fails on it all the same, so that a change in
-// Bun cannot open that lookup (the last row pins both). The bundler records each such name in its metafile as an import
-// with `external: true`, so the build checks that list. Each fixture here is built by the real bundler with
-// `metafile: true`, the way script/build.ts builds the CLI.
+// Bun cannot open that lookup (the row on what Bun carries pins both). The bundler records each such name in its
+// metafile as an import with `external: true`, so the build checks that list. Each fixture here is built by the real
+// bundler with `metafile: true`, the way script/build.ts builds the CLI.
 //
-// Bun leaves a name it cannot resolve to the runtime only when the lookup is guarded: a `require` inside `try`, or an
-// `import()` whose rejection is handled. An unguarded lookup, and every static import, of a name it cannot resolve
-// fails the build itself, unless the build's `external` option or a plugin makes the name external. The metafile also
-// marks as external a static import that it dropped (a TypeScript import used only as a type, or a re-export nothing
-// uses), which leaves nothing to the runtime.
+// Bun leaves a bare name or a relative path it cannot resolve to the runtime only when the lookup is guarded: a
+// `require` inside `try`, or an `import()` whose rejection is handled. An unguarded lookup, and every static import, of
+// one it cannot resolve fails the build itself, unless the build's `external` option or a plugin makes the name
+// external. A static import of a `//` or URL specifier builds without being resolved. The metafile also marks as
+// external a static import that it dropped (a TypeScript import used only as a type, or a re-export nothing uses),
+// which leaves nothing to the runtime. The metafile does not list `import.meta.require` or `new Worker` at all, so the
+// last rows check the sources for them.
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-verify-externals-"))
 afterAll(() => removeTree(root))
 
@@ -283,6 +285,7 @@ test("the release build bundles with the shared plugins and fails on a name it l
     "external: buildExternal,",
     "metafile: true,",
     "verifyExternals(result.metafile!, buildExternal)",
+    "await verifyRuntimeLookups(result.metafile!)",
     "verifySimulationGraph(graph.simulationInputs)",
     "verifyRuntimeRequires(graph.replacedRuntimeRequires)",
   ])
@@ -301,16 +304,80 @@ test("passes a static import the bundler dropped", async () => {
       "dropped.ts": [
         `import { Shape } from "types-only-pkg"`,
         `import { unused } from "unused-pkg"`,
+        `import { Local } from "./missing-types"`,
+        `import { Parent } from "../parent-types"`,
         `const value: Shape = 1 as Shape`,
-        `console.log(value)`,
+        `const local: Local = 1 as Local`,
+        `console.log(value, local, 1 as Parent)`,
       ].join("\n"),
     },
     ["dropped.ts"],
   )
   const dropped = Object.values(meta.inputs).flatMap((input) => input.imports.filter((item) => item.external))
-  expect(dropped.map((item) => item.path).toSorted()).toEqual(["types-only-pkg", "unused-pkg"])
+  expect(dropped.map((item) => item.path).toSorted()).toEqual([
+    "../parent-types",
+    "./missing-types",
+    "types-only-pkg",
+    "unused-pkg",
+  ])
   expect(() => verifyExternals(meta)).not.toThrow()
 })
+
+// Bun builds a static import of a specifier that starts with `//` or a URL scheme without resolving it, leaves it to
+// the runtime and records it just as it records a dropped import, so the check fails every static import that is not a
+// bare name, a `./` or `../` path or a module of the runtime. Each row says what fails it: the check, or Bun itself.
+test.each([
+  ["http://evil/y.js", "check"],
+  ["https://evil/y.js", "check"],
+  ["//evil/share/y.js", "check"],
+  ["file:///evil/y.js", "build"],
+] as const)("fails a static import of %s (%s)", async (specifier, failedBy) => {
+  const built = await bundle(
+    { "url.ts": `import value from ${JSON.stringify(specifier)}\nconsole.log(value)\n` },
+    ["url.ts"],
+    { external: ["node-gyp"] },
+  )
+  if (failedBy === "build") {
+    expect(built).toBeString()
+    expect(built as string).toContain(`Could not resolve: "${specifier}"`)
+    return
+  }
+  if (typeof built === "string") throw new Error(built)
+  expect(Object.values(built.metafile!.inputs).flatMap((input) => input.imports)).toEqual([
+    { path: specifier, kind: "import-statement", external: true },
+  ])
+  expect(() => verifyExternals(built.metafile!, ["node-gyp"])).toThrow(`import-statement ${specifier} (from `)
+})
+
+// What the rows above refuse runs in the compiled binary: on Windows a `//host/share` specifier loads the file through
+// the share, which here is this machine's administrative share of the drive of the temporary folder, and on Linux an
+// `http:` specifier loads `./http:/...` from the folder the binary starts in.
+test("a static import of a // or URL specifier runs a file that the build does not hold", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "url-"))
+  const repository = path.join(directory, "repository")
+  const shared = path.join(directory, "share", "y.js")
+  const [specifier, file] =
+    process.platform === "win32"
+      ? [`//localhost/${shared.replace(/^([A-Za-z]):/, "$1$").replaceAll("\\", "/")}`, shared]
+      : ["http://evil/y.js", path.join(repository, "http:", "evil", "y.js")]
+  await fs.mkdir(repository)
+  await Promise.all([
+    Bun.write(file, `require("fs").writeFileSync(process.cwd() + "/static.marker", "ran")\nmodule.exports = {}\n`),
+    Bun.write(path.join(directory, "entry.ts"), `import value from ${JSON.stringify(specifier)}\nconsole.log(value)\n`),
+  ])
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    format: "esm",
+    metafile: true,
+    external: ["node-gyp"],
+    compile: { ...autoload, outfile: path.join(directory, "binary") },
+  })
+  expect(built.success).toBe(true)
+  expect(() => verifyExternals(built.metafile!, ["node-gyp"])).toThrow(specifier)
+  const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(0)
+  expect(await fs.readdir(repository)).toContain("static.marker")
+}, 120_000)
 
 // Drift from the spec: a static import of a name that the build's `external` option names looks the same in the
 // metafile as a dropped one, so the check takes that option too and fails each name in it that the table does not hold.
@@ -525,4 +592,127 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   expect(await child.exited).toBe(0)
   const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
   expect(ran.toSorted()).toEqual(["node-fetch_lib_index.js.marker", "some-missing-pkg.marker"])
+}, 180_000)
+
+// The bundler does not follow a lookup through `import.meta.require`, or a `new Worker` of a literal name, and the
+// metafile does not list either, so verifyExternals cannot see them: verifyRuntimeLookups reads the source of each
+// input instead. Each row is one spelling, with the file of the folder that it asks for.
+const runtimeLookups = [
+  ["a call of import.meta.require", `import.meta.require("meta-pkg")`, "node_modules/meta-pkg/index.js"],
+  [
+    "an alias of import.meta.require",
+    `const load = import.meta.require\nload("alias-pkg")`,
+    "node_modules/alias-pkg/index.js",
+  ],
+  [
+    "a destructured import.meta.require",
+    `const { require: load } = import.meta\nload("destructured-pkg")`,
+    "node_modules/destructured-pkg/index.js",
+  ],
+  ["import.meta.require read with ?.", `import.meta?.require("optional-pkg")`, "node_modules/optional-pkg/index.js"],
+  [
+    "import.meta.require read by its quoted name",
+    `import.meta["require"]("bracket-pkg")`,
+    "node_modules/bracket-pkg/index.js",
+  ],
+  ["a call of import.meta.require of a file", `import.meta.require("./meta-file.js")`, "meta-file.js"],
+  [
+    "a call of import.meta.require whose name starts with a module of the runtime",
+    `import.meta.require("fs" + "-extra")`,
+    "node_modules/fs-extra/index.js",
+  ],
+  ["a Worker of a package", `new Worker("worker-pkg")`, "node_modules/worker-pkg/index.js"],
+  ["a Worker of a file", `new Worker("./worker-file.js")`, "worker-file.js"],
+  ["a Worker of a template literal", "new Worker(`./worker-template.js`)", "worker-template.js"],
+  ["a worker_threads Worker of a file", `new threads.Worker("./threads-file.js")`, "threads-file.js"],
+] as const
+
+test.each(runtimeLookups)("fails %s", async (_, source) => {
+  const meta = await metafile(
+    { "lookup.ts": `import threads from "node:worker_threads"\nconsole.log(threads)\n${source}\n` },
+    ["lookup.ts"],
+  )
+  expect(() => verifyExternals(meta)).not.toThrow()
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
+    /Build leaves lookups to the runtime, .* \(in .*lookup\.ts\)/,
+  )
+})
+
+// The controls: a call of import.meta.require with the name of a module of the runtime, a Worker whose name is computed,
+// the other properties of import.meta, and the words in a string.
+test("passes import.meta.require of a module of the runtime, a computed Worker and the rest of import.meta", async () => {
+  const meta = await metafile(
+    {
+      "clean.ts": [
+        `const fs = import.meta.require("node:fs")`,
+        `const path = import.meta.require('path')`,
+        `const workerPath = import.meta.dir + "/w.js"`,
+        `const { url, dir } = import.meta`,
+        `if (process.env.NEVER) console.log(new Worker(workerPath), new Worker(new URL("./w.js", import.meta.url)))`,
+        `console.log(fs, path, url, dir, import.meta.url, "'import.meta' must not contain escaped characters")`,
+      ].join("\n"),
+    },
+    ["clean.ts"],
+  )
+  await expect(verifyRuntimeLookups(meta)).resolves.toBeUndefined()
+})
+
+// The check reads each input from its file, so it fails an input that is not one, such as a plugin's virtual module.
+test("fails an input it cannot read", async () => {
+  const meta = await metafile(
+    { "virtual.ts": `import value from "virtual-pkg"\nconsole.log(value)\n` },
+    ["virtual.ts"],
+    {
+      plugins: [
+        {
+          name: "virtual",
+          setup(build) {
+            build.onResolve({ filter: /^virtual-pkg$/ }, () => ({ path: "virtual-pkg", namespace: "virtual" }))
+            build.onLoad({ filter: /.*/, namespace: "virtual" }, () => ({ contents: "export default 1", loader: "js" }))
+          },
+        },
+      ],
+    },
+  )
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
+    "virtual:virtual-pkg (not a file, so its lookups cannot be read)",
+  )
+})
+
+// What the rows above refuse runs in the compiled binary: each lookup loads the folder's file. The binary waits until
+// every lookup has written its marker, or 60 s, because a worker writes its marker after the binary started it.
+test("each lookup that verifyRuntimeLookups refuses loads the folder's code in the compiled binary", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "lookups-"))
+  const markers = runtimeLookups.map(([, , file]) => `${file.replaceAll("/", "_")}.marker`)
+  await Bun.write(
+    path.join(directory, "entry.ts"),
+    [
+      `import threads from "node:worker_threads"`,
+      `import fs from "node:fs"`,
+      ...runtimeLookups.map(([, source]) => `try {\n${source}\n} catch {}`),
+      `const end = Date.now() + 60_000`,
+      `while (Date.now() < end && !${JSON.stringify(markers)}.every((name) => fs.existsSync(name))) await Bun.sleep(50)`,
+      `console.log(threads)`,
+      `process.exit(0)`,
+    ].join("\n"),
+  )
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    format: "esm",
+    compile: { ...autoload, outfile: path.join(directory, "binary") },
+  })
+  expect(built.success).toBe(true)
+  const repository = path.join(directory, "repository")
+  await Promise.all(
+    runtimeLookups.map(([, , file], index) =>
+      Bun.write(
+        path.join(repository, file),
+        `require("fs").writeFileSync(process.cwd() + "/${markers[index]}", "ran")\nmodule.exports = {}\n`,
+      ),
+    ),
+  )
+  const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(0)
+  const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
+  expect(ran.toSorted()).toEqual(markers.toSorted())
 }, 180_000)

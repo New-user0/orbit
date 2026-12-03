@@ -9,7 +9,7 @@ import { autoload } from "./autoload"
 import { buildExternal, buildPlugins } from "./build-plugins"
 import { managedDefine } from "./managed-define"
 import { verifyRuntimeRequires } from "./runtime-requires"
-import { verifyArtifact, verifyExternals, verifySimulationGraph } from "./verify-artifact"
+import { verifyArtifact, verifyExternals, verifyRuntimeLookups, verifySimulationGraph } from "./verify-artifact"
 
 const dir = path.resolve(import.meta.dirname, "..")
 const binary = "orb"
@@ -110,6 +110,7 @@ for (const item of targets) {
     process.exit(1)
   }
   verifyExternals(result.metafile!, buildExternal)
+  await verifyRuntimeLookups(result.metafile!)
   verifySimulationGraph(graph.simulationInputs)
   verifyRuntimeRequires(graph.replacedRuntimeRequires)
 

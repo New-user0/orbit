@@ -78,10 +78,14 @@ export const leftToRuntime: readonly { path: string; kinds: readonly ImportKind[
  * (`ws` among them) or an entry of `leftToRuntime`, matched by its exact path and kind. Bun leaves a name it cannot
  * bundle to the runtime through a guarded `require`, a caught `import()`, the build's `external` option or a plugin,
  * and records each in the metafile as an import with `external: true`. The metafile marks a static import that the
- * bundler dropped (one used only as a type, or never used) the same way, and Bun fails the build on any other static
- * import it cannot resolve, so a static import fails here only when it matches `external`, read as Bun reads it. A
- * static import that a plugin makes external looks the same as a dropped one, so `refuseExternals` in build-plugins.ts
- * fails the build where a plugin does it. A relative file that is not there fails like a bare name.
+ * bundler dropped (one used only as a type, or never used) the same way. Bun fails the build on a static import of a
+ * bare name or a `./` or `../` path that it cannot resolve, so such a static import fails here only when it matches
+ * `external`, read as Bun reads it. Bun leaves a static import of a specifier that starts with `//` or a URL scheme
+ * (`http:`, `https:`) to the runtime without failing, and the compiled binary loads it from the folder it starts in or
+ * over a network share, so every other static import fails, unless it names a module of the runtime (`node:`, `bun:`).
+ * A static import that a plugin makes external looks the same as a dropped one, so `refuseExternals` in
+ * build-plugins.ts fails the build where a plugin does it. A relative file that is not there fails like a bare name.
+ * The metafile lists no `import.meta.require` and no `new Worker`: `verifyRuntimeLookups` checks those.
  */
 export function verifyExternals(metafile: BuildMetafile, external: string[] = []) {
   const stray = Object.entries(metafile.inputs).flatMap(([input, item]) =>
@@ -97,10 +101,17 @@ export function verifyExternals(metafile: BuildMetafile, external: string[] = []
 
 function leftToRuntimeByBuild(record: BuildMetafile["inputs"][string]["imports"][number], external: string[]) {
   if (leftToRuntime.some((entry) => entry.path === record.path && entry.kinds.includes(record.kind))) return false
-  if (record.kind === "import-statement") return external.some((name) => externalCovers(name, record.path))
+  if (isBuiltin(record.path)) return false
+  if (record.kind === "import-statement")
+    return !resolvedOrRefused.test(record.path) || external.some((name) => externalCovers(name, record.path))
   // An import of another output of a split build names the input that output was built from.
-  return record.entryPoint === undefined && !isBuiltin(record.path)
+  return record.entryPoint === undefined
 }
+
+// The specifiers of a static import that Bun resolves at build time or fails the build on: a `./` or `../` path, and a
+// bare name (`pkg`, `@scope`, `@scope/pkg`) with or without a subpath. Any other one, such as `//host/share/x.js` or
+// `http://host/x.js`, can be left to the runtime even when nothing names it in `external`.
+const resolvedOrRefused = /^(?:\.\.?\/|@?[\w~-][\w.~-]*(?:\/[^:\\]*)?$)/
 
 /**
  * Whether the entry `name` of Bun's `external` option covers the specifier `path`. A name without `*` covers the package
@@ -113,6 +124,40 @@ function externalCovers(name: string, path: string) {
   if (star === -1) return path === name || path.startsWith(`${name}/`)
   return path.length >= name.length - 1 && path.startsWith(name.slice(0, star)) && path.endsWith(name.slice(star + 1))
 }
+
+/**
+ * Fails when a module of the build looks a name up in a way that the bundler leaves to the runtime without listing it
+ * in the metafile, so `verifyExternals` cannot see it. In a compiled binary each such lookup loads the package or file
+ * that the folder the binary starts in supplies. The forms are a read of `import.meta.require` other than a call of it
+ * with the quoted name of a module of the runtime (a call of a package or file, a `?.` or `["require"]` read, an alias,
+ * a destructured `require`), and a `new Worker` whose first argument is a string or template literal. The build has
+ * one entry point, so no literal names a worker that it built. Each input is read from the file its metafile key
+ * names, so an input that is not a file (a plugin's virtual module, a `data:` import) fails too.
+ */
+export async function verifyRuntimeLookups(metafile: BuildMetafile) {
+  const found = (
+    await Promise.all(
+      Object.keys(metafile.inputs).map(async (input) => {
+        // A key is relative to the working folder. Bun writes the key of an input on another drive as `../` up to the
+        // root and then that drive's path, which `path.resolve` would join under the root of this drive.
+        const file = Bun.file(path.resolve(input.replace(/^(?:\.\.\/)+(?=[A-Za-z]:\/)/, "")))
+        if (!(await file.exists())) return [`${input} (not a file, so its lookups cannot be read)`]
+        const lookup = [...(await file.text()).matchAll(runtimeLookup)].find(
+          (match) => match[2] === undefined || !isBuiltin(match[2]),
+        )
+        return lookup ? [`${lookup[0]} (in ${input})`] : []
+      }),
+    )
+  ).flat()
+  if (found.length > 0)
+    throw new Error(
+      `Build leaves lookups to the runtime, which may load them from the folder the binary starts in: ${found.join(", ")}`,
+    )
+}
+
+// Group 2 is the name when `import.meta.require` is called with one quoted name and nothing else.
+const runtimeLookup =
+  /import\.meta\s*(?:\??\.\s*require\b|\[\s*["'`]require["'`]\s*\])(?:\s*\(\s*(["'])([^"'\n]*)\1\s*\))?|\{[^{}]*\brequire\b[^{}]*\}\s*=\s*import\.meta\b|\bnew\s+(?:[\w$]+\s*\.\s*)*Worker\s*\(\s*["'`]/g
 
 export function verifySimulationGraph(inputs: Iterable<string>) {
   const modules = Array.from(inputs, (input) => input.replaceAll("\\", "/"))
