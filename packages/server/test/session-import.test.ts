@@ -133,3 +133,53 @@ it.live("refuses an imported session ID Orbit could not have made, as an invalid
     yield* request(`/api/session/${forged}`, undefined, 404)
   }).pipe(Effect.scoped),
 )
+
+// Message IDs are unique across every stored session, so a file whose message ID is taken, by a stored session such as
+// the one it was exported from or by an earlier message of the file, would fail the insert as a defect and answer 500.
+// The route refuses it with a typed 400 that names the message by its place in the file and writes nothing (class 13).
+// Mutation: drop the core check; each row then answers 500.
+const taken = [
+  {
+    name: "by the session the file was exported from",
+    messages: ["msg_taken_first"],
+    field: "messages.0.id",
+    reason: (holder: Session.ID) => `Message 0 of the file is already stored, in session ${holder}`,
+  },
+  {
+    name: "by an earlier message of the file",
+    messages: ["msg_taken_unique", "msg_taken_twice", "msg_taken_twice"],
+    field: "messages.2.id",
+    reason: () => "Message 2 of the file has the same ID as an earlier message of the file",
+  },
+]
+for (const row of taken)
+  it.live(`refuses an imported message ID taken ${row.name}, as an invalid request`, () =>
+    Effect.gen(function* () {
+      const request = yield* setup
+      const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+      const message = (id: string, index: number) => ({
+        id,
+        type: "user",
+        text: "Fix it",
+        time: { created: index + 1 },
+      })
+      // Control: the session the file was exported from imports with its own message.
+      const holder = Session.ID.create()
+      yield* request("/api/experimental/session/import", {
+        info: { ...template.data, id: holder },
+        messages: [message("msg_taken_first", 0)],
+      })
+      const copy = Session.ID.create()
+      const refused = yield* request(
+        "/api/experimental/session/import",
+        { info: { ...template.data, id: copy }, messages: row.messages.map(message) },
+        400,
+      )
+      expect(refused).toMatchObject({
+        _tag: "InvalidRequestError",
+        field: row.field,
+        message: expect.stringContaining(row.reason(holder)),
+      })
+      yield* request(`/api/session/${copy}`, undefined, 404)
+    }).pipe(Effect.scoped),
+  )

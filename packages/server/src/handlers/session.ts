@@ -183,6 +183,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   "SessionTransfer.InvalidError",
                   (error) => new InvalidRequestError({ message: error.message, field: "info.id" }),
                 ),
+                // A 400 rather than a 409, which clients read as the session itself being stored already.
+                Effect.catchTag(
+                  "SessionTransfer.MessageConflictError",
+                  (error) => new InvalidRequestError({ message: error.message, field: `messages.${error.index}.id` }),
+                ),
                 Effect.catchTag(
                   "SessionTransfer.ImportConflictError",
                   (error) =>

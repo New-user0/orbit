@@ -3,7 +3,7 @@ export * as SessionTransfer from "./transfer.js"
 import { SessionTransfer } from "@orbit/schema/session-transfer"
 import { Tool } from "@orbit/schema/tool"
 import { Skill } from "@orbit/schema/skill"
-import { eq } from "drizzle-orm"
+import { eq, inArray } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
@@ -47,7 +47,24 @@ export class ImportConflictError extends Schema.TaggedError<ImportConflictError>
  */
 export class InvalidError extends Schema.TaggedError<InvalidError>()("SessionTransfer.InvalidError", {}) {
   override get message() {
-    return "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID"
+    return "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID, and first remove the session it was exported from if that is still stored here, since the file's messages keep their IDs"
+  }
+}
+
+/**
+ * A message ID of the file is taken. Message IDs are unique across every session stored here, so a message the file
+ * shares with a stored session, such as the one it was exported from, or with an earlier message of the file cannot be
+ * written. `index` names the message by its place in the file, whose ID is not repeated here since it is never trusted
+ * as text, and `holder` is the stored session that has it.
+ */
+export class MessageConflictError extends Schema.TaggedError<MessageConflictError>()(
+  "SessionTransfer.MessageConflictError",
+  { index: Schema.Number, holder: Schema.optional(Session.ID) },
+) {
+  override get message() {
+    return this.holder === undefined
+      ? `Message ${this.index} of the file has the same ID as an earlier message of the file`
+      : `Message ${this.index} of the file is already stored, in session ${this.holder}. Remove that session before importing the file`
   }
 }
 
@@ -62,7 +79,7 @@ export interface Interface {
   readonly import: (input: {
     data: Data
     location: Location.Ref
-  }) => Effect.Effect<Session.Info, ImportConflictError | InvalidError | Session.NotFoundError>
+  }) => Effect.Effect<Session.Info, ImportConflictError | InvalidError | MessageConflictError | Session.NotFoundError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/SessionTransfer") {}
@@ -119,6 +136,19 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         if (recorded) return yield* new ImportConflictError({ sessionID })
+        // A taken message ID would fail the insert below as a defect, which a client reads as a 500, so it is refused
+        // here with the rest, for every message of the file whether or not it is written (class 13).
+        const ids = input.data.messages.map((message) => message.id)
+        const stored = new Map(
+          (yield* db
+            .select({ id: SessionMessageTable.id, sessionID: SessionMessageTable.session_id })
+            .from(SessionMessageTable)
+            .where(inArray(SessionMessageTable.id, ids))
+            .all()
+            .pipe(Effect.orDie)).map((row) => [row.id, row.sessionID]),
+        )
+        const taken = ids.findIndex((id, index) => stored.has(id) || ids.indexOf(id) !== index)
+        if (taken !== -1) return yield* new MessageConflictError({ index: taken, holder: stored.get(ids[taken]) })
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
         // A child follows its top-level session's mode, so only a top-level session starts in one.
         const start =

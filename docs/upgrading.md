@@ -3219,7 +3219,11 @@ line, whether the history came with an imported file or the agent was removed af
 session ID that does not have the exact generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or
 digits) is refused before anything is written: the route answers 400 with an `InvalidRequestError` whose `field` is
 `info.id`. This includes the export of a session you created under an ID of your own (with `orb --session <id>` or the
-`id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
+`id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. Message IDs are unique
+across every session stored on a machine, so a file with a message ID that a stored session already holds (such as the
+session it was exported from, while that session is still there) or that repeats an earlier message of the file is
+refused before anything is written too: the route answers 400 with an `InvalidRequestError` whose `field` is
+`messages.<index>.id` and whose message names the stored session, where it used to answer 500. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
 message's command are stored with any `<system-reminder>` or `<system-update>` tag
 escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit. A
 prompt's text and its skills' text are escaped together, so a tag cut across them is escaped too. A system
@@ -3230,11 +3234,15 @@ import into, on both sides, so the session's diffs and rewind look only in that 
 share or workspace the file names; the transcript shows such a move as a move to that folder.
 
 **Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
-built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`, and
+built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError` and
+`SessionTransfer.MessageConflictError`, and
 `PlanMode.exitAgent` takes agents that can `resolve` as well as `select`.
 
 **What to do:** When an import is refused for its ID, put a new generated ID (from `Session.ID.create()` in
-`@orbit/core`) in the file's `info.id` and import it again; the session's history imports under that ID. To use the imported session in another mode or with another model or agent, select it after the import.
+`@orbit/core`) in the file's `info.id` and import it again; the session's history imports under that ID. On the
+machine the session was exported from, remove that session first (`orb session delete <id>`), or the import is refused
+for its messages, whose IDs the file keeps. When an import is refused for a message, remove the session the refusal
+names before importing the file again. To use the imported session in another mode or with another model or agent, select it after the import.
 
 ## Plugins and SDK
 

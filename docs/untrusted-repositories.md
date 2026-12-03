@@ -494,7 +494,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
   on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
   chosen for the session as given, so the export of a session created under such an ID without that shape is refused
-  too, and imports once its file's `info.id` holds a new generated ID. The fields that lowering sends to the model as user text without
+  too, and imports once its file's `info.id` holds a new generated ID and no stored session holds its messages. Message
+  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message
+  of the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
+  `messages.<index>.id` on the route, never the file's ID as text), rather than failing the insert as a defect (class
+  13). The fields that lowering sends to the model as user text without
   escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
   for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
   a shell row's command. A prompt's skills' text and its text are escaped
@@ -511,7 +515,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
   workspace. Proof: `core/test/session-transfer.test.ts` (each part, with
   controls: a known agent kept, a generated ID accepted, a session created under `ses_mywork` refused and then
-  imported under a generated ID, a live shell notice escaped the same way; "imported text
+  imported under a generated ID, refused for its messages while that session is stored and imported with its history
+  once it is removed, a message ID stored by another session and one repeated in the file each refused, a live shell notice escaped the same way; "imported text
   cannot forge an envelope, field by field" has one row per field above and a row each for a tag split between two
   skills' texts and between the last skill's text and the prompt's text, and checks each lowered message's text parts
   joined with nothing and with a line break; "an imported system row reaches the model as user text", "an imported

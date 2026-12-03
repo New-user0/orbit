@@ -43,7 +43,7 @@ test("orb session import prints the server's reason when it refuses a malformed 
   expect({ code: refused.exitCode, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
     code: 1,
     stdout: "",
-    stderr: `Failed to import session: The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID (info.id)${os.EOL}`,
+    stderr: `Failed to import session: The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID, and first remove the session it was exported from if that is still stored here, since the file's messages keep their IDs (info.id)${os.EOL}`,
   })
 
   // Control: an ID of the generated shape imports through the same door.

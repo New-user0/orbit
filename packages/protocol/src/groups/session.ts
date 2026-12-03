@@ -261,7 +261,7 @@ export const makeSessionGroup = <
           identifier: "experimental.session.import",
           summary: "Import session",
           description:
-            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children. The session ID must have the generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or digits); an ID chosen when a session was created (the `id` on create) that lacks it is refused with a 400 naming `info.id`, and the file needs a new generated ID. The transcript's permission rules, permission mode and model are not imported, and its agent is kept only when one of the location's visible agents has that name.",
+            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children. The session ID must have the generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or digits); an ID chosen when a session was created (the `id` on create) that lacks it is refused with a 400 naming `info.id`, and the file needs a new generated ID. Message IDs are unique across every stored session, so a message ID that a stored session holds (such as the session the transcript was exported from) or that repeats an earlier message of the transcript is refused with a 400 naming `messages.<index>.id` before anything is written; remove the session that holds it first. The transcript's permission rules, permission mode and model are not imported, and its agent is kept only when one of the location's visible agents has that name.",
         }),
       ),
     )

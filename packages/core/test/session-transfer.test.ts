@@ -612,7 +612,7 @@ describe("SessionTransfer.import: the session ID", () => {
         expect({ tag: error._tag, message: error.message }).toEqual({
           tag: "SessionTransfer.InvalidError",
           message:
-            "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID",
+            "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID, and first remove the session it was exported from if that is still stored here, since the file's messages keep their IDs",
         })
         const generated = Session.ID.create()
         const imported = yield* transfer.import({
@@ -623,6 +623,104 @@ describe("SessionTransfer.import: the session ID", () => {
       }).pipe(Effect.provide(setup.stack))
     }),
   )
+
+  // The fix the refusal gives, on the machine the session was exported from: its messages are stored there too, and
+  // message IDs are unique across the database, so the file under a generated ID is refused with a typed error that
+  // names the session holding them, before anything is written, rather than failing its insert as a defect. Once that
+  // session is removed the file imports with its history. Mutation: drop the message check; the second import then dies
+  // on the primary key.
+  it.live(
+    "a session created under an ID of one's own imports under a generated ID once the session it came from is removed",
+    () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const transfer = yield* SessionTransfer.Service
+          const bus = yield* Bus.Service
+          const { db } = yield* Database.Service
+          const created = yield* sessions.create({ id: Session.ID.make("ses_mywork"), location: setup.location })
+          yield* sessions.prompt({ sessionID: created.id, text: "Fix it", resume: false })
+          yield* SessionInbox.promote(db, bus, created.id, "input")
+          const data = yield* transfer.export({ sessionID: created.id })
+          expect(data.messages.map((message) => message.type)).toEqual(["user"])
+          expect((yield* transfer.import({ data, location: setup.location }).pipe(Effect.flip))._tag).toBe(
+            "SessionTransfer.InvalidError",
+          )
+          const generated = Session.ID.create()
+          const file = { ...data, info: { ...data.info, id: generated } }
+          const error = yield* transfer.import({ data: file, location: setup.location }).pipe(Effect.flip)
+          expect({ tag: error._tag, message: error.message }).toEqual({
+            tag: "SessionTransfer.MessageConflictError",
+            message:
+              "Message 0 of the file is already stored, in session ses_mywork. Remove that session before importing the file",
+          })
+          expect(
+            yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, generated)).all().pipe(Effect.orDie),
+          ).toEqual([])
+          yield* sessions.get(generated).pipe(Effect.flip)
+
+          yield* sessions.remove(created.id)
+          const imported = yield* transfer.import({ data: file, location: setup.location })
+          expect(imported.id).toBe(generated)
+          expect(
+            (yield* sessions.messages({ sessionID: generated, order: "asc" })).map((message) => [
+              message.id,
+              message.type,
+            ]),
+          ).toEqual(data.messages.map((message) => [message.id, message.type]))
+        }).pipe(Effect.provide(setup.stack))
+      }),
+  )
+
+  // Every message of the file is checked, and the first taken one is named by its place. Mutation: compare against the
+  // stored messages only; the repeated row then dies on the primary key.
+  const taken = [
+    { name: "stored by another session", ids: ["msg_kept", "msg_stored"], index: 1, held: true },
+    { name: "repeated in the file", ids: ["msg_twice", "msg_kept", "msg_twice"], index: 2, held: false },
+  ]
+  for (const row of taken)
+    it.live(`an import with a message ID ${row.name} is refused before anything is written`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const transfer = yield* SessionTransfer.Service
+          const { db } = yield* Database.Service
+          const message = (id: string): SessionMessage.Info => ({
+            id: SessionMessage.ID.make(id),
+            type: "user",
+            text: "Fix it",
+            time: { created: DateTime.makeUnsafe(1) },
+          })
+          const holder = yield* transfer.import({
+            data: yield* sessionFile(setup.location, {}, [message("msg_stored")]),
+            location: setup.location,
+          })
+          const data = yield* sessionFile(setup.location, {}, row.ids.map(message))
+          const error = yield* transfer.import({ data, location: setup.location }).pipe(Effect.flip)
+          expect(error).toMatchObject({
+            _tag: "SessionTransfer.MessageConflictError",
+            index: row.index,
+            holder: row.held ? holder.id : undefined,
+          })
+          expect(
+            yield* db
+              .select()
+              .from(EventTable)
+              .where(eq(EventTable.aggregate_id, data.info.id))
+              .all()
+              .pipe(Effect.orDie),
+          ).toEqual([])
+          // Control: the file without the taken message imports.
+          const imported = yield* transfer.import({
+            data: { ...data, messages: data.messages.filter((_, index) => index !== row.index) },
+            location: setup.location,
+          })
+          expect((yield* sessions.messages({ sessionID: imported.id })).length).toBe(row.ids.length - 1)
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
 })
 
 describe("SessionTransfer.import: envelopes in imported text", () => {
