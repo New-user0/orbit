@@ -88,7 +88,16 @@ export const layer = Layer.effect(
         if (!definition)
           return yield* new NotFoundError({ command: input.name, message: `Command not found: ${input.name}` })
         return yield* definition.execute(input.invocation).pipe(
-          Effect.tapError((error) => Effect.logError("command execution failed", { command: input.name, error })),
+          // Class 8: the error can quote a shell span of the command's template that was declined or never ran, so the
+          // line above Debug names only the command and the kind of failure.
+          Effect.tapError((error) =>
+            Effect.logError("command execution failed", {
+              command: input.name,
+              error: error instanceof Error ? error.name : typeof error,
+            }).pipe(
+              Effect.andThen(Effect.logDebug("command execution failed: detail", { command: input.name, error })),
+            ),
+          ),
           Effect.mapError((error) => new ExecutionError({ command: input.name, message: errorMessage(error) })),
         )
       }),

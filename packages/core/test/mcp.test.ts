@@ -3136,6 +3136,8 @@ it.effect("waits for permission before calling an MCP tool", () =>
       save: ["*"],
       // The arguments the server receives, so a call through Code Mode is approved with them.
       metadata: { arguments: { query: "needle", limit: 3 } },
+      // An MCP call is never read-only for a mode, whatever its server's hints say.
+      traits: { readOnly: false, requiresUserInteraction: false, mcp: true },
       sessionID: Session.ID.make("ses_mcp_permission"),
       agent: toolIdentity.agent,
       source: {

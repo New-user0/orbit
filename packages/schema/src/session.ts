@@ -55,6 +55,13 @@ export const Info = Schema.Struct({
   metadata: Metadata.pipe(optional),
   /** Evaluated after the agent's rules; the last matching rule wins. */
   permissions: Permission.Ruleset.pipe(optional),
+  /**
+   * The permission mode kept for the session. Plan is never kept here: it is the plan agent. A subagent session follows
+   * its top-level session's mode. A server that predates the field leaves it out, which reads as default.
+   */
+  permissionMode: Permission.Mode.pipe(optional),
+  /** Whether bypass may be selected for the session. Absent reads as false. */
+  allowBypass: Schema.Boolean.pipe(optional),
   revert: Revert.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 

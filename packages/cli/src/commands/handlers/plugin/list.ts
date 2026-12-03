@@ -9,6 +9,7 @@ import { ServerConnection } from "../../../services/server-connection"
 import { Config } from "../../../config"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
+import { plain } from "@orbit/flow/plain"
 import { Host } from "@orbit/plugin/host"
 import { fileURLToPath } from "node:url"
 import { discoverPluginTargets, localPluginDirectories, localSource } from "@orbit/tui/plugin/discovery"
@@ -92,10 +93,11 @@ export function format(
     .map((plugin) => ({ id: "-", version: plugin.version ?? "-", target: plugin.target }))
   const rows = [...server, ...targets]
     .toSorted((a, b) => a.id.localeCompare(b.id) || a.target.localeCompare(b.target))
+    // An ID, a version and a source are what a plugin's package or a project's plugin folder chose (class 9).
     .map((item) => [
-      item.id,
-      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.version) ? item.version.slice(0, 7) : item.version,
-      item.target,
+      plain(item.id),
+      plain(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(item.version) ? item.version.slice(0, 7) : item.version),
+      plain(item.target),
     ])
   if (!rows.length) return ""
   const table = [["ID", "VERSION", "SOURCE"], ...rows]

@@ -10,6 +10,7 @@ import { EventLogger } from "@orbit/core/event-logger"
 import { FileSystemSearch } from "@orbit/core/filesystem/search"
 import { Credential } from "@orbit/core/credential"
 import { Config } from "@orbit/core/config"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { PermissionSaved } from "@orbit/core/permission/saved"
 import { PtyTicket } from "@orbit/core/pty/ticket"
 import { PersistentPty } from "@orbit/core/persistent-pty"
@@ -60,6 +61,9 @@ const applicationServiceNodes = [
   Global.node,
   // The effective-settings handler reports what the managed policy leaves open.
   ManagedPolicy.node,
+  // The same reading of the server's own process that session creation's root guard uses, so the effective-settings
+  // handler reports bypass as creation decides it.
+  PermissionMode.probeNode,
   Database.node,
   Bus.node,
   EventLogger.node,

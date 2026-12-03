@@ -302,8 +302,10 @@ function runSpans(sources: readonly string[], sessionID: SessionSchema.ID, servi
               : undefined,
           // ACP titles a shell ask from the command it carries, and with no tool call it can only read it from here.
           metadata: { command: source },
-          // Deliberately no tool source: a tool grant must never upgrade a span that template text started.
-          base: { sessionID },
+          // Deliberately no tool source: a tool grant must never upgrade a span that template text started. The shell
+          // tool's traits are not a source, so a mode decides a span as it decides the shell tool's command, also when a
+          // person runs the command and no tool call stands behind it.
+          base: { sessionID, traits: { readOnly: false, requiresUserInteraction: false, mcp: false } },
         }).pipe(Effect.provideContext(services.guarded))
         return { source, args, network, settings, sandboxed, prepared }
       }).pipe(Effect.mapError(failure(source))),

@@ -1,5 +1,6 @@
 import { EOL } from "node:os"
 import { Effect } from "effect"
+import { plain } from "@orbit/flow/plain"
 import { Orbit, type McpServer } from "@orbit/client"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -17,9 +18,10 @@ export default Runtime.handler(
       process.stdout.write("No MCP servers configured" + EOL)
       return
     }
-    const width = Math.max(...servers.map((server) => server.name.length))
+    // A server's name is a key of a config file, and a failed server's error is what the server or its process said.
+    const width = Math.max(...servers.map((server) => plain(server.name).length))
     const lines = servers.map(
-      (server) => `${icon(server.status)} ${server.name.padEnd(width)}  ${describe(server.status)}`,
+      (server) => `${icon(server.status)} ${plain(server.name).padEnd(width)}  ${describe(server.status)}`,
     )
     process.stdout.write(lines.join(EOL) + EOL)
   }),
@@ -43,7 +45,7 @@ function describe(status: McpServer["status"]) {
     case "needs_auth":
       return "needs authentication"
     case "failed":
-      return `failed: ${status.error}`
+      return `failed: ${plain(status.error)}`
     default:
       return status.status
   }
