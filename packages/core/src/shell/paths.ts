@@ -816,7 +816,7 @@ function bashFileEdit(input: BashInput, facts: Facts) {
     // A program in the working folder (a relative PATH entry, or a local file of that name) is not the system's `rm`.
     if (ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)) return false
     if (name !== "sed") return true
-    return command.argv.every((item) => item.literal) && ShellReadOnly.inPlaceSubstitution(command.argv.slice(1).map((item) => item.value))
+    return ShellReadOnly.inPlaceSubstitution(command.argv.slice(1).map((item) => item.value))
   })
 }
 
