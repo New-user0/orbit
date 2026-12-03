@@ -188,8 +188,10 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
       const setup = yield* project()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
+        // b's ID is made before a's, though its row is written after a's.
+        const early = Session.ID.create()
         const a = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
-        const b = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        const b = yield* sessions.create({ id: early, location: setup.location, permissionMode: "bypass" })
         const c = yield* sessions.create({ location: setup.location, permissionMode: "bypass", agent: build })
         yield* select(c.id, "plan")
         const d = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
@@ -206,7 +208,9 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
         expect((yield* sessions.get(c.id)).permissionMode).toBe("bypass")
         expect(yield* rootMode(child.id)).toBe("bypass")
 
-        // The roots are moved in the order they were created. Mutation: list the newest root first (c is moved first).
+        // The roots are moved in the order their IDs were made, oldest first, not in the order their rows were written.
+        // Mutations: list the newest root first (c is moved first), or drop the ordering so the rows come back as written
+        // (a is moved before b).
         const bus = yield* Bus.Service
         const order = yield* bus.subscribe(SessionEvent.PermissionModeSelected).pipe(
           Stream.filter((event) => event.data.source === "policy"),
@@ -228,7 +232,7 @@ describe("PermissionMode: a policy change while sessions run (permissions-5c T2)
             Effect.map((found) => found.every((rows) => rows.length > 0)),
           ),
         )
-        expect(Array.from(yield* Fiber.join(order))).toEqual([a.id, b.id, c.id])
+        expect(Array.from(yield* Fiber.join(order))).toEqual([b.id, a.id, c.id])
 
         for (const session of [a, b, c])
           expect(yield* revocations(session.id)).toMatchObject([{ mode: "default", source: "policy" }])
