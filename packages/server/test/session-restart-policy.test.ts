@@ -107,7 +107,9 @@ describe("startup recovery on the server's application group", () => {
 // serving within the wait. The SDK host's row is in packages/sdk/test/restart-undo.test.ts. Mutation: fork `revertRuns`
 // with the resume (or leave it to `resumeSuspendedSessions`) in fetch.ts or process.ts, and its row serves while the
 // undo is held. The control is a server without a lifecycle, which never recovers: it serves at once and leaves the
-// arming, which another process made, in place, when it serves and when it stops.
+// arming, which another process made and records as its own, in place, when it serves and when it stops. Mutation
+// (review round 11): undo at stop every arming that records a process (`revertOwnRuns` with `owner !== undefined`), and
+// the control loses the arming when it stops.
 const entryRows = [
   {
     name: "ServerFetch.make",
@@ -172,7 +174,8 @@ describe("each entry point that recovers undoes armed runs before it serves", ()
             return found
           })
 
-        // The first server leaves the session armed as a run selected from a bypass session leaves it.
+        // The first server leaves the session armed as a run selected from a bypass session leaves it, by another
+        // process: the arming records a process id that is not this process's (`PermissionMode.Boot`).
         const first = yield* Scope.make()
         const running = yield* boot(first)
         const created = yield* Context.get(running, Session.Service).create({
@@ -180,12 +183,10 @@ describe("each entry point that recovers undoes armed runs before it serves", ()
           title: "armed",
           allowBypass: true,
         })
+        const arming = { mode: "bypass", allow_bypass: true, moved: false, owner: crypto.randomUUID() }
         yield* Context.get(running, Database.Service)
           .db.update(SessionTable)
-          .set({
-            permission_mode: "accept-edits",
-            permission_run: sql`'{"mode":"bypass","allow_bypass":true,"moved":false}'`,
-          })
+          .set({ permission_mode: "accept-edits", permission_run: sql`${JSON.stringify(arming)}` })
           .where(eq(SessionTable.id, created.id))
           .run()
           .pipe(Effect.orDie)
@@ -207,9 +208,9 @@ describe("each entry point that recovers undoes armed runs before it serves", ()
           yield* Fiber.join(serving).pipe(Effect.timeout("30 seconds"))
           yield* Deferred.succeed(unlock, undefined)
           yield* Fiber.join(holder)
-          const left = { mode: "accept-edits", run: { mode: "bypass", allow_bypass: true, moved: false } }
+          const left = { mode: "accept-edits", run: arming }
           expect(yield* stored(created.id)).toEqual(left)
-          // The arming names no process of this server, so its stop leaves it to the server that made it.
+          // The arming names another process, so this server's stop leaves it to the server that made it.
           yield* Scope.close(second, Exit.void)
           expect(yield* stored(created.id)).toEqual(left)
           return

@@ -884,3 +884,109 @@ describe("two servers over one database file", () => {
       60_000,
     )
 })
+
+// Class 8, review round 11: the rows above give each server a process id of its own, so none of them holds the
+// `PermissionMode.Boot` that a shipped server builds. Here server B, the private server, is a real child process that
+// builds the default Boot, arms bypass for a run, and is killed, as a process that died; server A, the managed server,
+// is built in this process with the default Boot as well, and prompts. Mutation: give every process the same Boot id
+// (mode.ts `processID`), and A takes B's arming for its own, so its step runs in bypass and the undo comes after its busy
+// period starts.
+describe("a private server in a process of its own", () => {
+  it.live(
+    "the managed server's next prompt runs in the restore target of a run that a dead process armed",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const location = yield* modeServerFiles(root, {})
+
+        // Server A, the managed server: it recovered when it started, before B existed.
+        const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const a = yield* Layer.build(modeServer(root, llm, undefined, "process"))
+        yield* Context.get(a, SessionRestart.Service).revertRuns
+        const sessions = Context.get(a, Session.Service)
+        const db = Context.get(a, Database.Service).db
+        const created = yield* sessions.create({
+          location,
+          title: "run scope",
+          agent: Agent.ID.make("build"),
+          allowBypass: true,
+        })
+        const modes = yield* Context.get(a, Instance.Service).provide(created)(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+
+        // Server B: the child inherits this run's environment, and with it the run's shared transpiler cache. It is
+        // killed in a finalizer too, so a row that fails or times out never leaves it running.
+        const child = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.spawn(
+              [
+                process.execPath,
+                "run",
+                path.join(import.meta.dir, "..", "fixture", "mode-arm-child.ts"),
+                root,
+                created.id,
+              ],
+              { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+            ),
+          ),
+          (spawned) =>
+            Effect.promise(async () => {
+              spawned.kill("SIGKILL")
+              await spawned.exited
+            }),
+        )
+        // The child's report once it has armed, among its log lines, or what it wrote when it ended without one.
+        const report = yield* Effect.promise(async () => {
+          const reader = child.stdout.getReader()
+          const decoder = new TextDecoder()
+          const read = async (text: string): Promise<string> => {
+            const line = text
+              .split(/\r?\n/)
+              .find((item, index, all) => index < all.length - 1 && item.startsWith('{"boot":'))
+            if (line !== undefined) return line
+            const chunk = await reader.read()
+            if (chunk.done) return text + (await new Response(child.stderr).text())
+            return read(text + decoder.decode(chunk.value, { stream: true }))
+          }
+          return read("")
+        }).pipe(Effect.timeout("30 seconds"))
+        expect(report).toStartWith('{"boot":')
+        const boot = (JSON.parse(report) as { readonly boot: string }).boot
+        yield* Effect.promise(async () => {
+          child.kill("SIGKILL")
+          await child.exited
+        })
+
+        expect(yield* armedBy(db, created.id)).toBe(boot)
+        expect(boot).not.toBe(Context.get(a, PermissionMode.Boot).id)
+        expect(yield* armed(db, created.id)).toEqual({
+          run: { mode: "default", allow_bypass: true, moved: false },
+          mode: "bypass",
+        })
+
+        const before = (yield* eventRows(db, created.id)).at(-1)?.seq ?? -1
+        const observed: Permission.Mode[] = []
+        yield* llm.push(
+          Stream.fromEffect(
+            modes.resolve(created.id).pipe(
+              Effect.orDie,
+              Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+            ),
+          ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+        )
+        yield* llm.always(TestLLM.text("Done.", "text-done"))
+        yield* sessions.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+        yield* llm.wait(1).pipe(Effect.timeout("30 seconds"))
+        yield* sessions.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+        expect(observed).toEqual(["default"])
+        const events = (yield* eventRows(db, created.id)).filter((event) => event.seq > before)
+        const reverts = events.filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
+        expect(reverts).toHaveLength(1)
+        expect(reverts[0]?.seq).toBeLessThan(events.find((event) => event.type === STARTED_EVENT)?.seq ?? -1)
+        expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
+      }),
+    60_000,
+  )
+})
