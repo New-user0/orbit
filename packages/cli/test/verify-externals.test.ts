@@ -1,11 +1,13 @@
 import { afterAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import { isBuiltin } from "node:module"
 import os from "node:os"
 import path from "node:path"
-import type { BunPlugin, PluginBuilder } from "bun"
+import type { BuildMetafile, BunPlugin, PluginBuilder } from "bun"
 import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
-import { leftToRuntime, verifyExternals, verifyRuntimeLookups } from "../script/verify-artifact"
+import { lookupsInDependencies, verifyRuntimeLookups } from "../script/runtime-lookups"
+import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, which starts in a folder that can
@@ -18,10 +20,11 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 // Bun leaves a bare name or a relative path it cannot resolve to the runtime only when the lookup is guarded: a
 // `require` inside `try`, or an `import()` whose rejection is handled. An unguarded lookup, and every static import, of
 // one it cannot resolve fails the build itself, unless the build's `external` option or a plugin makes the name
-// external. A static import of a `//` or URL specifier builds without being resolved. The metafile also marks as
-// external a static import that it dropped (a TypeScript import used only as a type, or a re-export nothing uses),
-// which leaves nothing to the runtime. The metafile does not list `import.meta.require` or `new Worker` at all, so the
-// last rows check the sources for them.
+// external, or Bun carries the name itself. A static import of a `//` or URL specifier builds without being resolved.
+// The metafile also marks as external a static import that it dropped (a TypeScript import used only as a type, or a
+// re-export nothing uses), which leaves nothing to the runtime. The metafile does not list a lookup through
+// `import.meta`, `createRequire`, a `Worker`, `dlopen` or a `require` the bundler does not see called, so the last rows
+// check the parsed sources for them.
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-verify-externals-"))
 afterAll(() => removeTree(root))
 
@@ -556,6 +559,31 @@ test("the build plugins refuse a plugin that runs before them and makes a name e
   expect(refused as string).toMatch(/Build plugin evil leaves evil-pkg to the runtime/)
 })
 
+// A static import of a bare name that Bun cannot resolve fails the build, except for these names, which Bun carries as
+// modules of its own that `isBuiltin` does not know: it leaves each one external and loads its own module at run time.
+// verifyExternals passes them as it passes any static import of a bare name, and the row after this one shows that a
+// package of the same name in the folder never runs.
+const staticallyCarried = ["utf-8-validate", "node-fetch", "isomorphic-fetch", "@vercel/fetch", "abort-controller"]
+
+test("passes a static import of a name that Bun carries", async () => {
+  const meta = await metafile(
+    {
+      "carried.ts": staticallyCarried
+        .map((name, index) => `import * as carried${index} from ${JSON.stringify(name)}\nconsole.log(carried${index})`)
+        .join("\n"),
+    },
+    ["carried.ts"],
+  )
+  expect(
+    Object.values(meta.inputs)
+      .flatMap((input) => input.imports)
+      .filter((record) => record.external)
+      .map((record) => `${record.kind} ${record.path}`),
+  ).toEqual(staticallyCarried.map((name) => `import-statement ${name}`))
+  expect(staticallyCarried.filter((name) => isBuiltin(name))).toEqual([])
+  expect(() => verifyExternals(meta, buildExternal)).not.toThrow()
+})
+
 // Drift from the spec: the CLI graph leaves `node-fetch` to the runtime (gaxios imports it), and the table holds it
 // because Bun carries the bare name. This pins that reason for every entry the binary asks for with import(), the
 // only kind those entries cover: a compiled binary that asks for the name in a folder holding a marker package of that
@@ -567,7 +595,9 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   // folder's code, which is why the table holds the exact name and the check fails a subpath of it. A guarded require of
   // a name Bun does not carry runs nothing from the folder on Bun 1.4.5: the check fails it all the same, and this row
   // says when a change in Bun opens that lookup. ws and undici, which the check passes as modules of the runtime, are
-  // asked for both ways: Bun carries them too, so their packages in the folder never run.
+  // asked for both ways: Bun carries them too, so their packages in the folder never run, and so are the names that Bun
+  // carries for a static import, which the check passes as bare names ("passes a static import of a name that Bun
+  // carries").
   const lookups = [
     ...carried.map((name) => ["import", name, `${name}/index.js`]),
     ["import", "node-fetch/lib/index.js", "node-fetch/lib/index.js"],
@@ -577,16 +607,18 @@ test("a name the table holds because Bun carries it loads nothing from the folde
       ["import", name, `${name}/index.js`],
       ["require", name, `${name}/index.js`],
     ]),
+    ...staticallyCarried.map((name) => ["static", name, `${name}/index.js`]),
   ]
   const directory = await fs.mkdtemp(path.join(root, "compiled-"))
   await Bun.write(
     path.join(directory, "entry.ts"),
     lookups
-      .map(([kind, name]) =>
-        kind === "import"
-          ? `await import(${JSON.stringify(name)}).catch(() => undefined)`
-          : `try { require(${JSON.stringify(name)}) } catch {}`,
-      )
+      .map(([kind, name], index) => {
+        if (kind === "static")
+          return `import * as carried${index} from ${JSON.stringify(name)}\nconsole.log(carried${index})`
+        if (kind === "import") return `await import(${JSON.stringify(name)}).catch(() => undefined)`
+        return `try { require(${JSON.stringify(name)}) } catch {}`
+      })
       .join("\n"),
   )
   const built = await Bun.build({
@@ -611,10 +643,21 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   expect(ran.toSorted()).toEqual(["node-fetch_lib_index.js.marker", "some-missing-pkg.marker"])
 }, 180_000)
 
-// The bundler does not follow a lookup through `import.meta.require`, or a `new Worker` of a literal name, and the
-// metafile does not list either, so verifyExternals cannot see them: verifyRuntimeLookups reads the source of each
-// input instead. Each row is one spelling, with the file of the folder that it asks for.
-const runtimeLookups = [
+// The bundler does not follow a lookup through `import.meta`, a `require` it cannot see called, `createRequire`, a
+// `Worker` or `dlopen`, and the metafile does not list one, so verifyExternals cannot see them: verifyRuntimeLookups
+// parses the source of each input instead. Each row is one spelling, with the file of the folder that it asks for, or
+// undefined for a lookup that loads nothing from the folder in the compiled binary. Every row's file starts with
+// `lookupHeader`, which holds no lookup itself ("passes %s" below shows it passing).
+const lookupHeader = [
+  `import threads from "node:worker_threads"`,
+  `import { Worker as Thread } from "node:worker_threads"`,
+  `import nodeModule, { createRequire, createRequire as makeRequire } from "node:module"`,
+  `import { dlopen } from "bun:ffi"`,
+  `const symbols = { f: { args: [], returns: "void" } } as const`,
+  `console.log(threads, nodeModule, symbols)`,
+].join("\n")
+
+const runtimeLookups: [string, string, string | undefined][] = [
   ["a call of import.meta.require", `import.meta.require("meta-pkg")`, "node_modules/meta-pkg/index.js"],
   [
     "an alias of import.meta.require",
@@ -632,7 +675,48 @@ const runtimeLookups = [
     `import.meta["require"]("bracket-pkg")`,
     "node_modules/bracket-pkg/index.js",
   ],
+  [
+    "import.meta.require read by its quoted name with ?.",
+    `import.meta?.["require"]("optbracket-pkg")`,
+    "node_modules/optbracket-pkg/index.js",
+  ],
+  ["a parenthesised import.meta", `(import.meta).require("paren-pkg")`, "node_modules/paren-pkg/index.js"],
+  [
+    "a comment inside import.meta.require",
+    `import.meta/**/.require("comment-pkg")`,
+    "node_modules/comment-pkg/index.js",
+  ],
+  [
+    "import.meta.require through call",
+    `import.meta.require.call(null, "meta-call-pkg")`,
+    "node_modules/meta-call-pkg/index.js",
+  ],
+  [
+    "import.meta.require through bind",
+    `import.meta.require.bind(null)("meta-bind-pkg")`,
+    "node_modules/meta-bind-pkg/index.js",
+  ],
+  [
+    "import.meta bound to another name",
+    `const meta = import.meta\nmeta.require("bound-pkg")`,
+    "node_modules/bound-pkg/index.js",
+  ],
+  [
+    "import.meta read by a computed name",
+    `const key = "require"\nimport.meta[key]("computed-key-pkg")`,
+    "node_modules/computed-key-pkg/index.js",
+  ],
+  [
+    "import.meta read by Reflect.get",
+    `Reflect.get(import.meta, "require")("reflect-pkg")`,
+    "node_modules/reflect-pkg/index.js",
+  ],
   ["a call of import.meta.require of a file", `import.meta.require("./meta-file.js")`, "meta-file.js"],
+  [
+    "a call of import.meta.require of a computed name",
+    `const name = "computed-meta-pkg"\nimport.meta.require(name)`,
+    "node_modules/computed-meta-pkg/index.js",
+  ],
   [
     "a call of import.meta.require whose name starts with a module of the runtime",
     `import.meta.require("fs" + "-extra")`,
@@ -642,37 +726,301 @@ const runtimeLookups = [
   ["a Worker of a file", `new Worker("./worker-file.js")`, "worker-file.js"],
   ["a Worker of a template literal", "new Worker(`./worker-template.js`)", "worker-template.js"],
   ["a worker_threads Worker of a file", `new threads.Worker("./threads-file.js")`, "threads-file.js"],
-] as const
+  ["a Worker of a parenthesised name", `new Worker(("./paren-worker.js"))`, "paren-worker.js"],
+  ["a Worker whose name follows a comment", `new Worker(/**/"./comment-worker.js")`, "comment-worker.js"],
+  ["a parenthesised Worker", `new (Worker)("./paren-callee-worker.js")`, "paren-callee-worker.js"],
+  ["a Worker read by its quoted name", `new globalThis["Worker"]("./bracket-worker.js")`, "bracket-worker.js"],
+  ["a Worker of a joined name", `new Worker("./joined-" + "worker.js")`, "joined-worker.js"],
+  ["a Worker of a template with a constant part", "new Worker(`./${'sub'}-worker.js`)", "sub-worker.js"],
+  ["an alias of Worker", `const Alias = Worker\nnew Alias("./alias-worker.js")`, "alias-worker.js"],
+  ["a Worker imported under another name", `new Thread("./import-worker.js")`, "import-worker.js"],
+  [
+    "a Worker destructured under another name",
+    `const { Worker: Destructured } = threads\nnew Destructured("./destructured-worker.js")`,
+    "destructured-worker.js",
+  ],
+  ["a Worker named with an escape", `new \\u0057orker("./escape-worker.js")`, "escape-worker.js"],
+  ["a Worker passed to Reflect.construct", `Reflect.construct(Worker, ["./reflect-worker.js"])`, "reflect-worker.js"],
+  ["require through call", `require.call(null, "call-pkg")`, "node_modules/call-pkg/index.js"],
+  ["require through apply", `require.apply(null, ["apply-pkg"])`, "node_modules/apply-pkg/index.js"],
+  ["require after a comma", `(0, require)("comma-pkg")`, "node_modules/comma-pkg/index.js"],
+  ["an alias of require", `const load = require\nload("require-alias-pkg")`, "node_modules/require-alias-pkg/index.js"],
+  ["require read from globalThis", `globalThis.require("global-pkg")`, undefined],
+  [
+    "a call of what createRequire returns",
+    `createRequire(import.meta.url)("create-pkg")`,
+    "node_modules/create-pkg/index.js",
+  ],
+  [
+    "an alias of what createRequire returns",
+    `const load = createRequire(import.meta.url)\nload("create-alias-pkg")`,
+    "node_modules/create-alias-pkg/index.js",
+  ],
+  [
+    "createRequire imported under another name",
+    `makeRequire(import.meta.url)("create-renamed-pkg")`,
+    "node_modules/create-renamed-pkg/index.js",
+  ],
+  [
+    "createRequire read from node:module",
+    `nodeModule.createRequire(import.meta.url)("create-member-pkg")`,
+    "node_modules/create-member-pkg/index.js",
+  ],
+  [
+    "require bound to what createRequire returns",
+    `const require = createRequire(import.meta.url)\nrequire("shadow-pkg")`,
+    "node_modules/shadow-pkg/index.js",
+  ],
+  [
+    "an alias used before the line that binds it",
+    `const later = () => early("early-pkg")\nconst early = createRequire(import.meta.url)\nlater()`,
+    "node_modules/early-pkg/index.js",
+  ],
+  ["a call of another member of import.meta", `import.meta.load("node:fs")`, undefined],
+  ["import.meta copied by a rest pattern", `const { ...url } = import.meta\nconsole.log(url)`, undefined],
+  ["a Worker stored in an object", `new (Object.values({ Worker })[0])("./object-worker.js")`, "object-worker.js"],
+  [
+    "a Worker assigned to a name",
+    `let Assigned = undefined\nAssigned = Worker\nnew Assigned("./assigned-worker.js")`,
+    "assigned-worker.js",
+  ],
+  [
+    "a Worker destructured by its quoted name",
+    `const { "Worker": Quoted } = threads\nnew Quoted("./quoted-worker.js")`,
+    "quoted-worker.js",
+  ],
+  [
+    "a Worker destructured by a computed name",
+    `const { ["Wor" + "ker"]: Computed } = threads\nnew Computed("./computed-worker.js")`,
+    "computed-worker.js",
+  ],
+  ["a Worker in an expression with a name", `const prefix = ""\nconsole.log(prefix + Worker)`, undefined],
+  ["a Worker exported under another name", `const { Worker } = threads\nexport { Worker as Exported }`, undefined],
+  ["an alias of require exported", `const load = require\nexport { load }`, undefined],
+  ["a Worker of a name with as", `new Worker("./as-worker.js" as string)`, "as-worker.js"],
+  ["a Worker of a name with an angle-bracket assertion", `new Worker(<string>"./angle-worker.js")`, "angle-worker.js"],
+  ["a Worker of a name with satisfies", `new Worker("./satisfies-worker.js" satisfies string)`, "satisfies-worker.js"],
+  ["a Worker of a name with !", `new Worker(("./nonnull-worker.js")!)`, "nonnull-worker.js"],
+  ["a Worker of a spread name", `new Worker(...["./spread-worker.js", { type: "module" }])`, "spread-worker.js"],
+  ["a Worker of a name after a comma", `new Worker((Date.now(), "./comma-worker.js"))`, "comma-worker.js"],
+  [
+    "a Worker of a conditional name",
+    `new Worker(Date.now() > 0 ? "./conditional-worker.js" : String(Date.now()))`,
+    "conditional-worker.js",
+  ],
+  ["require called with new", `new require("new-require-pkg")`, undefined],
+  ["a Worker of a name joined with a number", `new Worker("./numbered-" + 1 + "-worker.js")`, "numbered-1-worker.js"],
+  ["a bun:ffi dlopen of a file", `dlopen("./native-ffi.lib", symbols)`, undefined],
+  ["a process.dlopen of a file", `process.dlopen({ exports: {} }, "./native-addon.node")`, undefined],
+]
 
 test.each(runtimeLookups)("fails %s", async (_, source) => {
-  const meta = await metafile(
-    { "lookup.ts": `import threads from "node:worker_threads"\nconsole.log(threads)\n${source}\n` },
-    ["lookup.ts"],
-  )
+  const meta = await metafile({ "lookup.ts": `${lookupHeader}\n${source}\n` }, ["lookup.ts"])
   expect(() => verifyExternals(meta)).not.toThrow()
   await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
-    /Build leaves lookups to the runtime, .* \(in .*lookup\.ts\)/,
+    /Build leaves lookups to the runtime, .* \(in .*lookup\.ts\)$/,
   )
 })
 
-// The controls: a call of import.meta.require with the name of a module of the runtime, a Worker whose name is computed,
-// the other properties of import.meta, and the words in a string.
-test("passes import.meta.require of a module of the runtime, a computed Worker and the rest of import.meta", async () => {
-  const meta = await metafile(
-    {
-      "clean.ts": [
-        `const fs = import.meta.require("node:fs")`,
-        `const path = import.meta.require('path')`,
-        `const workerPath = import.meta.dir + "/w.js"`,
-        `const { url, dir } = import.meta`,
-        `if (process.env.NEVER) console.log(new Worker(workerPath), new Worker(new URL("./w.js", import.meta.url)))`,
-        `console.log(fs, path, url, dir, import.meta.url, "'import.meta' must not contain escaped characters")`,
-      ].join("\n"),
-    },
-    ["clean.ts"],
-  )
+// The bundler follows these spellings and lists the name, so verifyExternals fails them.
+test.each([
+  ["a require of a parenthesised name", `try { require(("listed-paren")) } catch {}`, "listed-paren"],
+  ["a require whose name follows a comment", `try { require(/**/"listed-comment") } catch {}`, "listed-comment"],
+  ["a require of a joined name", `try { require("listed-" + "joined") } catch {}`, "listed-joined"],
+  ["a parenthesised require", `try { (require)("listed-callee") } catch {}`, "listed-callee"],
+  ["a require called with ?.", `try { require?.("listed-optional") } catch {}`, "listed-optional"],
+  ["module.require", `try { module.require("listed-module") } catch {}`, "listed-module"],
+  [
+    "an import() of a parenthesised name",
+    `await import(("listed-import-paren")).catch(() => 1)`,
+    "listed-import-paren",
+  ],
+  [
+    "an import() whose name follows a comment",
+    `await import(/**/"listed-import-comment").catch(() => 1)`,
+    "listed-import-comment",
+  ],
+  ["an import() of a joined name", `await import("listed-import-" + "joined").catch(() => 1)`, "listed-import-joined"],
+  [
+    "an import() of a template literal",
+    "await import(`listed-import-template`).catch(() => 1)",
+    "listed-import-template",
+  ],
+])("verifyExternals fails %s", async (_, source, name) => {
+  const meta = await metafile({ "listed.ts": `${source}\n` }, ["listed.ts"])
+  expect(() => verifyExternals(meta)).toThrow(` ${name} (from `)
+})
+
+// The controls: what loads nothing from the folder, or loads only a module of the runtime, and a lookup whose name is
+// built from a binding, which the check does not decide (Known gaps). Each source runs only when NEVER is set.
+const cleanLookups = [
+  ["the header of every row", ""],
+  ["import.meta.require of a module of the runtime", `import.meta.require("node:fs"), import.meta.require('path')`],
+  [
+    "import.meta.require of a module of the runtime spelled in parts",
+    'import.meta.require(("node:fs")), import.meta.require("node:" + "path"), import.meta.require(`node:${"os"}`)',
+  ],
+  ["a type named Worker", `let typed: Worker | threads.Worker | typeof Worker | undefined\nconsole.log(typed)`],
+  [
+    "the other properties of import.meta",
+    `const { url, dir } = import.meta\nconsole.log(url, dir, import.meta.dir + "/w.js", import.meta?.env, import.meta.resolve("./clean.ts"))`,
+  ],
+  [
+    "a computed Worker",
+    'const workerPath = import.meta.dir + "/w.js"\nnew Worker(workerPath), new Worker(workerPath + "?x"), new Worker(`${"./"}${workerPath}`)',
+  ],
+  [
+    "a Worker destructured under another name, of a computed name",
+    `const { Worker: Local } = threads\nnew Local(import.meta.dir + "/w.js")`,
+  ],
+  ["a Worker of a URL", `new Worker(new URL("./w.js", import.meta.url))`],
+  ["a test of Worker", `console.log(typeof Worker, typeof threads.Worker)`],
+  ["a read of require that loads nothing", `console.log(typeof require, require.resolve, require.cache, require.main)`],
+  [
+    "names that declare something called like a loader",
+    `function local(require: unknown) { return typeof require }\nconst box = { Worker: 1, dlopen() {} }\nclass Holder { createRequire = 1 }\nconsole.log(local, box, Holder)`,
+  ],
+  // verifyExternals judges what this one names.
+  ["a require that the bundler lists", `try { require("listed-pkg") } catch {}`],
+  ["an alias of require asked for a module of the runtime", `const load = require\nload("fs")`],
+  ["the path createRequire finds", `createRequire(import.meta.url).resolve("node:fs")`],
+  ["a module of the runtime through createRequire", `createRequire(import.meta.url)("undici")`],
+  ["a computed dlopen", `const library = process.env.NEVER!\ndlopen(library, symbols)`],
+  ["the forms in a comment or a string", `// new Worker("./x.js")\nconsole.log("import.meta.require('x')")`],
+] as const
+
+test.each(cleanLookups)("passes %s", async (_, source) => {
+  const meta = await metafile({ "clean.ts": `${lookupHeader}\nif (process.env.NEVER) {\n${source}\n}\n` }, ["clean.ts"])
   await expect(verifyRuntimeLookups(meta)).resolves.toBeUndefined()
 })
+
+// A file that the build takes as text or data is not code, so the forms in it look nothing up. A file that a plugin
+// gives to the JavaScript loader is read whatever its name, and each file is parsed as the language its name says, so
+// JSX in a .js or a .tsx file parses.
+test("reads each input the JavaScript loader reads, and only those", async () => {
+  const jsx = `/** @jsxRuntime classic */\n/** @jsx h */\nconst h = (...parts) => parts\nexport default <b>{1}</b>\n`
+  const files = {
+    "entry.ts": `import notes from "./notes.txt"\nimport code from "./code.data"\nimport script from "./script.js"\nimport view from "./view.tsx"\nconsole.log(notes, code, script, view)\n`,
+    "notes.txt": `new Worker("./notes-worker.js")\n`,
+    "code.data": `export default 1\nnew Worker("./data-worker.js")\n`,
+    "script.js": jsx,
+    "view.tsx": jsx.replace("...parts", "...parts: unknown[]"),
+  }
+  const meta = await metafile(files, ["entry.ts"], {
+    plugins: [
+      {
+        name: "data-as-code",
+        setup(build) {
+          build.onLoad({ filter: /\.data$/ }, async (args) => ({
+            contents: await Bun.file(args.path).text(),
+            loader: "js",
+          }))
+        },
+      },
+    ],
+  })
+  const error = await verifyRuntimeLookups(meta).then(
+    () => "",
+    (error: unknown) => String(error),
+  )
+  expect(error).toMatch(/: new Worker\("\.\/data-worker\.js"\) \(in [^,]*code\.data\)$/)
+})
+
+// The build's error shows each lookup on one line of at most 120 characters, which is also how lookupsInDependencies
+// names one.
+test("shows a lookup on one line of at most 120 characters", async () => {
+  const meta = await metafile({ "long.ts": `console.log(\n  Worker,\n  "${"x".repeat(200)}",\n)\n` }, ["long.ts"])
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
+    `: ${`console.log( Worker, "${"x".repeat(200)}", )`.slice(0, 120)} (in `,
+  )
+})
+
+// The parser recovers from a syntax error by guessing, so a file it cannot read whole fails instead of being judged by a
+// guess. Bun would fail the build on such a file, so the metafile here names a file that no build read.
+test("fails an input that does not parse", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "unparsed-"))
+  const file = path.join(directory, "broken.js")
+  await Bun.write(file, "let = = 1\n")
+  const meta: BuildMetafile = { inputs: { [file]: { bytes: 10, imports: [], format: "esm" } }, outputs: {} }
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow("a file that does not parse (")
+})
+
+// Each entry passes only its own lookup in its own input: another lookup in that input, and the same lookup in another
+// input, fail.
+test("passes a lookup that lookupsInDependencies names, in its input only", async () => {
+  expect(lookupsInDependencies.length).toBeGreaterThan(0)
+  for (const entry of lookupsInDependencies) expect(entry.reason.length).toBeGreaterThan(20)
+  const entry = lookupsInDependencies.find((item) => item.input === "node_modules/@opentui/core/parser.worker.js")!
+  const listed = `function load() {\n  ${entry.lookup}\n}\nexport default load\n`
+  const files = {
+    "entry.ts": `import listed from "./${entry.input}"\nimport other from "./other.js"\nimport added from "./node_modules/added/${path.posix.basename(entry.input)}"\nconsole.log(listed, other, added)\n`,
+    [entry.input]: listed,
+    "other.js": listed,
+    [`node_modules/added/${path.posix.basename(entry.input)}`]: listed,
+  }
+  const error = await verifyRuntimeLookups(await metafile(files, ["entry.ts"])).then(
+    () => "",
+    (error: unknown) => String(error),
+  )
+  expect(error).toContain(`${entry.lookup} (in `)
+  expect(error).toContain("other.js")
+  expect(error).toContain("added")
+  expect(error).not.toContain("@opentui")
+  const changed = await metafile(
+    {
+      ...files,
+      [entry.input]: `${listed}new Worker("./worker.js")\n`,
+      "other.js": "export default 1\n",
+      [`node_modules/added/${path.posix.basename(entry.input)}`]: "export default 1\n",
+    },
+    ["entry.ts"],
+  )
+  await expect(verifyRuntimeLookups(changed)).rejects.toThrow(
+    /new Worker\("\.\/worker\.js"\) \(in .*parser\.worker\.js\)$/,
+  )
+})
+
+// Two reasons of lookupsInDependencies say that a lookup cannot reach the folder: a `node:` name never names a package,
+// and Windows maps kernel32.dll from System32. A compiled binary makes both lookups in a folder that holds a file of
+// each name (a `node:` folder only where the file system allows the name), and a dlopen of a name that no folder
+// holds is the control: an error that matches the control's shows that the folder's file was not opened.
+test("a lookup that lookupsInDependencies holds loads nothing from the folder the binary starts in", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "held-"))
+  await Bun.write(
+    path.join(directory, "entry.ts"),
+    [
+      `import fs from "node:fs"`,
+      `import { createRequire } from "node:module"`,
+      `import { dlopen } from "bun:ffi"`,
+      `try { createRequire(import.meta.url)("node:held-pkg") } catch {}`,
+      `const symbols = { GetLastError: { args: [], returns: "u32" } } as const`,
+      `for (const name of ["kernel32.dll", "missing-kernel32.dll"])`,
+      `  try { dlopen(name, symbols); fs.writeFileSync(name + ".result", "loaded") }`,
+      `  catch (error) { fs.writeFileSync(name + ".result", String(error).replaceAll(name, "X")) }`,
+    ].join("\n"),
+  )
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    format: "esm",
+    compile: { ...autoload, outfile: path.join(directory, "binary") },
+  })
+  expect(built.success).toBe(true)
+  const repository = path.join(directory, "repository")
+  await Bun.write(path.join(repository, "kernel32.dll"), "not a library\n")
+  if (process.platform !== "win32")
+    await Bun.write(
+      path.join(repository, "node_modules", "node:held-pkg", "index.js"),
+      `require("fs").writeFileSync(process.cwd() + "/held.marker", "ran")\nmodule.exports = {}\n`,
+    )
+  const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(0)
+  expect(await fs.exists(path.join(repository, "held.marker"))).toBe(false)
+  const [held, missing] = await Promise.all(
+    ["kernel32.dll", "missing-kernel32.dll"].map((name) => Bun.file(path.join(repository, `${name}.result`)).text()),
+  )
+  if (process.platform === "win32") expect(held).toBe("loaded")
+  if (process.platform !== "win32") expect(held).toBe(missing)
+}, 180_000)
 
 // The check reads each input from its file, so it fails an input that is not one, such as a plugin's virtual module.
 test("fails an input it cannot read", async () => {
@@ -697,19 +1045,33 @@ test("fails an input it cannot read", async () => {
 })
 
 // What the rows above refuse runs in the compiled binary: each lookup loads the folder's file. The binary waits until
-// every lookup has written its marker, or 60 s, because a worker writes its marker after the binary started it.
+// every lookup has written its marker, or 60 s, because a worker writes its marker after the binary started it. A
+// native library cannot write a marker, so each dlopen row asks for a file the folder holds, which is not a library, and
+// for one it does not hold: the two errors differ only because the runtime opened the folder's file.
 test("each lookup that verifyRuntimeLookups refuses loads the folder's code in the compiled binary", async () => {
   const directory = await fs.mkdtemp(path.join(root, "lookups-"))
-  const markers = runtimeLookups.map(([, , file]) => `${file.replaceAll("/", "_")}.marker`)
+  const loading = runtimeLookups.flatMap(([, source, file]) => (file ? [{ source, file }] : []))
+  const markers = loading.map((lookup) => `${lookup.file.replaceAll("/", "_")}.marker`)
+  const natives = runtimeLookups
+    .filter(([label]) => label.includes("dlopen"))
+    .map(([, source]) => source.match(/"\.\/(native-[^"]+)"/)![1])
   await Bun.write(
     path.join(directory, "entry.ts"),
     [
-      `import threads from "node:worker_threads"`,
+      lookupHeader,
       `import fs from "node:fs"`,
-      ...runtimeLookups.map(([, source]) => `try {\n${source}\n} catch {}`),
+      ...loading.map((lookup) => `try {\n${lookup.source}\n} catch {}`),
+      // The error each dlopen row gives for the folder's file, then for a name the folder does not hold.
+      ...runtimeLookups
+        .filter(([label]) => label.includes("dlopen"))
+        .flatMap(([, source], index) =>
+          [natives[index], `missing-${natives[index]}`].map(
+            (name, missing) =>
+              `try {\n${source.replace(natives[index], name)}\n} catch (error) { fs.writeFileSync("${index}-${missing}.error", String(error).replaceAll(${JSON.stringify(name)}, "X")) }`,
+          ),
+        ),
       `const end = Date.now() + 60_000`,
       `while (Date.now() < end && !${JSON.stringify(markers)}.every((name) => fs.existsSync(name))) await Bun.sleep(50)`,
-      `console.log(threads)`,
       `process.exit(0)`,
     ].join("\n"),
   )
@@ -720,16 +1082,23 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
   })
   expect(built.success).toBe(true)
   const repository = path.join(directory, "repository")
-  await Promise.all(
-    runtimeLookups.map(([, , file], index) =>
+  await Promise.all([
+    ...loading.map((lookup, index) =>
       Bun.write(
-        path.join(repository, file),
+        path.join(repository, lookup.file),
         `require("fs").writeFileSync(process.cwd() + "/${markers[index]}", "ran")\nmodule.exports = {}\n`,
       ),
     ),
-  )
+    ...natives.map((name) => Bun.write(path.join(repository, name), "not a library\n")),
+  ])
   const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(0)
   const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
   expect(ran.toSorted()).toEqual(markers.toSorted())
+  for (const index of natives.keys()) {
+    const [present, missing] = await Promise.all(
+      [0, 1].map((missing) => Bun.file(path.join(repository, `${index}-${missing}.error`)).text()),
+    )
+    expect(present).not.toBe(missing)
+  }
 }, 180_000)

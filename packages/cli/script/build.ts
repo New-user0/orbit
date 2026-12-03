@@ -9,7 +9,8 @@ import { autoload } from "./autoload"
 import { buildExternal, buildPlugins } from "./build-plugins"
 import { managedDefine } from "./managed-define"
 import { verifyRuntimeRequires } from "./runtime-requires"
-import { verifyArtifact, verifyExternals, verifyRuntimeLookups, verifySimulationGraph } from "./verify-artifact"
+import { verifyRuntimeLookups } from "./runtime-lookups"
+import { verifyArtifact, verifyExternals, verifySimulationGraph } from "./verify-artifact"
 
 const dir = path.resolve(import.meta.dirname, "..")
 const binary = "orb"

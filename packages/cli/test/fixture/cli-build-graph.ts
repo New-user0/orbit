@@ -7,7 +7,8 @@ import path from "node:path"
 import type { BunPlugin } from "bun"
 import { buildExternal, buildPlugins } from "../../script/build-plugins"
 import { verifyRuntimeRequires } from "../../script/runtime-requires"
-import { verifyExternals, verifyRuntimeLookups, verifySimulationGraph } from "../../script/verify-artifact"
+import { verifyRuntimeLookups } from "../../script/runtime-lookups"
+import { verifyExternals, verifySimulationGraph } from "../../script/verify-artifact"
 
 const cli = path.resolve(import.meta.dir, "../..")
 
