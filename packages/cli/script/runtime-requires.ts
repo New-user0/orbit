@@ -28,9 +28,10 @@ import type { BunPlugin } from "bun"
  * specifier. It also fails on each lookup in the source of an input that the bundler did not resolve, whatever its
  * argument, unless `lookupsInDependencies` below holds it with its reason (`verifyRuntimeLookups` in
  * runtime-lookups.ts, whose loaders are those that runtime-surface.ts classifies). Neither check sees a loader that the
- * source reaches through reflection (`const load = globalThis[name]`, `Object.getPrototypeOf`), or code built from a
- * string or bytes (`eval`, `new Function`, `node:vm`, `WebAssembly`), so look for those in the unminified bundle when a
- * dependency changes (FU-M6-005 in docs/follow-ups.md).
+ * source reaches through reflection (`const load = globalThis[name]`, `Object.getPrototypeOf`), code built from a
+ * string or bytes (`eval`, `new Function`, `node:vm`, `WebAssembly`), or a loader on an object of the runtime that the
+ * classification does not walk, so look for those in the unminified bundle when a dependency changes (FU-M6-005 and
+ * FU-M6-006 in docs/follow-ups.md).
  */
 const replacements = [
   {

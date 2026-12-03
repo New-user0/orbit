@@ -1,8 +1,20 @@
+import { inertObjects } from "./runtime-surface-inert"
+
 /**
  * The runtime of the compiled binary (Bun 1.4.5), classified for `verifyRuntimeLookups` in runtime-lookups.ts. A loader
- * that the check does not know passes it, so the check takes its loaders from here, and "classifies every member of the
- * runtime" in packages/cli/test/verify-externals.test.ts fails when the runtime has a module, or an entry's object a
- * member, that this file does not classify. A new Bun is classified here before it builds the binary.
+ * that the check does not know passes it, so the check takes its loaders from here. "classifies every member of the
+ * runtime" in packages/cli/test/verify-externals.test.ts walks the runtime and fails when it finds a module, an object
+ * or a member that this file does not classify, or a classified one that is not there. A new Bun is classified here
+ * before it builds the binary.
+ *
+ * The walk has two parts (its fixture, test/fixture/runtime-surface.ts, says each step). The first reaches the objects
+ * that the check follows: the global object, each module of `runtimeModules` and each object that a member gives an
+ * owner. The second reaches the rest: each module of `inertModules`, the prototype of each function it reaches, and
+ * each function it reaches that has members of its own (a class's static members), keyed by the object it was found on
+ * and the member. Each object the walk reaches has an entry, and so does each object that an entry names as an owner:
+ * an entry here, or in `inertObjects` (runtime-surface-inert.ts) when every member is inert. The walk does not reach an
+ * object that a member holds and that is not a function (`Intl`, `fs.promises`), the value of a getter, an object that
+ * a call returns, an object that is only a prototype of another, or a member named by a symbol (FU-M6-006).
  *
  * Each entry is one object of the runtime: a module of the runtime, a global object, a class or a prototype. Its
  * `members` are the ones that can do more than return data, each with what it does:
@@ -19,11 +31,14 @@
  *   `CrossSpawnSpawner` in packages/util; class 10).
  * - `{ owner }`: an object that has an entry of its own.
  *
- * `inert` lists the other members, which load and run nothing. A module in `inertModules` has no member that does more.
+ * `inert` lists the other members, which load and run nothing. An object of the second part of the walk has no owned
+ * loader and no owner, because the check does not follow it to them, and a module in `inertModules` has only inert
+ * members.
  */
 export type SurfaceKind = "loader" | "owned loader" | "string" | "program" | { owner: string }
 
 export const runtimeSurface: Record<string, { members: Record<string, SurfaceKind>; inert: string }> = {
+  ...Object.fromEntries(Object.entries(inertObjects).map(([key, inert]) => [key, { members: {}, inert }])),
   global: {
     members: {
       Bun: { owner: "Bun" },
@@ -44,6 +59,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
     members: {
       default: { owner: "Bun" },
       FFI: { owner: "Bun.FFI" },
+      ModuleGraph: { owner: "Bun.ModuleGraph" },
       resolve: "owned loader",
       resolveSync: "loader",
       plugin: "owned loader",
@@ -58,7 +74,15 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       which: "program",
     },
     inert:
-      "Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter Glob Image JSON5 JSONC JSONL MD4 MD5 ModuleGraph RedisClient S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 SQL TOML Transpiler XML YAML allocUnsafe argv color concatArrayBuffers connect cwd deepEquals deepMatch deflateSync dns embeddedFiles enableANSIColors env escapeHTML fetch file fileURLToPath gc generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect isMainThread isStandaloneExecutable jest listen main markdown mmap nanoseconds origin password pathToFileURL peek postgres randomUUIDv5 randomUUIDv7 readableStreamToArray readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON readableStreamToText redis registerMacro revision s3 secrets semver serve sha shrink sleep sleepSync sliceAnsi sql stderr stdin stdout stringWidth stripANSI udpSocket unsafe version version_with_sha wrapAnsi write zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync",
+      "Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter Glob Image JSON5 JSONC JSONL MD4 MD5 RedisClient S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 SQL TOML Transpiler XML YAML allocUnsafe argv color concatArrayBuffers connect cwd deepEquals deepMatch deflateSync dns embeddedFiles enableANSIColors env escapeHTML fetch file fileURLToPath gc generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect isMainThread isStandaloneExecutable jest listen main markdown mmap nanoseconds origin password pathToFileURL peek postgres randomUUIDv5 randomUUIDv7 readableStreamToArray readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON readableStreamToText redis registerMacro revision s3 secrets semver serve sha shrink sleep sleepSync sliceAnsi sql stderr stdin stdout stringWidth stripANSI udpSocket unsafe version version_with_sha wrapAnsi write zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync",
+  },
+  "Bun.ModuleGraph": {
+    members: { prototype: { owner: "Bun.ModuleGraph.prototype" }, current: "owned loader" },
+    inert: "length name",
+  },
+  "Bun.ModuleGraph.prototype": {
+    members: { constructor: { owner: "Bun.ModuleGraph" }, import: "owned loader", run: "owned loader" },
+    inert: "dispose",
   },
   "Bun.FFI": {
     members: { dlopen: "loader" },
@@ -242,6 +266,41 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
     members: { default: { owner: "bun:jsc" }, startRemoteDebugger: "string" },
     inert:
       "bytecodeOrderStats callerSourceOrigin codeCoverageForFile describe describeArray deserialize drainMicrotasks edenGC estimateShallowMemoryUsageOf fullGC gcAndSweep generateHeapSnapshotForDebugging getProtectedObjects getRandomSeed heapSize heapStats isRope jscDescribe jscDescribeArray memoryUsage noFTL noInline noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation percentAvailableMemoryInUse profile releaseWeakRefs reoptimizationRetryCount samplingProfilerStackTraces serialize setRandomSeed setTimeZone setTimezone startSamplingProfiler totalCompileTime",
+  },
+  // The objects that classifying the runtime walks and the check does not follow (the prototypes and static members of
+  // the classes above), which hold a member that does more than return data. Each of the others is in inertObjects.
+  "Bun.$": {
+    members: { Shell: "program" },
+    inert: "ShellError ShellPromise braces escape length name",
+  },
+  "Bun.$.ShellPromise.prototype": {
+    members: { run: "program" },
+    inert: "arrayBuffer blob bytes constructor cwd env json lines nothrow quiet text then throws",
+  },
+  "Bun.WebView.prototype": {
+    members: { evaluate: "string", cdp: "string", navigate: "program" },
+    inert:
+      "click close constructor goBack goForward loading onNavigated onNavigationFailed press reload resize screenshot scroll scrollTo title type url",
+  },
+  "vm.Module.prototype": {
+    members: { evaluate: "string" },
+    inert: "constructor context error identifier link namespace status",
+  },
+  "vm.Script.prototype": {
+    members: { runInContext: "string", runInNewContext: "string", runInThisContext: "string" },
+    inert: "cachedData cachedDataProduced cachedDataRejected constructor createCachedData sourceMapURL",
+  },
+  "wasi.WASI.prototype": {
+    members: { start: "string" },
+    inert: "constructor fstatSync getImports getUnusedFileDescriptor refreshMemory setMemory shortPause",
+  },
+  "inspector.Session.prototype": {
+    members: { post: "string" },
+    inert: "connect connectToMainThread constructor disconnect",
+  },
+  "child_process.ChildProcess.prototype": {
+    members: { spawn: "program" },
+    inert: "connected constructor kill ref stderr stdin stdio stdout unref",
   },
 }
 

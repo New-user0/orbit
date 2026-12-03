@@ -9,6 +9,7 @@ import { buildExternal, buildPlugins, refuseExternals } from "../script/build-pl
 import { verifyRuntimeLookups } from "../script/runtime-lookups"
 import { lookupsInDependencies } from "../script/runtime-requires"
 import { inertModules, posixMembers, runtimeModules, runtimeSurface } from "../script/runtime-surface"
+import { inertObjects } from "../script/runtime-surface-inert"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -1082,6 +1083,30 @@ const runtimeLookups: [string, string, string | undefined][] = [
     undefined,
   ],
   ["Bun destructured into plugin", `const { plugin } = Bun\nplugin({ name: "folder", setup() {} })`, undefined],
+  // A ModuleGraph of Bun imports a module by a name or a path, relative to the folder the binary starts in (round 8).
+  ["a ModuleGraph import of a file", `await new Bun.ModuleGraph().import("./module-graph.js")`, "module-graph.js"],
+  [
+    "a ModuleGraph import of a path under the working folder",
+    `await new Bun.ModuleGraph().import(process.cwd() + "/module-graph-cwd.js")`,
+    "module-graph-cwd.js",
+  ],
+  [
+    "a ModuleGraph destructured from Bun under another name",
+    `const { ModuleGraph: Graph } = Bun\nawait new Graph().import("./destructured-graph.js")`,
+    "destructured-graph.js",
+  ],
+  [
+    "a ModuleGraph of the global Bun bound to a name",
+    `const Graph = globalThis.Bun.ModuleGraph\nawait new Graph().import("./bound-graph.js")`,
+    "bound-graph.js",
+  ],
+  [
+    "a ModuleGraph of the module that an awaited import() of bun returns",
+    `const runtime = await import("bun")\nawait new runtime.ModuleGraph().import("./imported-graph.js")`,
+    "imported-graph.js",
+  ],
+  ["the current ModuleGraph", `await Bun.ModuleGraph.current?.import("./current-graph.js")`, undefined],
+  ["run of a ModuleGraph's prototype", `const { run } = Bun.ModuleGraph.prototype\nconsole.log(run)`, undefined],
   ["getBuiltinModule of a computed name", `const id = "node:fs"\nprocess.getBuiltinModule(id)`, undefined],
   [
     "a resolver asked for a module of the runtime that runtime-surface.ts does not classify",
@@ -1243,6 +1268,7 @@ const cleanLookups = [
   ],
   ["a Database that loads no extension", `console.log(new Database(":memory:").query("select 1").get())`],
   ["Bun's members that start a program, which the program lookup rule covers", `console.log(Bun.which("git"), Bun.$)`],
+  ["a test of Bun's ModuleGraph", `console.log(typeof Bun.ModuleGraph, !Bun.ModuleGraph)`],
   ["getBuiltinModule of a module of the runtime", `console.log(process.getBuiltinModule("node:fs").readFileSync)`],
   ["a resolver asked for a module the check follows", `console.log(Bun.resolveSync("bun:ffi"))`],
   ["the forms in a comment or a string", `// new Worker("./x.js")\nconsole.log("import.meta.require('x')")`],
@@ -1335,6 +1361,7 @@ const declaredLookups = [
   ["bun:ffi in an exported declaration", `import * as ffi from "bun:ffi"\nexport const exported = ffi`],
   ["require in an exported declaration", `export const load = require`],
   ["an import of a module of the runtime that runtime-surface.ts does not classify", `import "node:quic"`],
+  ["an import of ModuleGraph from bun", `import { ModuleGraph } from "bun"\nawait new ModuleGraph().import("./x.js")`],
 ] as const
 
 test.each(declaredLookups)("fails %s", async (_, source) => {
@@ -1367,17 +1394,105 @@ test("passes imports and exports of a module the check follows that take nothing
   expect(await verifyRuntimeLookups(meta)).toEqual(new Set())
 })
 
-// The loaders come from runtime-surface.ts, which classifies the runtime that this Bun gives a script: its fixture
-// walks the objects that the table names, from the global object and each module of the runtime, in a process of its
-// own because the test runner adds globals. Every member of each object is classified, no classified member is missing
-// from the runtime, no member classified as inert holds an object that the table follows, and each module of the
-// runtime is classified, so a Bun that adds a loader fails here until the table says what it does. Windows has no
-// member of `posixMembers`, and Linux has each of them.
+// The loaders come from runtime-surface.ts, which classifies the runtime that this Bun gives a script. Its fixture walks
+// the runtime in a process of its own, because the test runner adds globals: the objects the check follows, then each
+// module of `inertModules`, the prototype of each function it reaches and each function it reaches that has members of
+// its own (the fixture says each step). `unclassified` lists each way the runtime differs from a table: an object it
+// reaches that has no entry, a member that the entry does not classify, a member classified as inert that holds an
+// object the check follows, an owned loader or an owner in an object the check does not follow, a member of a module of
+// `inertModules` that is not inert, an entry that hides an entry of `inertObjects`, an entry or a classified member
+// that the runtime does not have, and a module of the runtime that the table does not classify. So a Bun that adds a
+// loader to one of these objects fails here until the table says what it does. Windows has no member of
+// `posixMembers`, and Linux has each of them.
 test("classifies every member of the runtime", async () => {
+  expect(unclassified(await walkRuntime(runtimeSurface), runtimeSurface)).toEqual([])
+  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
+  expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
+}, 60_000)
+
+// Each row changes the table as a Bun that adds a member, or a table that misses one, would, and the walk of the same
+// runtime by that table fails (round 8). The first is the table of round 7, which classified `ModuleGraph` as inert.
+const changedTables: [string, (table: Surface) => void, RegExp][] = [
+  [
+    "a class whose prototype imports a module, classified as inert with no entry",
+    (table) => {
+      delete table.Bun.members.ModuleGraph
+      table.Bun.inert += " ModuleGraph"
+      delete table["Bun.ModuleGraph"]
+      delete table["Bun.ModuleGraph.prototype"]
+    },
+    /\.ModuleGraph \(Bun\.ModuleGraph\) has no entry$/,
+  ],
+  [
+    "a class whose prototype imports a module, classified as inert with entries",
+    (table) => {
+      delete table.Bun.members.ModuleGraph
+      table.Bun.inert += " ModuleGraph"
+    },
+    /\.ModuleGraph\.current is in an object that the check does not follow$/,
+  ],
+  [
+    "a loader of a prototype left out",
+    (table) => void delete table["Bun.ModuleGraph.prototype"].members.import,
+    /\.ModuleGraph\.prototype\.import$/,
+  ],
+  [
+    "a member of a prototype of the global object left out",
+    (table) =>
+      void (table["global.Array.prototype"].inert = table["global.Array.prototype"].inert.replace(/\bat\b/, "")),
+    /^globalThis\.Array\.prototype\.at$/,
+  ],
+  [
+    "a static member of a class left out",
+    (table) => void (table["global.Array"].inert = table["global.Array"].inert.replace(/\bfrom\b/, "")),
+    /^globalThis\.Array\.from$/,
+  ],
+  [
+    "a member of a module of inertModules left out",
+    (table) => void (table.fs.inert = table.fs.inert.replace(/\breadFile\b/, "")),
+    /^import\("node:fs"\)\.readFile$/,
+  ],
+  [
+    "a member of a module of inertModules classified as a loader",
+    (table) => {
+      table.fs.inert = table.fs.inert.replace(/\breadFile\b/, "")
+      table.fs.members.readFile = "loader"
+    },
+    /^fs\.readFile is in a module of inertModules$/,
+  ],
+  [
+    "an entry that hides an entry of inertObjects",
+    (table) => void (table["global.Array.prototype"].inert += " extra"),
+    /^global\.Array\.prototype hides its entry of inertObjects$/,
+  ],
+  [
+    "an entry for an object the runtime does not have",
+    (table) => void (table["global.Missing.prototype"] = { members: {}, inert: "constructor" }),
+    /^global\.Missing\.prototype \(not reached\)$/,
+  ],
+]
+
+test.each(changedTables)(
+  "the walk of the runtime fails %s",
+  async (_, change, problem) => {
+    const table: Surface = structuredClone(runtimeSurface)
+    change(table)
+    expect(unclassified(await walkRuntime(table), table)).toContainEqual(expect.stringMatching(problem))
+  },
+  60_000,
+)
+
+type Surface = typeof runtimeSurface
+
+/** What the fixture finds when it walks the runtime by `table`. */
+async function walkRuntime(table: Surface) {
   // The compiled binary has no preload, and the preload of this package's bunfig.toml adds listeners to process, so the
   // fixture runs in a folder without one.
-  const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/runtime-surface.ts")], {
-    cwd: await fs.mkdtemp(path.join(root, "surface-")),
+  const directory = await fs.mkdtemp(path.join(root, "surface-"))
+  await Bun.write(path.join(directory, "table.json"), JSON.stringify(table))
+  const fixture = path.join(import.meta.dir, "fixture/runtime-surface.ts")
+  const child = Bun.spawn([process.execPath, fixture, path.join(directory, "table.json")], {
+    cwd: directory,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -1391,31 +1506,45 @@ test("classifies every member of the runtime", async () => {
   expect(code).toBe(0)
   const surface: {
     builtins: string[]
-    objects: { key: string; path: string; members: string[]; hidden: string[] }[]
+    objects: { key: string; path: string; walked: boolean; members: string[]; hidden: string[] }[]
   } = JSON.parse(text)
-  const unclassified = surface.objects.flatMap((item) => {
-    const entry = runtimeSurface[item.key]
+  return surface
+}
+
+/** Each way the runtime that the fixture walked differs from what `table` classifies. */
+function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: Surface) {
+  const reached = surface.objects.flatMap((item) => {
+    const entry = table[item.key]
+    if (!entry) return [`${item.path} (${item.key}) has no entry`]
     const known = new Set([...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)])
     return [
       ...item.members.filter((member) => !known.has(member)).map((member) => `${item.path}.${member}`),
       ...item.hidden.map((member) => `${item.path}.${member} is classified as inert`),
+      ...Object.entries(entry.members)
+        .filter(([, kind]) => item.walked && (kind === "owned loader" || typeof kind === "object"))
+        .map(([member]) => `${item.path}.${member} is in an object that the check does not follow`),
     ]
   })
-  expect(unclassified).toEqual([])
-  const missing = Object.entries(runtimeSurface).flatMap(([key, entry]) => {
+  const modules = Object.keys(inertModules).flatMap((name) =>
+    Object.keys(table[name]?.members ?? {}).map((member) => `${name}.${member} is in a module of inertModules`),
+  )
+  const hidden = Object.keys(inertObjects).flatMap((key) =>
+    table[key]?.inert === inertObjects[key] ? [] : [`${key} hides its entry of inertObjects`],
+  )
+  const missing = Object.entries(table).flatMap(([key, entry]) => {
     const present = new Set(surface.objects.filter((item) => item.key === key).flatMap((item) => item.members))
     if (present.size === 0) return [`${key} (not reached)`]
     return [...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)]
       .filter((member) => !present.has(member) && !(process.platform === "win32" && posixMembers.has(member)))
       .map((member) => `${key}.${member}`)
   })
-  expect(missing).toEqual([])
-  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
-  expect(surface.builtins.map((name) => name.replace(/^node:/, "")).filter((name) => !modules.includes(name))).toEqual(
-    [],
-  )
-  expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
-}, 60_000)
+  const classified = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
+  const builtins = surface.builtins
+    .map((name) => name.replace(/^node:/, ""))
+    .filter((name) => !classified.includes(name))
+    .map((name) => `${name} (a module of the runtime)`)
+  return [...reached, ...modules, ...hidden, ...missing, ...builtins]
+}
 
 // Every loader that runtime-surface.ts classifies has a row above that it fails, so dropping one from the table fails
 // that row.
@@ -1786,4 +1915,43 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     )
     expect({ row: natives[index].source, error: present }).not.toEqual({ row: natives[index].source, error: missing })
   }
+}, 180_000)
+
+// The ModuleGraph rows above run the folder's file in the compiled binary; the same import of a file the folder does
+// not hold fails, so the module that ran came from the folder the binary starts in (round 8).
+test("a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "module-graph-"))
+  await Bun.write(
+    path.join(directory, "entry.ts"),
+    [
+      `import fs from "node:fs"`,
+      ...["present-graph.js", "missing-graph.js"].map(
+        (name) =>
+          `await new Bun.ModuleGraph().import("./${name}").then(\n  (loaded) => fs.writeFileSync("${name}.loaded", String(loaded.value)),\n  (error) => fs.writeFileSync("${name}.error", String(error)),\n)`,
+      ),
+    ].join("\n"),
+  )
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    format: "esm",
+    metafile: true,
+    compile: { ...autoload, outfile: path.join(directory, "binary") },
+  })
+  expect(built.success).toBe(true)
+  await expect(verifyRuntimeLookups(built.metafile!)).rejects.toThrow(
+    /: new Bun\.ModuleGraph\(\) \(in [^,]*entry\.ts\), new Bun\.ModuleGraph\(\) \(in [^,]*entry\.ts\)$/,
+  )
+  const repository = path.join(directory, "repository")
+  await Bun.write(path.join(repository, "present-graph.js"), `export const value = "from the folder"\n`)
+  const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(0)
+  expect((await fs.readdir(repository)).toSorted()).toEqual([
+    "missing-graph.js.error",
+    "present-graph.js",
+    "present-graph.js.loaded",
+  ])
+  expect(await Bun.file(path.join(repository, "present-graph.js.loaded")).text()).toBe("from the folder")
+  expect(await Bun.file(path.join(repository, "missing-graph.js.error")).text()).toContain(
+    "Cannot find module './missing-graph.js'",
+  )
 }, 180_000)
