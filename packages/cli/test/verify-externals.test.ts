@@ -1454,6 +1454,11 @@ const cleanLookups = [
   ["a Database that loads no extension", `console.log(new Database(":memory:").query("select 1").get())`],
   ["Bun's members that start a program, which the program lookup rule covers", `console.log(Bun.which("git"), Bun.$)`],
   ["a test of Bun's ModuleGraph", `console.log(typeof Bun.ModuleGraph, !Bun.ModuleGraph)`],
+  // Transpiler is a loader only where it is read from Bun, so a class of that name that is not Bun's passes.
+  [
+    "a Transpiler that is not Bun's",
+    `class Transpiler {\n  scan(text: string) {\n    return text\n  }\n}\nconst tools = { Transpiler }\nconsole.log(new Transpiler().scan("x"), new tools.Transpiler().scan("y"))`,
+  ],
   ["getBuiltinModule of a module of the runtime", `console.log(process.getBuiltinModule("node:fs").readFileSync)`],
   ["a resolver asked for a module the check follows", `console.log(Bun.resolveSync("node:module"))`],
   ["the forms in a comment or a string", `// new Worker("./x.js")\nconsole.log("import.meta.require('x')")`],
