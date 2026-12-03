@@ -52,8 +52,8 @@ export const execute = (
   Effect.gen(function* () {
     const decoded = yield* decode(tool, input)
     const resolved = { ...context, traits: yield* ToolTraits.resolve(tool, decoded) }
-    // Every check the call makes, the gate's and the tool's own, is made with these traits unless it names its own (an MCP
-    // tool does), so a mode decides the call by what its tool is.
+    // The gate's check and the tool's own in `execute` are made with these traits unless they name their own (an MCP tool
+    // does), so a mode decides the call by what its tool is. Validation asks nobody, so it gets none.
     const traits = Effect.provideService(Permission.CallTraits, {
       readOnly: resolved.traits.readOnly,
       requiresUserInteraction: resolved.traits.requiresUserInteraction,
@@ -62,7 +62,7 @@ export const execute = (
     if (tool.validate !== undefined)
       yield* tool
         .validate(decoded, resolved)
-        .pipe(traits, Effect.mapError((error: unknown) => toolError(error, Tool.ErrorCode.Validation)))
+        .pipe(Effect.mapError((error: unknown) => toolError(error, Tool.ErrorCode.Validation)))
     yield* authorize(tool, decoded, resolved).pipe(traits, Effect.mapError((error: unknown) => toolError(error)))
     const result = yield* tool
       .execute(decoded, resolved)
