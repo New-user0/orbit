@@ -205,11 +205,6 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "text",
     'no caller: nothing in the CLI calls createTimelineHost (this file, "createTimelineHost has no caller")',
   ],
-  [
-    "util/managed-bypass.ts",
-    'JSON.stringify({ type: "warning", timestamp: Date.now(), message: notice })',
-    "Orbit: one of the notices of this file",
-  ],
   ["util/managed-bypass.ts", "notice", "Orbit: one of the notices of this file"],
 ]
 

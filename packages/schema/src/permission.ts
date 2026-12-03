@@ -56,6 +56,19 @@ export const ModeSource = Schema.Literals(["create", "config", "api", "tool", "p
 })
 export type ModeSource = typeof ModeSource.Type
 
+/**
+ * A mode that cannot be used now. `reason` is `environment`, `managed`, `not_allowed` or `unsupported` today; it decodes
+ * as any string, so a reason added by a newer server still reaches an older client. `message` is the server's own text.
+ */
+export class ModeUnavailableError extends Schema.TaggedError<ModeUnavailableError>()(
+  "PermissionMode.UnavailableError",
+  {
+    mode: Mode,
+    reason: Schema.String,
+    message: Schema.String,
+  },
+) {}
+
 export const ModeState = Schema.Struct({
   /** The mode in force: the root session's, and plan while the root runs as the plan agent. */
   mode: Mode,

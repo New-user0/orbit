@@ -1,18 +1,22 @@
 import type { OrbitClient } from "@orbit/client/promise"
-import { plain } from "@orbit/flow/plain"
+import { jsonLine, plain } from "@orbit/flow/plain"
 import { Effect } from "effect"
 import { errorMessage } from "./error"
 
-/** What every door that can select the mode that skips permission prompts says when managed settings turn it off. */
-export const MANAGED_BYPASS_NOTICE =
-  "Skipping permission prompts is turned off by your organization's managed settings, so --auto, --yolo and --dangerously-skip-permissions are ignored and this run keeps asking. Where nothing can answer, a question is declined."
+/**
+ * What every door that can select the mode that skips permission prompts says when the server reports it off. The server
+ * answers only yes or no, and its no covers the root guard and a `permission.mode` statement of any scope as well as the
+ * managed keys, so the notice names each cause and the root guard's remedy rather than blaming one of them.
+ */
+export const BYPASS_REFUSED_NOTICE =
+  "This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1. So --auto, --yolo and --dangerously-skip-permissions are ignored and this run keeps asking. Where nothing can answer, a question is declined."
 
 /**
  * Whether a command that may have asked to skip permission prompts keeps the mode, and the one-line notice to print
- * when it does not. The managed settings are read by the server, so this asks the server that will run the work. Nothing
- * is asked when the command did not request the mode. When managed settings turn it off, or the server cannot say (an
- * error, an older server without the answer), the mode is dropped and the command goes on with its prompts: that is
- * never wider than the request, since managed rules still apply and a question nobody can answer is declined.
+ * when it does not. The server decides whether the mode can be used, so this asks the server that will run the work.
+ * Nothing is asked when the command did not request the mode. When the server turns it off, or cannot say (an error, an
+ * older server without the answer), the mode is dropped and the command goes on with its prompts: that is
+ * never wider than the request, since every rule still applies and a question nobody can answer is declined.
  */
 export const bypassDecision = Effect.fn("cli.managedBypass")(function* (
   client: OrbitClient,
@@ -27,7 +31,7 @@ export const bypassDecision = Effect.fn("cli.managedBypass")(function* (
   if (typeof effective === "string")
     return {
       auto: false,
-      notice: `Cannot confirm that managed settings allow skipping permission prompts (${plain(effective)}), so the request is ignored and this run keeps asking.`,
+      notice: `Cannot confirm that this server allows skipping permission prompts (${plain(effective)}), so the request is ignored and this run keeps asking.`,
     }
   // A server older than this answer has no `permissions`: read that as unknown, not as allowed.
   const bypass = effective.permissions?.bypass
@@ -36,20 +40,21 @@ export const bypassDecision = Effect.fn("cli.managedBypass")(function* (
     auto: false,
     notice:
       bypass === false
-        ? MANAGED_BYPASS_NOTICE
-        : "Cannot confirm that managed settings allow skipping permission prompts (the server does not report it), so the request is ignored and this run keeps asking.",
+        ? BYPASS_REFUSED_NOTICE
+        : "Cannot confirm that this server allows skipping permission prompts (the server does not report it), so the request is ignored and this run keeps asking.",
   }
 })
 
 /**
  * Prints the notice once. A run that prints event lines (`--format json` or `stream-json`) gets a `warning` line on
- * stdout, in the same stream as its other lines. Every other door writes to stderr, and so does a run with the result
+ * stdout, in the same stream as its other lines, written as `jsonLine` writes one: the notice can carry a server's error
+ * text, so nothing in it may split the line (class 9). Every other door writes to stderr, and so does a run with the result
  * envelope, so the lines that a script reads from stdout keep their fixed shapes.
  */
 export function printBypassNotice(notice: string | undefined, format?: string, envelope = false) {
   if (notice === undefined) return
   if ((format === "json" || format === "stream-json") && !envelope) {
-    process.stdout.write(JSON.stringify({ type: "warning", timestamp: Date.now(), message: notice }) + "\n")
+    process.stdout.write(jsonLine({ type: "warning", timestamp: Date.now(), message: notice }) + "\n")
     return
   }
   process.stderr.write(`${notice}\n`)

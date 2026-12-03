@@ -59,7 +59,13 @@ const decodeOptions = { errors: "all", onExcessProperty: "ignore", propertyOrder
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
 const decodeRestrictions = Schema.decodeUnknownOption(ConfigManaged.Restrictions, decodeOptions)
 
-const flags = ["disable_bypass_permissions", "managed_permissions_only", "managed_hooks_only", "disable_hooks"] as const
+const flags = [
+  "disable_bypass_permissions",
+  "disable_auto_mode",
+  "managed_permissions_only",
+  "managed_hooks_only",
+  "disable_hooks",
+] as const
 const lists = {
   mcp: ["allow", "deny"],
   plugins: ["allow", "block", "marketplaces"],
@@ -472,6 +478,11 @@ export const layer = (options?: Options) =>
           ...(snapshot.restrictions.organization === undefined
             ? {}
             : { organization: snapshot.restrictions.organization }),
+          // A file or folder skipped whole may have restricted anything, so what depends on a restriction being off
+          // (bypass) reads it as on.
+          unreadable: snapshot.diagnostics.some(
+            (diagnostic) => diagnostic.path === "$" && diagnostic.kind === "invalid",
+          ),
         })
       const report = (snapshot: Snapshot) =>
         Effect.forEach(

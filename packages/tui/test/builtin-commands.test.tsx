@@ -213,8 +213,10 @@ test.each([
     // The toast wraps inside its box, so the row looks for the part that stays on one line.
     // The editor is looked up and run before the toast shows, and a cold `bun` start on a loaded Windows runner took
     // longer than the fixed 1.5 s this row once waited, so it draws until the toast is there, within the row's limit.
+    // The limit is measured: the row takes about 1 s on a Windows runner and took 15.4 s on one that stalled its process
+    // starts (run 46927403899); twice that, rounded up to 5 s, is 35 s, and the wait ends before it.
     const shown = message.slice(0, 32)
-    const deadline = Date.now() + 25_000
+    const deadline = Date.now() + 30_000
     while (!setup.captureCharFrame().includes(shown) && Date.now() < deadline) {
       await Bun.sleep(50)
       await setup.renderOnce()
@@ -226,4 +228,4 @@ test.each([
       else process.env[name] = value
     }
   }
-}, 30_000)
+}, 35_000)
