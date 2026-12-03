@@ -138,11 +138,23 @@ test("passes node:, bun: and builtin names", async () => {
         `import fs from "fs"`,
         `import { Database } from "bun:sqlite"`,
         `try { require("path") } catch {}`,
+        // Bun carries ws and undici as modules of its own, so these lookups name no package of the folder; the
+        // compiled-binary row below shows that a ws or undici there never runs.
+        `try { require("ws") } catch {}`,
+        `try { require("undici") } catch {}`,
         `console.log(readFileSync, fs, Database, await import("node:os"))`,
+        `console.log(await import("ws").catch(() => 1), await import("undici").catch(() => 1))`,
       ].join("\n"),
     },
     ["builtins.ts"],
   )
+  expect(
+    Object.values(meta.inputs)
+      .flatMap((input) => input.imports)
+      .filter((record) => record.external && (record.path === "ws" || record.path === "undici"))
+      .map((record) => `${record.kind} ${record.path}`)
+      .toSorted(),
+  ).toEqual(["dynamic-import undici", "dynamic-import ws", "require-call undici", "require-call ws"])
   expect(() => verifyExternals(meta)).not.toThrow()
 })
 
@@ -470,12 +482,17 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   // The controls: a subpath of the carried package, and a name that Bun does not carry, asked for the same way, run the
   // folder's code, which is why the table holds the exact name and the check fails a subpath of it. A guarded require of
   // a name Bun does not carry runs nothing from the folder on Bun 1.4.5: the check fails it all the same, and this row
-  // says when a change in Bun opens that lookup.
+  // says when a change in Bun opens that lookup. ws and undici, which the check passes as modules of the runtime, are
+  // asked for both ways: Bun carries them too, so their packages in the folder never run.
   const lookups = [
     ...carried.map((name) => ["import", name, `${name}/index.js`]),
     ["import", "node-fetch/lib/index.js", "node-fetch/lib/index.js"],
     ["import", "some-missing-pkg", "some-missing-pkg/index.js"],
     ["require", "required-pkg", "required-pkg/index.js"],
+    ...["ws", "undici"].flatMap((name) => [
+      ["import", name, `${name}/index.js`],
+      ["require", name, `${name}/index.js`],
+    ]),
   ]
   const directory = await fs.mkdtemp(path.join(root, "compiled-"))
   await Bun.write(
@@ -495,8 +512,9 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   })
   expect(built.success).toBe(true)
   const repository = path.join(directory, "repository")
+  // One package for each name, however many ways the entry asks for it.
   await Promise.all(
-    lookups.map(([, name, file]) =>
+    Array.from(new Map(lookups.map(([, name, file]) => [name, file]))).map(([name, file]) =>
       Bun.write(
         path.join(repository, "node_modules", file),
         `require("fs").writeFileSync(process.cwd() + "/${name.replaceAll("/", "_")}.marker", "ran")\nmodule.exports = {}\n`,
