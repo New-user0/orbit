@@ -1838,8 +1838,9 @@ every other extension):
   external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
   `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
   `import()`, `import.meta` or another loader that `runtimeSurface` in `packages/cli/script/runtime-surface.ts`
-  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `cc`, `loadExtension` and `runMain`) that the
-  bundler did not resolve, lookups that the metafile does not list. Proof:
+  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `loadExtension`, `runMain` and WebAssembly's
+  `instantiate`) that the bundler did not resolve, lookups that the metafile does not list, and each use of a module of
+  its `bannedModules` (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl`, `node:inspector`). Proof:
   `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
@@ -3252,35 +3253,51 @@ kind in turn.
   `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of
   `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, also pass when their one argument is
   a plain string literal that names a module of the runtime that `packages/cli/script/runtime-surface.ts` classifies; a
-  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). Every other
+  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). So does each
+  module of `bannedModules` in runtime-surface.ts, which runs code as what it is for and is not classified member by
+  member: `bun:ffi` (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `node:vm`, `node:wasi`, `node:repl`, `node:inspector`
+  and `inspector/promises`, whatever an import, a `require`, an `import()` or `getBuiltinModule` takes from it. Every other
   loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
   a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
   returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies each
   member of the objects of the runtime that a walk of it reaches, as a loader, an owned loader, code from a string or
   bytes, a program start or inert. The walk first reaches the objects that the check follows: the global object, each
   module of the runtime that has a member that does more than return data, and each object that a member gives an
-  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ShadowRealm`, `ModuleGraph` and
-  their prototypes). It then reaches each other module of the runtime (`inertModules`, which also says what each
-  holds), the prototype of each function it reaches, and each function it reaches that has members of its own (a
-  class's static members), and leaves out a member of these that holds a number, a string or another primitive; the
-  objects of this part whose members are all inert are listed in `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
-  Bun reaches an object that has no entry or a member that its entry does not classify, when an entry or a classified
-  member is not there, when an inert member holds an object the check follows, when an object of the second part holds
-  an owned loader or an owner (the check would not follow it there), when a module of `inertModules` holds a member that
-  is not inert, and when a module of the runtime is not classified; "the walk of the runtime fails %s" changes the
-  table and shows each of these failing, among them the table of round 7, which classified `ModuleGraph` as inert. The
-  walk does not reach an object that a member holds and that is not a function (`Intl`, `fs.promises`), the value of a
-  getter, an object that a call returns, a prototype that is only another object's prototype, or a member named by a
-  symbol (FU-M6-006). A loader (`require`, `createRequire`, `Worker`, `dlopen`,
-  `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `importValue`, `_load`, `_resolveFilename`,
-  `_findPath` and `_preloadModules`) fails as a name, a member (`.x` or `["x"]`), an import or destructuring that
+  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ModuleGraph` and their
+  prototypes). It then reaches everything that these objects and each other module of the runtime (`inertModules`,
+  which also says what each holds) reach: every member, named by a string or a symbol, the value that it holds or that
+  its getter returns (a getter of a prototype is not called: it reads an instance), every object that a member holds,
+  whether a function or not, and the prototype of every object. It goes into the value of an inert member, because
+  inert classifies a member and not what it holds, and stops only at data (a number, a string or another primitive,
+  which it does not list), at a loader or an owned loader, which the check denies, at a module of `bannedModules`, and
+  at `process.stdin`, `stdout`, `stderr` and `config` (`machineData`), whose values differ by machine and by run; the
+  objects that hold more than data and whose members are all inert are listed in
+  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  Bun reaches an object that holds more than data and has no entry, or a member that its entry does not classify, when
+  an entry or a classified member is not there, when an inert member holds what another member classifies as more than
+  inert (an owner, a loader, code from a string, a program, or a module of `bannedModules` or one of its members), when
+  an object of the second part holds an owned loader or an owner (the check would not follow it there), when a module of
+  `inertModules` holds a member that is not inert, and when a module of the runtime is not classified; "the walk of the
+  runtime fails %s" changes the table and shows each of these failing, among them the table of round 7, which
+  classified `ModuleGraph` as inert, and "the walk of the runtime reports %s" plants a loader in the runtime where the
+  walk of round 8 did not look (under a getter, under a symbol, in an object that is not a function of a member or of a
+  module of `inertModules`, on a prototype that only another prototype names, on the prototype of an object whose class
+  no member names, under another name than a loader's, a member of `node:vm` and the constructor of async functions)
+  and shows the walk reporting each. So a Bun that adds a member at one of those places fails until it is classified.
+  The walk does not reach an object that only a call returns (FU-M6-006). A loader (`require`, `createRequire`,
+  `Worker`, `dlopen`, `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `ShadowRealm`, `_load`,
+  `_resolveFilename`, `_findPath`, `_preloadModules`, `_extensions` and `_compile`) fails as a name, a member (`.x` or
+  `["x"]`), an import or destructuring that
   renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
-  same name shadows it. An owned loader has a name that ordinary code also uses (`cc` of `bun:ffi`, `runMain` and
-  `register` of `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build` and `cron` of `Bun`, and `current` of
-  `Bun.ModuleGraph` with `import` and `run` of its prototype, so that `new Bun.ModuleGraph()`, which imports a module by
-  a name or a path from the folder, fails), so it fails
+  same name shadows it. An owned loader has a name that ordinary code also uses (`runMain` and `register` of
+  `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build`, `cron` and `FFI` of `Bun`, `compile`,
+  `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and `Instance` of `WebAssembly`, whatever bytes
+  they are given, `startRemoteDebugger` of `bun:jsc`, and `current` of `Bun.ModuleGraph` with `import` and `run` of its
+  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails), so it
+  fails
   where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
-  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` read from anything), an import, a destructuring,
+  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` and `WebAssembly` read from anything), an import,
+  a destructuring,
   a binding, a `require`, an
   `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
   awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
@@ -3295,8 +3312,11 @@ kind in turn.
   the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
   SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
   `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `getBuiltinModule` of drizzle and of
-  provider-utils, the modules that a replacement takes the place of, the Babel and browserslist lookups that Orbit's one
-  call of Babel does not reach, and the branches for another target that a
+  provider-utils, the uses of `bun:ffi` by Orbit's pty, OpenTUI, fff and bun-pty for the libraries that the binary
+  embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
+  web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
+  embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
+  `_compile` of a config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
   compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
   lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
   as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
@@ -3388,9 +3408,9 @@ kind in turn.
   with its task. A change must not widen one.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
-- When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
-  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `node:vm`, `WebAssembly`, `dlopen`, `cc`,
-  `loadExtension`, `setCustomSQLite`, `importValue`, `runMain` and imports of `#` names. When Bun changes, classify each
+- When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
+  follow: `new Function`, `eval`, `.constructor`, `Reflect.get` and a member read by a computed name (FU-M6-005), and a
+  method of an object that a call of the runtime returns (FU-M6-006). When Bun changes, classify each
   object and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
   (or, when all its members are inert, in `packages/cli/script/runtime-surface-inert.ts`) before the binary is built
   with it. The
@@ -4003,21 +4023,27 @@ The program-wide register of every follow-up, these gaps included, with each one
   That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
   minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
   other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
-  instead of copying them. What remains open (FU-M6-005) is a loader reached through reflection: a name that the source
-  computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
+  instead of copying them. The code-loading APIs of the ban list fail the build wherever the bundle uses them, whatever
+  their argument, unless an entry of `lookupsInDependencies` holds the use with its reason: any use of `bun:ffi`
+  (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `Bun.FFI` and `process.dlopen`, `loadExtension` of a SQLite database,
+  `node:vm` and `node:wasi`, `createRequire`, `_load`, `_resolveFilename`, `_extensions` and `_compile` of
+  `node:module`, `Bun.plugin`, and `compile`, `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and
+  `Instance` of `WebAssembly`; and with them `node:repl`, `node:inspector`, `startRemoteDebugger` of `bun:jsc` and a
+  `ShadowRealm`. "fails %s" has a row for each spelling that round 9 reported (`vm.runInThisContext` of a file's text
+  through a default import, `runInNewContext` imported by name, a `require`, an awaited `import()`, `getBuiltinModule`
+  and `import.meta.require` of `node:vm`, `new WASI`, `linkSymbols`, `CFunction` and `ptr` of `bun:ffi`, and each
+  loader of `WebAssembly` given a file's bytes), and "each lookup that verifyRuntimeLookups refuses loads the folder's
+  code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
+  running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
+  source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
   "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
-  `.constructor`; and code built from a string or bytes, which `runtimeSurface` classifies as `string` and the check
-  does not follow: `eval`, `Function`, `node:vm` (`runInThisContext`, `runInNewContext`, `runInContext`,
-  `compileFunction`, `Script`, `createScript`, `SourceTextModule`, `Module`), `WebAssembly` (`compile`, `instantiate`,
-  their streaming forms, `Module`, `Instance`) of bytes read from a file, `WASI`, `node:repl`, `node:inspector`'s
-  `open` and `Session`, `startRemoteDebugger` of `bun:jsc`, `evaluate` of a `ShadowRealm` and `_compile` of a CJS
-  `Module`, and on the prototypes that the walk reaches, `evaluate` of a `node:vm` module, the `runIn` members of a
-  `node:vm` `Script`, `start` of a `WASI`, `post` of an inspector `Session` and `evaluate` and `cdp` of a
-  `Bun.WebView`. A loader on an object that the walk does not reach is open too (FU-M6-006). Starting a program
-  (`node:child_process`, `fork` and `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`,
-  `process.execve`, and on the prototypes the walk reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise,
-  `Bun.$.Shell` and `navigate` of a `Bun.WebView`) is the program lookup rule's, not this check's. Look for those in
-  the unminified bundle when a dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
+  `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
+  function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
+  only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and
+  `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`, `process.execve`, and on the prototypes the walk
+  reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise, `Bun.$.Shell`, a `Bun.Terminal` and the page a
+  `Bun.WebView` shows) is the program lookup rule's, not this check's. Look for those in the unminified bundle when a
+  dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
   outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
   the table" runs the check on it). A
   caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
