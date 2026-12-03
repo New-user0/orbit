@@ -19943,6 +19943,9 @@
           },
           "revisable": {
             "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Permission.Mode"
           }
         },
         "required": ["id", "sessionID", "action", "resources"],
