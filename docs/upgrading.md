@@ -3201,6 +3201,50 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 
 **What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
 
+### An imported session runs under your own rules, mode, model and agents
+
+`orb session import` and `POST /api/experimental/session/import` used to copy a session file's permission rules, agent
+and model into the imported session, and kept any session ID that began with `ses`. An imported session now takes none
+of them from the file: its rules come from your config, it starts in your folder's configured `permission_mode` (or
+default), as a new session does, and it runs on your configured model. The file's history does not choose the next turn
+either: an imported prompt keeps no `turn` (its step, cost and token limits, fallback model and output format), and an
+imported synthetic message keeps no `metadata.notice`, so neither a notice that switched to a fallback model nor any
+other notice counts toward your next turn. The first prompt after an import of a session exported in the middle of a
+turn still joins that turn, as the note on turn options above says, but takes no limits or model from it. The file's
+agent is kept only when the folder has an agent of that name that is not hidden, and is otherwise dropped with one log
+line, so the session runs as your default agent. The same goes for the agent a session goes back to when it leaves Plan
+mode, by selecting another mode or by approving a plan: the agent its history says it planned from is kept only when the
+folder has it and it is not hidden, and otherwise the session leaves Plan mode for your default agent, with one log
+line, whether the history came with an imported file or the agent was removed after the session entered Plan mode. A
+session ID that does not have the exact generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or
+digits) is refused before anything is written: the route answers 400 with an `InvalidRequestError` whose `field` is
+`info.id`. This includes the export of a session you created under an ID of your own (with `orb --session <id>` or the
+`id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. Message IDs are unique across
+every session stored on a machine, so a file with a message ID that a stored session already holds (such as the session
+it was exported from, while that session is still there) or that repeats an earlier message of the file is refused
+before anything is written too: the route answers 400 with an `InvalidRequestError` whose `field` is
+`messages.<index>.id` and whose message names the stored session, where it used to answer 500. The text of the file's
+prompts (and of the skills they carry), of its synthetic, system and skill messages, and a shell message's command are
+stored with any `<system-reminder>` or `<system-update>` tag escaped, so the model reads it as text; this includes
+Orbit's own reminders in a session exported from Orbit. A prompt's text and its skills' text are escaped together, so a
+tag cut across them is escaped too. A system message from the file is stored as an ordinary notice and reaches the model
+as user text, not as a system message. A compaction that kept a provider's own context window is dropped with a log
+line, and the model sees the conversation it replaced instead. A move recorded in the file (a session moved to another
+folder) is stored as naming the folder you import into, on both sides, so the session's diffs and rewind look only in
+that folder and never in a folder, network share or workspace the file names; the transcript shows such a move as a move
+to that folder.
+
+**Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
+built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError` and
+`SessionTransfer.MessageConflictError`, and `PlanMode.exitAgent` takes agents that can `resolve` as well as `select`.
+
+**What to do:** When an import is refused for its ID, put a new generated ID (from `Session.ID.create()` in
+`@orbit/core`) in the file's `info.id` and import it again; the session's history imports under that ID. On the machine
+the session was exported from, remove that session first (`orb session delete <id>`), or the import is refused for its
+messages, whose IDs the file keeps. When an import is refused for a message, remove the session the refusal names before
+importing the file again. To use the imported session in another mode or with another model or agent, select it after
+the import.
+
 ### The server decides when bypass and auto can be used, and moves sessions out of them when policy changes
 
 The server now decides, in one place, whether bypass and auto may be used: for a session that asks for a mode when it is

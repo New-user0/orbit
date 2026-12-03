@@ -44,6 +44,9 @@ async function command(setup: Awaited<ReturnType<typeof render>>, text: string, 
   await setup.waitForFrame((frame) => promptReady(frame))
   await Bun.sleep(150)
   await setup.mockInput.typeText(text)
+  // Enter acts on what the prompt holds when the key arrives: on `/ide` with its menu open it completes the command
+  // instead of running it. So it waits until the whole text is drawn.
+  await setup.waitForFrame((frame) => frame.includes(`› ${text}`))
   // A command that takes arguments is first completed by Enter, and run by the next.
   for (let press = 0; press < enters; press++) {
     setup.mockInput.pressEnter()
@@ -189,7 +192,11 @@ test("the toasts of /ide open write out the control characters of a folder and a
         return json({ location: evil, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
     },
   })
-  await command(setup, "/ide open", 2)
+  await command(setup, "/ide open")
+  // The Enter that picks the editor waits for the list: one pressed a fixed 60 ms after the command ran reached the
+  // prompt before the list was there on a loaded Windows runner, and the list then waited for a key that never came.
+  await setup.waitForFrame((frame) => frame.includes("Open this folder in"))
+  setup.mockInput.pressEnter()
   const frame = await setup.waitForFrame((frame) => frame.includes("cannot start"))
   // The toast names the editor and the folder with their escape characters written out, not acted on.
   const toast = frame.replace(/\s+/g, "")

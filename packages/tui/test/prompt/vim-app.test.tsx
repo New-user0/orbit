@@ -3,6 +3,7 @@ import { type Renderable, TextareaRenderable } from "@opentui/core"
 import { clearDrafts, takeDraft } from "../../src/component/prompt/draft-stash"
 import { createAppFixture, promptReady } from "../fixture/app"
 import { tmpdir } from "../fixture/fixture"
+import { until } from "../fixture/rewind"
 import { directory, json, type FetchHandler } from "../fixture/tui-client"
 
 // The prompt with prompt.vim on, drawn in the whole app.
@@ -90,8 +91,12 @@ async function mount(
     config,
   })
   await setup.ready
-  // A narrow terminal drops the commands hint that promptReady looks for.
-  await setup.waitForFrame((frame) => (input.width && input.width < 60 ? frame.includes("›") : promptReady(frame)))
+  // A narrow terminal drops the commands hint that promptReady looks for. The prompt is drawn before the models load,
+  // and under load an Enter or Escape sent before then was lost, so the model's name is part of being ready.
+  await setup.waitForFrame(
+    (frame) =>
+      (input.width && input.width < 60 ? frame.includes("›") : promptReady(frame)) && frame.includes("an-extremely"),
+  )
   const textarea = () => {
     const find = (node: Renderable): TextareaRenderable | undefined =>
       node instanceof TextareaRenderable
@@ -119,9 +124,9 @@ async function mount(
       for (const char of text) await this.press(char, char !== char.toLowerCase() ? { shift: true } : undefined)
     },
     async normal() {
-      setup.mockInput.pressEscape()
+      await escape(setup)
       await setup.renderOnce()
-      await Bun.sleep(80)
+      await Bun.sleep(30)
       await setup.renderOnce()
     },
     async [Symbol.asyncDispose]() {
@@ -129,6 +134,23 @@ async function mount(
       await state[Symbol.asyncDispose]()
     },
   }
+}
+
+/**
+ * Presses escape and waits until the app's own key handlers have seen it. A lone escape byte waits in the stdin parser
+ * until its 20 ms timer gives it up as the escape key, and under load that timer can fire after any fixed sleep.
+ */
+async function escape(setup: Awaited<ReturnType<typeof createAppFixture>>) {
+  const seen = Promise.withResolvers<void>()
+  const listener = (event: { name: string }) => {
+    if (event.name !== "escape") return
+    setup.renderer.keyInput.off("keypress", listener)
+    seen.resolve()
+  }
+  // First, since a global handler may stop the escape; the rest still run before this await resumes.
+  setup.renderer.keyInput.prependListener("keypress", listener)
+  setup.mockInput.pressEscape()
+  await seen.promise
 }
 
 const label = "-- INSERT --"
@@ -277,7 +299,7 @@ test("the register survives a submit in the same prompt and is never written to 
   await app.press("0")
   await app.type("yw")
   app.setup.mockInput.pressEnter()
-  await Bun.sleep(300)
+  await until(() => prompts.length > 0, "the prompt")
   await app.setup.renderOnce()
   expect(prompts.length).toBe(1)
   expect(app.textarea().plainText).toBe("")
@@ -362,14 +384,14 @@ test("Enter submits from normal mode and normal mode stays for the next prompt",
     config: { animations: false, prompt: { vim: true } },
   })
   await setup.ready
-  await setup.waitForFrame((frame) => frame.includes("›"))
+  // Ready once the models have loaded and the footer names one: an Enter before then sends nothing.
+  await setup.waitForFrame((frame) => frame.includes("›") && frame.includes("an-extremely"))
   takeDraft(undefined)
   await setup.mockInput.typeText("ship it")
-  setup.mockInput.pressEscape()
-  await Bun.sleep(80)
+  await escape(setup)
   await setup.renderOnce()
   setup.mockInput.pressEnter()
-  await Bun.sleep(300)
+  await until(() => prompts.length > 0, "the prompt")
   await setup.renderOnce()
   expect(prompts).toEqual(["ship it"])
   expect(setup.captureCharFrame()).not.toContain(label)
@@ -517,7 +539,7 @@ test("Enter in visual mode submits and leaves no selection", async () => {
   await app.press("v")
   await app.press("l")
   app.setup.mockInput.pressEnter()
-  await Bun.sleep(300)
+  await until(() => prompts.length > 0, "the prompt")
   await app.setup.renderOnce()
   expect(prompts).toEqual(["send me"])
   expect(app.textarea().hasSelection()).toBe(false)
@@ -533,7 +555,8 @@ test("a bracketed paste in visual mode ends the selection and pastes as in norma
   await app.press("l")
   expect(app.textarea().getSelectedText()).toBe("ab")
   await app.setup.mockInput.pasteBracketedText("XY")
-  await Bun.sleep(100)
+  // The paste lands once its attachment check is done.
+  await until(() => app.textarea().plainText !== "abcd", "the paste")
   await app.setup.renderOnce()
   // Nothing is deleted: the selected "ab" survives, and the paste lands at the cursor.
   expect(app.textarea().plainText).toBe("aXYbcd")
@@ -603,7 +626,7 @@ test("what was typed is repeated by . and a submit restarts the record; the last
   })
   await app.type("quokkasent")
   app.setup.mockInput.pressEnter()
-  await Bun.sleep(300)
+  await until(() => prompts.length > 0, "the prompt")
   await app.setup.renderOnce()
   expect(prompts).toEqual(["quokkasent"])
   await app.type("zebrafish")
@@ -915,8 +938,9 @@ test("in visual mode a key meant for something else that holds focus does not re
   // A dialog (such as the working directory menu) blurs the text area; its keys belong to the dialog.
   app.textarea().blur()
   await app.setup.renderOnce()
-  await key(app, () => app.setup.mockInput.pressEscape())
-  await Bun.sleep(80)
+  await escape(app.setup)
+  await app.setup.renderOnce()
+  await Bun.sleep(30)
   await app.setup.renderOnce()
   expect(app.setup.captureCharFrame()).toContain(visual)
   expect(app.textarea().getSelectedText()).toBe("ab")
@@ -937,25 +961,27 @@ test("a pasted SVG path stays as typed and the file is not read, while a png pat
       return server(url, request)
     },
   })
+  // A paste lands in the empty prompt once its attachment check is done.
+  const landed = () => until(() => app.textarea().plainText !== "", "the paste")
   await app.setup.mockInput.pasteBracketedText(`${tmp.path}/logo.svg`)
-  await Bun.sleep(150)
+  await landed()
   await app.setup.renderOnce()
   expect(app.textarea().plainText).toBe(`${tmp.path}/logo.svg`)
   app.textarea().setText("")
   await app.setup.mockInput.pasteBracketedText(`${tmp.path}/logo.png`)
-  await Bun.sleep(150)
+  await landed()
   await app.setup.renderOnce()
   expect(app.textarea().plainText).toContain("[Image 1]")
   expect(app.setup.captureCharFrame()).not.toContain("system-reminder")
   // A drop that mixes the png with the svg attaches the png and keeps the svg path as text; submitting sends both.
   app.textarea().setText("")
   await app.setup.mockInput.pasteBracketedText(`${tmp.path}/logo.png ${tmp.path}/logo.svg`)
-  await Bun.sleep(150)
+  await landed()
   await app.setup.renderOnce()
   expect(app.textarea().plainText).toContain("[Image 1]")
   expect(app.textarea().plainText).toContain(`${tmp.path}/logo.svg`)
   app.setup.mockInput.pressEnter()
-  await Bun.sleep(300)
+  await until(() => bodies.length > 0, "the prompt")
   expect(bodies).toHaveLength(1)
   const body = JSON.parse(bodies[0]) as { text?: string; files?: unknown[] }
   expect(body.text).toContain(`${tmp.path}/logo.svg`)
@@ -996,13 +1022,14 @@ test("a paste attaches only absolute image paths that stand alone, and the rest 
   const before = process.cwd()
   process.chdir(tmp.path)
   try {
-    for (const [pasted, text, images] of rows) {
+    for (const [index, [pasted, text, images]] of rows.entries()) {
       app.textarea().setText("")
       await app.setup.mockInput.pasteBracketedText(pasted)
-      await Bun.sleep(150)
+      // The paste lands once its attachment check is done, and the prompt is sent once Enter has submitted it.
+      await until(() => app.textarea().plainText !== "", "the paste")
       await app.setup.renderOnce()
       app.setup.mockInput.pressEnter()
-      await Bun.sleep(300)
+      await until(() => bodies.length > index, "the prompt")
       const body = JSON.parse(bodies.at(-1) ?? "{}") as { text?: string; files?: { uri?: string }[] }
       expect({ pasted, sent: bodies.length, text: body.text?.trim(), images: body.files?.length ?? 0 }).toEqual({
         pasted,
