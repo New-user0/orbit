@@ -38,7 +38,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       Function: "string",
     },
     inert:
-      "AbortController AbortSignal AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array Blob Boolean BroadcastChannel Buffer BuildError BuildMessage ByteLengthQueuingStrategy CloseEvent CompressionStream CountQueuingStrategy Crypto CryptoKey CustomEvent DOMException DataView Date DecompressionStream DisposableStack Error ErrorEvent EvalError Event EventTarget File FinalizationRegistry Float16Array Float32Array Float64Array FormData HTMLRewriter Headers Infinity Int16Array Int32Array Int8Array Intl Iterator JSON Map Math MessageChannel MessageEvent MessagePort NaN Number Object Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming PerformanceServerTiming PerformanceTiming Promise Proxy RangeError ReadableByteStreamController ReadableStream ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Reflect RegExp Request ResolveError ResolveMessage Response Set SharedArrayBuffer String SubtleCrypto SuppressedError Symbol SyntaxError Temporal TextDecoder TextDecoderStream TextEncoder TextEncoderStream TransformStream TransformStreamDefaultController TypeError URIError URL URLPattern URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet WebSocket WritableStream WritableStreamDefaultController WritableStreamDefaultWriter addEventListener alert atob btoa clearImmediate clearInterval clearTimeout confirm console crypto decodeURI decodeURIComponent dispatchEvent encodeURI encodeURIComponent escape fetch isFinite isNaN navigator onerror onmessage parseFloat parseInt performance postMessage prompt queueMicrotask removeEventListener reportError setImmediate setInterval setTimeout structuredClone undefined unescape",
+      "AbortController AbortSignal AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array BigUint64Array Blob Boolean BroadcastChannel Buffer BuildError BuildMessage ByteLengthQueuingStrategy CloseEvent CompressionStream CountQueuingStrategy Crypto CryptoKey CustomEvent DOMException DataView Date DecompressionStream DisposableStack Error ErrorEvent EvalError Event EventTarget File FinalizationRegistry Float16Array Float32Array Float64Array FormData HTMLRewriter Headers Infinity Int16Array Int32Array Int8Array Intl Iterator JSON Map Math MessageChannel MessageEvent MessagePort NaN Number Object Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming PerformanceServerTiming PerformanceTiming Promise Proxy RangeError ReadableByteStreamController ReadableStream ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Reflect RegExp Request ResolveError ResolveMessage Response Set SharedArrayBuffer String SubtleCrypto SuppressedError Symbol SyntaxError Temporal TextDecoder TextDecoderStream TextEncoder TextEncoderStream TransformStream TransformStreamDefaultController TypeError URIError URL URLPattern URLSearchParams Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet WebSocket WritableStream WritableStreamDefaultController WritableStreamDefaultWriter addEventListener alert atob btoa clearImmediate clearInterval clearTimeout confirm console crypto decodeURI decodeURIComponent dispatchEvent encodeURI encodeURIComponent escape fetch getegid geteuid getgid getgroups getuid initgroups isFinite isNaN navigator onerror onmessage parseFloat parseInt performance postMessage prompt queueMicrotask removeEventListener reportError setImmediate setInterval setTimeout setegid seteuid setgid setgroups setuid structuredClone undefined unescape",
   },
   Bun: {
     members: {
@@ -83,7 +83,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       execve: "program",
     },
     inert:
-      "_debugEnd _debugProcess _eval _exiting _fatalException _getActiveHandles _getActiveRequests _kill _linkedBinding _preload_modules _rawDebug _startProfilerIdleNotifier _stopProfilerIdleNotifier _tickCallback abort addListener allowedNodeEnvironmentFlags arch argv argv0 assert availableMemory binding browser channel chdir config connected constrainedMemory cpuUsage cwd debugPort disconnect emit emitWarning env eventNames execArgv execPath exit exitCode features finalization getActiveResourcesInfo getMaxListeners hasUncaughtExceptionCaptureCallback hrtime isBun kill listenerCount listeners loadEnvFile memoryUsage moduleLoadList nextTick off on once openStdin pid platform ppid prependListener prependOnceListener rawListeners reallyExit ref release removeAllListeners removeListener report resourceUsage revision send setMaxListeners setSourceMapsEnabled setUncaughtExceptionCaptureCallback stderr stdin stdout threadCpuUsage title umask unref uptime version versions",
+      "_debugEnd _debugProcess _eval _exiting _fatalException _getActiveHandles _getActiveRequests _kill _linkedBinding _preload_modules _rawDebug _startProfilerIdleNotifier _stopProfilerIdleNotifier _tickCallback abort addListener allowedNodeEnvironmentFlags arch argv argv0 assert availableMemory binding browser channel chdir config connected constrainedMemory cpuUsage cwd debugPort disconnect emit emitWarning env eventNames execArgv execPath exit exitCode features finalization getActiveResourcesInfo getMaxListeners getegid geteuid getgid getgroups getuid hasUncaughtExceptionCaptureCallback hrtime initgroups isBun kill listenerCount listeners loadEnvFile memoryUsage moduleLoadList nextTick off on once openStdin pid platform ppid prependListener prependOnceListener rawListeners reallyExit ref release removeAllListeners removeListener report resourceUsage revision send setMaxListeners setSourceMapsEnabled setUncaughtExceptionCaptureCallback setegid seteuid setgid setgroups setuid stderr stdin stdout threadCpuUsage title umask unref uptime version versions",
   },
   WebAssembly: {
     members: {
@@ -244,6 +244,21 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       "bytecodeOrderStats callerSourceOrigin codeCoverageForFile describe describeArray deserialize drainMicrotasks edenGC estimateShallowMemoryUsageOf fullGC gcAndSweep generateHeapSnapshotForDebugging getProtectedObjects getRandomSeed heapSize heapStats isRope jscDescribe jscDescribeArray memoryUsage noFTL noInline noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation percentAvailableMemoryInUse profile releaseWeakRefs reoptimizationRetryCount samplingProfilerStackTraces serialize setRandomSeed setTimeZone setTimezone startSamplingProfiler totalCompileTime",
   },
 }
+
+/** The inert members of `process` that only POSIX systems have, which Windows lacks. */
+export const posixMembers = new Set([
+  "getegid",
+  "geteuid",
+  "getgid",
+  "getgroups",
+  "getuid",
+  "initgroups",
+  "setegid",
+  "seteuid",
+  "setgid",
+  "setgroups",
+  "setuid",
+])
 
 /**
  * Each module that `isBuiltin` accepts, by its name without `node:`, and the entry of `runtimeSurface` it is. A module of

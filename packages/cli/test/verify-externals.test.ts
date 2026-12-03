@@ -8,7 +8,7 @@ import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
 import { verifyRuntimeLookups } from "../script/runtime-lookups"
 import { lookupsInDependencies } from "../script/runtime-requires"
-import { inertModules, runtimeModules, runtimeSurface } from "../script/runtime-surface"
+import { inertModules, posixMembers, runtimeModules, runtimeSurface } from "../script/runtime-surface"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -1341,7 +1341,8 @@ test("passes imports and exports of a module the check follows that take nothing
 // walks the objects that the table names, from the global object and each module of the runtime, in a process of its
 // own because the test runner adds globals. Every member of each object is classified, no classified member is missing
 // from the runtime, no member classified as inert holds an object that the table follows, and each module of the
-// runtime is classified, so a Bun that adds a loader fails here until the table says what it does.
+// runtime is classified, so a Bun that adds a loader fails here until the table says what it does. Windows has no
+// member of `posixMembers`, and Linux has each of them.
 test("classifies every member of the runtime", async () => {
   // The compiled binary has no preload, and the preload of this package's bunfig.toml adds listeners to process, so the
   // fixture runs in a folder without one.
@@ -1375,7 +1376,7 @@ test("classifies every member of the runtime", async () => {
     const present = new Set(surface.objects.filter((item) => item.key === key).flatMap((item) => item.members))
     if (present.size === 0) return [`${key} (not reached)`]
     return [...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)]
-      .filter((member) => !present.has(member))
+      .filter((member) => !present.has(member) && !(process.platform === "win32" && posixMembers.has(member)))
       .map((member) => `${key}.${member}`)
   })
   expect(missing).toEqual([])
