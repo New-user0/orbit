@@ -812,6 +812,18 @@ const runtimeLookups: [string, string, string | undefined][] = [
   ["a Worker of a name joined with a number", `new Worker("./numbered-" + 1 + "-worker.js")`, "numbered-1-worker.js"],
   ["a bun:ffi dlopen of a file", `dlopen("./native-ffi.lib", symbols)`, undefined],
   ["a process.dlopen of a file", `process.dlopen({ exports: {} }, "./native-addon.node")`, undefined],
+  [
+    "import.meta destructured into require beside names it may read",
+    `const { url, require } = import.meta\nconsole.log(url)\nrequire("mixed-meta-pkg")`,
+    "node_modules/mixed-meta-pkg/index.js",
+  ],
+  [
+    "a call of import.meta.require of a module of the runtime joined with a computed name",
+    `const suffix = "-computed"\nimport.meta.require("fs" + suffix)`,
+    "node_modules/fs-computed/index.js",
+  ],
+  ["a loader destructured", `const { main } = require\nconsole.log(main)`, undefined],
+  ["a require read from a loader, of a computed name", `const name = "member-pkg"\nrequire.require(name)`, undefined],
 ]
 
 test.each(runtimeLookups)("fails %s", async (_, source) => {
@@ -933,6 +945,35 @@ test("shows a lookup on one line of at most 120 characters", async () => {
   await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
     `: ${`console.log( Worker, "${"x".repeat(200)}", )`.slice(0, 120)} (in `,
   )
+})
+
+// A loader exported under its own name stays a loader by that name in each module that imports it, where the check
+// judges it, and a name that is not a loader exported under a loader's name passes nothing on. An export sits at the
+// top of a module, so these are not rows of the controls above.
+test("passes a loader exported under its own name, and another name exported as a loader's", async () => {
+  const meta = await metafile(
+    { "exports.ts": `${lookupHeader}\nconst value = 1\nexport { dlopen, createRequire, value as Worker }\n` },
+    ["exports.ts"],
+  )
+  await expect(verifyRuntimeLookups(meta)).resolves.toBeUndefined()
+})
+
+// An input that the metafile gives no format is read when its name is a script's, so the check fails closed on code
+// whose format the bundler did not record; one with another name is not read.
+test("reads an input named as a script even when the metafile gives it no format", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "formatless-"))
+  const inputs = await Promise.all(
+    ["formatless.cjs", "formatless.txt"].map(async (name) => {
+      const file = path.join(directory, name)
+      await Bun.write(file, `new Worker("./formatless-worker.js")\n`)
+      return file
+    }),
+  )
+  const read = (file: string): BuildMetafile => ({ inputs: { [file]: { bytes: 38, imports: [] } }, outputs: {} })
+  await expect(verifyRuntimeLookups(read(inputs[0]))).rejects.toThrow(
+    /: new Worker\("\.\/formatless-worker\.js"\) \(in [^,]*formatless\.cjs\)$/,
+  )
+  await expect(verifyRuntimeLookups(read(inputs[1]))).resolves.toBeUndefined()
 })
 
 // The parser recovers from a syntax error by guessing, so a file it cannot read whole fails instead of being judged by a
