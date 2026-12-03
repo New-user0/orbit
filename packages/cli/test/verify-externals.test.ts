@@ -1329,7 +1329,11 @@ test("passes imports and exports of a module the check follows that take nothing
         `export type { Database } from "bun:sqlite"`,
         `let plugin: BunPlugin | undefined`,
         `let compile: typeof cc | typeof register | undefined`,
-        `console.log(typeof ffi, ptr, typeof open, $, file, builtinModules, plugin, compile)`,
+        `namespace Space {
+  export const value = 1
+}`,
+        `import alias = Space.value`,
+        `console.log(typeof ffi, ptr, typeof open, $, file, builtinModules, plugin, compile, alias)`,
       ].join("\n"),
     },
     ["declared.ts"],
