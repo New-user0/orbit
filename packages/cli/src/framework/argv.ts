@@ -52,15 +52,6 @@ export function classify(argv: ReadonlyArray<string>): Classified {
   return { mode: "root", args: [...tokens.flatMap((token) => token.resumed), ...operands] }
 }
 
-/** The subcommand an ordinary command line runs, such as `serve`, or undefined for the interface and a print line. */
-export function subcommand(line: Classified) {
-  if (line.mode !== "root") return undefined
-  const separator = line.args.indexOf("--")
-  const tokens = scan(separator === -1 ? line.args : line.args.slice(0, separator))
-  const first = tokens.find((token) => token.kind === "word")
-  return first?.kind === "word" && subcommands.has(first.text) ? first.text : undefined
-}
-
 type Token =
   | {
       readonly kind: "word"

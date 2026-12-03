@@ -63,6 +63,8 @@ describe("ORBIT_CONFIG is read from the folder orb started in, and a server neve
       // The control: an absolute file is the explicit source, and nothing is logged.
       const absolute = path.join(root, "cfg.json")
       expect(yield* discover(absolute)).toEqual({ explicit: AbsolutePath.make(absolute), lines: 0 })
+      // An empty value names no file, as an unset one does: no source and no line.
+      expect(yield* discover("")).toEqual({ explicit: undefined, lines: 0 })
       const answers = yield* Effect.forEach(spellings, (row) =>
         discover(row.value).pipe(Effect.map((answer) => ({ row: row.name, ...answer }))),
       )

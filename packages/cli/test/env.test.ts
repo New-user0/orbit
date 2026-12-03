@@ -1,6 +1,10 @@
 import path from "node:path"
+import { NodeServices } from "@effect/platform-node"
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { Commands } from "../src/commands/commands"
 import { Env } from "../src/env"
+import { Runtime } from "../src/framework/runtime"
 
 test("session environment omits the run's config overlay", () => {
   process.env.ORBIT_CONFIG_CONTENT = '{"mcp":{}}'
@@ -78,4 +82,30 @@ test("a relative ORBIT_CONFIG is made absolute against the folder orb started in
     return env.ORBIT_CONFIG
   })
   expect(answers).toEqual(rows.map((row) => row.expected))
+})
+
+// Runtime.run makes ORBIT_CONFIG absolute before the handler of any command but `serve` runs, so what a command reads,
+// and every server it starts inherits, names the file in the folder `orb` started in (FU-M4-376). The handlers are
+// stand-ins that record the value they see; the processes behind them are in config-file-base.test.ts.
+test("orb makes a relative ORBIT_CONFIG absolute before a command runs, and leaves it as it is for orb serve", async () => {
+  const seen = async (args: ReadonlyArray<string>) => {
+    const before = process.env.ORBIT_CONFIG
+    const read: Array<string | undefined> = []
+    const load = async () => ({ default: () => Effect.sync(() => void read.push(process.env.ORBIT_CONFIG)) })
+    process.env.ORBIT_CONFIG = "cfg.json"
+    await Effect.runPromise(
+      Runtime.run(
+        Commands,
+        [...Runtime.handlers(Commands.commands.serve, load), ...Runtime.handlers(Commands.commands.doctor, load)],
+        { version: "0.0.0" },
+        args,
+      ).pipe(Effect.provide(NodeServices.layer)),
+    ).finally(() => {
+      if (before === undefined) delete process.env.ORBIT_CONFIG
+      else process.env.ORBIT_CONFIG = before
+    })
+    return read
+  }
+  expect(await seen(["doctor"])).toEqual([path.resolve(process.cwd(), "cfg.json")])
+  expect(await seen(["serve"])).toEqual(["cfg.json"])
 })

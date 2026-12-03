@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Scope } from "effect"
 import { Command } from "effect/unstable/cli"
-import { PrintLogs } from "../commands/commands"
+import { Commands, PrintLogs } from "../commands/commands"
+import { Env } from "../env"
 import { Spec } from "./spec"
 import { Global } from "@orbit/util/global"
 import { Config } from "../config"
@@ -103,6 +104,8 @@ function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): Provided
         Command.withHandler((input) =>
           Effect.gen(function* () {
             if (yield* PrintLogs) process.env.ORBIT_PRINT_LOGS = "1"
+            // Before the command reads ORBIT_CONFIG or starts a server that inherits it (class 3).
+            Env.resolveConfigFile(process.env, process.cwd(), node.spec === Commands.commands.serve.spec)
             const module = yield* Effect.promise(handler.load)
             return yield* module.default(input)
           }),

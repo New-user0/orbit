@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { classify, subcommand } from "../src/framework/argv"
+import { classify } from "../src/framework/argv"
 import { runOrb } from "./fixture/orb"
 import { PrintBooleanFlags, RootValueFlags, Subcommands } from "../src/commands/commands"
 
@@ -183,19 +183,4 @@ test.each(widening)("orb -p %s keeps its inline and bare forms", (flag) => {
   expect(printed(["-p", flag, "--model", "x/y", "fix"])).toEqual(["--print=true", `${flag}=true`, "--model", "x/y", "fix"])
   // On an ordinary line the word is the flag's value, which is what `orb run` does too.
   expect(classify(["run", flag, "false", "fix"]).mode).toBe("root")
-})
-
-// The CLI leaves a relative ORBIT_CONFIG as it is only on a `serve` line, so the subcommand of a line is read as the
-// parser reads it: after the root flags and their values, and never from a print line's message.
-test.each([
-  [["serve"], "serve"],
-  [["--print-logs", "serve", "--port", "0"], "serve"],
-  [["--standalone", "yes", "serve"], "serve"],
-  [["api", "--standalone", "GET", "/api/config"], "api"],
-  [["-p", "serve"], undefined],
-  [["fix", "it"], undefined],
-  [[], undefined],
-  [["--", "serve"], undefined],
-])("subcommand of %j is %p", (argv, expected) => {
-  expect(subcommand(classify(argv))).toBe(expected)
 })

@@ -5,8 +5,7 @@ import { progress } from "@orbit/flow/plain"
 import { Cause, Effect } from "effect"
 import { getErrorReported } from "effect/Runtime"
 import { Commands, Print } from "./commands/commands"
-import { classify, subcommand } from "./framework/argv"
-import { Env } from "./env"
+import { classify } from "./framework/argv"
 import { Runtime } from "./framework/runtime"
 import { Observability } from "@orbit/util/observability"
 import { ORBIT_ARTIFACT, ORBIT_CHANNEL, ORBIT_LOCAL, ORBIT_VERSION } from "./version"
@@ -110,9 +109,6 @@ if (line.mode === "usage") {
   console.error(line.message)
   process.exit(1)
 }
-
-// Before any command reads it or starts a server that inherits it.
-Env.resolveConfigFile(process.env, process.cwd(), subcommand(line) === "serve")
 
 const PrintHandlers = Runtime.handlers(Print, () => import("./commands/handlers/print"))
 
