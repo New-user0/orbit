@@ -715,7 +715,9 @@ export interface Progress {
 /**
  * The stored responses since `since` that hold a hand-in, oldest first. Only these can change the turn's progress, so
  * the others are never decoded. The filter reads the parts of `content`, not the raw JSON, so a reply that names the
- * tool in its text or in another tool's input is not one of them.
+ * tool in its text or in another tool's input is not one of them. json_extract raises on a part that is not an object
+ * (it reads a string part as JSON text) and json_each raises on data that is not JSON, so both are skipped first: a
+ * malformed row is left out instead of failing the turn.
  */
 export const handInRows = (db: Database.Interface["db"], sessionID: SessionSchema.ID, since: number) =>
   db
@@ -726,7 +728,7 @@ export const handInRows = (db: Database.Interface["db"], sessionID: SessionSchem
         eq(SessionMessageTable.session_id, sessionID),
         eq(SessionMessageTable.type, "assistant"),
         gt(SessionMessageTable.seq, since),
-        sql`EXISTS (SELECT 1 FROM json_each(${SessionMessageTable.data}, '$.content') WHERE json_extract(value, '$.type') = 'tool' AND json_extract(value, '$.name') = ${NAME})`,
+        sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${SessionMessageTable.data}) THEN ${SessionMessageTable.data} ELSE '{}' END, '$.content') WHERE type = 'object' AND json_extract(value, '$.type') = 'tool' AND json_extract(value, '$.name') = ${NAME})`,
       ),
     )
     .orderBy(asc(SessionMessageTable.seq))

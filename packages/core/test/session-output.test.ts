@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Effect, Exit, Schema } from "effect"
 import path from "path"
 import { SessionOutput } from "@orbit/core/session/output"
@@ -673,6 +673,56 @@ describe("SessionOutput.progress", () => {
       .run()
       .pipe(Effect.orDie)
     expect((yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)).toEqual(rows.map((row) => row.id))
+  })
+
+  // Class 7: an edited or imported row that is not a hand-in and whose data the filter cannot read costs only itself.
+  // json_extract raises "malformed JSON" on a part that is not an object, and json_each on data that is not JSON.
+  scenario("a malformed row beside the hand-ins is left out and the turn still reads its answer", function* (s) {
+    s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+    yield* s.session.prompt({ sessionID, text: "Answer", turn: { output: { schema } }, resume: false })
+    yield* s.llm.push(
+      TestLLM.text("Thinking.", "malformed-prose"),
+      TestLLM.tool("malformed-good", SessionOutput.NAME, { name: "Ada" }),
+      TestLLM.stop(),
+    )
+    yield* s.resume
+
+    const assistants = (yield* s.context).filter((message) => message.type === "assistant")
+    const prose = yield* s.db
+      .select()
+      .from(SessionMessageTable)
+      .where(eq(SessionMessageTable.id, assistants[0]!.id))
+      .get()
+      .pipe(Effect.orDie)
+    const handIns = (yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)
+    expect(handIns).toEqual([assistants[1]!.id])
+    const hand = JSON.stringify({ type: "tool", name: SessionOutput.NAME })
+    const malformed: ReadonlyArray<readonly [string, string]> = [
+      ["a string part", JSON.stringify({ ...prose!.data, content: ["oops"] })],
+      ["a string part that spells a hand-in", JSON.stringify({ ...prose!.data, content: [hand] })],
+      ["a string part after an object part", JSON.stringify({ ...prose!.data, content: [{ type: "text" }, "oops"] })],
+      ["content that is a string", JSON.stringify({ ...prose!.data, content: "oops" })],
+      ["content that is an object of strings", JSON.stringify({ ...prose!.data, content: { a: "oops" } })],
+      ["data that is not JSON", "not json"],
+    ]
+    for (const [label, data] of malformed) {
+      const id = `${prose!.id}malformed` as never
+      yield* s.db
+        .insert(SessionMessageTable)
+        .values({ ...prose!, id, seq: prose!.seq + 1_000 })
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.db.run(sql`UPDATE session_message SET data = ${data} WHERE id = ${id}`).pipe(Effect.orDie)
+      expect([label, (yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)]).toEqual([
+        label,
+        handIns,
+      ])
+      expect([label, yield* SessionOutput.progress(s.db, sessionID, -1)]).toEqual([
+        label,
+        { latest: "accepted", rejected: 0 },
+      ])
+      yield* s.db.delete(SessionMessageTable).where(eq(SessionMessageTable.id, id)).run().pipe(Effect.orDie)
+    }
   })
 })
 
