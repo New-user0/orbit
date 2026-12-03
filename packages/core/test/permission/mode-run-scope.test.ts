@@ -20,6 +20,7 @@ import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionTable } from "@orbit/core/session/sql"
+import { Workspace } from "@orbit/core/workspace"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -1231,6 +1232,42 @@ describe("an arming this build cannot read", () => {
         yield* PermissionMode.revert(s.undo, gone)
         expect(yield* eventRows(s.db, gone)).toEqual([])
         expect(yield* s.events()).toEqual([])
+      }),
+    ROW_LIMIT,
+  )
+})
+
+describe("the folder config the undo reads", () => {
+  // `revert` reads the config of the session's own Location, its folder and its workspace, as `starting` reads the
+  // Location it is given. The folder rows above cover the folder, and none of their sessions has a workspace. A map whose
+  // every Location fails records which one was asked for. Mutations: read the config of another folder, or of the
+  // session's folder without its workspace, and the recorded Location differs.
+  it.live(
+    "the undo of a run reads the config of the session's own folder and workspace",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start({ allowBypass: true })
+        yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+        const workspaceID = Workspace.ID.make("wrk_permission_run")
+        yield* s.db
+          .update(SessionTable)
+          .set({ workspace_id: workspaceID })
+          .where(eq(SessionTable.id, s.sessionID))
+          .run()
+          .pipe(Effect.orDie)
+        const asked: Location.Ref[] = []
+        const recording = yield* LayerMap.make((ref: Location.Ref) => {
+          const record = Effect.sync(() => asked.push(ref)).pipe(Effect.andThen(Effect.die(new Error("recorded"))))
+          // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+          return Layer.effectDiscard(record) as unknown as Layer.Layer<LocationServices>
+        })
+        yield* PermissionMode.revert({ ...s.undo, locations: recording }, s.sessionID).pipe(
+          Effect.provide(Logger.layer([Logger.make(() => undefined)])),
+        )
+        expect(asked.map((ref) => ({ directory: ref.directory, workspaceID: ref.workspaceID }))).toEqual([
+          { directory: s.directory, workspaceID },
+        ])
+        expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
       }),
     ROW_LIMIT,
   )
