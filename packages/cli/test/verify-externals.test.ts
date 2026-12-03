@@ -349,6 +349,23 @@ test.each([
   expect(() => verifyExternals(built.metafile!, ["node-gyp"])).toThrow(`import-statement ${specifier} (from `)
 })
 
+// The check passes a static import of a bare name only when its subpath holds no `:` and no `\`, so it reads nothing
+// that a runtime could take for a URL scheme or a Windows path as a package path. Bun fails the build on a used import
+// of such a name, so refusing a dropped one costs nothing.
+test.each(["pkg/x:y", "pkg/a\\b"])("fails a dropped static import of %p", async (specifier) => {
+  const used = await bundle({ "odd.ts": `import value from ${JSON.stringify(specifier)}\nconsole.log(value)\n` }, [
+    "odd.ts",
+  ])
+  expect(used).toBeString()
+  const dropped = await metafile(
+    {
+      "odd.ts": `import { Shape } from ${JSON.stringify(specifier)}\nconst value: Shape = 1 as Shape\nconsole.log(value)\n`,
+    },
+    ["odd.ts"],
+  )
+  expect(() => verifyExternals(dropped)).toThrow(`import-statement ${specifier} (from `)
+})
+
 // What the rows above refuse runs in the compiled binary: on Windows a `//host/share` specifier loads the file through
 // the share, which here is this machine's administrative share of the drive of the temporary folder, and on Linux an
 // `http:` specifier loads `./http:/...` from the folder the binary starts in.
