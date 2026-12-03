@@ -3263,9 +3263,12 @@ kind in turn.
   not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
   holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
   the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the native libraries that the
-  binary embeds, OpenTUI's worker and library loaders, the modules that a replacement takes the place of, and the Babel
-  and browserslist lookups that Orbit's one call of Babel does not reach. Another use in the same input fails, and the
-  check of the real graph fails on an entry that no input uses.
+  binary embeds, OpenTUI's worker and library loaders, the modules that a replacement takes the place of, the Babel
+  and browserslist lookups that Orbit's one call of Babel does not reach, and the branches for another target that a
+  compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
+  lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
+  as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
+  real graph fails on an entry that no input uses.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3931,7 +3934,10 @@ The program-wide register of every follow-up, these gaps included, with each one
   the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
   file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
   pinned version, and no test pins them: re-read an entry when its package changes, which the check of the real graph
-  forces, since a changed lookup is a new text. The check parses the source file, so it judges the source of an input
+  forces, since a changed lookup is a new text. "an entry holds a lookup that the build for one target drops and the
+  build for another lists" builds isexe's branch with `process.platform` defined as a compiled build defines it: for
+  Windows the metafile does not list `require('./mode.js')` and the entry holds it, for Linux the metafile lists it,
+  and in another input it fails. The check parses the source file, so it judges the source of an input
   that a plugin replaces (js-yaml's `js/function` type, fff-bun's download module, debug's lookup of `supports-color`
   and the watcher binding, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
   `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
