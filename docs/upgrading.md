@@ -3218,21 +3218,29 @@ mode again before its next prompt sets it for that prompt's busy period. Prompts
 before it ends stay inside it. Sending the run's selection again while one is waiting to be undone keeps the first
 target and belongs to that same busy period, so it is undone with it. A server that shuts down, or stops, before the
 busy period ends keeps the selection until it next starts, and that start undoes every such selection before it
-resumes any work. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
+admits any request or resumes any work: the managed server, `ServerFetch.make` and the SDK host wait for the undo
+(`SessionRestart.revertRuns`) before they serve, and only resuming the claimed work runs in the background. A server
+without the managed lifecycle never recovers, so it undoes none of them. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
 it is never overwritten, even when it selects plan or the mode the run already set. The undo puts back only what the
 server allows at the moment it is written, at the busy period's end or at the next server start, decided as starting a
 session decides it. When the server refuses bypass then, because it runs as root without `ORBIT_SANDBOXED`, because the
 managed settings set `disable_bypass_permissions` or a `permission.mode` statement that denies bypass or cannot be read,
 or because a `permission.mode` statement in the config the session's folder reads denies bypass, the undo puts back
 default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off. Lifting
-that reason later puts back neither. A target of auto is undone to default. When the folder's config cannot be read at
+that reason later puts back neither. The undo reads policy after the folder's config, so a policy change that lands
+while it reads that config decides it too; one that lands after the undo read policy moves the session to default once
+the undo is written, as policy moves any session kept in a mode it turns off. A target of auto is undone to default.
+When the folder's config cannot be read at
 that moment, none of its statements applies to the undo, and the server logs one line. A run that selects a mode and is
 stopped before it sends any prompt, while the server keeps running, leaves the selection in place until the session's
 next busy period ends.
 
-**Affects:** code built on `@orbit/core` that selects a mode for a headless run.
+**Affects:** code built on `@orbit/core` that selects a mode for a headless run, and code that builds the server's
+application layer itself and calls `SessionRestart.resumeSuspendedSessions`.
 
-**What to do:** Nothing. Clients that change a session's mode for one run can pass `scope: "run"`.
+**What to do:** Nothing. Clients that change a session's mode for one run can pass `scope: "run"`. Code that starts
+recovery itself awaits `SessionRestart.revertRuns` before it serves requests, as the server does; the undo runs once, so
+the resume that follows does not undo it again.
 
 ### An imported session runs under your own rules, mode, model and agents
 
