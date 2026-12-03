@@ -666,10 +666,10 @@ const layer = Layer.effect(
       // and so does a rule of the default posture.
       const explicit = decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
       // The mode stage: the root's mode in force, read now, lifts the asks it may (`lifts`). Rules are never rewritten.
-      const asked = decisions.some((rule) => rule.effect === "ask")
-      const mode = asked ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined
+      const asks = decisions.some((rule) => rule.effect === "ask")
+      const mode = asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined
       const effect: Permission.Effect =
-        asked && decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
+        asks && decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
       // With the hooks left out, the configuration policies still refuse, as their plugin's hook would (`refusedByPolicy`).
       const refused = hooked ? undefined : refusedByPolicy(input)
       if (refused !== undefined) return { effect: "deny" as const, message: refused, rules }
