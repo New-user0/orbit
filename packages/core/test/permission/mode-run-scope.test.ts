@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { eq, sql } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Queue, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import type { Permission } from "@orbit/schema/permission"
@@ -992,6 +992,69 @@ describe("an arming this build cannot read", () => {
             source: "revert",
           })
           expect(yield* s.agents()).toEqual([])
+        }),
+      ROW_LIMIT,
+    )
+
+  // Class 7: each undo that cannot put back what its run recorded says so in one warning that names the session, and an
+  // undo that can logs nothing. The undo runs in the test's fiber here, so its log lines reach the test's logger.
+  // Mutations: drop the warning for an arming this build cannot read, or for a bypass that policy withholds, and that
+  // row logs nothing; log the withheld warning whatever the target, and the control under policy logs it.
+  const undoLogs: ReadonlyArray<{
+    readonly name: string
+    readonly arming: string
+    readonly policy: boolean
+    readonly message?: string
+    readonly after: Permission.Mode
+  }> = [
+    {
+      name: "an arming this build cannot read",
+      arming: `{"allow_bypass":false,"moved":false}`,
+      policy: false,
+      message: "unreadable run-scoped permission mode, undone to default",
+      after: "default",
+    },
+    {
+      name: "a target of bypass that policy turned off",
+      arming: `{"mode":"bypass","allow_bypass":true,"moved":false}`,
+      policy: true,
+      message: "a run's undo to bypass is turned off by organization policy, undone to default",
+      after: "default",
+    },
+    {
+      name: "control: a target other than bypass under the same policy",
+      arming: `{"mode":"dont-ask","allow_bypass":true,"moved":false}`,
+      policy: true,
+      after: "dont-ask",
+    },
+    {
+      name: "control: a target of bypass that policy allows",
+      arming: `{"mode":"bypass","allow_bypass":true,"moved":false}`,
+      policy: false,
+      after: "bypass",
+    },
+  ]
+  for (const row of undoLogs)
+    it.live(
+      `an undo that cannot put back its target logs one warning: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* start({ allowBypass: true })
+          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+          yield* s.db
+            .update(SessionTable)
+            .set({ permission_run: sql`${row.arming}` })
+            .where(eq(SessionTable.id, s.sessionID))
+            .run()
+            .pipe(Effect.orDie)
+          if (row.policy)
+            yield* s.policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+          const lines: unknown[] = []
+          yield* PermissionMode.revert(s.bus, s.db, s.policy, s.sessionID).pipe(
+            Effect.provide(Logger.layer([Logger.make((entry) => lines.push([entry.logLevel, entry.message]))])),
+          )
+          expect(lines).toEqual(row.message === undefined ? [] : [["Warn", [row.message, { sessionID: s.sessionID }]]])
+          expect(yield* s.armed()).toEqual({ run: null, mode: row.after })
         }),
       ROW_LIMIT,
     )

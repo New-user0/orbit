@@ -18,9 +18,10 @@ setDefaultTimeout(30_000)
 
 // Class 8, another client's change without a selection: a headless run armed its session to put back bypass, and the
 // organization turned bypass off while the server was stopped. The server's application group builds no Location
-// before startup recovery, so recovery must read the managed settings itself before its undo reads the policy.
-// Mutation: drop `ManagedSettings.node` from SessionRestart's deps, and the policy row puts back bypass with bypass
-// availability on. The row without policy is the control: the same undo puts back bypass there.
+// before startup recovery, so the managed settings must be read before recovery's undo reads the policy. SessionRestart
+// builds on Session, whose node reads them. Mutation: drop `ManagedSettings.node` from Session's deps, and the policy
+// row puts back bypass with bypass availability on. The row without policy is the control: the same undo puts back
+// bypass there.
 const rows = [
   { name: "policy turned bypass off", policy: true, expected: { mode: "default", allow: false, run: null } },
   { name: "no policy", policy: false, expected: { mode: "bypass", allow: true, run: null } },
