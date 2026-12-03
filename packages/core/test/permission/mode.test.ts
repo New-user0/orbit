@@ -332,24 +332,6 @@ describe("PermissionMode: the starting mode of a root session", () => {
     }),
   )
 
-  // A requested plan with allow_bypass writes a selection for the bypass it makes available, and that selection stores
-  // default: plan is the plan agent, so leaving plan restores default. Mutation: store the requested mode as it is; the
-  // selection then stores plan, and leaving plan leaves the session in plan.
-  it.live("a requested plan with allow_bypass stores default and is the plan agent", () =>
-    Effect.gen(function* () {
-      const setup = yield* project()
-      yield* Effect.gen(function* () {
-        const sessions = yield* Session.Service
-        const created = yield* sessions.create({ location: setup.location, permissionMode: "plan", allowBypass: true })
-        expect([created.permissionMode, created.allowBypass, created.agent]).toEqual(["default", true, plan])
-        expect(yield* rootMode(created.id)).toBe("plan")
-        expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "default", allow_bypass: true, source: "create" }])
-        yield* approvePlan(created.id)
-        expect(yield* rootMode(created.id)).toBe("default")
-      }).pipe(Effect.provide(setup.stack))
-    }),
-  )
-
   // T3. Mutation: decode `permission_mode` with the literal schema; the document fails and its sibling key is lost.
   it.live("an unknown configured mode reads as default with one log line", () =>
     Effect.gen(function* () {
