@@ -4,6 +4,7 @@ import { Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
+import { Form } from "@orbit/core/form"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
@@ -141,17 +142,38 @@ export const agentRules = (sessionID: Session.ID, agents: Readonly<Record<string
 export const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
   check.pipe(Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("5 millis") }), Effect.asVoid)
 
+/**
+ * Waits until the session's Location knows each agent. The built-in agents arrive once their plugin starts, and until
+ * then a check made as one of them reads the rules of an agent that is missing, which refuse everything.
+ */
+export const agentsKnown = (sessionID: Session.ID, names: ReadonlyArray<string>) =>
+  inSession(
+    sessionID,
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      yield* until(
+        Effect.forEach(names, (name) => agents.resolve(name)).pipe(
+          Effect.map((found) => found.every((agent) => agent !== undefined)),
+        ),
+      )
+    }),
+  )
+
 // Calls through the real tools.
 
-/** How one call ended: it ran, it was refused (with the refusal's text), or it put a question to the person. */
+/**
+ * How one call ended: it ran, it was refused (with the refusal's text), it put a permission question to the person, or
+ * it put a form of its own to the person (AskUserQuestion's questions, ExitPlanMode's plan, WebSearch's consent).
+ */
 export type Outcome =
   | { readonly kind: "ran"; readonly execution: ToolExecution }
   | { readonly kind: "refused"; readonly message: string }
   | { readonly kind: "asked"; readonly request: Permission.Request }
+  | { readonly kind: "formed"; readonly title: string }
 
 /**
  * Runs one call of a tool as `agent` in the session, through the registry as the runner does, and reports how it ended.
- * A call that asks is stopped once its question is pending, which closes the question for clients.
+ * A call that asks, or shows a form, is stopped once its question or form is pending, which closes it for clients.
  */
 export const callTool = (
   sessionID: Session.ID,
@@ -165,7 +187,9 @@ export const callTool = (
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       const permission = yield* Permission.Service
+      const forms = yield* Form.Service
       const before = new Set((yield* permission.forSession(sessionID)).map((request) => request.id))
+      const formsBefore = new Set((yield* forms.list({ sessionID })).map((form) => form.id))
       const fiber = yield* executeTool(registry, {
         agent,
         messageID: SessionMessage.ID.make("msg_mode_transform"),
@@ -185,6 +209,11 @@ export const callTool = (
           if (asked) {
             yield* Fiber.interrupt(fiber)
             return { kind: "asked", request: asked } as const
+          }
+          const formed = (yield* forms.list({ sessionID })).find((form) => !formsBefore.has(form.id))
+          if (formed) {
+            yield* Fiber.interrupt(fiber)
+            return { kind: "formed", title: formed.title } as const
           }
           yield* Effect.sleep("2 millis")
           return yield* drive()

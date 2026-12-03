@@ -3321,7 +3321,12 @@ rewritten; the mode decides at the moment of the check.
   place, so accept-edits keeps asking about it; bypass allows it.
 - **Don't-ask** refuses whatever would still be asked once the plugin hooks and the managed rules have spoken, with a
   message naming the mode that the model reads as the tool's result. Nobody is asked and no question is created. A
-  plugin hook's allow of a call that no rule asks about still runs it.
+  plugin hook's allow of a call that no rule asks about still runs it. A tool that puts its own question to you is
+  refused the same way, whatever allows it (a rule, a plugin hook or a managed allow), and shows nothing:
+  `AskUserQuestion`, `ExitPlanMode`, a plugin tool declared as waiting for a person, and `WebSearch` when no search
+  provider has been chosen yet, since its first search asks you which provider may receive your queries. A plugin
+  hook's refusal of such a call keeps its own reason. `EnterPlanMode` asks nobody, so it no longer counts as waiting
+  for a person and runs in don't-ask.
 - **Default** and **plan** answer as before. Plan keeps its rules until a later change.
 
 Two more changes come with this:
@@ -3333,11 +3338,14 @@ Two more changes come with this:
   the family runs (a child that entered a worktree included). One that is now allowed is answered as approved once, and
   closes for clients like a reply; one that would now be refused, or still asks, stays for the person. A person's reply
   and this re-check never both answer the same question. A check that was waiting in a plugin hook when the mode
-  changed is decided by the new mode, whichever way it moved: the hooks are handed the new mode's answer and decide
-  again, a managed allow then lifts a question no rule wrote, and only then does don't-ask refuse what is still asked.
-  So one that bypass or accept-edits allowed before the hook is asked in default and refused in don't-ask unless a
-  plugin hook or a managed allow answers it, and one that default asked about runs in bypass. A question that is still
-  asked names the new mode.
+  changed is decided by the mode in force once the hooks are done, whichever way it moved and however many times: the
+  hooks are handed that mode's answer and decide again (under a managed ask too), the mode is read again after them,
+  a managed allow then lifts a question no rule wrote, and only then does don't-ask refuse what is still asked or a call
+  that waits for a person. So the check is decided as a new check made at that moment would be: one that bypass or
+  accept-edits allowed before the hook is asked in default and refused in don't-ask unless a plugin hook or a managed
+  allow answers it, one that default asked about runs in bypass, and one held while you select bypass and then
+  don't-ask is refused. A plugin hook's refusal stands. A question that is still asked names the mode it was decided
+  in.
 
 `Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
 older than this leaves it out.
@@ -3349,8 +3357,9 @@ for a folder outside the project, and accept-edits an edit or file-system comman
 `allow` to override an `ask` rule; clients and SDK callers that read permission requests (the new `mode`); and code
 built on `@orbit/core`: `Permission.AssertInput` takes `traits` and `fileEdit`, a check names its tool's traits or
 takes them from the running tool call (`Permission.CallTraits`), and a check with neither is never lifted by a mode.
-`ShellPaths.Facts.fileEdit` is now true only for the command lists above, and true for an in-place `sed`
-substitution.
+A check whose traits say the tool waits for a person is refused in don't-ask. A tool that shows a form of its own only
+sometimes calls the new `Permission.Service.consult` first, which refuses in don't-ask. `ShellPaths.Facts.fileEdit` is
+now true only for the command lists above, and true for an in-place `sed` substitution.
 
 **What to do:** Nothing for most setups. A plugin that relied on its hook's allow to lift your own ask rule should ask
 you to remove or narrow that rule instead.

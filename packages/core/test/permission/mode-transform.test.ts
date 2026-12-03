@@ -4,16 +4,19 @@ import path from "path"
 import { Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
+import { Form } from "@orbit/core/form"
 import { Permission } from "@orbit/core/permission"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
+import { WebSearch } from "@orbit/core/websearch"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
 import {
   agentRules,
+  agentsKnown,
   build,
   callTool,
   DONT_ASK,
@@ -671,8 +674,10 @@ describe("permissions-7 T3: don't-ask refuses what would be asked, after the hoo
   // A plugin's `permission.evaluate` hook allows every WebSearch. Don't-ask turns only what is still an ask after the hooks
   // and the managed layer into a refusal, as the reference turns its final ask into a deny after its pre-tool hooks: a
   // hook's allow that leaves no ask runs, a hook's allow does not lift an ask someone wrote (in default too), and a managed
-  // ask binds after the hooks. Control: the same rows in default. Mutation: convert before the hooks; the first row is
-  // then refused.
+  // ask binds after the hooks, over a call the rules leave to the hooks and over one they allow. Control: the same rows
+  // in default. Mutations: convert before the hooks (the first row is then refused); refuse by what the rules give in
+  // don't-ask instead of by what is still an ask (`result.effect === "ask"` read as `given === "ask"` in the don't-ask
+  // line of `settle`: the row of a managed ask over a call the rules allow is left asking).
   type Row = {
     readonly name: string
     readonly input: Omit<TraitInput, "sessionID">
@@ -693,6 +698,7 @@ describe("permissions-7 T3: don't-ask refuses what would be asked, after the hoo
       default: "ask",
     },
     { name: "a managed ask after a hook's allow", input: search("t-none", "managed-query"), default: "ask" },
+    { name: "a managed ask over a call the rules allow", input: search("t-allow", "managed-query"), default: "ask" },
   ]
 
   it.live("each row in don't-ask and in default", () =>
@@ -703,6 +709,7 @@ describe("permissions-7 T3: don't-ask refuses what would be asked, after the hoo
         yield* agentRules(sessions.default, {
           "t-none": [],
           "t-explicit": [rule("WebSearch", "*", "ask")],
+          "t-allow": [rule("WebSearch", "*", "allow")],
         })
         yield* inSession(
           sessions.default,
@@ -769,6 +776,259 @@ describe("permissions-7 T3: don't-ask refuses what would be asked, after the hoo
   )
 })
 
+describe("permissions-7 T3b: don't-ask refuses a call that would put its own question to a person", () => {
+  // A tool that waits for a person (`requiresUserInteraction`) asks the person through a form of its own, so no rule,
+  // grant, hook or mode answers it in the person's place: the reference returns an ask for such a tool before its allow
+  // rules and keeps it in bypass, and its don't-ask transform refuses it. Each real tool runs through the registry in each
+  // mode, from every source that allows it: the built-in allow, an allow someone wrote and a plugin hook's allow. Every
+  // door reaches the refusal: a tool's own check (AskUserQuestion), the registry gate (ExitPlanMode, a plugin tool), an
+  // inner call through Code Mode, and a form a tool shows only sometimes (WebSearch's consent, before any provider is
+  // chosen, through `Permission.consult`). EnterPlanMode asks nobody, so it runs in don't-ask too. Controls: default,
+  // accept-edits and bypass show the form. Mutations: drop `|| person` from the don't-ask line in `settle` (every
+  // refused row but WebSearch's shows its form or runs); drop `!person` from its early return (the same rows); drop the
+  // `consult` call before WebSearch's consent form (its row shows the form); give EnterPlanMode
+  // `requiresUserInteraction` again (its don't-ask row is refused).
+  type Row = {
+    readonly name: string
+    readonly agent: string
+    readonly tool: string
+    readonly input: unknown
+    /** What it does in default, accept-edits and bypass; don't-ask refuses it unless `runs` says otherwise. */
+    readonly shown: string
+    readonly runs?: true
+  }
+  const question = {
+    questions: [
+      {
+        question: "Which one?",
+        header: "Pick",
+        options: [
+          { label: "A", description: "The first" },
+          { label: "B", description: "The second" },
+        ],
+      },
+    ],
+  }
+  const rows: ReadonlyArray<Row> = [
+    {
+      name: "AskUserQuestion under the built-in allow",
+      agent: "build",
+      tool: "AskUserQuestion",
+      input: question,
+      shown: "form: Questions",
+    },
+    {
+      name: "AskUserQuestion under an allow someone wrote",
+      agent: "t-written",
+      tool: "AskUserQuestion",
+      input: question,
+      shown: "form: Questions",
+    },
+    {
+      name: "AskUserQuestion that a plugin hook allows",
+      agent: "t-hooked",
+      tool: "AskUserQuestion",
+      input: question,
+      shown: "form: Questions",
+    },
+    {
+      name: "ExitPlanMode through the registry gate",
+      agent: "plan",
+      tool: "ExitPlanMode",
+      input: { plan: "# Plan" },
+      shown: "form: Review plan",
+    },
+    { name: "a plugin tool that needs a person", agent: "build", tool: "marker_person", input: {}, shown: "ran" },
+    {
+      name: "a plugin tool that needs a person, through Code Mode",
+      agent: "build",
+      tool: "Execute",
+      input: { code: "return await tools.marker_person_cm({})" },
+      shown: "ran",
+    },
+    {
+      name: "WebSearch before a provider is chosen",
+      agent: "build",
+      tool: "WebSearch",
+      input: { query: "orbit" },
+      shown: "form: Web Search",
+    },
+    {
+      name: "EnterPlanMode, which asks nobody",
+      agent: "build",
+      tool: "EnterPlanMode",
+      input: {},
+      shown: "ran",
+      runs: true,
+    },
+  ]
+  const REFUSED = "refused for don't-ask"
+  /** The outcome in one phrase; a Code Mode program completes with its inner call's refusal in its output. */
+  const told = (outcome: Outcome) => {
+    if (outcome.kind === "formed") return `form: ${outcome.title}`
+    if (outcome.kind === "asked") return `asked about ${outcome.request.action}`
+    const text = outcome.kind === "refused" ? outcome.message : JSON.stringify(outcome.execution.output ?? "")
+    if (DONT_ASK.test(text)) return REFUSED
+    return outcome.kind === "refused" ? `refused: ${text}` : "ran"
+  }
+
+  it.live("each tool that asks a person, in every mode", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* roots(setup.location)
+        const ran: string[] = []
+        const marker = (name: string, codemode: boolean) => ({
+          name,
+          description: `Records that ${name} ran`,
+          input: Schema.Struct({}),
+          output: Schema.String,
+          traits: { requiresUserInteraction: true },
+          ...(codemode ? {} : { options: { codemode } }),
+          execute: () => Effect.sync(() => void ran.push(name)).pipe(Effect.as({ output: name })),
+        })
+        yield* agentRules(sessions.default, {
+          "t-written": [rule("*", "*", "allow"), rule("AskUserQuestion", "*", "allow")],
+          "t-hooked": [rule("*", "*", "allow")],
+        })
+        yield* inSession(
+          sessions.default,
+          Effect.gen(function* () {
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("permission", "evaluate", (event) =>
+              Effect.sync(() => {
+                if (event.agent === "t-hooked") event.effect = "allow"
+              }),
+            )
+            // A provider that is offered but not chosen, so the first search asks the person which may receive it.
+            const websearch = yield* WebSearch.Service
+            yield* websearch.transform((editor) =>
+              editor.add({ id: WebSearch.ID.make("probe"), name: "Probe", execute: () => Effect.succeed([]) }),
+            )
+            const registry = yield* Tool.Service
+            yield* registry.transform((editor) => {
+              editor.add(marker("marker_person", false))
+              editor.add(marker("marker_person_cm", true))
+            })
+            for (const name of [
+              "AskUserQuestion",
+              "ExitPlanMode",
+              "EnterPlanMode",
+              "marker_person",
+              "Execute",
+              "WebSearch",
+            ])
+              yield* waitForTool(registry, name).pipe(Effect.orDie)
+            yield* waitForCodeModeTool(registry, "marker_person_cm").pipe(Effect.orDie)
+          }),
+        )
+        const actual: Record<string, string> = {}
+        const expected: Record<string, string> = {}
+        for (const mode of MODES)
+          for (const row of rows) {
+            const key = `${mode}: ${row.name}`
+            actual[key] = told(yield* callTool(sessions[mode], Agent.ID.make(row.agent), row.tool, row.input))
+            expected[key] = mode === "dont-ask" && !row.runs ? REFUSED : row.shown
+          }
+        expect(actual).toEqual(expected)
+        // In don't-ask nothing was put to the person, and no plugin tool that needs one ran.
+        const left = yield* inSession(
+          sessions["dont-ask"],
+          Effect.gen(function* () {
+            const forms = yield* Form.Service
+            const permission = yield* Permission.Service
+            return {
+              forms: yield* forms.list({ sessionID: sessions["dont-ask"] }),
+              questions: yield* permission.forSession(sessions["dont-ask"]),
+            }
+          }),
+        )
+        expect(left).toEqual({ forms: [], questions: [] })
+        // Three modes run each marker once; don't-ask runs neither.
+        expect(ran.toSorted()).toEqual([...Array(3).fill("marker_person"), ...Array(3).fill("marker_person_cm")])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // `ask` and the `allowed` probe decide a call that needs a person as `assert` does, so a caller that checks first is
+  // not told it may go on to a question don't-ask refuses. Control: the other modes allow it. Mutation: as above.
+  it.live("ask and the allowed probe, in every mode", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* roots(setup.location)
+        yield* agentsKnown(sessions.default, ["build"])
+        const actual: Record<string, unknown> = {}
+        for (const mode of MODES) {
+          const input: TraitInput = {
+            action: "AskUserQuestion",
+            resources: ["*"],
+            agent: build,
+            sessionID: sessions[mode],
+            traits: { readOnly: true, requiresUserInteraction: true, mcp: false },
+          }
+          actual[mode] = {
+            ask: (yield* decide(input)).effect,
+            allowed: yield* inSession(
+              sessions[mode],
+              Permission.Service.use((permission) => permission.allowed(input)),
+            ),
+          }
+        }
+        const shown = { ask: "allow", allowed: true }
+        expect(actual).toEqual({
+          default: shown,
+          "accept-edits": shown,
+          bypass: shown,
+          "dont-ask": { ask: "deny", allowed: false },
+        })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A plugin hook that refuses a call that needs a person decides it in every mode, don't-ask included, and the model
+  // reads the hook's own reason, as a refusal by a rule keeps its own. Control: default. Mutation: drop the deny from the
+  // early return in `settle` (the don't-ask row reads the don't-ask text).
+  it.live("a hook's refusal of a call that needs a person keeps its reason", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* roots(setup.location)
+        yield* agentRules(sessions.default, { "t-refused": [rule("*", "*", "allow")] })
+        yield* inSession(
+          sessions.default,
+          Effect.gen(function* () {
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("permission", "evaluate", (event) =>
+              Effect.sync(() => {
+                if (event.agent !== "t-refused") return
+                event.effect = "deny"
+                event.message = "Refused by the review plugin"
+              }),
+            )
+          }),
+        )
+        const reasons: Record<string, string> = {}
+        for (const mode of ["default", "dont-ask"] as const) {
+          const input: TraitInput = {
+            action: "AskUserQuestion",
+            resources: ["*"],
+            agent: Agent.ID.make("t-refused"),
+            sessionID: sessions[mode],
+            traits: { readOnly: true, requiresUserInteraction: true, mcp: false },
+          }
+          const refused = yield* inSession(
+            sessions[mode],
+            Permission.Service.use((permission) => permission.assert(input)).pipe(Effect.flip),
+          )
+          reasons[mode] = refused.message
+        }
+        expect(reasons).toEqual({ default: "Refused by the review plugin", "dont-ask": "Refused by the review plugin" })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})
+
 describe("permissions-7 T7: every tool door gets the transform", () => {
   // The transform is in Permission, so no door needs code of its own (class 12): a direct edit tool, a plugin tool that
   // the registry gate asks about, a program's inner call through Code Mode, and an MCP tool called directly and through
@@ -810,7 +1070,9 @@ describe("permissions-7 T7: every tool door gets the transform", () => {
       ? outcome.message
       : outcome.kind === "ran"
         ? JSON.stringify(outcome.execution.output)
-        : `asked about ${outcome.request.action}`
+        : outcome.kind === "asked"
+          ? `asked about ${outcome.request.action}`
+          : `showed the form ${outcome.title}`
 
   it.live("each door in don't-ask and in default", () =>
     Effect.gen(function* () {
@@ -955,14 +1217,16 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
   // allow for an ask (the row whose hook refuses leaves a question pending); keep the allow the reading before the
   // hooks gave (every row begun in bypass or accept-edits runs); ask in default without handing the hooks the ask (the
   // rows whose hook refuses or answers the question ask); hand the hooks the new mode's answer after they refused (the
-  // bypass row whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask
-  // (`!fromRules ||` removed from `again` in `settle`: the row held over a managed ask runs); let a managed allow lift
-  // only what the hooks were handed before the hold (`handed === "ask"` read as `effect === "ask"` in `outcome`: the
-  // row begun in bypass under a managed allow asks in default); refuse in don't-ask before handing the hooks the ask
-  // (`again.effect === "ask"` dropped from the don't-ask check in `settle`: the rows begun in bypass whose hook answers
-  // the question, or under a managed allow, are refused, while the same rows begun in default run). A managed ask binds
-  // in every mode but don't-ask, which refuses it, so the hooks are not asked again under it. A managed allow lifts the
-  // default ask the hooks are handed after the hold, as it lifts that ask when default was in force all along.
+  // bypass row whose hook refuses a question runs); decide a managed ask's check by the hooks' answer to the new mode
+  // (`bound ?` dropped in `settle`, so `outcome` decides it: the row held over a managed ask runs); let a managed allow
+  // lift only what the hooks were handed before the hold (`handed === "ask"` read as `effect === "ask"` in `outcome`:
+  // the row begun in bypass under a managed allow asks in default); refuse in don't-ask by what the rules give rather
+  // than by what is still an ask once the hooks answered (`result.effect === "ask"` read as `given === "ask"` in the
+  // don't-ask line of `settle`: the rows begun in bypass whose hook answers the question, or under a managed allow, are
+  // refused, while the same rows begun in default run). A managed ask binds in every mode but don't-ask, which refuses
+  // it; the hooks are handed the new mode's value under it as well, so only their refusal changes it (T12b). A managed
+  // allow lifts the default ask the hooks are handed after the hold, as it lifts that ask when default was in force all
+  // along.
   const rows = [
     { from: "default", mode: "dont-ask", hook: "", held: "refused", next: "deny" },
     { from: "default", mode: "bypass", hook: "", held: "ran", next: "allow" },
@@ -1067,6 +1331,132 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
           if (row.mode !== "dont-ask") return
           yield* select(root.id, "bypass")
           expect((yield* decide(check("after.txt"))).effect).toBe("allow")
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+})
+
+describe("permissions-7 T12b: a check held across several selections is decided by the mode after its last hook run", () => {
+  // Forced timing. A child's check is held in a plugin's `permission.evaluate` hook on its first entry while its root
+  // selects a mode, and again on each entry after that (the hooks decide again when the new mode gives them something
+  // else) while the root selects the next one. Each selection is made while the hook waits, so every row hits the moment
+  // between a hook run and the reading after it, every time. The check must be decided by the mode read after the hooks
+  // last ran: a reading that disagrees with what they were handed sends them the new value, and the mode is read again.
+  // Rows: an Edit by an agent with no rules (the fallthrough ask, which bypass lifts), and a call that needs a person
+  // (AskUserQuestion under the built-in allow), which don't-ask refuses whatever allows it. The next check agrees.
+  // A managed ask is held the same way, with a hook that refuses whatever it is handed as an allow: a new check in bypass
+  // is refused, so the held check is handed bypass's allow too and refused. Mutations: decide by the reading taken before
+  // the re-run (the recursive `settle` made a single re-run decided by `now`: the rows of two and three selections that
+  // end in don't-ask run, and the mirror row asks); read the mode only for an ask or a lift (`!person` dropped from the
+  // early return in `settle`: the person rows that end in don't-ask run); keep the hooks to what they were first handed
+  // under a managed ask (`!bound &&` added to the re-run's condition: the managed row is asked in bypass).
+  const rows = [
+    { name: "an edit", from: "default", selections: ["bypass", "dont-ask"], held: "refused", next: "deny" },
+    { name: "an edit", from: "bypass", selections: ["default", "bypass"], held: "ran", next: "allow" },
+    { name: "an edit", from: "default", selections: ["bypass", "default"], held: "asked in default", next: "ask" },
+    {
+      name: "an edit",
+      from: "default",
+      selections: ["bypass", "default", "dont-ask"],
+      held: "refused",
+      next: "deny",
+    },
+    { name: "a call that needs a person", from: "default", selections: ["dont-ask"], held: "refused", next: "deny" },
+    { name: "a call that needs a person", from: "bypass", selections: ["dont-ask"], held: "refused", next: "deny" },
+    { name: "a call that needs a person", from: "dont-ask", selections: ["default"], held: "ran", next: "allow" },
+    {
+      name: "an edit under a managed ask, whose hook refuses what would run",
+      from: "default",
+      selections: ["bypass"],
+      held: "refused",
+      next: "deny",
+    },
+  ] as const
+  for (const row of rows)
+    it.live(`${row.name} begun in ${row.from}, held while the root selects ${row.selections.join(" then ")}`, () =>
+      Effect.gen(function* () {
+        // The managed row asks about every edit in the managed layer, and its hook refuses whatever it is handed as an
+        // allow: a new check in bypass is refused, so the held one must be too.
+        const managed = row.name.includes("managed")
+        const setup = yield* project(managed ? { managed: { permissions: [rule("Edit", "*", "ask")] } } : {})
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const root = yield* sessions.create({ location: setup.location, permissionMode: row.from, allowBypass: true })
+          const child = yield* sessions.create({ parentID: root.id })
+          yield* agentRules(root.id, { "t-none": [] })
+          yield* agentsKnown(root.id, ["build", "t-none"])
+          const holds = yield* Effect.forEach(row.selections, () =>
+            Effect.all({ entered: Deferred.make<void>(), release: Deferred.make<void>() }),
+          )
+          const entries = { count: 0 }
+          yield* inSession(
+            root.id,
+            Effect.gen(function* () {
+              const hooks = yield* PluginHooks.Service
+              yield* hooks.register("permission", "evaluate", (event) => {
+                const refuse = Effect.sync(() => {
+                  if (managed && event.effect === "allow") event.effect = "deny"
+                })
+                if (event.metadata?.held !== true) return refuse
+                const hold = holds[entries.count++]
+                if (hold === undefined) return refuse
+                return Deferred.succeed(hold.entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(hold.release)),
+                  Effect.andThen(refuse),
+                )
+              })
+            }),
+          )
+          const check = (held: boolean): TraitInput =>
+            row.name.startsWith("an edit")
+              ? {
+                  action: "Edit",
+                  resources: [held ? "held.txt" : "next.txt"],
+                  agent: Agent.ID.make("t-none"),
+                  traits: editTraits,
+                  sessionID: child.id,
+                  metadata: { held },
+                }
+              : {
+                  action: "AskUserQuestion",
+                  resources: ["*"],
+                  agent: build,
+                  traits: { readOnly: true, requiresUserInteraction: true, mcp: false },
+                  sessionID: child.id,
+                  metadata: { held },
+                }
+          const permission = yield* inSession(child.id, Permission.Service.use(Effect.succeed))
+          const pending = permission.forSession(child.id)
+          const held = yield* inSession(
+            child.id,
+            Permission.Service.use((permission) => permission.assert(check(true))),
+          ).pipe(Effect.exit, Effect.forkChild)
+          const settled = Effect.gen(function* () {
+            if (held.pollUnsafe()) return true
+            return (yield* pending).length > 0
+          })
+          for (const [index, hold] of holds.entries()) {
+            // A check decided without entering the hook again (a mutation) is not held for the next selection.
+            yield* until(
+              Effect.gen(function* () {
+                return (yield* Deferred.isDone(hold.entered)) || (yield* settled)
+              }),
+            )
+            if (!(yield* Deferred.isDone(hold.entered))) break
+            yield* select(root.id, row.selections[index]!)
+            yield* Deferred.succeed(hold.release, undefined)
+          }
+          yield* until(settled)
+          const asked = yield* pending
+          for (const request of asked) yield* permission.reply({ requestID: request.id, reply: "reject" })
+          const exit = yield* Fiber.join(held)
+          const outcome = asked.length > 0 ? `asked in ${asked[0]!.mode}` : Exit.isSuccess(exit) ? "ran" : "refused"
+          expect({ outcome, held: entries.count >= row.selections.length }).toEqual({ outcome: row.held, held: true })
+          if (outcome === "refused" && Exit.isFailure(exit))
+            expect(String(exit.cause)).toMatch(
+              row.selections.at(-1) === "dont-ask" ? DONT_ASK : /Permission denied: Edit/,
+            )
+          expect((yield* decide(check(false))).effect).toBe(row.next)
         }).pipe(Effect.provide(setup.stack))
       }),
     )

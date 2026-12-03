@@ -258,6 +258,15 @@ export interface Interface {
    * runs no plugin hook, so a hook that would turn the question into an allow is not seen and the answer stays false.
    */
   readonly allowed: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+  /**
+   * Called by a tool just before it puts a question of its own to the person (a form) outside any check of its call, as
+   * WebSearch does to ask which provider may receive queries. Fails with a block naming don't-ask while the session's
+   * top-level session is in don't-ask, as a check of a call that needs a person fails, so nothing is asked.
+   */
+  readonly consult: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly action: string
+  }) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | RevisionError>
 
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
@@ -719,25 +728,41 @@ const layer = Layer.effect(
           decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
         return { effect: lifted ? "allow" : answered, message: answer.message, rules: all }
       }
-      // Don't-ask runs last, after the hooks and the managed layer, and reads the mode again: a mode selected while a hook
-      // ran decides the call. When the rules (`fromRules`, not a managed ask) give something else under the mode read now
-      // than what the hooks were handed, the hooks are handed what the rules give now and decide again, as they would
-      // have, and a managed allow lifts that answer as it lifts any (`outcome`): an ask the new mode lifts is handed the
-      // allow, which a hook may still ask about or refuse, and an allow the new mode no longer lifts (an allow that only
-      // the first reading's lift gave, `liftedFirst`) is handed the ask, which a hook's allow answers only where it answers
-      // any ask. Only then does don't-ask convert what is still an ask, refusing it with nothing asked. So a call is
-      // decided by one mode, the one an ask names (`Request.mode`).
-      const settle = Effect.fnUntraced(function* (result: Result, fromRules: boolean) {
-        // A managed ask (`fromRules` false) hands settle an ask or a deny, never an allow, so this reads only the rules.
-        const liftedFirst = asks && effect === "allow"
-        if (result.effect === "deny" || (result.effect === "allow" && !liftedFirst)) return result
-        const now = (yield* modes.resolve(input.sessionID))?.rootMode
-        const handed = ruled(now)
-        const again = !fromRules || handed === effect ? result : outcome(handed, yield* judge(handed))
-        if (now === "dont-ask" && again.effect === "ask")
-          return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
-        return again.effect === "ask" ? { ...again, mode: now } : again
-      })
+      // A managed ask tightens an allow, never a hook's deny, and binds in every mode but don't-ask.
+      const bound = decided.includes("ask")
+      // The call puts its own question to a person (AskUserQuestion's form, ExitPlanMode's), which no rule, grant, hook or
+      // mode answers in its place: don't-ask refuses it like any question.
+      const person = input.traits?.requiresUserInteraction === true
+      // Don't-ask runs last, after the hooks and the managed layer, by the mode read after the hooks last ran: a mode
+      // selected while a hook ran decides the call, however many times it changed. When the rules give something else
+      // under that reading than what the hooks were handed, the hooks are handed what the rules give now and decide
+      // again, as they would have, a managed allow lifts that answer as it lifts any (`outcome`), and the mode is read
+      // again after them. An ask the new mode lifts is handed the allow, which a hook may still ask about or refuse; an
+      // allow that only a lift gave (`lifted`) is handed the ask, which a hook's allow answers only where it answers any
+      // ask. Under a managed ask the hooks are handed the new value too, so one that refuses it refuses the held check as
+      // it refuses a new one, while the managed ask still binds over any other answer. A hook's deny is its decision about
+      // the call and keeps its own message. Only a reading that agrees with what the hooks were last handed decides:
+      // don't-ask then refuses what is still an ask, or a call that needs a person, with nothing asked. So a call is
+      // decided by one mode, the one an ask names (`Request.mode`), as a new check made then would be. Each further run of
+      // the hooks follows a selection made while they ran, so this ends.
+      const settle = (
+        handed: Permission.Effect,
+        answer: typeof event,
+      ): Effect.Effect<Result, Effect.Error<ReturnType<typeof judge>> | SessionErrors.NotFoundError> =>
+        Effect.gen(function* () {
+          const result: Result = bound
+            ? { effect: answer.effect === "deny" ? "deny" : "ask", message: answer.message, rules: all }
+            : outcome(handed, answer)
+          // Rules with no ask give the allow in every mode, so `asks` only spares that allow a reading of the mode.
+          const lifted = asks && handed === "allow" && result.effect === "allow"
+          if (result.effect === "deny" || (result.effect === "allow" && !lifted && !person)) return result
+          const now = (yield* modes.resolve(input.sessionID))?.rootMode
+          const given = ruled(now)
+          if (given !== handed && (result.effect === "ask" || lifted)) return yield* settle(given, yield* judge(given))
+          if (now === "dont-ask" && (result.effect === "ask" || person))
+            return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
+          return result.effect === "ask" ? { ...result, mode: now } : result
+        })
       // denied_domains binds every URL-bearing action and beats grants, config allows and hook allows. Only the deny list
       // does: allowed_domains and allow_managed_domains_only govern the shell sandbox, never a fetch.
       if (
@@ -746,17 +771,20 @@ const layer = Layer.effect(
       )
         return { effect: "deny" as const, message: blocked, rules: [...all, ...layer] }
       if (decided.includes("deny")) return { effect: "deny" as const, message: blocked, rules: [...all, ...layer] }
-      // A managed ask tightens an allow, never a hook's deny.
-      if (decided.includes("ask"))
-        return yield* settle(
-          {
-            effect: event.effect === "deny" ? "deny" : "ask",
-            message: event.message,
-            rules: all,
-          },
-          false,
-        )
-      return yield* settle(outcome(effect, event), true)
+      return yield* settle(effect, event)
+    })
+
+    const consult = Effect.fn("Permission.consult")(function* (input: {
+      readonly sessionID: SessionSchema.ID
+      readonly action: string
+    }) {
+      if ((yield* modes.resolve(input.sessionID))?.rootMode !== "dont-ask") return
+      return yield* new BlockedError({
+        rules: [],
+        permission: input.action,
+        resources: [],
+        reason: dontAskMessage(input.action),
+      })
     })
 
     const denied = Effect.fn("Permission.denied")(function* (input: AssertInput) {
@@ -1081,7 +1109,7 @@ const layer = Layer.effect(
       return pending.get(id)?.call
     })
 
-    return Service.of({ ask, assert, denied, allowed, reply, get, forSession, list, callOf, close })
+    return Service.of({ ask, assert, denied, allowed, consult, reply, get, forSession, list, callOf, close })
   }),
 )
 
