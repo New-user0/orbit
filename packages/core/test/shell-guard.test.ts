@@ -1516,6 +1516,21 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
           project: path.parse(project).root,
         }),
         "a command that is not one of them": yield* prepare("ls", { cwd: project }),
+        "reading a file outside by a redirect": yield* prepare(`mkdir made < ${slash(path.join(outside, "in"))}`, {
+          cwd: project,
+        }),
+        ...(win
+          ? {
+              "through a loop of links in the project": yield* Effect.gen(function* () {
+                // Windows follows links part by part and gives up on a loop, so the place is unresolved, never placed.
+                yield* Effect.promise(async () => {
+                  await link(path.join(project, "loop-b"), path.join(project, "loop-a"))
+                  await link(path.join(project, "loop-a"), path.join(project, "loop-b"))
+                })
+                return yield* prepare("touch loop-a/x", { cwd: project })
+              }),
+            }
+          : {}),
       }).toEqual({
         inside: true,
         "in the project's folder, from a folder below it": true,
@@ -1523,6 +1538,8 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
         "outside, where the sandbox may write": false,
         "outside, under a worktree at the root of the drive": false,
         "a command that is not one of them": false,
+        "reading a file outside by a redirect": false,
+        ...(win ? { "through a loop of links in the project": false } : {}),
       })
     }),
   )

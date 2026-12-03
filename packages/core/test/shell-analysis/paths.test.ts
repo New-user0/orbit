@@ -380,8 +380,16 @@ describe("fileEdit in bash", () => {
     "rm ~root/x",
     "rm a -/../x",
     "ls | xargs rm",
+    // A redirect that reads a file names a place no operand shows, a share among them (class 4, 6).
+    "mkdir made < //host/share/in",
+    "touch t < ../outside/in",
+    "rm x 3< in",
   ]
   test.each(no)("%s", (text) => expect(bash(text).paths.fileEdit).toBe(false))
+  // Control: what a redirect copies or writes is no read of a place.
+  test.each(["mkdir made 2>/dev/null", "mkdir made 2>&1", "rm a <<< x"])("%s", (text) =>
+    expect(bash(text).paths.fileEdit).toBe(true),
+  )
 
   test.each(["touch 'x. '", "rm 'f.txt:s'", "rm 'PROGRA~1/x'", "rm '.../x'", "rm '\\\\srv\\s\\x'", "echo a > 'x. '"])("%s on Windows", (text) => {
     expect(bash(text, windows()).paths.fileEdit).toBe(false)

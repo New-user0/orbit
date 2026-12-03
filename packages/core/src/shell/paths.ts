@@ -813,6 +813,9 @@ function bashFileEdit(input: BashInput, facts: Facts) {
     const direct = command.inner.length === command.argv.length && command.env.length === 0 && !command.wrapper
     const name = headName(command.argv[0]?.value ?? "", input.ctx)
     if (!direct || (!FILE_SYSTEM.includes(name) && name !== "sed")) return false
+    // A redirect that reads a file names a place that is no operand, so the guard never places it, and reading a share
+    // connects to its host (class 4, 6). Such a command is asked as it would be in default.
+    if (command.redirects.some((redirect) => redirect.read)) return false
     // A program in the working folder (a relative PATH entry, or a local file of that name) is not the system's `rm`.
     if (ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)) return false
     if (name !== "sed") return true
