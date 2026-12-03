@@ -27,6 +27,7 @@ import {
   eventRows,
   isRevert,
   modeEvents,
+  policyCells,
 } from "../lib/permission-run"
 
 // permissions-5b-p3 (§2.11, owner answer of 29 Nov, clients-ux-18 C9): a selection made with `scope: "run"` is undone
@@ -215,18 +216,23 @@ describe("a run's selection is undone when its busy period ends", () => {
   // person's, and LocationActivity's for each active session of a Location that has been quiet for its time to live (a
   // run holding an approval for an hour, say). Mutations: undo only when the busy period succeeds or fails, and undo
   // after the interruption that ends the busy period is written, which both rows catch; undo only after the person's
-  // interruption (`reason !== "shutdown"` -> `reason === "user"` in execution.ts), which the inactivity row catches.
-  const interruptions: ReadonlyArray<{
-    readonly name: string
-    readonly interrupt: (s: Effect.Success<ReturnType<typeof start>>) => Effect.Effect<boolean>
-  }> = [
-    { name: "the person interrupts", interrupt: (s) => s.sessions.interrupt(s.sessionID) },
-    {
+  // interruption (`reason !== "shutdown"` -> `reason === "user"` in execution.ts), which the inactivity row catches. The
+  // rows are keyed by every reason `SessionExecution.interrupt` takes, so a new reason fails the type check until its row
+  // is written; shutdown, which keeps the claim, is mode-restart.test.ts's.
+  const interruptions = Object.values({
+    user: { name: "the person interrupts", interrupt: (s) => s.sessions.interrupt(s.sessionID) },
+    inactivity: {
       name: "inactivity interrupts",
       // The call LocationActivity makes for each active session of a quiet Location.
       interrupt: (s) => s.execution.interrupt(s.sessionID, { reason: "inactivity", awaitSettlement: true }),
     },
-  ]
+  } satisfies Record<
+    NonNullable<NonNullable<Parameters<SessionExecution.Interface["interrupt"]>[1]>["reason"]>,
+    {
+      readonly name: string
+      readonly interrupt: (s: Effect.Success<ReturnType<typeof start>>) => Effect.Effect<boolean>
+    }
+  >)
   for (const row of interruptions)
     it.live(
       `a busy period that ${row.name} is undone too`,
@@ -379,48 +385,24 @@ describe("another client's selection during the run wins", () => {
 
 // Class 8, another client's change without a selection on this session: organization policy turns bypass off while the
 // run's step is held. The undo decides the restore target's availability when it runs, as starting a session does, so it
-// never writes bypass that a selection at the same moment is refused. Mutations: write the restore target's mode as
-// recorded, and the first two rows end in bypass; write its bypass availability as recorded, and the third row keeps it;
-// withhold bypass whatever policy says, and the control row ends in default.
-const revoked: ReadonlyArray<{
-  readonly name: string
-  /** The mode the session is in when the run's selection records its restore target. */
-  readonly from: "bypass" | "default"
-  /** Whether policy turns bypass off during the run's busy period. */
-  readonly policy: boolean
-  /** How the busy period ends. */
-  readonly end: "succeeded" | "interrupted"
-  /** What the undo writes, which is then the session's mode in force and its bypass availability. */
-  readonly revert: { readonly mode: Permission.Mode; readonly allow_bypass: boolean }
-}> = [
-  {
-    name: "a restore target of bypass",
-    from: "bypass",
-    policy: true,
-    end: "succeeded",
-    revert: { mode: "default", allow_bypass: false },
-  },
-  {
-    name: "a restore target of bypass, in a busy period the person interrupts",
-    from: "bypass",
-    policy: true,
-    end: "interrupted",
-    revert: { mode: "default", allow_bypass: false },
-  },
-  {
-    name: "bypass availability, from default",
-    from: "default",
-    policy: true,
-    end: "succeeded",
-    revert: { mode: "default", allow_bypass: false },
-  },
-  {
-    name: "control: policy leaves bypass on",
-    from: "bypass",
-    policy: false,
-    end: "succeeded",
-    revert: { mode: "bypass", allow_bypass: true },
-  },
+// never writes bypass that a selection at the same moment is refused. The rows are every cell of `policyCells` (every
+// kept mode as the restore target, with and without bypass availability, with policy on and off), and one busy period
+// the person interrupts. Mutations, each failing the rows named (from, availability, policy): write the restore target's
+// mode as recorded (`withheld = false`), and bypass/allowed/off ends in bypass; withhold every target whatever its mode
+// (`withheld = bypassOff`), and accept-edits, dont-ask and auto with policy off end in default; withhold bypass whatever
+// policy says (`withheld = mode === "bypass"`), and bypass/allowed/on ends in default; write its bypass availability as
+// recorded (`&& !bypassOff` dropped), and every allowed/off row keeps it; write policy alone (`!bypassOff`), and every
+// not-allowed/on row turns it on; read policy as off (`bypassOff = false`) or on (`bypassOff = true`), and the off or on
+// rows fail.
+const revoked = [
+  ...policyCells.map((cell) => ({ ...cell, end: "succeeded" as const })),
+  ...policyCells
+    .filter((cell) => cell.from === "bypass" && cell.policy)
+    .map((cell) => ({
+      ...cell,
+      name: `${cell.name}, in a busy period the person interrupts`,
+      end: "interrupted" as const,
+    })),
 ]
 
 describe("policy that turns bypass off during the run", () => {
@@ -429,12 +411,15 @@ describe("policy that turns bypass off during the run", () => {
       `the undo puts back no bypass that policy turned off during the run: ${row.name}`,
       () =>
         Effect.gen(function* () {
-          const s = yield* start({ allowBypass: true })
+          const s = yield* start({ allowBypass: row.allowBypass })
           const held = yield* Deferred.make<void>()
           yield* s.llm.push(s.step("first", held))
-          if (row.from === "bypass") yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" })
-          yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
-          expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true, moved: false })
+          if (row.from !== "default") yield* s.select({ sessionID: s.sessionID, mode: row.from, source: "api" })
+          // The run selects a mode other than its restore target, so the step shows the run's selection in force.
+          const run = row.from === "accept-edits" ? "dont-ask" : "accept-edits"
+          yield* s.select({ sessionID: s.sessionID, mode: run, source: "api", scope: "run" })
+          const arming = { mode: row.from, allow_bypass: row.allowBypass, moved: false }
+          expect((yield* s.armed())?.run).toEqual(arming)
           yield* s.sessions.prompt({ sessionID: s.sessionID, text: "Edit notes.txt" })
           yield* s.ran
 
@@ -443,13 +428,13 @@ describe("policy that turns bypass off during the run", () => {
             // A selection of bypass at this moment is refused, and leaves the run's undo armed.
             const refused = yield* s.select({ sessionID: s.sessionID, mode: "bypass", source: "api" }).pipe(Effect.flip)
             expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
-            expect((yield* s.armed())?.run).toEqual({ mode: row.from, allow_bypass: true, moved: false })
+            expect((yield* s.armed())?.run).toEqual(arming)
           }
           if (row.end === "interrupted") yield* s.sessions.interrupt(s.sessionID)
           else yield* Deferred.succeed(held, undefined)
           yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("30 seconds"))
 
-          expect(s.observed).toEqual(["accept-edits"])
+          expect(s.observed).toEqual([run])
           expect((yield* s.events()).filter((data) => data.source === "revert")).toEqual([
             { sessionID: s.sessionID, source: "revert", ...row.revert },
           ])

@@ -16,7 +16,15 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { AGENT_EVENT, MODE_EVENT, STARTED_EVENT, SYNTHETIC_EVENT, armed, eventRows } from "../lib/permission-run"
+import {
+  AGENT_EVENT,
+  MODE_EVENT,
+  STARTED_EVENT,
+  SYNTHETIC_EVENT,
+  armed,
+  eventRows,
+  policyCells,
+} from "../lib/permission-run"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -376,40 +384,15 @@ describe("a run's re-send that entered plan, across a restart", () => {
 // Class 8, another client's change without a selection on this session: the organization's managed settings turn
 // bypass off while the server is stopped. Startup recovery decides the restore target's availability when it undoes the
 // run, before it resumes the claimed execution, so the resumed step never runs in bypass that policy turned off.
-// Mutations: write the restore target's mode as recorded, and the first row resumes in bypass; write its bypass
-// availability as recorded, and the second row keeps it; withhold bypass whatever policy says, and the control row
-// resumes in default.
-const revokedRows: ReadonlyArray<{
-  readonly name: string
-  /** The mode the session is in when the run's selection records its restore target. */
-  readonly from: "bypass" | "default"
-  /** Whether the managed settings turn bypass off before the second server starts. */
-  readonly policy: boolean
-  /** What the undo writes, which the resumed step then runs under. */
-  readonly revert: { readonly mode: Permission.Mode; readonly allow_bypass: boolean }
-}> = [
-  {
-    name: "a restore target of bypass",
-    from: "bypass",
-    policy: true,
-    revert: { mode: "default", allow_bypass: false },
-  },
-  {
-    name: "bypass availability, from default",
-    from: "default",
-    policy: true,
-    revert: { mode: "default", allow_bypass: false },
-  },
-  {
-    name: "control: policy leaves bypass on",
-    from: "bypass",
-    policy: false,
-    revert: { mode: "bypass", allow_bypass: true },
-  },
-]
-
+// The rows are every cell of `policyCells`, the same table the end of a busy period runs (mode-run-scope.test.ts), with
+// the managed settings written while the server is stopped. Mutations, each failing the rows named (from, availability,
+// policy): write the restore target's mode as recorded (`withheld = false`), and bypass/allowed/off resumes in bypass;
+// withhold every target whatever its mode (`withheld = bypassOff`), and accept-edits, dont-ask and auto with policy off
+// resume in default; withhold bypass whatever policy says (`withheld = mode === "bypass"`), and bypass/allowed/on resumes
+// in default; write its bypass availability as recorded, and every allowed/off row keeps it; write policy alone, and
+// every not-allowed/on row turns it on.
 describe("a run's undo across a restart, after policy turned bypass off", () => {
-  for (const row of revokedRows)
+  for (const row of policyCells)
     it.live(
       `startup recovery puts back no bypass that policy turned off: ${row.name}`,
       () =>
@@ -428,13 +411,18 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
             location,
             title: "run scope",
             agent: Agent.ID.make("build"),
-            allowBypass: true,
+            allowBypass: row.allowBypass,
           })
           const selecting = yield* Context.get(running, Instance.Service).provide(created)(
             PermissionMode.Service.use(Effect.succeed),
           )
-          if (row.from === "bypass") yield* selecting.select({ sessionID: created.id, mode: "bypass", source: "api" })
-          yield* selecting.select({ sessionID: created.id, mode: "accept-edits", source: "api", scope: "run" })
+          if (row.from !== "default") yield* selecting.select({ sessionID: created.id, mode: row.from, source: "api" })
+          yield* selecting.select({
+            sessionID: created.id,
+            mode: row.from === "accept-edits" ? "dont-ask" : "accept-edits",
+            source: "api",
+            scope: "run",
+          })
           yield* sessions.prompt({ sessionID: created.id, text: "Edit notes.txt" })
           yield* first.wait(1)
           yield* Scope.close(before, Exit.void)
@@ -468,7 +456,7 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
           yield* second.always(TestLLM.text("Done.", "text-done"))
           expect((yield* armed(db, created.id))?.run).toEqual({
             mode: row.from,
-            allow_bypass: true,
+            allow_bypass: row.allowBypass,
             moved: false,
           })
 
