@@ -254,7 +254,10 @@ test("names a file below the home or the location's folder from there, and any o
 
 // A server that names its imports in a loop (a bug, or a server that is not Orbit's) still gets a dialog: the depth of an
 // import stops at the number of files. The case runs in a child process with a deadline, since a depth that followed the
-// loop would block the event loop and the runner's own timeout would never fire.
+// loop would block the event loop and the runner's own timeout would never fire. The deadline is measured: the child
+// takes 1.9 to 3.5 s on a Windows runner, but a runner that stalls its process starts took 10.2 s (run 46871119125) and
+// ran past the old 20 s deadline (run 46927403899, where the /editor row's child took 15.4 s instead of its usual 1 s).
+// Twice the worst, rounded up to 5 s, is 45 s; the row's own limit leaves room to read the killed child's output.
 test(
   "draws a listing whose imports name each other without looping",
   async () => {
@@ -263,13 +266,13 @@ test(
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), 45_000)
     const output = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
     const code = await child.exited
     clearTimeout(timer)
     expect({ code, output }).toMatchObject({ code: 0, output: expect.stringContaining("1 pass") })
   },
-  30_000,
+  60_000,
 )
 
 // The editor is given only a file: a file row the server answers with a folder is refused, and nothing is opened.

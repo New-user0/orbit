@@ -280,6 +280,8 @@ export const classification = {
     enterprise: withhold("network"),
     username: inert,
     permissions: filter(denyRules),
+    // The mode a session starts in decides how every request of it is answered, bypass and accept-edits included.
+    permission_mode: withhold("permissions"),
     agents: filter(agents),
     snapshots: inert,
     watcher: inert,

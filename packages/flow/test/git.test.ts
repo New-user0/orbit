@@ -3,7 +3,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Git } from "../src/git"
+import { which } from "@orbit/util/which"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
 
@@ -390,4 +392,38 @@ test.skipIf(process.platform !== "win32")("holder reads a start spelled with an 
   const real = await fs.realpath(directory)
 
   expect(Git.holder(path.join(root, short, "inner"), real)).toBe(real)
+})
+
+// Class 10: Windows looks for a program started by its bare name in the working folder before PATH, unless the process
+// that starts it has NoDefaultCurrentDirectoryInExePath, and a clone chooses what is in its folder. Git runs in the
+// repository, so the flow finds git with the runner's `which` (absolute PATH entries only) and starts it by that full
+// path: with no git on PATH nothing starts, and with the real one first on PATH (the trusted control) that one answers,
+// while a `git.exe`, `git.bat` or `git.cmd` that the folder holds never runs.
+test.skipIf(process.platform !== "win32")("windows: starts the git that which finds, by its full path", async () => {
+  const directory = await repository("decoy-git")
+  const real = which("git")
+  if (!real) throw new Error("this test needs git on PATH")
+  const ran = await plant(directory, "git")
+  const batch = path.join(directory, "batch-ran.txt")
+  await Promise.all(
+    [".bat", ".cmd"].map((extension) =>
+      fs.writeFile(path.join(directory, `git${extension}`), `@echo off\r\necho ran> "${batch}"\r\n`),
+    ),
+  )
+  const empty = path.join(root, "decoy-git-empty-path")
+  await fs.mkdir(empty, { recursive: true })
+  const before = { PATH: process.env.PATH, Path: process.env.Path }
+  using _ = currentDirectoryOnPath()
+  const decoys = async () => [...(await ran()), ...((await Bun.file(batch).exists()) ? ["batch"] : [])]
+  try {
+    process.env.PATH = empty
+    expect(await Git.root(directory)).toEqual({})
+    expect(await decoys()).toEqual([])
+
+    process.env.PATH = `${path.dirname(real)}${path.delimiter}${before.PATH ?? before.Path ?? ""}`
+    expect(await Git.root(directory)).toEqual({ root: await fs.realpath(directory) })
+    expect(await decoys()).toEqual([])
+  } finally {
+    process.env.PATH = before.PATH ?? before.Path
+  }
 })

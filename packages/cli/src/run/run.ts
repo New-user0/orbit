@@ -1,6 +1,6 @@
 import { Service, type Endpoint } from "@orbit/client/effect/service"
 import { Orbit, type JsonValue, type OrbitClient, type SessionMessageAssistantTool } from "@orbit/client/promise"
-import { body, jsonLine, progress } from "@orbit/flow/plain"
+import { body, jsonLine, plain, progress } from "@orbit/flow/plain"
 import { FSUtil } from "@orbit/util/fs-util"
 import { open } from "node:fs/promises"
 import { EOL } from "node:os"
@@ -286,9 +286,8 @@ async function printContext(input: RunCommandInput, client: OrbitClient, session
   const { contextMarkdown, contextUsageLine, readContextUsage } = await import("./context-report")
   const answer = await readContextUsage(client, sessionID, REPORT_TIMEOUT)
   if ("error" in answer) return reportRunError(input, answer.error, sessionID)
-  // The places are the payload's own field names and indexes, so the line is safe to print as it is.
   if (answer.dropped.length > 0)
-    UI.println(`Left out context usage entries this client could not read: ${answer.dropped.join(", ")}`)
+    UI.println(`Left out context usage entries this client could not read: ${plain(answer.dropped.join(", "))}`)
   printLocalCommand(input, sessionID, contextMarkdown(answer.info), contextUsageLine(sessionID, answer.info))
 }
 
@@ -309,7 +308,7 @@ async function printCost(
   const answer = await readSessionCost(client, sessionID, REPORT_TIMEOUT)
   if ("error" in answer) return reportRunError(input, answer.error, sessionID)
   if (answer.dropped.length > 0)
-    UI.println(`Left out cost rows this client could not read: ${answer.dropped.join(", ")}`)
+    UI.println(`Left out cost rows this client could not read: ${plain(answer.dropped.join(", "))}`)
   const models = await readCatalog(client, session.location, REPORT_TIMEOUT, input)
   printLocalCommand(input, sessionID, costText(answer.info, models), costLine(sessionID, answer.info))
 }

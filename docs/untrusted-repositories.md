@@ -479,6 +479,69 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   too, so every reader gets it with its control and bidi characters written out. Proof: `core/test/session-recap.test.ts`
   ("the stored recap has its control and bidi characters written out...") and `core/test/session-create.test.ts` ("an
   imported away summary's text is stored with its control and bidi characters written out").
+- A session file brought in by `SessionTransfer.import` (`orb session import`, `POST /api/experimental/session/import`)
+  is as untrusted as a clone, and the route needs the folder it lands in to be trusted. The import keeps the file's
+  history and none of what decides how the session runs (classes 5 and 8): the file's permission rules, mode,
+  `allow_bypass` and model are dropped, so the session starts in its folder's configured mode or default, as a new one
+  does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
+  otherwise is dropped with one log line. Its history decides no turn either: `SessionTurn.current` takes the next
+  turn's limits and fallback model from the rows after the last idle marker, an import records none, and the person's
+  next prompt steers into the file's last turn, so every imported prompt loses its `turn` and every imported synthetic
+  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row into
+  plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
+  `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
+  hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
+  exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
+  on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
+  chosen for the session as given, so the export of a session created under such an ID without that shape is refused
+  too, and imports once its file's `info.id` holds a new generated ID and no stored session holds its messages. Message
+  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message of
+  the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
+  `messages.<index>.id` on the route, never the file's ID as text), rather than failing the insert as a defect (class
+  13). The fields that lowering sends to the model as user text without escaping them are stored through the envelope
+  escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows: a synthetic row's
+  text, a prompt's text and each of its skills' text, a skill row's text, a shell row's command. A prompt's skills' text
+  and its text are escaped together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat
+  adapter joins a user message's text parts with nothing: a tag cut across two of those fields is escaped in the field
+  that holds its `<`, whether the parts are joined with nothing or with a line break. An imported `system` row is stored
+  as a synthetic row with its text escaped, so it reaches the model as user text and never as a system message, and an
+  imported native compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line,
+  so the transcript it stands for is replayed in its place. A `location-switched` row names folders of the machine the
+  file came from, and `SessionDiff.turn` (the rewind picker's per-prompt diff and a turn's diff) starts the Location
+  services of the folder the move before a step names, or the move after it left, and runs git there, so a UNC name
+  would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
+  session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
+  caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
+  controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
+  import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
+  in the configured mode, not the file's" and "an imported child records no mode of its own"; "an imported history picks
+  no limit or model for the next turn" (rows "the person's next prompt after a turn that did not go idle", "a wake-up
+  after a turn that did not go idle" and "a wake-up after the turn went idle", each with the live session it was
+  exported from as its control); "an imported entry into plan naming" (rows "Orbit's hidden compaction agent", "an agent
+  the person does not have", "an agent the person's config defines" and "an agent whose name holds control characters",
+  each left through both doors); "an import with a malformed session ID is refused before anything is written" (rows "a
+  path that climbs out", "the prefix alone", "a valid prefix with a slash", "a valid prefix with a backslash", "one
+  character too long", "one character too short", "a time part that is not hexadecimal", "a time part in uppercase
+  hexadecimal" and "a valid ID after a path"), with the controls "an import with a generated ID is accepted", "a session
+  created under an ID of one's own is refused on import until its file has a generated ID" and "a session created under
+  an ID of one's own imports under a generated ID once the session it came from is removed"; "an import with a message
+  ID" (rows "stored by another session" and "repeated in the file"); "imported text cannot forge an envelope, field by
+  field" (rows "a prompt's text", "a prompt's skill text", "a prompt's skill text after a skill without text", "a tag
+  split between two skills' texts", "a tag split between the last skill's text and the prompt's text", "a skill row's
+  text", "a shell row's command", "a synthetic row's text", "a reminder row's text" and "a system row's text", each
+  lowered message's text parts checked joined with nothing and with a line break, and a live shell notice escaped the
+  same way as the control), "an imported system row reaches the model as user text", "an imported native compaction
+  window is dropped, and its transcript kept"; "an import names its own folder, never" (each of "a UNC host", "a UNC
+  host spelled with forward slashes", "a device path to a UNC host", "another local folder" and "a workspace the file
+  sets" in "the move before the step", "the place the move after the step left" and "the session's own place", with both
+  diff scopes finding the change made in the import's folder and no Location built for any other), "an imported move
+  that names no place it left still names none" and the control "a live session moved to another folder diffs a prompt
+  from before the move where it ran"; `core/test/tool-plan-mode.test.ts` "returns to the default agent when the agent
+  the session planned from is gone"; and `server/test/session-import.test.ts` "refuses an imported session ID Orbit
+  could not have made, as an invalid request" and "refuses an imported message ID taken" (rows "by the session the file
+  was exported from" and "by an earlier message of the file").
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
@@ -490,7 +553,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   update, and `MCP tools`), `core/test/session-runner.test.ts` (`does not authorize itself`, `registry gate is declined`),
   `plugin-browser/test/tools.test.ts` (the browser tools ask on `browser`), and the `expectRegistryAsks` line in the suite
   of each built-in the registry asks about.
-- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `%ProgramFiles%\Orbit`, or `ORBIT_MANAGED_DIR`):
+- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `C:\Program Files\Orbit`, or `ORBIT_MANAGED_DIR`):
   `ManagedSettings.read` reads a fixed folder, never one a repository supplies, so it has no trust gate. The default
   folders are ones only an administrator (root, or on Windows a member of Administrators) can create or add a file to;
   Windows uses Program Files, not ProgramData, because a standard user can create and write under ProgramData and
@@ -501,7 +564,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   organization there (`packages/cli/script/managed-define.ts`, `packages/cli/test/managed-define.test.ts`); a config `env` cannot set `ORBIT_MANAGED_DIR` or the other `ORBIT_*` control names
   for the programs Orbit starts either (`EnvConfig.isReserved`, pinned in `env.test.ts`). A repository file cannot write the `managed` key: `ConfigNormalize` drops it
   with a diagnostic. An empty or relative override is refused with one log line and the per-OS default applies
-  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. Each file and each entry decodes
+  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. `ManagedPath.absolute` decides
+  it: on Windows only a drive path passes, so a root-relative (`\managed`), drive-relative (`C:managed`), share or
+  device spelling is refused too, and elsewhere a path that starts with `//` (class 4). Each file and each entry decodes
   on its own (class 7): a file or folder that exists but cannot be read or listed, an unknown key in `managed` or its
   sections, an unknown key at any depth of the other settings (one walk of the config schema: struct fields, record
   values, union members and list items; the legacy top-level spellings are not walked, and a key that a sibling union
@@ -511,7 +576,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `10.json.bak` and sub-folders are ignored), and a later file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and
-  `agents` merge by key; a later agent entry without `disabled` is enabled again). A relative `ProgramFiles` falls back to `C:\Program Files`. Proof: `core/test/managed-settings.test.ts`,
+  `agents` merge by key; a later agent entry without `disabled` is enabled again). The Windows default is the literal
+  `C:\Program Files\Orbit`, as the reference names it: `ProgramFiles` is not read, so no environment moves it. Proof: `core/test/managed-settings.test.ts`,
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
@@ -830,8 +896,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `external_directory` deny, an ask rule in both columns, an ask rule on where a link leads in both columns; an outside file written, only read, and with its folder
   swapped for a junction; imported names outside the project and a previous row's forged list; the plan file as a link
   out, a link below the plan folder, a dangling link and on a share home with no share touched; imported session IDs
-  with `/../`, `..`, a path tail and one that comes back to another session's plan, with a plain imported ID as the
-  control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
+  with `/../`, `..`, a path tail and one that comes back to another session's plan, which the import now refuses, with
+  an imported ID Orbit made as the control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
   file, a file only history names that links into a folder linked to a share, and the plan file as a link to a share,
   each reached by readlink alone and not replaced by an older file, beside a dangling link, a link to an outside secret,
   a plain control, and skill and subagent text that names a share, which touches no disk). The link rows run on Linux or
@@ -841,7 +907,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   working folder. It skips an empty or relative `PATH` entry such as `.`, so the working folder is reached only through
   an absolute entry that names it (a child handed a relative entry is in Known gaps). Proof:
   `packages/util/test/which.test.ts`, `test/ripgrep-binary.test.ts` (including a ripgrep that only a `.` entry reaches,
-  which every search reports as not found), `test/util/git-executable.test.ts`.
+  which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
+  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` over `PATH`, then the
+  copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
+  program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
+  ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
+  Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows
+  a `git.exe`, `git.bat` or `git.cmd` in the repository never runs even without `ProgramLookup.install()`. Proof:
+  `packages/flow/test/git.test.ts` ("windows: starts the git that which finds, by its full path").
 - The PowerShell parser host (`packages/core/src/shell/powershell-parse.ts`): Orbit asks PowerShell's own parser what a
   command does and reads a summary of the syntax tree. The host is `pwsh`, then `powershell` on Windows, found with
   `which` (never the working folder; nothing on `PATH` is no host) and started by its full path through
@@ -1311,11 +1384,62 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/flow/test/git.test.ts`, `packages/cli/test/flow.test.ts`.
 - Text printed to a terminal or stored in a title or a commit: `plain`, `progress` and `json` from `@orbit/flow/plain`.
   Proof: `packages/util/src/plain.test.ts`, `packages/cli/test/flow.test.ts`.
+- The CLI's prompts, pickers and status lines: every Clack call goes through `packages/cli/src/ui/clack.ts`, which
+  exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
+  validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
+  with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
+  label and hint. No other file of the CLI imports Clack. `orb auth export`, `orb auth import`, `orb auth list`,
+  `orb session delete`, `orb session export`, `orb session list` and `orb stats` print their error line through
+  `printError` (`util/error.ts`, `body`). So a session title, an MCP server's name, a credential label, a form field,
+  an authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`,
+  `orb session` or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the Clack
+  source guard) and `packages/cli/test/dump-handlers.test.ts` (the error-line rows of those seven commands and the
+  `orb auth login`, `logout` and `switch` rows).
+- Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
+  (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
+  literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts`, once for each time its file writes it, with
+  its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
+  that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
+  write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
+  parentheses, `!`, `as` and `satisfies`. Every other way to reach the terminal is banned: each place that does is
+  listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
+  fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
+  `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs` (and `fs.promises`, which is `fs/promises`), `tty` or `util`,
+  resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
+  a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
+  exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a
+  member of `Bun` that neither writes nor starts a child, `Bun.file` read at once or given a path, `Bun.write` to a path,
+  or a member of `fs`, `tty` or `util` that neither writes nor takes a descriptor (`fs`'s `writeFile`,
+  `writeFileSync`, `appendFile`, `appendFileSync` and `createWriteStream` only with a path: a string, a template, a
+  call of the path module or a constant set to one). The global object, a root handed to other code, a computed
+  member, `import.meta` other than a read of a member that is not `require`, and a module named at run time are places
+  too. So is
+  an import, require, `import()` or re-export of `process`, `console`, `bun`, `child_process`, `vm`, `module`,
+  `worker_threads`, `repl`, `cluster`, Clack, OpenTUI, the terminal UI or Mini, of Effect's `Stdio`, `Console`,
+  `Terminal` or `Logger` from any module, of the whole of Effect, and a re-export of a writer of `fs`, `tty` or `util`.
+  So are an `fd` option, a `stdio`, `stdout` or `stderr` option that holds a number, the string `inherit`, and a
+  string that names `/dev/`, `/proc/`, `\\.\`, `CON`, `CONIN$`, `CONOUT$` or `CONERR$`. The fill of `padEnd` and
+  `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
+  server, a plugin's package or a session file named. Proof:
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, a row per spelling of each banned way
+  that fails when its rule goes, with a control row beside each, and the two tables' own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a
   step, the request for permission and the note about a tool call that the output limit cut off. The answer and the
-  thinking lines of the default format are message content and still open (see Known gaps). The tool lines that
+  thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
+  `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
+  terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
+  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+  `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
+  padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
+  `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
+  and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that
   `renderTool` and `renderToolError` draw in `run.ts` are closed: the title and the description of an inline tool, the
   title of a block, and the failed line go through `progress`, and a block body and the `--verbose` tool output go
   through `body`. So do the init, result, delta, `tool_label` and `prompt_suggestion` lines (`jsonLine`; the last two
@@ -1343,7 +1467,21 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   before opening it (a device, pipe or directory is refused unopened), reads it the way core does (UTF-8, not UTF-16),
   and passes the real path in a version 2 envelope, never in `ORBIT_CONFIG`, which the private server's tools inherit.
   A flag document is the person's own and is never trust-stamped; core loads a file once, by real path (a link, case and a Windows 8.3 short name included), so naming the project's own
-  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). The values are the
+  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). A share spelling of a local
+  file cannot be matched to it without connecting, so an explicit file (`--settings <file>` or `ORBIT_CONFIG`) whose
+  path is a share or device spelling by `LinkShare.isShare` (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`)
+  is refused before any disk access, as typed and as resolved from the working folder. So is a local spelling that
+  reaches a share: a Windows path with a link on the way to a share (found by `LinkShare.blocked` or
+  `ofSync`, which read the links and follow none), and, after them, a file whose native real path is a share (a mapped
+  network drive). Core skips each with one warning (`ConfigDiscovery.discover`, pinned in
+  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path', with the rows
+  'through a local file link to a share that is not there', 'through a local file link to the admin share of the
+  project's file', 'through a local link to the admin share of the project's folder', 'through a mapped network drive
+  on the admin share' and 'a relative name in a working folder on a share'), and the `--settings` door stops with the
+  same one error line before its stat, or, for the mapped drive, before its read, so it never hands the server a path
+  the server would drop (`cli/test/settings-flag.test.ts`, 'a network or device path is refused before it is opened'
+  and the rows 'a local file link to a share', 'a local link to a folder on a share' and 'a file on a mapped network
+  drive', each 'is refused in one line'). The values are the
   person's own, so they are read and checked in the folder the person typed them in, before `orb <directory>` changes
   folder (a clone at that directory may ship a file of the same name) and before any server starts. The overlay does not
   trust the folder: the private server keeps `ORBIT_TRUST_PROJECT` as it was, and `orb -p` still stops in an untrusted
@@ -2442,6 +2580,12 @@ runs" is a permission.
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
+- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass
+  and accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
+  `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
+  in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
+  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
+  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
 - A field that picks a model, a provider or a budget is withheld too, as `providers`, so that an untrusted folder
   cannot choose the most expensive of the models that you configured, another provider that you configured, or a larger
   step allowance. The owner decided this: `model` (top-level, in every agent, so also `title`, which
@@ -3087,8 +3231,8 @@ kind in turn.
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
 - Find an executable with `which` in `packages/util/src/which.ts` and with nothing else. It feeds `gitExecutable`,
-  `RipgrepBinary`, `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI
-  check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
+  `RipgrepBinary` and `orb doctor` (both through `findRipgrep`), the doctor's git line, the git of `orb flow`,
+  `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
   names it; a relative entry such as `.` is skipped (a child's own search is in Known gaps). It looks at each `PATH` entry
   by its full name, because the npm `which` package that it wraps searches `process.cwd()` first on Windows and has no
   option to skip it. An empty `PATH` entry, which a shell reads as the current folder, is skipped on every platform, a
@@ -3121,6 +3265,36 @@ kind in turn.
   up by name whatever its script starts, as npm's global command wrappers start `node`. A `.cmd` that `PATH` holds still
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
+- No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
+  argument can be the text of a command that was declined or never runs, such as the PowerShell parse script or a
+  hook's shell command, and the log can reach a configured OTLP endpoint (class 8).
+  - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
+    only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
+    at INFO", with "logs arguments only at Debug" as the control).
+  - The errors and results of the process layer name each program and the number of its arguments
+    (`CommandSummary.summarize`, `packages/util/src/command-summary.ts`), never the arguments, so a caller that logs one
+    of them in any shape logs no argument: the spawner's failed start, which also drops the `spawnargs` that Node and
+    Bun put on the error on Linux (a file that is not a program, which Bun throws for on Windows, fails the same typed
+    way), `AppProcess.run`'s failed start, time-out, abort and refused piped input, `runStream`'s non-zero exit,
+    `requireSuccess` and the run result, and the shell service's shell that cannot start, missing sandbox tool and
+    sandbox that the machine cannot give.
+  - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
+    terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
+    logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
+    own "cli starting" and "cli process failed" lines carry no `args` field, as `Runtime.run`
+    (`packages/cli/src/framework/runtime.ts`) logs the arguments on a "cli arguments" line at Debug. The command text and
+    the arguments are on Debug lines. The `cause` of "cli process failed" is the error that ended the command, so it can
+    still name a value the person passed, such as a project folder or a session file to import that does not exist.
+  - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
+    written through the real file logger; at Info no line holds the marker and the row's line names the program or the
+    number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug, through `Runtime.run` in
+    the test's process, and a table of `orb` children that names the lines holding the marker: none for an argument
+    `orb doctor` refuses, "cli arguments" at Debug, and only "cli process failed" for a missing project folder and a
+    missing session file to import).
+  - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
+    arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
+    to execute command") still names the command.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with
@@ -3584,8 +3758,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
   message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
   session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: `orb run`, whose default format writes the answer and the thinking lines as the model
-  made them (its JSON formats write the same text out with `jsonLine`, and its tool lines are escaped); the text of
+  rows. Open, with no sanitizer: the text of
   the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
   "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
   stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:

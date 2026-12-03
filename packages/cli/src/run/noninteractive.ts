@@ -9,7 +9,7 @@ import type {
   SessionTurnOptions,
   ToolContent,
 } from "@orbit/client/promise"
-import { jsonLine, progress } from "@orbit/flow/plain"
+import { body, jsonLine, progress } from "@orbit/flow/plain"
 import { errorMessage } from "../util/error"
 import { waitForBackground } from "@orbit/flow/background"
 import { Event } from "@orbit/schema/event"
@@ -198,11 +198,11 @@ export async function runNonInteractivePrompt(input: Input) {
     if (!text) return
     if (collecting) return void answer.push(text)
     if (!process.stdout.isTTY) {
-      process.stdout.write(text + EOL)
+      process.stdout.write(body(text) + EOL)
       return
     }
     UI.empty()
-    UI.println(text)
+    UI.println(body(text))
     UI.empty()
   }
 
@@ -299,7 +299,7 @@ export async function runNonInteractivePrompt(input: Input) {
     const text = part.text.trim()
     if (!text) return
     release()
-    const line = `Thinking: ${text}`
+    const line = `Thinking: ${body(text)}`
     if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
     UI.empty()
     UI.println(`${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)

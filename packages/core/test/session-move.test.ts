@@ -26,6 +26,7 @@ import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { Global } from "@orbit/util/global"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
+import { defaultPermissionMode } from "./fixture/permission-mode"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
@@ -61,6 +62,7 @@ const itWithActiveExecution = testEffect(
                 Layer.succeed(SessionRunner.Service, { drain: () => Effect.never }),
                 // A drain starts only in a trusted folder (trust-first).
                 trustedProject,
+                defaultPermissionMode,
               ) as unknown as Layer.Layer<LocationServices>,
           ),
         ),
