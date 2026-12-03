@@ -3214,7 +3214,8 @@ kind in turn.
   dependency leaves a name to the runtime and the lookup can load code.
 - `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
   after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
-  that is not another output of the build, a module of the runtime or an entry of `leftToRuntime`, and names the kind,
+  that is not another output of the build, a module of the runtime (`ws` and `undici` among them, which Bun carries, so
+  their packages in the folder never run) or an entry of `leftToRuntime`, and names the kind,
   the specifier and the input that asked. Each entry is exact: it names one specifier and the import kinds its reason
   covers, and another subpath or kind of the same package fails. `leftToRuntime` holds `node-gyp/bin/node-gyp.js` as a
   `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
