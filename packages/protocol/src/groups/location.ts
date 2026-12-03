@@ -210,7 +210,6 @@ export const makeLocationGroup = <LocationId extends HttpApiMiddleware.AnyId, Lo
         success: Schema.Array(AbsolutePath).annotate({
           description: "The folders whose stored grants this ended. Empty when none matched.",
         }),
-        error: InvalidRequestError,
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "trust.revoke",
