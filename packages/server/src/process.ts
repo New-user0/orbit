@@ -260,8 +260,10 @@ const retentionSetting = (locations: LocationServiceMap.Service["Service"]) =>
 /**
  * The managed server owns restart continuity: at boot it resumes Sessions whose execution claim was
  * never released. Claims are written when execution starts (see SessionExecution), so recovery covers
- * graceful restarts and unclean deaths alike — no shutdown hook participates.
+ * graceful restarts and unclean deaths alike — no shutdown hook participates. The undo of the runs it left armed is
+ * awaited, since the server admits requests once this returns; only the resume is forked.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (restart: SessionRestart.Interface) {
+  yield* restart.revertRuns
   yield* Effect.forkScoped(restart.resumeSuspendedSessions)
 })

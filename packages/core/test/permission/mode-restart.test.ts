@@ -651,3 +651,95 @@ describe("an arming this build cannot read, across a restart", () => {
     60_000,
   )
 })
+
+// Class 7 timing, review round 9: work admitted before recovery finishes. A server that recovers awaits
+// `SessionRestart.revertRuns` before it admits any request and forks only `resumeSuspendedSessions` (process.ts,
+// fetch.ts and the SDK host; their rows are in packages/server/test/session-restart-policy.test.ts), so a prompt sent
+// at boot, before the forked resume has run at all, starts its busy period in the restored mode. The run that armed
+// was killed while idle, so the prompt is new work rather than a resumed claim. Each row stops recovery where the
+// server stops waiting for it: after `revertRuns`, with the resume not called.
+//
+// "a prompt sent at boot": the step runs in default, the mode before the killed run's bypass, and the undo is written
+// before the prompt's busy period starts. Mutation: undo armed runs only in `resumeSuspendedSessions` (`revertRuns`
+// undoes nothing), and the session is still armed, in bypass, when the server would serve.
+// "a run armed after the boot's undo": a run of this server arms after `revertRuns`, and the forked resume that follows
+// leaves its arming alone, since the undo runs once per server. Mutation: have `resumeSuspendedSessions` call
+// `PermissionMode.revertAll` again rather than the cached `revertRuns`, and the live run's arming is undone.
+describe("work admitted at boot, before startup recovery resumes anything", () => {
+  const bootRows = [
+    { name: "a prompt sent at boot runs in the mode the killed run's undo restores", rearm: false },
+    { name: "a run armed after the boot's undo keeps its arming through the resume", rearm: true },
+  ] as const
+  for (const row of bootRows)
+    it.live(
+      row.name,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {})
+
+          // The first server: a run selects bypass and is killed before it sends any prompt.
+          const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const before = yield* Scope.make()
+          const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+          const created = yield* Context.get(running, Session.Service).create({
+            location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          yield* selecting.select({ sessionID: created.id, mode: "bypass", source: "api", scope: "run" })
+          yield* Scope.close(before, Exit.void)
+
+          const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const after = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+          const again = Context.get(restarted, Session.Service)
+          const db = Context.get(restarted, Database.Service).db
+          const restart = Context.get(restarted, SessionRestart.Service)
+          const modes = yield* Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          expect((yield* armed(db, created.id))?.run).toEqual({ mode: "default", allow_bypass: true, moved: false })
+
+          // What each entry point waits for before it serves.
+          yield* restart.revertRuns
+          expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
+
+          if (row.rearm) {
+            yield* modes.select({ sessionID: created.id, mode: "bypass", source: "api", scope: "run" })
+            yield* restart.resumeSuspendedSessions
+            expect(yield* armed(db, created.id)).toEqual({
+              run: { mode: "default", allow_bypass: true, moved: false },
+              mode: "bypass",
+            })
+            expect((yield* modes.state(created.id)).mode).toBe("bypass")
+            return
+          }
+
+          const observed: Permission.Mode[] = []
+          yield* second.push(
+            Stream.fromEffect(
+              modes.resolve(created.id).pipe(
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+          )
+          yield* again.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+          yield* second.wait(1).pipe(Effect.timeout("30 seconds"))
+          yield* again.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+          expect(observed).toEqual(["default"])
+          const events = yield* eventRows(db, created.id)
+          const revert = events.find((event) => event.type === MODE_EVENT && event.data.source === "revert")
+          const started = events.find((event) => event.type === STARTED_EVENT)
+          expect(revert?.seq).toBeLessThan(started?.seq ?? -1)
+        }),
+      60_000,
+    )
+})

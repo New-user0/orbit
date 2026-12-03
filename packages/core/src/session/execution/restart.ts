@@ -47,6 +47,13 @@ export interface Interface {
    * the resume path leaves the same orphaned claim for the next boot.
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
+  /**
+   * Undoes every run's selection of the mode that a stopped server left armed (`PermissionMode.revertAll`): the runs
+   * that made them ended with it. A server that recovers awaits this before it admits any request, and forks only
+   * `resumeSuspendedSessions`, so no prompt runs in a mode a dead run left behind. It runs once per service: later calls,
+   * `resumeSuspendedSessions`'s own among them, wait for that one and undo nothing armed since by this server's runs.
+   */
+  readonly revertRuns: Effect.Effect<void>
 }
 
 /**
@@ -75,13 +82,15 @@ export const layer = (options?: Options) =>
       const store = yield* SessionStore.Service
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
-      const undo = {
-        bus,
-        db: (yield* Database.Service).db,
-        policy: yield* ManagedPolicy.Service,
-        host: yield* PermissionMode.Probe,
-        locations: yield* LocationServiceMap.Service,
-      }
+      const revertRuns = yield* Effect.cached(
+        PermissionMode.revertAll({
+          bus,
+          db: (yield* Database.Service).db,
+          policy: yield* ManagedPolicy.Service,
+          host: yield* PermissionMode.Probe,
+          locations: yield* LocationServiceMap.Service,
+        }),
+      )
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
@@ -214,9 +223,11 @@ export const layer = (options?: Options) =>
       })
 
       return Service.of({
+        revertRuns,
         resumeSuspendedSessions: Effect.gen(function* () {
-          // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind.
-          yield* PermissionMode.revertAll(undo)
+          // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind. A
+          // server that awaited it before serving finds it done.
+          yield* revertRuns
           const active = yield* execution.active
           const pending = yield* jobs.pendingBackground
           const children = pending.flatMap((background) =>
