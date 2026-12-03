@@ -3253,6 +3253,55 @@ and `select` of bypass needs a session created in bypass or with `allowBypass`.
 **What to do:** If the server runs as root inside a sandbox, set `ORBIT_SANDBOXED=1` in its environment. Otherwise
 nothing; to turn a mode off, add a `permission.mode` statement or the managed key.
 
+### Bypass, accept-edits and don't-ask now change how a request is answered
+
+Before, a session's mode was kept but, apart from plan, did not change any answer. Now Permission reads the mode of the
+session's top-level session at each check, so a subagent follows a mode selected while it runs. Rules are never
+rewritten; the mode decides at the moment of the check.
+
+- **Bypass** allows a call that would only be asked because nobody decided it: no rule matched, the built-in question
+  for a folder outside the project asked, or a rule of the default posture asked. It still asks for an ask rule that you,
+  a project, an agent definition or a session wrote (the built-in `.env` asks included), a managed ask, an ask a plugin
+  hook adds, a tool that waits for a person (`AskUserQuestion`), and a place that a link in a folder you have not
+  trusted leads out to. Deny rules still deny. Once policy turns bypass off, a session kept in bypass allows nothing
+  more at its next check, even before its move to default is recorded.
+- **Accept-edits** allows the same kind of question only for an edit (Edit, Write, NotebookEdit, Patch) whose every
+  place, followed through links, is in the session's folder or the project's worktree, and for a shell command made of
+  `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and an in-place `sed` substitution alone (in PowerShell, `Set-Content`,
+  `Add-Content`, `Clear-Content` and `Remove-Item`), with arguments that can be read before it runs and every place
+  it names inside. A command list that mixes in any other command, even a read-only one, is asked as before. The question
+  for a folder outside the project is never answered by accept-edits, and a worktree that is the root of a drive counts
+  as no working directory.
+- **Don't-ask** refuses whatever would still be asked once the plugin hooks and the managed rules have spoken, with a
+  message naming the mode that the model reads as the tool's result. Nobody is asked and no question is created. A
+  plugin hook's allow of a call that no rule asks about still runs it.
+- **Default** and **plan** answer as before. Plan keeps its rules until a later change.
+
+Two more changes come with this:
+
+- A `permission.evaluate` plugin hook that sets `allow` no longer allows a call that an ask rule someone wrote covers, in
+  any mode. Before, the hook's allow won over such a rule. A hook's allow still answers the question no rule wrote.
+- When a top-level session's mode or agent changes (a selection, leaving or entering plan, a move to default by policy),
+  each question still pending in its family is decided again, plugin hooks included. One that is now allowed is
+  answered as approved once, and closes for clients like a reply; one that would now be refused, or still asks, stays
+  for the person. A person's reply and this re-check never both answer the same question.
+
+`Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
+older than this leaves it out.
+
+Orbit's default rules still allow almost every call without a question, so for now bypass mostly answers the question
+for a folder outside the project, and accept-edits an edit or file-system command that no rule speaks to.
+
+**Affects:** people who use bypass, accept-edits or don't-ask; plugin authors whose `permission.evaluate` hook sets
+`allow` to override an `ask` rule; clients and SDK callers that read permission requests (the new `mode`); and code
+built on `@orbit/core`: `Permission.AssertInput` takes `traits` and `fileEdit`, a check names its tool's traits or
+takes them from the running tool call (`Permission.CallTraits`), and a check with neither is never lifted by a mode.
+`ShellPaths.Facts.fileEdit` is now true only for the command lists above, and true for an in-place `sed`
+substitution.
+
+**What to do:** Nothing for most setups. A plugin that relied on its hook's allow to lift your own ask rule should ask
+you to remove or narrow that rule instead.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
