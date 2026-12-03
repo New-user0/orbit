@@ -3616,6 +3616,27 @@ default one, the folder it was started in (`packages/server/test/location-direct
 
 **What to do:** Send an absolute path, resolved in the process that knows which folder it means.
 
+### Revoking a grant by name, and a terminal for an unknown session, take only an absolute folder
+
+`POST /api/trust/revoke` (`trust.revoke`, which `orb trust --revoke` calls to end a grant by name) now refuses a
+`directory` that is not absolute by the rule of a Location's folder above, with a 400 `InvalidRequestError` and
+`field: "directory"`, and ends no grant. Before, a relative name was matched against the grants as if it were read from
+the server process's own folder, so `{"directory": "repo"}` ended the grant of `repo` in the folder the server ran in.
+An absolute name is matched as before, by name and without the disk. `orb trust` sends an absolute folder, so its use
+is unchanged.
+
+`POST /api/experimental/session/{sessionID}/terminal` for a session the server does not know already refused a `cwd`
+that is not absolute. On Windows it now also refuses `\x`, `/x`, `C:x` and the `\\?\` and `\\.\` device forms, which
+it read from the server's own drive, and every terminal refuses a `cwd` the file system does not take (one too long for
+it), with a 400 `InvalidRequestError` and `field: "cwd"` instead of a server error
+(`packages/server/test/location-directory.test.ts`, 'revokes a stored grant only by a folder named absolutely, never by
+one read from the server's own folder' and 'starts a terminal for a session the server does not know only in a folder
+named absolutely').
+
+**Affects:** HTTP clients that revoke a grant or start a terminal by a relative, root-relative or drive-relative name.
+
+**What to do:** Send an absolute path.
+
 ### The trust store answers untrusted for a folder name the file system refuses
 
 `WorkspaceTrust.status`, `grant` and `revoke` in `@orbit/core` now answer that a folder is not trusted, log one line,

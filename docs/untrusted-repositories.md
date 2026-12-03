@@ -2134,6 +2134,15 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `ConfigDiscovery.discover` uses only an absolute one, with one log line for any other
   (`packages/cli/test/config-file-base.test.ts`, `packages/cli/test/env.test.ts`,
   `packages/core/test/config/config-file-base.test.ts`).
+- Two server doors name a folder without naming a Location, and meet the same rule. `trust.revoke` matches a stored
+  grant by name, so it refuses a `directory` that `FSUtil.fullyAbsolute` does not call absolute with a 400 before any
+  grant is matched (`packages/server/src/handlers/location.ts`). `persistentPty.create` for a session the server does
+  not know takes only a `cwd` that `FSUtil.fullyAbsolute` calls absolute, so on Windows not `\x`, `C:x` or a device
+  form, which it would read from the server's own drive, and every terminal's resolved `cwd` passes the check of
+  `Location.directory` before the trust check (`packages/server/src/handlers/persistent-pty.ts`). Proof:
+  `packages/server/test/location-directory.test.ts` 'revokes a stored grant only by a folder named absolutely, never by
+  one read from the server's own folder' and 'starts a terminal for a session the server does not know only in a folder
+  named absolutely', with the server in `cwd-trap`.
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**

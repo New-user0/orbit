@@ -39,19 +39,14 @@ export const sessionInfo = Effect.fnUntraced(function* (sessions: Session.Interf
 })
 
 /**
- * The folder a request names for a Location, checked once here. The server's own working folder is no base for a name
- * that is not absolute, so such a name, and one no file system takes, is refused with a 400 (class 3, class 13).
+ * The folder a request names for a Location, or in the request's `field`, checked once here. The server's own working
+ * folder is no base for a name that is not absolute, so such a name, and one no file system takes, is refused with a
+ * 400 (class 3, class 13).
  */
-export const locationDirectory = (fs: FSUtil.Interface, directory: string) =>
+export const locationDirectory = (fs: FSUtil.Interface, directory: string, field = "location.directory") =>
   Location.directory(directory).pipe(
     Effect.provideService(FSUtil.Service, fs),
-    Effect.mapError(
-      (error) =>
-        new InvalidRequestError({
-          message: `Invalid location directory: ${error.reason}`,
-          field: "location.directory",
-        }),
-    ),
+    Effect.mapError((error) => new InvalidRequestError({ message: `Invalid ${field}: ${error.reason}`, field })),
   )
 
 /**

@@ -16,7 +16,8 @@ import { runProgram } from "../../core/test/fixture/run-program"
 // `repo`, so a relative name read from the server's folder would reach a real, trusted folder and be served. The
 // fixture trusts every folder, so only the Location check can refuse a row. A refused row must not load a Location or
 // create a session; the controls (an absolute folder, and no name at all, which is the server's own default Location)
-// are served.
+// are served. Two more doors name a folder without naming a Location, the revoke of a stored grant by its folder's name
+// and the cwd of a terminal for a session the server does not know, and they meet the same rule.
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-location-directory-")))
 const trap = path.join(root, "cwd-trap")
@@ -30,6 +31,8 @@ let base = ""
 function spawnServer() {
   return Bun.spawn([process.execPath, "run", fixture, path.join(root, "config")], {
     cwd: trap,
+    // A terminal that passes every check is handed to an orbit-pty that is not there, so no daemon starts.
+    env: { ...process.env, ORBIT_PTY_BIN: path.join(root, "orbit-pty-missing") },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -156,4 +159,71 @@ test("refuses a Location that is not an absolute folder at every door, and never
     [],
   )
   expect((await loaded()).filter((item) => item !== trap && item !== repo)).toEqual([])
+}, 120_000)
+
+const answerOf = async (response: Response) => {
+  const body = (await response.json().catch(() => null)) as { _tag?: string; field?: string } | unknown[] | null
+  if (Array.isArray(body)) return `${response.status} ${JSON.stringify(body)}`
+  return `${response.status} ${body?._tag} ${body?.field}`
+}
+
+test("revokes a stored grant only by a folder named absolutely, never by one read from the server's own folder", async () => {
+  const list = async () => {
+    const response = await request("/api/trust")
+    expect(response.status).toBe(200)
+    return ((await response.json()) as { directory: string }[]).map((grant) => grant.directory)
+  }
+  expect((await request(`/api/location/trust?${query(repo)}`, { body: { trust: true, persist: true } })).status).toBe(
+    200,
+  )
+  expect(await list()).toEqual([repo])
+
+  // A name that is not absolute is refused before any grant is matched. An absolute one that matches no grant, though
+  // no file system takes it, ends none, since a grant is matched by name without the disk. No row ends the grant of
+  // `repo`, which a relative name read from the server's own folder would match.
+  const answers: { row: string; answer: string }[] = []
+  for (const row of rows)
+    answers.push({
+      row: row.name,
+      answer: await answerOf(await request("/api/trust/revoke", { body: { directory: row.directory } })),
+    })
+  const absolute = ["a part no file system takes", "40,000 characters", "NUL"]
+  expect(answers).toEqual(
+    rows.map((row) => ({
+      row: row.name,
+      answer: absolute.includes(row.name) ? "200 []" : "400 InvalidRequestError directory",
+    })),
+  )
+  expect(await list()).toEqual([repo])
+
+  // The control: the folder named absolutely, as it is listed, ends its grant.
+  expect(await answerOf(await request("/api/trust/revoke", { body: { directory: repo } }))).toBe(
+    `200 ${JSON.stringify([repo])}`,
+  )
+  expect(await list()).toEqual([])
+}, 120_000)
+
+test("starts a terminal for a session the server does not know only in a folder named absolutely", async () => {
+  const create = async (cwd: string, sessionID: string = Session.ID.create()) =>
+    answerOf(
+      await request(`/api/experimental/session/${sessionID}/terminal`, {
+        body: { args: [], cwd, title: "terminal", env: {} },
+      }),
+    )
+  // The controls: an absolute trusted folder passes every check and reaches orbit-pty, which is not there, and the
+  // filesystem root, which is never trusted without a grant, reaches the trust check.
+  expect(await create(repo)).toStartWith("503 ServiceUnavailableError")
+  expect(await create(path.parse(trap).root)).toStartWith("403 UntrustedFolderError")
+
+  const answers: { row: string; answer: string }[] = []
+  for (const row of rows) answers.push({ row: row.name, answer: await create(row.directory) })
+  expect(answers).toEqual(rows.map((row) => ({ row: row.name, answer: "400 InvalidRequestError cwd" })))
+
+  // A session's terminal reads a relative cwd from the session's folder, and one no file system takes is refused there
+  // too, where the session's own folder is the control.
+  const owned = await request("/api/session", { body: { location: { directory: repo } } })
+  expect(owned.status).toBe(200)
+  const sessionID = ((await owned.json()) as { data: { id: string } }).data.id
+  expect(await create(".", sessionID)).toStartWith("503 ServiceUnavailableError")
+  expect(await create("a".repeat(40_000), sessionID)).toBe("400 InvalidRequestError cwd")
 }, 120_000)
