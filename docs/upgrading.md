@@ -3219,11 +3219,16 @@ before it ends stay inside it. Sending the run's selection again while one is wa
 target and belongs to that same busy period, so it is undone with it. A server that shuts down, or stops, before the
 busy period ends keeps the selection until it next starts, and that start undoes every such selection before it
 resumes any work. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
-it is never overwritten, even when it selects plan or the mode the run already set. If organization policy turns
-bypass off before the undo is written, at the busy period's end or at the next server start, the undo puts back
-default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off, as
-starting a session does. A run that selects a mode and is stopped before it sends any prompt, while the server keeps
-running, leaves the selection in place until the session's next busy period ends.
+it is never overwritten, even when it selects plan or the mode the run already set. The undo puts back only what the
+server allows at the moment it is written, at the busy period's end or at the next server start, decided as starting a
+session decides it. When the server refuses bypass then, because it runs as root without `ORBIT_SANDBOXED`, because the
+managed settings set `disable_bypass_permissions` or a `permission.mode` statement that denies bypass or cannot be read,
+or because a `permission.mode` statement in the config the session's folder reads denies bypass, the undo puts back
+default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off. Lifting
+that reason later puts back neither. A target of auto is undone to default. When the folder's config cannot be read at
+that moment, none of its statements applies to the undo, and the server logs one line. A run that selects a mode and is
+stopped before it sends any prompt, while the server keeps running, leaves the selection in place until the session's
+next busy period ends.
 
 **Affects:** code built on `@orbit/core` that selects a mode for a headless run.
 
