@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { Effect } from "effect"
 import type { OrbitClient } from "@orbit/client/promise"
-import { bypassDecision, MANAGED_BYPASS_NOTICE, printBypassNotice } from "../src/util/managed-bypass"
+import { bypassDecision, BYPASS_REFUSED_NOTICE, printBypassNotice } from "../src/util/managed-bypass"
 
-// Managed settings that turn the mode off, and a server that cannot say, drop the mode with a notice. Dropping it is
+// A server that turns the mode off, and one that cannot say, drop the mode with a notice. Dropping it is
 // never wider than the request (class 7): the run keeps asking, and a question nobody can answer is declined.
 const server = (effective: () => Promise<unknown>) => ({ config: { effective } }) as unknown as OrbitClient
 
@@ -34,7 +34,7 @@ for (const row of [
 test("drops the mode when the server says bypass is off, and keeps it when it says on", async () => {
   expect(await decide(server(() => Promise.resolve({ permissions: { bypass: false } })))).toEqual({
     auto: false,
-    notice: MANAGED_BYPASS_NOTICE,
+    notice: BYPASS_REFUSED_NOTICE,
   })
   expect(await decide(server(() => Promise.resolve({ permissions: { bypass: true } })))).toEqual({
     auto: true,

@@ -91,9 +91,10 @@ class Paused extends Error {}
 
 const BUDGET_GATE = "budget"
 
-// What the agent of an `auto` node is told when managed settings turned the mode off.
-const MANAGED =
-  "Skipping permission prompts is turned off by your organization's managed settings, so this request was rejected."
+// What the agent of an `auto` node is told when the server does not leave the mode open. The server answers only yes or
+// no, for its managed keys, a `permission.mode` statement of any scope or its root guard alike, so no one cause is named.
+const UNAVAILABLE =
+  "Skipping permission prompts is not available on this server (its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1), so this request was rejected."
 
 const REJECTED =
   "This workflow runs unattended and does not approve actions that need permission. Continue without this action, or explain what you would need."
@@ -189,10 +190,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   const used = new Set<string>()
   const policies = new Map<string, Policy>()
-  // Managed settings can turn bypass off. It is read once per run, so an `auto` policy anywhere in it (a node, a team
+  // The server can turn bypass off. It is read once per run, so an `auto` policy anywhere in it (a node, a team
   // member, the run's default) is downgraded here and nowhere else.
   const bypass = options.client && !source ? await bypassAllowed(options.client, options.directory) : true
-  const policy = (wanted: "reject" | "auto"): Policy => (wanted === "auto" && !bypass ? "managed" : wanted)
+  const policy = (wanted: "reject" | "auto"): Policy => (wanted === "auto" && !bypass ? "unavailable" : wanted)
   const listener = new AbortController()
   if (options.client && !source) void answerPermissions(options.client, policies, listener.signal)
   log(`${source ? `replaying ${source.id} as` : previous ? "resuming" : "started"} ${id}`)
@@ -885,11 +886,11 @@ async function pool<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency: numb
   return results
 }
 
-// `managed` is an `auto` policy that managed settings turned into a rejection with its own feedback.
-type Policy = "reject" | "auto" | "managed"
+// `unavailable` is an `auto` policy that the server's refusal of the mode turned into a rejection with its own feedback.
+type Policy = "reject" | "auto" | "unavailable"
 
-// Whether the server's managed settings leave the mode that approves every ask open. A server that cannot say, or does
-// not report it, counts as closed: a run then rejects what an `auto` node asks for instead of approving it.
+// Whether the server leaves the mode that approves every ask open. A server that cannot say, or does not report it,
+// counts as closed: a run then rejects what an `auto` node asks for instead of approving it.
 async function bypassAllowed(client: OrbitClient, directory: string) {
   const effective = await client.config.effective({ location: { directory } }).catch(() => undefined)
   return effective?.permissions?.bypass === true
@@ -912,7 +913,7 @@ async function answerPermissions(client: OrbitClient, policies: Map<string, Poli
         sessionID: event.data.sessionID,
         requestID: event.data.id,
         decision: policy === "auto" ? "once" : "reject",
-        ...(policy === "reject" ? { message: REJECTED } : policy === "managed" ? { message: MANAGED } : {}),
+        ...(policy === "reject" ? { message: REJECTED } : policy === "unavailable" ? { message: UNAVAILABLE } : {}),
       })
       .catch(() => undefined)
   }

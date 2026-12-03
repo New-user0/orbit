@@ -10,7 +10,7 @@ export type PermissionMode = "prompt" | "autoaccept"
 
 /**
  * The permission mode in force. Auto-accept is what was asked for (the --auto flag or the setting) only while the
- * server says that managed settings leave it open. It starts as prompt, stays at the last answer when a later read
+ * server says it leaves it open. It starts as prompt, stays at the last answer when a later read
  * fails, and a server that does not report it counts as refusing, so a guess never skips a prompt. When auto-accept was
  * asked for and is refused, a toast says so once.
  */
@@ -37,7 +37,8 @@ export function createPermissionMode(input: {
     if (told || input.requested() !== "autoaccept" || answer() !== "closed") return
     told = true
     input.toast.show({
-      message: "Auto-accept is turned off by your organization's managed settings, so permission prompts stay on.",
+      message:
+        "Auto-accept is not available on this server: its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1. Permission prompts stay on.",
       variant: "warning",
     })
   })

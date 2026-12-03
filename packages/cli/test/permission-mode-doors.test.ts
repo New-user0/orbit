@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { Orbit } from "@orbit/client/promise"
 import { Effect } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { embeddedServer } from "../../server/test/fixture/embedded"
 import { startServer } from "../../server/test/fixture/server"
+import { BYPASS_REFUSED_NOTICE, bypassDecision } from "../src/util/managed-bypass"
 
 // permissions-5c T-doors (class 12): every door that sets a permission mode asks the server's one availability, so an
 // unavailable mode is refused or degraded the same way through each. A live row reaches a real server on a port-0 address
@@ -123,6 +126,44 @@ describe("every door that sets a mode refuses an unavailable one", () => {
       }).pipe(Effect.scoped),
     )
 
+  // What `orb`, `run`, `loop`, flow and eval print for a refused --auto, --yolo or --dangerously-skip-permissions (class
+  // 13), asked of a real server as `bypassDecision` asks it. The server answers only yes or no, and its no covers the root
+  // guard and a `permission.mode` statement of any scope as well as the managed keys, so the notice blames no single cause
+  // (not the organization's managed settings for a refusal they did not make) and names the root guard's remedy. Mutation:
+  // print the notice that blames managed settings, or drop the remedy from it, and every refused row fails.
+  const refusals = [
+    {
+      name: "the user's permission.mode deny",
+      start: overHttp({ project: {}, user: { experimental: { policies: [deny("bypass")] } } }),
+      refused: true,
+    },
+    {
+      name: "the project's permission.mode deny",
+      start: overHttp({ project: { experimental: { policies: [deny("bypass")] } } }),
+      refused: true,
+    },
+    { name: "a server that runs as root outside a sandbox", start: asRoot({}), refused: true },
+    {
+      name: "managed disable_bypass_permissions",
+      start: overHttp({ project: {}, managed: { disable_bypass_permissions: true } }),
+      refused: true,
+    },
+    // Controls (class 14): nothing refuses, and a root server that says it runs in a sandbox.
+    { name: "no policy", start: overHttp({ project: {} }), refused: false },
+    { name: "a root server in a sandbox", start: asRoot({ ORBIT_SANDBOXED: "1" }), refused: false },
+  ]
+  for (const row of refusals)
+    it.live(`the bypass notice a client prints for ${row.name}`, () =>
+      Effect.gen(function* () {
+        const started = yield* row.start
+        const decision = yield* bypassDecision(started.client, started.repo, true)
+        if (!row.refused) return expect(decision).toEqual({ auto: true, notice: undefined })
+        expect(decision).toEqual({ auto: false, notice: BYPASS_REFUSED_NOTICE })
+        expect(decision.notice).not.toMatch(/managed settings/i)
+        expect(decision.notice).toContain("runs as root without ORBIT_SANDBOXED=1")
+      }).pipe(Effect.scoped),
+    )
+
   test.todo(
     "Session.create with a requested mode over HTTP: 403 managed, 400 unsupported or environment (clients-ux-18)",
   )
@@ -138,3 +179,30 @@ describe("every door that sets a mode refuses an unavailable one", () => {
   test.todo("an agent's permission_mode for a subagent (permissions-7)")
   test.todo("orb mcp serve (clients-ux-51)")
 })
+
+/** A client of a real server over HTTP, as the `orb` doors reach one. */
+function overHttp(input: Parameters<typeof server>[0]) {
+  return server(input).pipe(
+    Effect.map((started) => ({
+      client: Orbit.make({ baseUrl: started.base, headers: started.headers }),
+      repo: started.repo,
+    })),
+  )
+}
+
+/** A client of a server whose own process is root on Linux with `env`, through the one probe the server reads. */
+function asRoot(env: Record<string, string>) {
+  return Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("orbit-mode-doors-root-")).path
+    const repo = path.join(root, "repo")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(repo, { recursive: true })
+      const init = Bun.spawn(["git", "init", "--quiet", repo], { stdout: "ignore", stderr: "ignore" })
+      expect(await init.exited).toBe(0)
+    })
+    const handler = yield* embeddedServer(root, { platform: "linux", uid: 0, env })
+    const fetch = ((url: string | URL | Request, init?: RequestInit) =>
+      handler(new Request(url, init))) as typeof globalThis.fetch
+    return { client: Orbit.make({ baseUrl: "http://orbit.local", fetch }), repo }
+  })
+}

@@ -7,19 +7,11 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
-import { App } from "@orbit/core/app"
-import { Bus } from "@orbit/core/bus"
-import { Database } from "@orbit/core/database/database"
-import { Watcher } from "@orbit/core/filesystem/watcher"
-import { ModelsDev } from "@orbit/core/models-dev"
 import { PermissionMode } from "@orbit/core/permission/mode"
-import { WorkspaceTrust } from "@orbit/core/workspace-trust"
-import { Global } from "@orbit/util/global"
-import { Context, Effect, Layer } from "effect"
-import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
+import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
-import { createEmbeddedRoutes } from "../src/routes"
+import { embeddedServer } from "./fixture/embedded"
 
 setDefaultTimeout(30_000)
 
@@ -30,37 +22,12 @@ const bypassOn = (probe: PermissionMode.Process) =>
       const root = (yield* tmpdirScoped("orbit-config-root-")).path
       const project = path.join(root, "project")
       yield* Effect.promise(async () => {
-        await Promise.all(
-          ["home", "config", "managed", "project"].map((name) => fs.mkdir(path.join(root, name), { recursive: true })),
-        )
+        await fs.mkdir(project, { recursive: true })
         const init = Bun.spawn(["git", "init", "--quiet", project], { stdout: "ignore", stderr: "ignore" })
         expect(await init.exited).toBe(0)
         await Bun.write(path.join(project, "orbit.json"), JSON.stringify({ permission_mode: "bypass" }))
       })
-      const context = yield* Layer.build(
-        createEmbeddedRoutes({ managed: { directory: path.join(root, "managed") } }, [
-          Global.node.replace(
-            Global.layerWith({
-              home: path.join(root, "home"),
-              config: path.join(root, "config"),
-              data: path.join(root, "data"),
-              cache: path.join(root, "cache"),
-              state: path.join(root, "state"),
-              tmp: path.join(root, "tmp"),
-            }),
-          ),
-          Database.node.replace(Database.configured({ path: ":memory:" })),
-          App.node.replace(App.node),
-          Bus.node.replace(Bus.node),
-          ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
-          Watcher.node.replace(Watcher.configured({ enabled: false })),
-          WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
-          PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(probe))),
-        ]).pipe(Layer.provide(HttpServer.layerServices)),
-      )
-      const handler = Context.get(context, HttpRouter.HttpRouter)
-        .asHttpEffect()
-        .pipe(HttpEffect.toWebHandlerWith(context))
+      const handler = yield* embeddedServer(root, probe)
       const url = new URL("http://orbit.local/api/config/effective")
       url.searchParams.set("location[directory]", project)
       const reported = yield* Effect.promise(async () => {

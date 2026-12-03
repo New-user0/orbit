@@ -15582,7 +15582,7 @@
             "properties": {
               "bypass": {
                 "type": "boolean",
-                "description": "Whether the mode that skips permission prompts may be selected. False when organization-managed settings set disable_bypass_permissions."
+                "description": "Whether a session asked for in the mode that skips permission prompts could run in it. False when organization-managed settings set disable_bypass_permissions or cannot be read, when a permission.mode policy statement of any scope denies bypass, and when the server runs as root outside Windows without ORBIT_SANDBOXED=1."
               },
               "always": {
                 "type": "boolean",
@@ -15591,7 +15591,7 @@
             },
             "required": ["bypass", "always"],
             "additionalProperties": false,
-            "description": "What organization-managed settings leave open about permission prompts. Absent from a server that predates it, which clients read as bypass refused."
+            "description": "What the server leaves open about permission prompts. Absent from a server that predates it, which clients read as bypass refused."
           },
           "plugins": {
             "type": "object",

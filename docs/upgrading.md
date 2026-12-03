@@ -3235,8 +3235,12 @@ restores no mode, and bypass can be selected again on a session that may use it.
 managed settings when it starts, so the first session it creates already obeys them.
 
 The `warning` line that `--format json` and `stream-json` print when managed settings refuse `--auto` or `--yolo` now
-writes U+2028, U+2029 and other control characters as escapes, so it stays one line. What each client shows for a
-refusal comes with its own change.
+writes U+2028, U+2029 and other control characters as escapes, so it stays one line. Since `bypass` in
+`config.effective` is now false for each of these reasons, the notice that `orb`, `orb run`, `orb loop`, flow and eval
+print, the TUI's auto-accept toast and the feedback a flow `auto` node gets no longer say that the organization's managed
+settings turned bypass off: they say the server does not allow it, because its settings or its organization's policy
+turn it off or it runs as root without `ORBIT_SANDBOXED=1`. Showing the server's own reason for a refusal comes with each
+client's change.
 
 **Affects:** servers that run as root, organizations that manage settings, people whose config sets
 `"permission_mode": "auto"`, and code built on `@orbit/core`: `PermissionMode.UnavailableError` has the new fields,

@@ -60,7 +60,7 @@ async function render(input: { answer: () => Response | Promise<Response>; reque
 const answering = (permissions?: { bypass: boolean; always: boolean }) => () =>
   json({ compatibility: true, ...(permissions ? { permissions } : {}) })
 
-test("keeps auto-accept when managed settings leave it open, and says nothing", async () => {
+test("keeps auto-accept when the server leaves it open, and says nothing", async () => {
   const setup = await render({ answer: answering({ bypass: true, always: true }), requested: "autoaccept" })
   try {
     await wait(() => setup.mode() === "autoaccept", 3_000, "auto-accept")
@@ -71,13 +71,18 @@ test("keeps auto-accept when managed settings leave it open, and says nothing", 
   }
 })
 
-test("forces prompt and says why, once, when managed settings turn bypass off", async () => {
+// The server's no covers its root guard and a `permission.mode` statement of any scope as well as the managed keys, so
+// the toast blames no single cause and names the root guard's remedy (class 13). Mutation: say that the organization's
+// managed settings turned it off, and this fails.
+test("forces prompt and says why, once, when the server turns bypass off", async () => {
   const setup = await render({ answer: answering({ bypass: false, always: true }), requested: "autoaccept" })
   try {
     await wait(() => setup.toasts.length > 0, 3_000, "the toast")
     expect(setup.mode()).toBe("prompt")
     expect(setup.toasts).toHaveLength(1)
-    expect(setup.toasts[0]).toContain("managed settings")
+    expect(setup.toasts[0]).toContain("Auto-accept is not available on this server")
+    expect(setup.toasts[0]).toContain("runs as root without ORBIT_SANDBOXED=1")
+    expect(setup.toasts[0]).not.toMatch(/managed settings/i)
   } finally {
     setup.destroy()
   }
@@ -128,7 +133,7 @@ test("counts a server that does not report it, or fails, as refusing", async () 
   }
 })
 
-test("draws the managed-bypass toast on screen", async () => {
+test("draws the refused-bypass toast on screen", async () => {
   const events = createEventStream()
   const calls = createFetch(
     (url) => (url.pathname === "/api/config/effective" ? answering({ bypass: false, always: true })() : undefined),
@@ -162,19 +167,18 @@ test("draws the managed-bypass toast on screen", async () => {
     await wait(() => connected?.() === true, 3_000, "the event stream")
     const started = Date.now()
     let frame = ""
-    while (!frame.includes("managed") && Date.now() - started < 3_000) {
+    while (!frame.includes("Auto-accept") && Date.now() - started < 3_000) {
       await Bun.sleep(20)
       await setup.renderOnce()
       frame = setup.captureCharFrame()
     }
-    expect(frame).toContain("Auto-accept is turned off")
-    expect(frame).toContain("managed settings")
+    expect(frame).toContain("Auto-accept is not available")
   } finally {
     setup.renderer.destroy()
   }
 })
 
-test("does not mention managed settings when prompt was what was asked for", async () => {
+test("says nothing about auto-accept when prompt was what was asked for", async () => {
   const setup = await render({ answer: answering({ bypass: false, always: false }), requested: "prompt" })
   try {
     expect(setup.mode()).toBe("prompt")
