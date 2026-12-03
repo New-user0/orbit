@@ -672,6 +672,12 @@ describe("SessionOutput.progress", () => {
       })
       .run()
       .pipe(Effect.orDie)
+    // Only a response is a hand-in: a row of another type is left out even when it carries the tool's part.
+    yield* s.db
+      .insert(SessionMessageTable)
+      .values({ ...last, id: `${last.id}user` as never, type: "user", seq: last.seq + 2_000 })
+      .run()
+      .pipe(Effect.orDie)
     expect((yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)).toEqual(rows.map((row) => row.id))
   })
 
