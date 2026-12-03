@@ -1440,8 +1440,9 @@ describe("SessionTransfer", () => {
         title: "Exported",
         location,
         metadata: { channel: "C123" },
-        permissions: [{ action: "edit", resource: "*", effect: "deny" }],
       })
+      // A file's session rules are not imported, so the person's own config decides (session-transfer.test.ts).
+      expect(imported.permissions ?? []).toEqual([])
       expect(imported.time).toMatchObject({
         updated: DateTime.makeUnsafe(1_000),
         idle: DateTime.makeUnsafe(200),

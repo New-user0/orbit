@@ -1,3 +1,4 @@
+import { json, plain } from "@orbit/flow/plain"
 import { ClientError, Orbit, type SessionStatsInfo } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { TokenUsage } from "@orbit/schema/token-usage"
@@ -7,7 +8,7 @@ import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
-import { errorMessage } from "../../util/error"
+import { printError } from "../../util/error"
 
 const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Commands.commands.stats>) {
   const days = Option.getOrUndefined(input.days)
@@ -44,7 +45,7 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
     ),
   )
   const output = input.json
-    ? JSON.stringify(stats, null, 2)
+    ? json(stats)
     : renderStats(stats, {
         label: range.label,
         scope: project === undefined ? "all projects" : project === "." ? "current project" : "selected project",
@@ -60,12 +61,7 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
 
 export default Runtime.handler(Commands.commands.stats, (input) =>
   handler(input).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )
 
@@ -217,7 +213,7 @@ function renderModels(stats: SessionStatsInfo, limit: number, width: number) {
       "MODELS",
       ...models.flatMap((item) => [
         truncate(
-          `${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`,
+          plain(`${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`),
           width,
         ),
         `  ${formatNumber(TokenUsage.total(item.tokens))} tokens · ${formatNumber(item.steps)} steps · $${item.cost.toFixed(2)}`,
@@ -229,7 +225,7 @@ function renderModels(stats: SessionStatsInfo, limit: number, width: number) {
     tableHeader("model", "tokens", "steps", "cost"),
     ...models.map((item) =>
       tableRow(
-        `${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`,
+        plain(`${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`),
         formatNumber(TokenUsage.total(item.tokens)),
         formatNumber(item.steps),
         `$${item.cost.toFixed(2)}`,
@@ -250,7 +246,7 @@ function renderTools(stats: SessionStatsInfo, limit: number, width: number) {
       ...tools.flatMap((tool) => {
         const terminal = tool.succeeded + tool.failed
         return [
-          truncate(tool.name, width),
+          truncate(plain(tool.name), width),
           `  ${formatNumber(tool.calls)} calls · ${terminal === 0 ? "-" : formatPercent((tool.failed / terminal) * 100)} error · ${tool.durationP50 === undefined ? "-" : formatDuration(tool.durationP50)} p50`,
         ]
       }),
@@ -264,7 +260,7 @@ function renderTools(stats: SessionStatsInfo, limit: number, width: number) {
     ...tools.map((tool) => {
       const terminal = tool.succeeded + tool.failed
       return tableRow(
-        tool.name,
+        plain(tool.name),
         formatNumber(tool.calls),
         terminal === 0 ? "-" : formatPercent((tool.failed / terminal) * 100),
         tool.durationP50 === undefined ? "-" : formatDuration(tool.durationP50),

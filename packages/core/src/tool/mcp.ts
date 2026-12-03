@@ -87,6 +87,12 @@ export const layer = Layer.effect(
                       // The arguments the server receives, so an MCP call through Code Mode, whose caller is the Execute tool,
                       // is approved with what it sends.
                       metadata: { arguments: input ?? {} },
+                      // An MCP call is never read-only, whatever its server's hints say.
+                      traits: {
+                        readOnly: false,
+                        requiresUserInteraction: context.traits.requiresUserInteraction,
+                        mcp: true,
+                      },
                       sessionID: context.sessionID,
                       agent: context.agent,
                       source: {

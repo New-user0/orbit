@@ -59,7 +59,13 @@ const decodeOptions = { errors: "all", onExcessProperty: "ignore", propertyOrder
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
 const decodeRestrictions = Schema.decodeUnknownOption(ConfigManaged.Restrictions, decodeOptions)
 
-const flags = ["disable_bypass_permissions", "managed_permissions_only", "managed_hooks_only", "disable_hooks"] as const
+const flags = [
+  "disable_bypass_permissions",
+  "disable_auto_mode",
+  "managed_permissions_only",
+  "managed_hooks_only",
+  "disable_hooks",
+] as const
 const lists = {
   mcp: ["allow", "deny"],
   plugins: ["allow", "block", "marketplaces"],
@@ -419,10 +425,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // The override is the server's own option or environment. An empty or relative one would read the working folder,
-// which a repository supplies, so it is refused with one log line and the per-OS default applies.
+// which a repository supplies, and so would a root-relative or drive-relative one on Windows (class 4). It is refused
+// with one log line and the per-OS default applies.
 const resolveDirectory = Effect.fnUntraced(function* (override: string | undefined) {
   const requested = override ?? ManagedPath.override()
-  if (requested && path.isAbsolute(requested)) return requested
+  if (requested && ManagedPath.absolute(process.platform, requested)) return requested
   if (override !== undefined || requested)
     yield* Effect.logWarning("ignored a managed settings folder that is not an absolute path", {
       directory: requested,
@@ -471,6 +478,11 @@ export const layer = (options?: Options) =>
           ...(snapshot.restrictions.organization === undefined
             ? {}
             : { organization: snapshot.restrictions.organization }),
+          // A file or folder skipped whole may have restricted anything, so what depends on a restriction being off
+          // (bypass) reads it as on.
+          unreadable: snapshot.diagnostics.some(
+            (diagnostic) => diagnostic.path === "$" && diagnostic.kind === "invalid",
+          ),
         })
       const report = (snapshot: Snapshot) =>
         Effect.forEach(

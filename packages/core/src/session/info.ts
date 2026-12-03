@@ -10,8 +10,10 @@ import { SessionSchema } from "./schema.js"
 import type { SessionTable } from "./sql.js"
 import { PersistedRevert } from "@orbit/schema/session-revert"
 import { Money } from "@orbit/schema/money"
+import { Permission } from "@orbit/schema/permission"
 
 const decodeRevert = Schema.decodeUnknownSync(PersistedRevert)
+const isMode = Schema.is(Permission.Mode)
 
 export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.Info {
   return SessionSchema.Info.make({
@@ -51,6 +53,9 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
     subpath: row.path ? RelativePath.make(row.path) : undefined,
     metadata: row.metadata ?? undefined,
     permissions: row.permission ?? undefined,
+    // A mode this build does not know reads as default; `PermissionMode.resolve` is what logs it.
+    permissionMode: isMode(row.permission_mode) ? row.permission_mode : "default",
+    allowBypass: row.allow_bypass === true,
     revert: row.revert ? decodeRevert(row.revert) : undefined,
     outcome: row.idle_outcome ?? undefined,
     time: {

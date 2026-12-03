@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Formatter, Logger, Option, Schedule, Stream, type LogLevel } from "effect"
 import path from "path"
 import { Global } from "../global.js"
+import { json } from "../plain.js"
 import { runID } from "./shared.js"
 
 // One log file is shared by every orbit process on the machine and only ever appended to, so it
@@ -25,7 +26,7 @@ function formatter(id: string = runID()) {
       ...flatten(output.spans),
       ...flatten(output.annotations),
     ]
-      .map(([key, value]) => `${key}=${format(value)}`)
+      .map(([key, value]) => `${text(key)}=${format(value)}`)
       .join(" ")
   })
 }
@@ -53,7 +54,13 @@ function plain(input: unknown): input is Record<string, unknown> {
 
 function format(input: unknown) {
   const value = typeof input === "string" ? input : Formatter.format(input)
-  return /^[^\s="\\]+$/.test(value) ? value : JSON.stringify(value)
+  return text(value)
+}
+
+// A value is bare only when it is printable ASCII with no space, `=`, `"`, `\` or backtick. Any other value is JSON, so a
+// path from a repository cannot put a control or bidi character in the log file or on the terminal of --print-logs.
+function text(value: string) {
+  return /^[!#-<>-\[\]-_a-~]+$/.test(value) ? value : json(value)
 }
 
 export function file(local = true, channel = "local") {

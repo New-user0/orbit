@@ -298,6 +298,7 @@ export function normalize(input: unknown): Result {
     cleanup_period_days: Info.fields.cleanup_period_days,
     enterprise: Info.fields.enterprise,
     username: Info.fields.username,
+    permission_mode: Info.fields.permission_mode,
     snapshots: Info.fields.snapshots,
     compatibility: Info.fields.compatibility,
     memory: Info.fields.memory,

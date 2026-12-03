@@ -6,6 +6,7 @@ import { ChildProcess } from "effect/unstable/process"
 import { produce } from "immer"
 import { Shell } from "@orbit/schema/shell"
 import { AppProcess } from "@orbit/util/process"
+import { CommandSummary } from "@orbit/util/command-summary"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -433,12 +434,12 @@ const layer = (options: Options) =>
         // Fail closed: a sandbox the user asked for but cannot get must not quietly become an unsandboxed command.
         if (sandboxed.type === "missing")
           return yield* new AppProcess.AppProcessError({
-            command: invocation.command,
+            command: CommandSummary.program(invocation.shell, args.length),
             cause: new Error(`Shell sandboxing is enabled but ${sandboxed.tool} is not installed`),
           })
         if (sandboxed.type === "unsupported")
           return yield* new AppProcess.AppProcessError({
-            command: invocation.command,
+            command: CommandSummary.program(invocation.shell, args.length),
             cause: new Error(sandboxed.reason),
           })
         if (sandboxed.type === "unwrapped") yield* ManagedNetwork.unbound(network)
@@ -477,7 +478,13 @@ const layer = (options: Options) =>
                   ),
                 )
                 .pipe(
-                  Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                  Effect.mapError(
+                    (cause) =>
+                      new AppProcess.AppProcessError({
+                        command: CommandSummary.program(invocation.shell, args.length),
+                        cause,
+                      }),
+                  ),
                 )
               const command: Active = {
                 info: produce(info, (draft) => {
