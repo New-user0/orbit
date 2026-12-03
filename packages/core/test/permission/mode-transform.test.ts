@@ -954,8 +954,12 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
   // for an ask (the row whose hook refuses leaves a question pending); keep the allow the reading before the hooks gave
   // (every row begun in bypass or accept-edits runs); ask in default without handing the hooks the ask (the rows whose
   // hook refuses or answers the question ask); hand the hooks the new mode's answer after they refused (the bypass row
-  // whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask (the managed row runs).
-  // A managed ask binds in every mode but don't-ask, which refuses it, so the hooks are not asked again under it.
+  // whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask (`!fromRules ||` removed
+  // from `again` in `settle`: the row held over a managed ask runs); let a managed allow lift only what the hooks were
+  // handed before the hold (`handed === "ask"` read as `effect === "ask"` in `outcome`: the row begun in bypass under a
+  // managed allow asks in default). A managed ask binds in every mode but don't-ask, which refuses it, so the hooks are
+  // not asked again under it. A managed allow lifts the default ask the hooks are handed after the hold, as it lifts that
+  // ask when default was in force all along.
   const rows = [
     { from: "default", mode: "dont-ask", hook: "", held: "refused", next: "deny" },
     { from: "default", mode: "bypass", hook: "", held: "ran", next: "allow" },
@@ -968,14 +972,22 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
     { from: "bypass", mode: "default", hook: " that refuses a question", held: "refused", next: "ask" },
     { from: "bypass", mode: "default", hook: " that answers a question", held: "ran", next: "ask" },
     { from: "default", mode: "bypass", hook: " that refuses a question", held: "refused", next: "allow" },
-    { from: "default", mode: "bypass", hook: " over a managed ask", held: "asked in bypass", next: "allow" },
+    {
+      from: "default",
+      mode: "bypass",
+      hook: " over a managed ask",
+      managed: "ask",
+      held: "asked in bypass",
+      next: "allow",
+    },
+    { from: "bypass", mode: "default", hook: " under a managed allow", managed: "allow", held: "ran", next: "ask" },
   ] as const
   for (const row of rows)
     it.live(`${row.mode} selected while a child's check begun in ${row.from} waits in a hook${row.hook}`, () =>
       Effect.gen(function* () {
-        // The managed row asks about the held file in the managed layer, which no mode lifts.
+        // A managed row gives the held file its effect in the managed layer; the next file has none.
         const setup = yield* project(
-          row.hook === " over a managed ask" ? { managed: { permissions: [rule("Edit", "held.txt", "ask")] } } : {},
+          "managed" in row ? { managed: { permissions: [rule("Edit", "held.txt", row.managed)] } } : {},
         )
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
