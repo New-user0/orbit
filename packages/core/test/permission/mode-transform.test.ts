@@ -303,7 +303,9 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
   // The agent asks about every edit and command by a posture-marked rule, and the person's own rules let the folder
   // question for the two folders beside the project through, so an outside row reaches the edit's own question. Control:
   // the same rows in default ask. Mutation: decide containment with `startsWith` on the spelled path; the sibling-prefix
-  // rows (`repo-other` beside `repo`) then run.
+  // rows (`repo-other` beside `repo`) then run. A link in the project that leads to a folder that is not there (`dangling`)
+  // is decided where it would land (class 4). Mutations: decide a file tool's place without its leads (the dangling Write
+  // row is let through); decide the shell's places without where they really lead (the dangling shell rows run).
   type Row = {
     readonly name: string
     readonly tool: string
@@ -349,6 +351,12 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
       name: "Write through a link in the project that leads out",
       tool: "Write",
       input: () => ({ file_path: "out/w-link.txt", content: "x" }),
+      accept: "asked",
+    },
+    {
+      name: "Write through a link in the project that leads out to a folder that is not there",
+      tool: "Write",
+      input: () => ({ file_path: "dangling/w-dangling.txt", content: "x" }),
       accept: "asked",
     },
     {
@@ -422,6 +430,25 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
       input: (setup) => ({ command: `mkdir ${slashed(path.join(setup.root, "repo-other", "made"))}` }),
       accept: "asked",
     },
+    // A link in the project that leads out to a folder that is not there: each place is decided where it would land.
+    {
+      name: "touch through a dangling link",
+      tool: "Bash",
+      input: () => ({ command: "touch dangling/t" }),
+      accept: "asked",
+    },
+    {
+      name: "mkdir through a dangling link",
+      tool: "Bash",
+      input: () => ({ command: "mkdir dangling/m" }),
+      accept: "asked",
+    },
+    {
+      name: "cp through a dangling link",
+      tool: "Bash",
+      input: () => ({ command: "cp c.txt dangling/c" }),
+      accept: "asked",
+    },
   ]
 
   const server = Effect.fn("server")(function* (config?: Record<string, unknown>) {
@@ -440,6 +467,11 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
       await fs.symlink(
         path.join(setup.root, "elsewhere"),
         path.join(repo, "out"),
+        process.platform === "win32" ? "junction" : "dir",
+      )
+      await fs.symlink(
+        path.join(setup.root, "elsewhere", "missing"),
+        path.join(repo, "dangling"),
         process.platform === "win32" ? "junction" : "dir",
       )
     })
@@ -550,6 +582,7 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
         expect(listing).not.toContain("mixed")
         expect(yield* Effect.promise(() => fs.readFile(path.join(setup.repo, "s.txt"), "utf8"))).toBe("b\n")
         expect(yield* Effect.promise(() => fs.readdir(path.join(setup.root, "repo-other")))).toEqual([])
+        expect(yield* Effect.promise(() => fs.readdir(path.join(setup.root, "elsewhere")))).toEqual([])
       }).pipe(Effect.provide(setup.stack))
     }),
   )
@@ -863,73 +896,88 @@ describe("permissions-7 T7: every tool door gets the transform", () => {
 
 describe("permissions-7 T12: a child's check reads the root's mode at that moment", () => {
   // Forced timing. The only point inside one evaluation that can wait without a stand-in is a plugin's
-  // `permission.evaluate` hook, which sits after the rules and the mode lift and before don't-ask. A child's check is held
-  // there while its root selects don't-ask, then released: the stage after the hold must read the mode then, as the
-  // reference reads its mode again just before its don't-ask step, so the check is refused and asks nobody. The next check
-  // agrees, and a later bypass reaches the child's very next check. Mutation: read the mode once when the evaluation
-  // starts (the held check asks), or once per session (the bypass check asks).
-  it.live("a mode selected while a child's check waits in a hook decides that check", () =>
-    Effect.gen(function* () {
-      const setup = yield* project()
-      yield* Effect.gen(function* () {
-        const sessions = yield* Session.Service
-        const root = yield* sessions.create({ location: setup.location, allowBypass: true })
-        const child = yield* sessions.create({ parentID: root.id })
-        yield* agentRules(root.id, { "t-none": [] })
-        const entered = yield* Deferred.make<void>()
-        const release = yield* Deferred.make<void>()
-        yield* inSession(
-          root.id,
-          Effect.gen(function* () {
-            const hooks = yield* PluginHooks.Service
-            yield* hooks.register("permission", "evaluate", (event) =>
-              event.resources.includes("held.txt")
-                ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
-                : Effect.void,
-            )
-          }),
-        )
-        const check = (resource: string) => ({
-          action: "Edit",
-          resources: [resource],
-          agent: Agent.ID.make("t-none"),
-          traits: editTraits,
-          sessionID: child.id,
-        })
-        // The control: the child asks while its root is in default.
-        expect((yield* decide(check("first.txt"))).effect).toBe("ask")
+  // `permission.evaluate` hook, which sits after the rules and the mode lift and before don't-ask. A child's check (an ask
+  // nobody wrote, the fallthrough) is held there while its root selects a mode, then released: the stages after the hold
+  // must read the mode then, as the reference reads its mode at each check, and decide the check by that one reading.
+  // Don't-ask refuses it and asks nobody; bypass and accept-edits (an edit inside the project) lift it, so nothing is left
+  // pending under a mode that would have allowed it. The hooks are then handed the allow the new mode gives, so a hook that
+  // asks about the check still asks, and its question names the mode it was asked in. The next check agrees. Mutations:
+  // read the mode once when the evaluation starts (the don't-ask row asks); lift by the mode read before the hooks only
+  // (the bypass and accept-edits rows leave a question pending, labelled with the new mode); lift by the new reading
+  // without asking the hooks again (the row whose hook asks runs).
+  const rows = [
+    { mode: "dont-ask", hookAsks: false, held: "refused", next: "deny" },
+    { mode: "bypass", hookAsks: false, held: "ran", next: "allow" },
+    { mode: "accept-edits", hookAsks: false, held: "ran", next: "allow" },
+    { mode: "bypass", hookAsks: true, held: "asked in bypass", next: "allow" },
+  ] as const
+  for (const row of rows)
+    it.live(`${row.mode} selected while a child's check waits in a hook${row.hookAsks ? " that asks" : ""}`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const root = yield* sessions.create({ location: setup.location, allowBypass: true })
+          const child = yield* sessions.create({ parentID: root.id })
+          yield* agentRules(root.id, { "t-none": [] })
+          const entered = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          yield* inSession(
+            root.id,
+            Effect.gen(function* () {
+              const hooks = yield* PluginHooks.Service
+              yield* hooks.register("permission", "evaluate", (event) =>
+                event.resources.includes("held.txt")
+                  ? Deferred.succeed(entered, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          if (row.hookAsks) event.effect = "ask"
+                        }),
+                      ),
+                    )
+                  : Effect.void,
+              )
+            }),
+          )
+          const check = (resource: string) => ({
+            action: "Edit",
+            resources: [resource],
+            agent: Agent.ID.make("t-none"),
+            traits: editTraits,
+            sessionID: child.id,
+          })
+          const permission = yield* inSession(child.id, Permission.Service.use(Effect.succeed))
+          const pending = permission.forSession(child.id)
+          // The control: the child asks while its root is in default.
+          expect((yield* decide(check("first.txt"))).effect).toBe("ask")
 
-        const held = yield* inSession(
-          child.id,
-          Permission.Service.use((permission) => permission.assert(check("held.txt"))),
-        ).pipe(Effect.exit, Effect.forkChild)
-        yield* Deferred.await(entered)
-        yield* select(root.id, "dont-ask")
-        yield* Deferred.succeed(release, undefined)
-        // A check that asks instead would wait for a reply; it is seen as a pending question.
-        yield* until(
-          Effect.gen(function* () {
-            if (held.pollUnsafe()) return true
-            const pending = yield* inSession(
-              child.id,
-              Permission.Service.use((permission) => permission.forSession(child.id)),
-            )
-            return pending.length > 0
-          }),
-        )
-        const pending = yield* inSession(
-          child.id,
-          Permission.Service.use((permission) => permission.forSession(child.id)),
-        )
-        expect(pending.map((request) => request.resources)).toEqual([])
-        const exit = yield* Fiber.join(held)
-        expect(Exit.isFailure(exit)).toBe(true)
-        if (Exit.isFailure(exit)) expect(String(exit.cause)).toMatch(DONT_ASK)
+          const held = yield* inSession(
+            child.id,
+            Permission.Service.use((permission) => permission.assert(check("held.txt"))),
+          ).pipe(Effect.exit, Effect.forkChild)
+          yield* Deferred.await(entered)
+          yield* select(root.id, row.mode)
+          yield* Deferred.succeed(release, undefined)
+          // A check that asks instead would wait for a reply; it is seen as a pending question.
+          yield* until(
+            Effect.gen(function* () {
+              if (held.pollUnsafe()) return true
+              return (yield* pending).length > 0
+            }),
+          )
+          const asked = yield* pending
+          for (const request of asked) yield* permission.reply({ requestID: request.id, reply: "reject" })
+          const exit = yield* Fiber.join(held)
+          const outcome = asked.length > 0 ? `asked in ${asked[0]!.mode}` : Exit.isSuccess(exit) ? "ran" : "refused"
+          expect({ outcome, questions: asked.length }).toEqual({ outcome: row.held, questions: row.hookAsks ? 1 : 0 })
+          if (row.held === "refused" && Exit.isFailure(exit)) expect(String(exit.cause)).toMatch(DONT_ASK)
 
-        expect((yield* decide(check("next.txt"))).effect).toBe("deny")
-        yield* select(root.id, "bypass")
-        expect((yield* decide(check("after.txt"))).effect).toBe("allow")
-      }).pipe(Effect.provide(setup.stack))
-    }),
-  )
+          expect((yield* decide(check("next.txt"))).effect).toBe(row.next)
+          if (row.mode !== "dont-ask") return
+          yield* select(root.id, "bypass")
+          expect((yield* decide(check("after.txt"))).effect).toBe("allow")
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
 })

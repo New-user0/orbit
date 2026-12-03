@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -37,7 +37,17 @@ const folder = path.join(root, "orbit-mode-working", "sub")
 const sessionID = Session.ID.make("ses_mode_working")
 // A session whose root the stand-in reader does not know, as a session that was removed reads.
 const unknown = Session.ID.make("ses_mode_working_unknown")
-const state: { mode: Permission.Request["mode"] } = { mode: "accept-edits" }
+const state: {
+  mode: Permission.Request["mode"]
+  /** Holds the `at`-th read of a session's mode, once it has read the mode, until released. */
+  hold?: {
+    readonly sessionID: Session.ID
+    readonly at: number
+    reads: number
+    readonly entered: Deferred.Deferred<void>
+    readonly release: Deferred.Deferred<void>
+  }
+} = { mode: "accept-edits" }
 
 const stack = (directory: string, projectDirectory: string) =>
   AppNodeBuilder.build(
@@ -69,12 +79,18 @@ const stack = (directory: string, projectDirectory: string) =>
           PermissionMode.Reader,
           PermissionMode.Reader.of({
             install: () => Effect.void,
-            resolve: (id) =>
-              Effect.succeed(
+            resolve: (id) => {
+              const read =
                 state.mode === undefined || id === unknown
                   ? undefined
-                  : { root: sessionID, rootMode: state.mode, chain: [sessionID] },
-              ),
+                  : { root: sessionID, rootMode: state.mode, chain: [sessionID] }
+              const hold = state.hold
+              if (hold === undefined || hold.sessionID !== id || ++hold.reads !== hold.at) return Effect.succeed(read)
+              return Deferred.succeed(hold.entered, undefined).pipe(
+                Effect.andThen(Deferred.await(hold.release)),
+                Effect.as(read),
+              )
+            },
           }),
         ),
       ),
@@ -146,6 +162,49 @@ describe("permissions-7-p1: the working directories of accept-edits", () => {
       }).toEqual({ "in the session folder": "allow", "elsewhere on the drive": "ask" })
     }),
   )
+
+  // A session folder that is the root of a drive is no working directory either, as ShellGuard leaves it out for the
+  // shell (`Permission.workingDirectories`, which both use), so a file tool and the shell agree on every place (class 3).
+  // The project's own folder still is one. Mutation: keep a session folder at the root of a drive (the first two rows
+  // read allow).
+  it.live("a session folder at the root of a drive is no working directory", () =>
+    Effect.gen(function* () {
+      const project = path.join(root, "orbit-mode-working", "project")
+      const decided = yield* Effect.gen(function* () {
+        state.mode = "accept-edits"
+        yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })])
+        return {
+          "in the session folder": yield* decide(edit("notes.txt")),
+          "elsewhere on the drive": yield* decide(edit(path.join(root, "orbit-mode-working-elsewhere", "x.txt"))),
+          "in the project's folder": yield* decide(edit(path.join(project, "x.txt"))),
+        }
+      }).pipe(Effect.provide(stack(root, project), { local: true }))
+      expect(decided).toEqual({
+        "in the session folder": "ask",
+        "elsewhere on the drive": "ask",
+        "in the project's folder": "allow",
+      })
+      expect(Permission.workingDirectories([root, project, path.parse(project).root])).toEqual([project])
+    }),
+  )
+
+  // The registry gate asks about a tool that does not ask for itself with the resource `*`, which names no place, so such
+  // a tool declared as an edit is not lifted by accept-edits for being in the working directories: it can write
+  // anywhere. Bypass lifts it, as it lifts every ask nobody wrote. Mutation: read `*` as a place (the accept-edits row
+  // reads allow).
+  it.effect("the registry gate's `*` is no place in them", () =>
+    Effect.gen(function* () {
+      yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })])
+      const gate = (): Permission.AssertInput => ({ ...edit("*"), save: ["*"] })
+      state.mode = "accept-edits"
+      const accepted = yield* decide(gate())
+      state.mode = "bypass"
+      expect({ "accept-edits": accepted, bypass: yield* decide(gate()) }).toEqual({
+        "accept-edits": "ask",
+        bypass: "allow",
+      })
+    }),
+  )
 })
 
 describe("permissions-7-p1: a pending question keeps what decides it", () => {
@@ -179,6 +238,51 @@ describe("permissions-7-p1: a pending question keeps what decides it", () => {
       yield* Fiber.join(settled[0]!).pipe(Effect.timeout("20 seconds"))
       expect(yield* pending()).toEqual([other.id!])
       yield* permission.reply({ requestID: other.id!, reply: "reject" })
+    }),
+  )
+})
+
+describe("permissions-7 T8: a question made after a selection's re-check pass listed the pending ones", () => {
+  // Forced timing. A check has read the mode for the last time before its question is made (default) and is held there,
+  // in the stand-in reader, while the root moves to bypass and that selection's re-check pass runs: the pass lists the
+  // pending questions without this one (the root's own question, which the pass settles, shows the pass is over). Once
+  // released, the question is pending under a mode that no longer holds, and no later event comes. Permission reads the
+  // mode again once the question is pending and decides it again, so it settles as allowed. Mutation: drop that read (the
+  // held question stays pending).
+  it.live("is decided again once it is pending", () =>
+    Effect.gen(function* () {
+      const late = Session.ID.make("ses_mode_working_late")
+      state.mode = "default"
+      yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })], [sessionID, late])
+      const permission = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const pending = (id: Session.ID) =>
+        permission.forSession(id).pipe(Effect.map((list) => list.map((item) => item.id)))
+      const barrier = yield* permission.assert(edit("barrier.txt")).pipe(Effect.exit, Effect.forkChild)
+      yield* until(pending(sessionID).pipe(Effect.map((list) => list.length === 1)))
+
+      const hold = {
+        sessionID: late,
+        at: 2,
+        reads: 0,
+        entered: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      }
+      state.hold = hold
+      const question = { ...edit("late.txt"), sessionID: late }
+      const asked = yield* permission.assert(question).pipe(Effect.exit, Effect.forkChild)
+      yield* Deferred.await(hold.entered).pipe(Effect.timeout("20 seconds"))
+      state.mode = "bypass"
+      yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "bypass", source: "api" })
+      expect(Exit.isSuccess(yield* Fiber.join(barrier).pipe(Effect.timeout("20 seconds")))).toBe(true)
+      expect(yield* pending(late)).toEqual([])
+      yield* Deferred.succeed(hold.release, undefined)
+      const exit = yield* Fiber.join(asked).pipe(
+        Effect.timeoutOption("20 seconds"),
+        Effect.ensuring(Effect.sync(() => void (state.hold = undefined))),
+      )
+      if (exit._tag === "None") yield* permission.reply({ requestID: question.id!, reply: "reject" })
+      expect(exit._tag === "Some" && Exit.isSuccess(exit.value)).toBe(true)
     }),
   )
 })
@@ -371,6 +475,26 @@ describe("permissions-7-p1: a hook's allow", () => {
         posture: "allow",
         written: "ask",
       })
+    }),
+  )
+
+  // A hook that asks about a call the mode allowed is asked once: the mode is read again after the hooks only to decide an
+  // ask that the rules gave, which this one is not. Mutation: decide every remaining ask by that reading (the hook runs
+  // twice, handed the same allow).
+  it.effect("asks once about a call that the mode allowed", () =>
+    Effect.gen(function* () {
+      state.mode = "bypass"
+      yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })])
+      const hooks = yield* PluginHooks.Service
+      const handed: Array<string> = []
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          if (!event.resources.includes("hooked.txt")) return
+          handed.push(event.effect)
+          event.effect = "ask"
+        }),
+      )
+      expect({ decided: yield* decide(edit("hooked.txt")), handed }).toEqual({ decided: "ask", handed: ["allow"] })
     }),
   )
 })

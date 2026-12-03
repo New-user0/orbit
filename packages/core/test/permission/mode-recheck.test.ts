@@ -1,13 +1,17 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import path from "path"
 import { Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Event } from "@orbit/schema/config"
+import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { Permission } from "@orbit/core/permission"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
+import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
+import { SessionEvent } from "@orbit/core/session/event"
 import { testEffect } from "../lib/effect"
 import {
   agentRules,
@@ -66,7 +70,7 @@ const repliesTo = (events: ReadonlyArray<{ type: string; data: unknown }>, id: P
  * hold the next one of a resource on a gate.
  */
 const observe = Effect.fn("observe")(function* (sessionID: Session.ID) {
-  const events: Array<{ type: string; data: unknown }> = []
+  const events: Array<{ type: string; data: unknown; directory?: string }> = []
   const evaluations = new Map<string, number>()
   const holds = new Map<
     string,
@@ -78,7 +82,9 @@ const observe = Effect.fn("observe")(function* (sessionID: Session.ID) {
       const bus = yield* Bus.Service
       const unsubscribe = yield* bus.listen((event) =>
         event.type === Permission.Event.Replied.type || event.type === Permission.Event.Asked.type
-          ? Effect.sync(() => void events.push({ type: event.type, data: event.data }))
+          ? Effect.sync(
+              () => void events.push({ type: event.type, data: event.data, directory: event.location?.directory }),
+            )
           : Effect.void,
       )
       yield* Effect.addFinalizer(() => unsubscribe)
@@ -434,6 +440,49 @@ describe("permissions-7 T8: a mode change settles a pending question once", () =
         expect(repliesTo(seen.events, old.id!)).toEqual(["reject"])
         expect(yield* pendingIn(root.id, old.id!)).toBe(true)
         yield* reply(root.id, old.id!, "reject")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // A family can span Locations: a child that entered a worktree has its own Location, where its questions are pending,
+  // while its root's mode event reaches the root's Location only. The re-check still reaches the child's question. The
+  // move is the event `SessionMove` publishes. Mutation: subscribe to this Location's events only (the child's question
+  // stays pending).
+  it.live("a child that moved to another Location has its question decided again", () =>
+    Effect.gen(function* () {
+      const setup = yield* project({ beside: ["worktree"] })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const root = yield* sessions.create({ location: setup.location, allowBypass: true })
+        const child = yield* sessions.create({ parentID: root.id })
+        const bus = yield* Bus.Service
+        yield* bus.publish(SessionEvent.Moved, {
+          sessionID: child.id,
+          location: Location.Ref.make({ directory: AbsolutePath.make(path.join(setup.root, "worktree")) }),
+          projectID: child.projectID,
+        })
+        expect((yield* sessions.get(child.id)).location.directory).toBe(
+          AbsolutePath.make(path.join(setup.root, "worktree")),
+        )
+        yield* agentRules(child.id, { "t-posture": [postureRule({ action: "Edit", resource: "*", effect: "ask" })] })
+        const seen = yield* observe(child.id)
+
+        const question = editOf(child.id, "w.txt")
+        const asked = yield* waiting(question)
+        yield* select(root.id, "bypass")
+        yield* eventually(
+          Effect.sync(() => asked.pollUnsafe() !== undefined),
+          "the moved child's question settling",
+        )
+        expect(Exit.isSuccess(yield* Fiber.join(asked))).toBe(true)
+        expect(repliesTo(seen.events, question.id!)).toEqual(["once"])
+        // The reply goes to the clients of the Location where the question was asked, as the question did. Mutation: run
+        // the re-check without that Location (the reply goes to every Location).
+        expect(
+          seen.events
+            .filter((event) => (event.data as { requestID?: Permission.ID }).requestID === question.id)
+            .map((event) => event.directory),
+        ).toEqual([path.join(setup.root, "worktree")])
       }).pipe(Effect.provide(setup.stack))
     }),
   )

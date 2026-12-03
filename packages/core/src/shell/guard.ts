@@ -437,11 +437,11 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const requested = request(analysis, input.command, scanned, gathered.findings)
   // Accept-edits may allow a command of file-system commands alone (`ShellPaths.Facts.fileEdit`) only when every place it
   // names really is in the session's folder or the project's: a place the sandbox may write elsewhere, or one that cannot
-  // be placed, keeps the question (class 4). A folder that is the root of a drive is no working directory.
+  // be placed, keeps the question (class 4). The working directories are Permission's (`Permission.workingDirectories`).
   const location = yield* Location.Service
   const fs = yield* FSUtil.Service
-  const working = (yield* Effect.forEach([location.directory, location.project.directory], fs.resolve)).filter(
-    (folder) => folder !== path.parse(folder).root,
+  const working = Permission.workingDirectories(
+    yield* Effect.forEach([location.directory, location.project.directory], fs.resolve),
   )
   const fileEdit =
     analysis.paths.fileEdit &&
