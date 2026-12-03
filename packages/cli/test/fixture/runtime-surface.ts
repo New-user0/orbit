@@ -47,6 +47,7 @@ function membersOf(value: object) {
   const known = lists.get(value)
   if (known) return known
   const prototype = isPrototype(value)
+  // oxlint-disable-next-line no-restricted-globals -- The walk lists the members named by symbols, which only reflection gives.
   const list = Reflect.ownKeys(value).map((key): Member => {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!
     const symbol = typeof key === "symbol"
