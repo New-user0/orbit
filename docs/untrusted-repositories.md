@@ -1835,9 +1835,10 @@ every other extension):
 - Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
   `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
   `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
-  external, and `verifyRuntimeLookups` with `lookupsInDependencies` in `packages/cli/script/runtime-lookups.ts`, which
-  parses the source of each input for a use of `import.meta`, `require`, `createRequire`, `Worker` or `dlopen` that the
-  bundler does not follow, lookups that the metafile does not list. Proof:
+  external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
+  `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
+  `import()`, `import.meta`, a resolver, `createRequire`, `Worker` or `dlopen` that the bundler did not resolve,
+  lookups that the metafile does not list. Proof:
   `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
@@ -3241,20 +3242,30 @@ kind in turn.
   metafile records an import made external that way just as it records a dropped one.
 - `verifyRuntimeLookups(metafile)` in `packages/cli/script/runtime-lookups.ts` runs after `verifyExternals` and parses,
   with the TypeScript parser, the source of every input that the JavaScript loader reads, because the metafile does not
-  list a lookup that the bundler does not follow, and the compiled binary loads each one from the folder. It decides by
-  where a loader is used, not by how it is spelled, so comments, parentheses, line breaks and escapes change nothing.
-  `import.meta` passes only as a read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main`, `env` or
-  `resolve`, a destructuring of only those names, or a call of `import.meta.require` whose arguments all name modules of
-  the runtime; any other use fails (bound to a name, parenthesised, `?.["require"]`, `Reflect.get`, a computed name).
-  The loaders are `require`, `createRequire`, `Worker` and `dlopen`, as a name, a member (`.x` or `["x"]`), an import or
-  destructuring that renames one, or a name a declaration binds one to anywhere in the file. A loader passes when it
-  is read with `typeof` or for `.resolve`, `.cache`, `.extensions` or `.main`, when it is called or constructed with no
-  argument built only from literals other than the name of a module of the runtime, and as the free `require(...)`,
-  which the bundler lists for `verifyExternals`. `createRequire(base)` is held to the rule of the `require` it returns.
-  Every other use fails: passed as an argument, returned, assigned, stored in an object, exported under another name,
-  `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does not parse, and an input that
-  is not a file, fail. `lookupsInDependencies` holds the uses in the real graph that these rules fail and that look
-  nothing up in the folder, each with its input, its exact text and its reason; another use in the same input fails.
+  list a lookup that the bundler did not resolve, and the compiled binary loads each one from the folder. It denies by
+  default and decides by where a loader is used, not by how it is spelled, so comments, parentheses, line breaks and
+  escapes change nothing. A call of the free `require` or `require.resolve`, or an `import()`, passes when it has one
+  argument (an `import()` may add attributes that are all string literals), is not called with `?.`, and the metafile
+  lists, for that input and that kind, the name that the argument spells with string literals, parentheses and `+`;
+  `verifyExternals` then judges what the bundler left to the runtime. A call of any other `require`, of
+  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of `Bun.resolve` or
+  `Bun.resolveSync`, and the calls above, also pass when their one argument is a plain string literal that names a
+  module of the runtime. `new Worker(...)` and `dlopen(...)` pass only through an entry of `lookupsInDependencies`.
+  Every other call fails: a second argument, a spread, a comma, `?.`, a computed name, a name spelled in parts that the
+  metafile does not list, or a name that a resolver returns. The loaders are `require`, `createRequire`, `Worker`,
+  `dlopen`, `resolveSync` and `Bun`, as a name, a member (`.x` or `["x"]`), an import or destructuring that renames one,
+  or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the same name
+  shadows it. A loader passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`, and
+  `Bun` for any member but `resolve` or in a destructuring that does not take `resolve`. `import.meta` passes only as a
+  read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
+  one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
+  exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
+  not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
+  holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
+  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the native libraries that the
+  binary embeds, OpenTUI's worker and library loaders, the modules that a replacement takes the place of, and the Babel
+  and browserslist lookups that Orbit's one call of Babel does not reach. Another use in the same input fails, and the
+  check of the real graph fails on an entry that no input uses.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3888,20 +3899,26 @@ The program-wide register of every follow-up, these gaps included, with each one
   builds it without resolving it ("fails a static import of %s (%s)": `http:`, `https:` and `//host` fail the check,
   `file:` fails the build), and "a static import of a // or URL specifier runs a file that the build does not hold"
   shows a compiled binary loading one through this machine's administrative share on Windows and from `./http:/` in the
-  folder on Linux. The metafile does not list a lookup that the bundler does not follow, so `verifyRuntimeLookups`
-  parses the source of every input and judges each use of `import.meta` and of the loaders `require`, `createRequire`,
-  `Worker` and `dlopen` by where it is used ("fails %s", one row for each spelling and use: among them `?.["require"]`,
-  a parenthesised `import.meta`, a comment inside it, `import.meta` bound to a name or read with `Reflect.get`, a
-  `Worker` in parentheses, by its quoted name, aliased, imported or destructured under another name, named with a
-  unicode escape, through `Reflect.construct`, of a name in parentheses, after a comment, with `as`, `!`, `satisfies`,
-  an assertion, a spread, a comma, a conditional or a join; `require` through `.call`, `.apply`, a comma, an alias or
-  `globalThis`; what `createRequire` returns, called, aliased, imported under another name or read from `node:module`;
-  and `dlopen` of `bun:ffi` and `process.dlopen` of a file). "each lookup that verifyRuntimeLookups refuses loads the
-  folder's code in the compiled binary" shows every row that loads code running the folder's file, and the folder's file
-  opened for the two `dlopen` rows. The spellings that the bundler does follow, a `require` or `import()` of a name in
-  parentheses, after a comment, joined or in a template, `(require)(...)`, `require?.(...)` and `module.require`, are
-  listed in the metafile ("verifyExternals fails %s"). A read that loads nothing, a module of the runtime, a type, a
-  declaration and a lookup whose name is built from a binding pass ("passes %s"), an input that does not parse fails
+  folder on Linux. The metafile does not list a lookup that the bundler did not resolve, so `verifyRuntimeLookups`
+  parses the source of every input and denies each lookup that no rule of it passes ("fails %s", one row for each
+  spelling and use: among them `?.["require"]`, a parenthesised `import.meta`, a comment inside it, `import.meta` bound
+  to a name or read with `Reflect.get`, a `Worker` in parentheses, by its quoted name, aliased, imported or destructured
+  under another name, named with a unicode escape, through `Reflect.construct`, of a name in parentheses, after a
+  comment, with `as`, `!`, `satisfies`, an assertion, a spread, a comma, a conditional or a join; `require` through
+  `.call`, `.apply`, a comma, an alias or `globalThis`; what `createRequire` returns, called, aliased, imported under
+  another name or read from `node:module`; `dlopen` of `bun:ffi` and `process.dlopen` of a file; a free `require` with
+  a second argument, of a spread, of a name after a comma or called with `?.`, and an `import()` of a name after a
+  comma; a `require`, an `import()` or a `Worker` of a name that `import.meta.resolve`, `require.resolve`, the
+  `.resolve` of a `createRequire` result, `Bun.resolveSync` or `Bun.resolve` returns; each of those resolvers asked for
+  a fixed name, read as a value or reached through `Bun` bound to another name or destructured; and a computed name
+  given to `require`, `import()`, `new Worker`, `dlopen` or a `createRequire` result, a `Worker` of a path beside the
+  module or of a URL, and a loader's name taken by a variable or a destructured parameter). "each lookup that
+  verifyRuntimeLookups refuses loads the folder's code in the compiled binary" shows every row that loads code running
+  the folder's file, and the folder's file opened for each `dlopen` row. The spellings that the bundler does follow, a
+  `require` or `import()` of a name in parentheses, after a comment, joined or in a template, `(require)(...)`,
+  `require?.(...)` and `module.require`, are listed in the metafile ("verifyExternals fails %s"). A read that loads
+  nothing, a module of the runtime named by a plain string literal, a type, a declaration, and a free `require`,
+  `require.resolve` or `import()` whose name the metafile lists pass ("passes %s"), an input that does not parse fails
   ("fails an input that does not parse"), and only inputs that the JavaScript loader reads are parsed ("reads each input
   the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
   own input ("passes a lookup that lookupsInDependencies names, in its input only"), and "a lookup that
@@ -3909,21 +3926,26 @@ The program-wide register of every follow-up, these gaps included, with each one
   the runtime: Orbit opens `kernel32.dll` only on Windows, which loads it from System32 whatever the folder holds, while
   on Linux Bun's `dlopen` opens a bare name from the folder; and a compiled binary that loads OpenTUI never asks for its
   `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`. The row's
-  controls show both. The check parses the source file, so it judges the source of an input that a plugin replaces
-  (js-yaml's `js/function` type, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
+  controls show both. "a native library that lookupsInDependencies holds for being embedded loads from inside the
+  binary" pins the reason of the fff and bun-pty entries: a build that compiles as `build.ts` does folds the platform,
+  the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
+  file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
+  pinned version, and no test pins them: re-read an entry when its package changes, which the check of the real graph
+  forces, since a changed lookup is a new text. The check parses the source file, so it judges the source of an input
+  that a plugin replaces (js-yaml's `js/function` type, fff-bun's download module, debug's lookup of `supports-color`
+  and the watcher binding, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
   `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
   (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias
   set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly.
   That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
   minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
   other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
-  instead of copying them. What remains open is a lookup whose name is built from a binding (`require(variable)`,
-  `import(variable)`, `new Worker(variable)`, `new Worker(String("./x.js"))`, a `createRequire` result called with a
-  variable), a loader reached through a name the source computes (`globalThis[name]`) or through a value that the check
-  cannot see holds one (`Reflect.get(globalThis, "Worker")`, a module namespace such as `require("module")` read by a
-  computed member), and code built from a string (`eval`, `new Function`). Look for those in the unminified bundle when
-  a dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses ("the cli build graph has no
-  external outside the table" runs the check on it). A
+  instead of copying them. What remains open (FU-M6-005) is a loader reached through a name that the source computes
+  and bound to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis, "Worker")`, a
+  module namespace such as `nodeModule[key]`), and code built from a string (`eval`, `new Function`). Look for those in
+  the unminified bundle when a dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
+  outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
+  the table" runs the check on it). A
   caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
   Bun carries the name itself: "a name the table holds because Bun carries it loads nothing from the folder the binary
   starts in" pins both, the bare `node-fetch` and two controls that run the folder's code, `node-fetch/lib/index.js` and
