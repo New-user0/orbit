@@ -133,6 +133,10 @@ const layer = Layer.effect(
         const project = yield* projects.resolve(input.location.directory)
         yield* upsertProject(db, project).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
+        const subpath = RelativePath.make(
+          path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
+        )
+        const here = { location: input.location, projectID: project.id, subpath }
         // A native compaction window is replayed to the model as stored, system messages and all, when the route it
         // names matches, and the file's author can name any public route (classes 5 and 8). It is dropped, and the
         // transcript it stands for is replayed instead, as it is for a model that cannot replay the window.
@@ -144,7 +148,7 @@ const layer = Layer.effect(
           checkpoints,
         )
         const messages = settled.map((message, index) => {
-          const encoded = encodeMessage(escapeImported(message))
+          const encoded = encodeMessage(escapeImported(message, here))
           const { id: _, type, ...data } = encoded
           return {
             id: message.id,
@@ -165,9 +169,7 @@ const layer = Layer.effect(
               version: app.version,
               projectID: project.id,
               location: input.location,
-              subpath: RelativePath.make(
-                path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
-              ),
+              subpath,
               title: input.data.info.title,
               agent: start?.mode === "plan" ? PlanMode.agent : agent,
               metadata: input.data.info.metadata,
@@ -239,15 +241,24 @@ export const node = makeGlobalNode({
 // is, since it does not touch a backslash. Every string that lowering sends to the model as user text without escaping
 // it loses every envelope look-alike (class 5), escaped as a live shell or subagent row is when lowered: a synthetic
 // row's text, most of which Orbit lowers as its own envelopes, a prompt's text and its skills' text (escaped together),
-// a skill row's text, a shell row's command and a moved session's directory. The escape leaves no `<` of a tag behind,
-// so a row escaped again when lowered reads the same.
+// a skill row's text and a shell row's command. The escape leaves no `<` of a tag behind, so a row escaped again when
+// lowered reads the same.
+//
+// A move names folders of the machine the file came from, and a session diff starts the Location services of the folder
+// a move row names and runs git there, so a UNC name would make Orbit reach a host the file picks (classes 4 and 5).
+// Every imported move names the folder the session is imported into instead, with its project and subpath: the file's
+// checkpoints are trees of that folder's repository as a file without moves already has them, and no stored row names
+// any other place, so neither a diff, a revert, lowering nor a client can reach one.
 //
 // The rows after the last idle marker decide the next turn (`SessionTurn.current`): a prompt's `turn` sets its limits
 // and fallback model, and a runner notice (a synthetic row's `metadata.notice`) can name a fallback model that replaces
 // the session's own and counts toward the turn's continuations. An import records no idle marker, and the person's next
 // prompt steers into the turn the file ended in, so every imported row loses both: the file picks no model or budget
 // (class 8).
-function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
+function escapeImported(
+  message: SessionMessage.Info,
+  here: { location: Location.Ref; projectID: Project.ID; subpath: RelativePath },
+): SessionMessage.Info {
   if (message.type === "recap") return { ...message, text: body(message.text) }
   if (message.type === "synthetic") {
     const { notice: _, ...metadata } = message.metadata ?? {}
@@ -283,11 +294,7 @@ function escapeImported(message: SessionMessage.Info): SessionMessage.Info {
     }
   }
   if (message.type === "shell") return { ...message, command: neutralize(message.command) }
-  if (message.type === "location-switched")
-    return {
-      ...message,
-      location: { ...message.location, directory: AbsolutePath.make(neutralize(message.location.directory)) },
-    }
+  if (message.type === "location-switched") return { ...message, ...here, previous: message.previous && here }
   if (message.type !== "assistant") return message
   return {
     ...message,

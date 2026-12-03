@@ -2,10 +2,12 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { eq } from "drizzle-orm"
-import { DateTime, Effect, Layer, Logger, References } from "effect"
+import { DateTime, Effect, Layer, Logger, RcMap, References } from "effect"
 import { Message } from "@orbit/ai"
+import { Money } from "@orbit/schema/money"
 import { Shell } from "@orbit/schema/shell"
 import { Skill } from "@orbit/schema/skill"
+import { Workspace } from "@orbit/schema/workspace"
 import { neutralize } from "@orbit/util/reminder-text"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
@@ -16,6 +18,7 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Form } from "@orbit/core/form"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Model } from "@orbit/core/model"
@@ -24,7 +27,7 @@ import { PermissionMode } from "@orbit/core/permission/mode"
 import { PlanMode } from "@orbit/core/plan-mode"
 import { Plugin } from "@orbit/core/plugin/service"
 import { Provider } from "@orbit/core/provider"
-import { AbsolutePath } from "@orbit/core/schema"
+import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
@@ -37,6 +40,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTransfer } from "@orbit/core/session/transfer"
 import { SessionTurn } from "@orbit/core/session/turn"
+import { Snapshot } from "@orbit/core/snapshot"
 import { Tool } from "@orbit/core/tool"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
@@ -82,6 +86,7 @@ const project = Effect.fn("project")(function* (
       SessionStore.node,
       Session.node,
       SessionTransfer.node,
+      LocationServiceMap.node,
       ManagedSettings.node,
       ManagedPolicy.node,
       Instance.node,
@@ -621,9 +626,9 @@ describe("SessionTransfer.import: the session ID", () => {
 })
 
 describe("SessionTransfer.import: envelopes in imported text", () => {
-  // T10 (FU-M4-113; class 5). Lowering sends a prompt's text, its skills' text, a skill row's text, a shell row's
-  // command and a moved session's directory to the model as they are stored, and most synthetic rows too, as Orbit's
-  // own envelopes. An imported row whose text spells a reminder envelope would reach the model as one, so the import
+  // T10 (FU-M4-113; class 5). Lowering sends a prompt's text, its skills' text, a skill row's text and a shell row's
+  // command to the model as they are stored, and most synthetic rows too, as Orbit's own envelopes. A moved session's
+  // directory is the import's own folder ("the places it names" below). An imported row whose text spells a reminder envelope would reach the model as one, so the import
   // escapes each of those fields with the escaper the live shell, subagent and instruction rows are lowered through. A
   // prompt's skills' text and its text are escaped together, as the parts of one user message that an adapter joins.
   // Mutation: skip the shared escaper on any one field; that field's row then lowers a raw envelope. Escape a prompt's
@@ -744,16 +749,6 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
           command: reminder,
           status: "exited",
           exit: 0,
-          time: created,
-        },
-      },
-      {
-        name: "a moved session's directory",
-        forged: reminder,
-        message: {
-          id: SessionMessage.ID.create(),
-          type: "location-switched",
-          location: Location.Ref.make({ directory: AbsolutePath.make(`/work/${reminder}`) }),
           time: created,
         },
       },
@@ -913,6 +908,263 @@ describe("SessionTransfer.import: envelopes in imported text", () => {
         expect(strings(lowered).filter((text) => ENVELOPE.test(text))).toEqual([])
       }).pipe(Effect.provide(setup.stack))
       expect(lines.filter((line) => line.includes("native compaction"))).toHaveLength(1)
+    }),
+  )
+})
+
+describe("SessionTransfer.import: the places it names", () => {
+  // Classes 4 and 5. A move row names folders of the machine the file came from, and a session diff (the rewind picker's
+  // per-prompt diff and a turn's diff) starts the Location services of the folder that the move before a step names, or
+  // that the move after it left, and runs git there: a UNC name is a host the file picks, which Windows reaches over SMB.
+  // The import makes every move name the folder it imports into, and takes the session's own place from the caller.
+  // Each row is a spelling of a place in one field of the file. The step's checkpoints are trees captured in the import's
+  // folder, so a diff that runs there finds the change, and the services map shows every Location the import and the
+  // diffs built. Mutation: keep the file's move rows as written; every move row then stores the file's place and starts
+  // its Location (or fails to). Take the file's `info.location` in Created; the session's own rows fail.
+  const notes = RelativePath.make("notes.txt")
+  const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") })
+  const at = (millis: number) => DateTime.makeUnsafe(millis)
+
+  /** Checkpoints of a change to notes.txt, captured by the snapshot service of `location`'s folder. */
+  const change = Effect.fn("change")(function* (location: Location.Ref) {
+    return yield* Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      yield* plugins.awaitActivation
+      const snapshot = yield* Snapshot.Service
+      yield* Effect.promise(() => fs.writeFile(path.join(location.directory, notes), "first\n"))
+      const start = yield* snapshot.capture()
+      yield* Effect.promise(() => fs.writeFile(path.join(location.directory, notes), "second\n"))
+      const end = yield* snapshot.capture()
+      if (!start || !end) throw new Error("the fixture's checkpoints were not captured")
+      return { start, end }
+    }).pipe(Effect.provide(LocationServiceMap.Service.get(location)))
+  })
+
+  /** A completed step that wrote notes.txt with the Write tool between the two checkpoints. */
+  const step = (trees: { start: Snapshot.ID; end: Snapshot.ID }): SessionMessage.Info => ({
+    id: SessionMessage.ID.create(),
+    type: "assistant",
+    agent: Agent.defaultID,
+    model,
+    content: [
+      {
+        type: "tool",
+        id: "call_write",
+        name: "Write",
+        state: {
+          status: "completed",
+          input: { file_path: notes },
+          content: [{ type: "text", text: "Wrote notes.txt" }],
+          metadata: { files: [{ file: notes }] },
+        },
+        time: { created: at(3) },
+      },
+    ],
+    snapshot: { start: trees.start, end: trees.end, files: [notes] },
+    time: { created: at(3), completed: at(4) },
+  })
+
+  const places: ReadonlyArray<{
+    readonly name: string
+    readonly marker: string
+    readonly place: (root: string, here: Location.Ref) => Location.Ref
+  }> = [
+    {
+      name: "a UNC host",
+      marker: "nope-share-orbit",
+      place: () => Location.Ref.make({ directory: AbsolutePath.make("\\\\localhost\\nope-share-orbit\\elsewhere") }),
+    },
+    {
+      name: "a UNC host spelled with forward slashes",
+      marker: "nope-share-orbit",
+      place: () => Location.Ref.make({ directory: AbsolutePath.make("//localhost/nope-share-orbit/elsewhere") }),
+    },
+    {
+      name: "a device path to a UNC host",
+      marker: "nope-share-orbit",
+      place: () =>
+        Location.Ref.make({ directory: AbsolutePath.make("\\\\?\\UNC\\localhost\\nope-share-orbit\\elsewhere") }),
+    },
+    {
+      name: "another local folder",
+      marker: "elsewhere-named-by-the-file",
+      place: (root) =>
+        Location.Ref.make({ directory: AbsolutePath.make(path.join(root, "elsewhere-named-by-the-file")) }),
+    },
+    {
+      name: "a workspace the file sets",
+      marker: "wrk_named_by_the_file",
+      place: (_, here) =>
+        Location.Ref.make({ directory: here.directory, workspaceID: Workspace.ID.make("wrk_named_by_the_file") }),
+    },
+  ]
+  const fields: ReadonlyArray<{
+    readonly name: string
+    readonly file: (
+      place: Location.Ref,
+      here: Location.Ref,
+      prompt: SessionMessage.Info,
+      work: SessionMessage.Info,
+    ) => { readonly info?: Partial<Session.Info>; readonly messages: ReadonlyArray<SessionMessage.Info> }
+  }> = [
+    {
+      // `SessionDiff.turn` runs a step's diff in the place of the last move before the step.
+      name: "the move before the step",
+      file: (place, here, prompt, work) => ({
+        messages: [
+          {
+            id: SessionMessage.ID.create(),
+            type: "location-switched",
+            location: place,
+            previous: { location: here },
+            time: { created: at(1) },
+          },
+          prompt,
+          work,
+        ],
+      }),
+    },
+    {
+      // Without a move before the step, in the place the first move after it left.
+      name: "the place the move after the step left",
+      file: (place, here, prompt, work) => ({
+        messages: [
+          prompt,
+          work,
+          {
+            id: SessionMessage.ID.create(),
+            type: "location-switched",
+            location: here,
+            previous: { location: place },
+            time: { created: at(5) },
+          },
+        ],
+      }),
+    },
+    {
+      // Without a move, in the session's own place.
+      name: "the session's own place",
+      file: (place, _, prompt, work) => ({ info: { location: place }, messages: [prompt, work] }),
+    },
+  ]
+
+  for (const field of fields)
+    for (const row of places)
+      it.live(`an import names its own folder, never ${row.name} in ${field.name}`, () =>
+        Effect.gen(function* () {
+          const setup = yield* project()
+          const root = path.dirname(setup.repo)
+          yield* Effect.promise(() => fs.mkdir(path.join(root, "elsewhere-named-by-the-file")))
+          yield* Effect.gen(function* () {
+            const transfer = yield* SessionTransfer.Service
+            const sessions = yield* Session.Service
+            const locations = yield* LocationServiceMap.Service
+            const prompt: SessionMessage.Info = {
+              id: SessionMessage.ID.create(),
+              type: "user",
+              text: "Write the notes",
+              time: { created: at(2) },
+            }
+            const file = field.file(
+              row.place(root, setup.location),
+              setup.location,
+              prompt,
+              step(yield* change(setup.location)),
+            )
+            const imported = yield* transfer.import({
+              data: yield* sessionFile(setup.location, file.info, file.messages),
+              location: setup.location,
+            })
+
+            // No stored string of the session names the file's place, and every move names the import's folder, its
+            // project and its subpath (the repository's root here), on both sides.
+            const stored = yield* sessions.messages({ sessionID: imported.id, order: "asc" })
+            const info = yield* sessions.get(imported.id)
+            expect(JSON.stringify([info, stored]).includes(row.marker)).toBe(false)
+            expect(info.location).toEqual(setup.location)
+            const moves = stored.flatMap((message) => (message.type === "location-switched" ? [message] : []))
+            const here = [setup.location, info.projectID, RelativePath.make("")]
+            expect(
+              moves.flatMap((move) => [
+                [move.location, move.projectID, move.subpath],
+                [move.previous?.location, move.previous?.projectID, move.previous?.subpath],
+              ]),
+            ).toEqual(moves.flatMap(() => [here, here]))
+
+            // Both the rewind picker's diff and a turn's diff run in the import's folder, and find the step's change.
+            for (const scope of ["prompt", "turn"] as const)
+              expect(
+                (yield* sessions.diff({ sessionID: imported.id, from: prompt.id, scope, context: 0 })).map((diff) => [
+                  diff.file,
+                  diff.status,
+                ]),
+              ).toEqual([[notes, "modified"]])
+            // Every Location the import and the diffs built is the import's folder, without a workspace.
+            const built = Array.from(yield* RcMap.keys(locations.rcMap))
+            expect(built.length).toBeGreaterThan(0)
+            expect(built.map((ref) => [ref.directory, ref.workspaceID])).toEqual(
+              built.map(() => [LocationServiceMap.canonical(setup.location).directory, undefined]),
+            )
+          }).pipe(Effect.provide(setup.stack))
+        }),
+      )
+
+  // The control: a live session that moved diffs a prompt from before the move in the folder it ran in, where its
+  // checkpoints are, and not in the folder it moved to.
+  it.live("a live session moved to another folder diffs a prompt from before the move where it ran", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      const other = path.join(path.dirname(setup.repo), "other")
+      yield* repository(other)
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const bus = yield* Bus.Service
+        const { db } = yield* Database.Service
+        const live = yield* sessions.create({ location: setup.location })
+        const admitted = yield* sessions.prompt({ sessionID: live.id, text: "Write the notes", resume: false })
+        yield* SessionInbox.promote(db, bus, live.id, "steer")
+        const trees = yield* change(setup.location)
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* bus.publish(SessionEvent.Step.Started, {
+          sessionID: live.id,
+          assistantMessageID,
+          agent: Agent.defaultID,
+          model,
+          snapshot: trees.start,
+          started: 0,
+        })
+        yield* bus.publish(SessionEvent.Step.Ended, {
+          sessionID: live.id,
+          assistantMessageID,
+          finish: "stop",
+          cost: Money.USD.zero,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          snapshot: trees.end,
+          files: [notes],
+        })
+        yield* sessions.move({ sessionID: live.id, directory: AbsolutePath.make(other) })
+        // The stack runs no session, so the queued move is delivered here as the runner delivers it at a step boundary.
+        const queued = (yield* sessions.inbox(live.id)).flatMap((item) => (item.type === "move" ? [item] : []))
+        expect(queued).toHaveLength(1)
+        yield* Effect.forEach(queued, (item) =>
+          bus.publishAll([
+            [SessionEvent.InboxDelivered, { sessionID: live.id, inboxID: item.id }],
+            [SessionEvent.Moved, { sessionID: live.id, ...item.payload }],
+          ]),
+        )
+        const moved = (yield* sessions.messages({ sessionID: live.id, order: "asc" })).flatMap((message) =>
+          message.type === "location-switched" ? [message] : [],
+        )
+        expect(moved.map((move) => [move.location, move.previous?.location])).toEqual([
+          [Location.Ref.make({ directory: AbsolutePath.make(other) }), setup.location],
+        ])
+        expect(
+          (yield* sessions.diff({ sessionID: live.id, from: admitted.id, context: 0 })).map((diff) => [
+            diff.file,
+            diff.status,
+          ]),
+        ).toEqual([[notes, "modified"]])
+      }).pipe(Effect.provide(setup.stack))
     }),
   )
 })

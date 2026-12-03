@@ -3220,12 +3220,14 @@ session ID that does not have the exact generated shape (`ses_`, 12 lowercase he
 digits) is refused before anything is written: the route answers 400 with an `InvalidRequestError` whose `field` is
 `info.id`. This includes the export of a session you created under an ID of your own (with `orb --session <id>` or the
 `id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
-message's command and a moved session's folder are stored with any `<system-reminder>` or `<system-update>` tag
+message's command are stored with any `<system-reminder>` or `<system-update>` tag
 escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit. A
 prompt's text and its skills' text are escaped together, so a tag cut across them is escaped too. A system
 message from the file is stored as an ordinary notice and reaches the model as user text, not as a system message. A
 compaction that kept a provider's own context window is dropped with a log line, and the model sees the conversation it
-replaced instead.
+replaced instead. A move recorded in the file (a session moved to another folder) is stored as naming the folder you
+import into, on both sides, so the session's diffs and rewind look only in that folder and never in a folder, network
+share or workspace the file names; the transcript shows such a move as a move to that folder.
 
 **Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
 built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`, and
