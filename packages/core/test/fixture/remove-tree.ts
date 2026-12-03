@@ -16,7 +16,11 @@ const HELD = new Set(["EBUSY", "EPERM", "ENOTEMPTY"])
  * A program the test ran (a compiled binary, a planted decoy, a server with its database) can hold its folder for a
  * moment after it exits on Windows, which failed the cleanup after the tests had passed.
  */
-export async function removeTree(folder: string, options: { deadline?: number; parents?: number[] } = {}) {
+export async function removeTree(
+  folder: string,
+  // `onHeld` is called each time an attempt meets a held file, before the removal waits to try again.
+  options: { deadline?: number; parents?: number[]; onHeld?: (code: string) => void } = {},
+) {
   const limit = options.deadline ?? 30_000
   const parents = options.parents ?? [process.pid]
   const started = Date.now()
@@ -36,6 +40,7 @@ export async function removeTree(folder: string, options: { deadline?: number; p
           `${parents.join(", ")} started:\n${await running(parents)}`,
         { cause: error },
       )
+    options.onHeld?.(String(error.code))
     // A handle that only the garbage collector would close (a finished Bun.spawn's pipe) goes now.
     Bun.gc(true)
     await Bun.sleep(100)

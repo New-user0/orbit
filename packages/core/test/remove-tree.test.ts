@@ -54,11 +54,18 @@ test.skipIf(process.platform !== "win32")(
         (error) => error.code,
       ),
     ).toBe("EBUSY")
-    // The removal starts while the file is still held, and the holder lets go only after it has met the held file.
-    const removed = removeTree(dir)
-    await Bun.sleep(300)
-    expect(await fs.exists(path.join(dir, "nested", "orbit.db"))).toBe(true)
-    holder.kill()
+    // The removal starts while the file is still held, and the holder lets go only once an attempt has met the held
+    // file, so every run takes the path that waits and tries again. A removal that ends first fails the row rather than
+    // leaving it waiting. The deadline is below the row's, so a removal that never succeeds fails with its own error.
+    const held = Promise.withResolvers<string>()
+    const removed = removeTree(dir, { deadline: 20_000, onHeld: held.resolve })
+    try {
+      expect(await Promise.race([held.promise, removed.then(() => "removed without meeting the held file")])).toBe(
+        "EBUSY",
+      )
+    } finally {
+      holder.kill()
+    }
     await removed
     expect(await fs.exists(dir)).toBe(false)
     await holder.exited
