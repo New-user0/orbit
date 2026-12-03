@@ -1552,15 +1552,17 @@ test("passes imports and exports of a module the check follows that take nothing
 })
 
 // The loaders come from runtime-surface.ts, which classifies the runtime that this Bun gives a script. Its fixture walks
-// the runtime in a process of its own, because the test runner adds globals: the objects the check follows, then each
-// module of `inertModules`, the prototype of each function it reaches and each function it reaches that has members of
-// its own (the fixture says each step). `unclassified` lists each way the runtime differs from a table: an object it
-// reaches that has no entry, a member that the entry does not classify, a member classified as inert that holds an
-// object the check follows, an owned loader or an owner in an object the check does not follow, a member of a module of
-// `inertModules` that is not inert, an entry that hides an entry of `inertObjects`, an entry or a classified member
-// that the runtime does not have, and a module of the runtime that the table does not classify. So a Bun that adds a
-// loader to one of these objects fails here until the table says what it does. Windows has no member of
-// `posixMembers`, and Linux has each of them.
+// the runtime in a process of its own, because the test runner adds globals: the objects the check follows, then
+// everything they and each module of `inertModules` reach, through every member named by a string or a symbol, the
+// value of each getter, every object a member holds and every prototype (the fixture says each step). `unclassified`
+// lists each way the runtime differs from a table: an object it reaches that holds more than data and has no entry, a
+// member that the entry does not classify, a member classified as inert that holds what another member classifies as
+// more (an owner, a loader, code from a string, a program or a module of `bannedModules`), an owned loader or an owner
+// in an object the check does not follow, a member of a module of `inertModules` that is not inert, an entry that hides
+// an entry of `inertObjects`, an entry or a classified member that the runtime does not have, and a module of the
+// runtime that the table does not classify. So a Bun that adds a member that the walk reaches fails here until the
+// table says what it does ("the walk of the runtime reports %s" plants one at each kind of place). Windows has no
+// member of `posixMembers`, and Linux has each of them.
 test("classifies every member of the runtime", async () => {
   expect(unclassified(await walkRuntime(runtimeSurface), runtimeSurface)).toEqual([])
   const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules), ...Object.keys(bannedModules)]
@@ -1664,9 +1666,9 @@ const planted: [string, string, (table: Surface) => void, RegExp][] = [
   ],
   [
     "a loader in an object that is not a function, of a module of inertModules",
-    `Object.defineProperty(require("node:path").posix, "planted", { value: function load() {} })`,
+    `Object.defineProperty(require("node:fs").constants, "planted", { value: function load() {} })`,
     () => {},
-    /^import\("node:path"\)\.posix\.planted$/,
+    /^import\("node:fs"\)\.constants \(fs\.constants\) has no entry$/,
   ],
   [
     "a loader on a prototype that only another prototype names",

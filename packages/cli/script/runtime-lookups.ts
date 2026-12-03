@@ -25,10 +25,12 @@ import { inertModules, runtimeModules, runtimeSurface } from "./runtime-surface"
  * name (`.x` or `["x"]`), an import or destructuring renamed from one, or a name that a declaration anywhere in the same
  * file binds one to. A name is held as its loader even where a parameter or a declaration of its own shadows it. A
  * loader also passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`.
- * An owned loader (`cc`, `Bun.build`) fails where it is read from its owner. The check follows such an owner from its
- * module's specifier, from a member that is the owner (`default`, `Bun`), and through an import, a destructuring, a
- * binding, a `require`, an `await import()` or `getBuiltinModule`; any other use of it fails. A module of the runtime
- * passes only when runtime-surface.ts classifies it.
+ * An owned loader (`Bun.build`, `WebAssembly.instantiate`) fails where it is read from its owner. The check follows
+ * such an owner from its module's specifier, from a member that is the owner (`default`, `Bun`, `WebAssembly`), and
+ * through an import, a destructuring, a binding, a `require`, an `await import()` or `getBuiltinModule`; any other use
+ * of it fails. A module of the runtime passes only when runtime-surface.ts classifies it in `runtimeModules` or
+ * `inertModules`, so each module of its `bannedModules` (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl`,
+ * `node:inspector`) fails wherever it is named, whatever is taken from it.
  * `import.meta` passes only as a read of a name in `metaReads`, a destructuring of only those names, or one of the
  * calls above. Every other use (an argument, a return, an assignment, a property value, an export under another name
  * or in an exported declaration, `.call`, parentheses or a comma around it) fails, because the loader leaves what the

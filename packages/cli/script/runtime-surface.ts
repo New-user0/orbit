@@ -326,11 +326,12 @@ export const bannedModules: Record<string, string> = {
 
 /**
  * The members of `process` whose values differ by machine and by run, which the walk of the runtime does not go into,
- * wherever it finds them: the standard streams, whose class and state depend on what each one is connected to (`tty`,
+ * wherever it finds them (`Bun.env` is `process.env`): the environment and the arguments, whose names and kinds of
+ * member differ by system, the standard streams, whose class and state depend on what each one is connected to (`tty`,
  * `fs` and `net` export each class, and the walk reaches it there), and the build options of the runtime, which are
  * data.
  */
-export const machineData = ["stdin", "stdout", "stderr", "config"] as const
+export const machineData = ["env", "argv", "execArgv", "stdin", "stdout", "stderr", "config"] as const
 
 /** The modules of the runtime that load, run and start nothing, each with what it holds. */
 export const inertModules: Record<string, string> = {
@@ -373,7 +374,8 @@ export const inertModules: Record<string, string> = {
   ...Object.fromEntries(["http", "http2", "https"].map((name) => [name, "HTTP clients and servers"])),
   net: "TCP and IPC sockets",
   os: "facts about the system",
-  ...Object.fromEntries(["path", "path/posix", "path/win32"].map((name) => [name, "path strings"])),
+  // A platform's path module is one of the other two, so the walk takes those first and keys each the same everywhere.
+  ...Object.fromEntries(["path/posix", "path/win32", "path"].map((name) => [name, "path strings"])),
   perf_hooks: "timing",
   punycode: "domain name encoding",
   querystring: "query strings",
