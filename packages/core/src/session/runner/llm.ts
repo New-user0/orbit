@@ -746,6 +746,13 @@ const layer = Layer.effect(
     ) {
       // A process death skips compaction finalizers. Include orphans behind a
       // completed checkpoint, and settle newest first to match event projection.
+      // A compaction's spend is recorded when its call reports usage, so a call the death cut off recorded nothing,
+      // though it was probably billed, and it carried the whole context. A running row after the latest idle marker
+      // records the estimate of its request: the size of the stored history it covered, priced at the Session's model,
+      // at the fixed tier when that no longer resolves. It is sized on the Session's model, or on its latest response's
+      // when the Session names none; with no model at all nothing can be sized or sent, so it fails with no spend and a
+      // log line. A row before the marker or behind a completed checkpoint belongs to an ended busy period, so it fails
+      // with no spend.
       const rows = yield* db
         .select()
         .from(SessionMessageTable)
@@ -759,14 +766,39 @@ const layer = Layer.effect(
         .orderBy(desc(SessionMessageTable.seq))
         .all()
         .pipe(Effect.orDie)
+      if (rows.length === 0) return
+      const messages = yield* store.context(sessionID)
+      const busy = messages.findLastIndex((message) => message.type === "idle") + 1
+      const session = yield* store.get(sessionID)
+      const resolved = session
+        ? yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined
+      const model =
+        resolved?.ref ??
+        session?.model ??
+        messages.findLast((message): message is SessionMessage.Assistant => message.type === "assistant")?.model
       for (const row of rows) {
         const message = yield* SessionHistory.decodeMessageRow(row)
         if (message.type !== "compaction") continue
+        const index = messages.findIndex((item) => item.id === message.id)
+        const spent =
+          index >= busy && model
+            ? SessionUsage.estimate(resolved?.cost ?? SessionUsage.FIXED_TIER, {
+                input: storedSize(messages.slice(0, index), model, toolOutput.root),
+                output: 0,
+              })
+            : undefined
+        if (spent) yield* bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", model, ...spent })
+        if (index >= busy && !model)
+          yield* Effect.logWarning("could not estimate a compaction cut off by a restart: no model").pipe(
+            Effect.annotateLogs({ sessionID, compactionID: message.id }),
+          )
         yield* bus.publish(SessionEvent.Compaction.Failed, {
           sessionID,
           reason: message.reason,
           inputID: message.id,
           error: { type: "compaction.interrupted", message: "Compaction was interrupted" },
+          ...spent,
         })
       }
     })
@@ -821,9 +853,10 @@ const layer = Layer.effect(
           )
           SELECT DISTINCT m.session_id AS id FROM session_message AS m
           WHERE m.session_id IN (SELECT id FROM unclaimed)
-            AND m.type = 'assistant'
-            AND json_extract(m.data, '$.time.completed') IS NULL
-            AND json_extract(m.data, '$.retry') IS NULL
+            AND ((m.type = 'assistant'
+                AND json_extract(m.data, '$.time.completed') IS NULL
+                AND json_extract(m.data, '$.retry') IS NULL)
+              OR (m.type = 'compaction' AND json_extract(m.data, '$.status') = 'running'))
             AND NOT EXISTS (
               SELECT 1 FROM session_message AS i WHERE i.session_id = m.session_id AND i.type = 'idle' AND i.seq > m.seq
             )`,
@@ -831,6 +864,7 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       for (const child of stale)
         yield* Effect.gen(function* () {
+          yield* settleStaleCompactions(child.id)
           yield* settleStaleToolCalls(child.id)
           yield* settleStaleSteps(child.id, false)
         }).pipe(
@@ -851,9 +885,10 @@ const layer = Layer.effect(
     // reply. A subagent's context is not loaded (see settleStaleDescendants), and a drain's own context may no longer
     // load: those take the size of their stored history alone. Each row is priced at its own model (the turn's fallback
     // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier when
-    // neither does. A response that streamed to its end (the death came while its tools ran)
-    // is complete, so its row ends with an unknown finish and no error, which keeps its provider state for the next
-    // request; a row cut off mid-stream fails. One drain runs a Session at a time, so no row of this Session is streaming
+    // neither does. A response that streamed to its end (the death came while its tools ran) is complete, so its row
+    // ends with no error, which keeps its provider state for the next request, and it is a step: it ends with
+    // `tool-calls` when it holds a tool part, whose results the next request sends, and with `stop` otherwise. A row
+    // cut off mid-stream fails. One drain runs a Session at a time, so no row of this Session is streaming
     // as its drain starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front
     // of an idle marker (an interruption ends its busy period with one), one that a later response closed (the draft a
     // fallback switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
@@ -898,7 +933,7 @@ const layer = Layer.effect(
           yield* bus.publish(SessionEvent.Step.Ended, {
             sessionID,
             assistantMessageID: message.id,
-            finish: "unknown",
+            finish: message.content.some((part) => part.type === "tool") ? "tool-calls" : "stop",
             ...spent,
           })
           continue

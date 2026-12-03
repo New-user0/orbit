@@ -12610,6 +12610,103 @@ describe("clients-ux-26 part 1", () => {
         expect(limitOf(exit)).toBe(row.expected)
       })
 
+  // FU-M4-293, forced: a process death while a compaction's call ran leaves its row running, and the call, which carried
+  // the whole context, recorded nothing, as a compaction's spend is recorded when its call reports usage. The next drain
+  // fails the row and records the estimate of its request (the 40,000-character prompt, about 10,000 tokens, at $0.50 a
+  // token), so the recovered turn refuses at its limit without another request. A subagent's cut-off compaction is
+  // settled by its parent's drain and counts toward the parent's turn. Controls: the same compaction failed after its
+  // call recorded what it spent, so the drain records nothing more; and one that an interruption ended (an idle marker
+  // after its row) belongs to an ended busy period, so the next turn records nothing for it and sends its request.
+  for (const limit of [
+    { name: "cost", turn: { maxCost: Money.USD.make(1) }, expected: "limit.cost" },
+    { name: "tokens", turn: { maxTokens: 8_000 }, expected: "limit.tokens" },
+  ] as const)
+    for (const owner of ["own", "subagent"] as const)
+      for (const state of ["cut off", "recorded control", "interrupted control"] as const)
+        scenario(
+          `a compaction cut off by a restart counts its estimate (${owner}, ${limit.name}, ${state})`,
+          function* (s) {
+            s.modelCost = [price]
+            const compacted = owner === "own" ? sessionID : otherSessionID
+            const recorded = state === "recorded control"
+            const interrupted = state === "interrupted control"
+            yield* s.session.prompt({
+              sessionID,
+              text: owner === "own" ? "x".repeat(40_000) : "Work",
+              turn: interrupted && owner === "own" ? undefined : limit.turn,
+              resume: false,
+            })
+            yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+            if (owner === "subagent") {
+              yield* insertSession(otherSessionID)
+              yield* s.db
+                .update(SessionTable)
+                .set({ parent_id: sessionID })
+                .where(eq(SessionTable.id, otherSessionID))
+                .run()
+                .pipe(Effect.orDie)
+              yield* s.session.prompt({ sessionID: otherSessionID, text: "x".repeat(40_000), resume: false })
+              yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+            }
+            const inputID = SessionMessage.ID.create()
+            yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID: compacted, reason: "auto", inputID, recent: "" })
+            const spent = {
+              cost: Money.USD.make(5_000),
+              tokens: { input: 10_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            }
+            if (recorded) {
+              yield* s.bus.publish(SessionEvent.UsageRecorded, { sessionID: compacted, source: "compaction", ...spent })
+              yield* s.bus.publish(SessionEvent.Compaction.Failed, {
+                sessionID: compacted,
+                reason: "auto",
+                inputID,
+                error: { type: "provider.error", message: "Failed after its call" },
+                ...spent,
+              })
+            }
+            if (interrupted) {
+              yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID: compacted, reason: "user" })
+              if (owner === "own") yield* s.session.prompt({ sessionID, text: "More", turn: limit.turn, resume: false })
+            }
+            // The process died here; the next drain starts from the durable rows alone.
+            yield* s.llm.push(TestLLM.text("Answered", "after-compaction-restart"))
+            const exit = yield* s.resume.pipe(Effect.exit)
+
+            const usage = yield* s.db
+              .select()
+              .from(SessionUsageTable)
+              .where(eq(SessionUsageTable.session_id, compacted))
+              .all()
+              .pipe(Effect.orDie)
+            const settled = (yield* s.session.context(compacted)).find((message) => message.id === inputID)
+            if (interrupted) {
+              expect(limitOf(exit)).toBeUndefined()
+              expect(s.requests).toHaveLength(1)
+              expect(usage).toHaveLength(0)
+              // The parent's drain does not settle a subagent whose busy period ended; the subagent's own drain does.
+              expect(
+                settled?.type === "compaction"
+                  ? { status: settled.status, cost: settled.status === "failed" ? settled.cost : undefined }
+                  : "missing",
+              ).toEqual({ status: owner === "own" ? "failed" : "running", cost: undefined })
+              return
+            }
+            expect(s.requests).toHaveLength(0)
+            expect(limitOf(exit)).toBe(limit.expected)
+            expect(usage).toHaveLength(1)
+            expect(usage[0]?.tokens_input).toBeGreaterThan(9_500)
+            expect(usage[0]?.tokens_input).toBeLessThan(11_000)
+            expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+            if (settled?.type !== "compaction" || settled.status !== "failed") return
+            expect(settled.error.type).toBe(recorded ? "provider.error" : "compaction.interrupted")
+            expect({ cost: settled.cost, tokens: settled.tokens?.input }).toEqual(
+              recorded
+                ? { cost: spent.cost, tokens: 10_000 }
+                : { cost: Money.USD.make(usage[0]!.cost), tokens: usage[0]!.tokens_input },
+            )
+          },
+        )
+
   // D3: a response whose provider reported no usage records the estimate for its request, so a token limit counts it
   // instead of refusing the turn as unknown. Control: the next response reports its usage.
   scenario("a response with no tokens counts its estimate", function* (s) {
@@ -13214,6 +13311,63 @@ describe("clients-ux-26 part 1 restart settle", () => {
       expect(settled.cost).toBe(SessionUsage.estimate(rate, { input, output: 0 }).cost)
     })
 
+  // A compaction cut off by a restart is priced at the Session's model, and at the fixed tier when that no longer
+  // resolves; it is sized on the Session's model, or on its latest response's when the Session names none. With no
+  // model at all, nothing can be sized, and no request can be sent either: the row fails with no spend, with one log
+  // line.
+  for (const [name, sessionHasModel, response, recorded] of [
+    ["the Session's model no longer resolves", true, false, childModel],
+    ["no model resolves, so its latest response's model sizes it", false, true, expensive],
+    ["no model resolves and nothing names one", false, false, undefined],
+  ] as const)
+    scenario(`a compaction cut off by a restart when ${name}`, function* (s) {
+      s.modelCost = [cheap]
+      const failing = sessionHasModel ? childModel.id : "undefined"
+      s.modelHooks.set(
+        failing,
+        Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: childModel.providerID, modelID: childModel.id })),
+      )
+      if (sessionHasModel)
+        yield* s.db
+          .update(SessionTable)
+          .set({ model: childModel })
+          .where(eq(SessionTable.id, sessionID))
+          .run()
+          .pipe(Effect.orDie)
+      yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      if (response) {
+        const id = yield* started(s, sessionID, expensive)
+        yield* s.bus.publish(SessionEvent.Step.Ended, {
+          sessionID,
+          assistantMessageID: id,
+          finish: "stop",
+          cost: Money.USD.make(0.01),
+          tokens: { input: 1_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      }
+      const inputID = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto", inputID, recent: "" })
+      yield* s.resume.pipe(Effect.exit)
+
+      expect(s.requests).toHaveLength(0)
+      const usage = yield* s.db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      const settled = (yield* s.session.context(sessionID)).find((message) => message.id === inputID)
+      expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+      if (!recorded) return expect(usage).toHaveLength(0)
+      expect(usage).toHaveLength(1)
+      expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(recorded)
+      expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+      expect(usage[0]?.cost).toBe(
+        SessionUsage.estimate(SessionUsage.FIXED_TIER, { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+      )
+    })
+
   // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
   // estimate and no error, and the next request still carries its reasoning's provider state. Control: a row cut off
   // mid-stream fails, and its reasoning goes as plain text.
@@ -13252,7 +13406,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
         if (settled?.type !== "assistant") return
         expect(settled.cost).toBeGreaterThan(0)
         expect({ finish: settled.finish, error: settled.error?.type }).toEqual(
-          streamed ? { finish: "unknown", error: undefined } : { finish: "error", error: "aborted" },
+          streamed ? { finish: "tool-calls", error: undefined } : { finish: "error", error: "aborted" },
         )
         expect(s.requests).toHaveLength(1)
         const reasoning = s.requests[0]?.messages
@@ -13261,6 +13415,44 @@ describe("clients-ux-26 part 1 restart settle", () => {
         expect(reasoning?.providerMetadata).toEqual(streamed ? { openai: { signature: "sig_restart" } } : undefined)
       },
     )
+
+  // A response that streamed to its end before a restart is a step: its tool calls ran, and the next request sends their
+  // results, so a recovered turn at its step limit sends no other request. One that holds a tool part ends with
+  // `tool-calls`, and one with text alone with `stop`. Control: a response cut off mid-stream is not a step, and the
+  // recovered turn sends one request.
+  for (const [name, tool, streamed, finish] of [
+    ["streamed to its end with a tool call", true, true, "tool-calls"],
+    ["streamed to its end with text alone", false, true, "stop"],
+    ["was cut off mid-stream", true, false, "error"],
+  ] as const)
+    scenario(`a response that ${name} before a restart counts toward the step limit`, function* (s) {
+      s.modelCost = [cheap]
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const assistantMessageID = yield* started(s, sessionID, sessionModel)
+      yield* s.bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+      yield* s.bus.publish(SessionEvent.Text.Ended, { sessionID, assistantMessageID, ordinal: 0, text: "Working" })
+      if (tool) {
+        const id = "restart-step-call"
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { sessionID, assistantMessageID, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, {
+          sessionID,
+          assistantMessageID,
+          id,
+          input: { text: "x" },
+          executed: false,
+        })
+      }
+      if (streamed) yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID })
+      yield* s.llm.push(TestLLM.text("Answered", "after-step-restart"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      const settled = yield* row(s, sessionID, assistantMessageID)
+      expect(settled?.type === "assistant" ? settled.finish : "missing").toBe(finish)
+      expect(limitOf(exit)).toBe(streamed ? "limit.steps" : undefined)
+      expect(s.requests).toHaveLength(streamed ? 0 : 1)
+    })
 
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.
