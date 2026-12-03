@@ -1109,6 +1109,40 @@ describe("SessionTransfer.import: the places it names", () => {
         }),
       )
 
+  // A move row may name no place it left (the field is optional). The import keeps that field out rather than filling it
+  // with its own folder, and still names its own folder as the place moved to. Mutation: give every imported move the
+  // import's folder as the place it left; the stored move then has one.
+  it.live("an imported move that names no place it left still names none", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const sessions = yield* Session.Service
+        const imported = yield* transfer.import({
+          data: yield* sessionFile(setup.location, {}, [
+            {
+              id: SessionMessage.ID.create(),
+              type: "location-switched",
+              location: Location.Ref.make({
+                directory: AbsolutePath.make("\\\\localhost\\nope-share-orbit\\elsewhere"),
+              }),
+              time: { created: at(1) },
+            },
+          ]),
+          location: setup.location,
+        })
+        const info = yield* sessions.get(imported.id)
+        expect(
+          (yield* sessions.messages({ sessionID: imported.id, order: "asc" })).flatMap((message) =>
+            message.type === "location-switched"
+              ? [[message.location, message.projectID, message.subpath, "previous" in message]]
+              : [],
+          ),
+        ).toEqual([[setup.location, info.projectID, RelativePath.make(""), false]])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // The control: a live session that moved diffs a prompt from before the move in the folder it ran in, where its
   // checkpoints are, and not in the folder it moved to.
   it.live("a live session moved to another folder diffs a prompt from before the move where it ran", () =>
