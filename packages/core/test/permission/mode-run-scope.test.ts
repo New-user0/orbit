@@ -995,4 +995,20 @@ describe("an arming this build cannot read", () => {
         }),
       ROW_LIMIT,
     )
+
+  // `revert` is exported for every caller that ends a run (permissions-5c's revocation among them), and a session can be
+  // gone by the time one asks. No row reads as nothing armed. Mutation: test only for an arming of null
+  // (`row?.run === null`), and the undo writes default for a session that does not exist.
+  it.live(
+    "an undo for a session that has no row writes nothing",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* start()
+        const gone = Session.ID.make("ses_permission_run_gone")
+        yield* PermissionMode.revert(s.bus, s.db, s.policy, gone)
+        expect(yield* eventRows(s.db, gone)).toEqual([])
+        expect(yield* s.events()).toEqual([])
+      }),
+    ROW_LIMIT,
+  )
 })
