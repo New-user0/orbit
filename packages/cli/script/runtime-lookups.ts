@@ -12,7 +12,8 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
   {
     input: "node_modules/@opentui/core/chunk-bun-sjw2d9bq.js",
     lookup: `requireModule("node:ffi")`,
-    reason: "OpenTUI's Node backend asks for Node's own node:ffi, and a node: name never names a package of the folder",
+    reason:
+      "OpenTUI asks for node:ffi only when the runtime is not Bun, so the compiled binary never asks for it; Bun would look a node: name that it does not know up in the folder's node_modules",
   },
   ...["chunk-bun-sjw2d9bq.js", "parser.worker.js"].map((file) => ({
     input: `node_modules/@opentui/core/${file}`,

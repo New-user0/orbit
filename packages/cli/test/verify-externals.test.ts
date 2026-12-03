@@ -980,10 +980,12 @@ test("passes a lookup that lookupsInDependencies names, in its input only", asyn
   )
 })
 
-// Two reasons of lookupsInDependencies say that a lookup cannot reach the folder: a `node:` name never names a package,
-// and Windows maps kernel32.dll from System32. A compiled binary makes both lookups in a folder that holds a file of
-// each name (a `node:` folder only where the file system allows the name), and a dlopen of a name that no folder
-// holds is the control: an error that matches the control's shows that the folder's file was not opened.
+// Two reasons of lookupsInDependencies are about the runtime: OpenTUI asks for `node:ffi` only when the runtime is not
+// Bun, and Windows maps kernel32.dll from System32. A compiled binary that loads the real OpenTUI and opens kernel32.dll
+// runs in a folder that holds a file of each name (a `node:` folder only where the file system allows the name). Its
+// controls: a `node:` name that Bun does not know, asked for the same way, runs the folder's package on Linux, which is
+// why the table holds OpenTUI's lookup for its reason and not for its name; and a dlopen of a name that no folder holds,
+// whose error matches kernel32's on Linux, where the folder's file is not opened.
 test("a lookup that lookupsInDependencies holds loads nothing from the folder the binary starts in", async () => {
   const directory = await fs.mkdtemp(path.join(root, "held-"))
   await Bun.write(
@@ -992,6 +994,8 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
       `import fs from "node:fs"`,
       `import { createRequire } from "node:module"`,
       `import { dlopen } from "bun:ffi"`,
+      `import * as core from ${JSON.stringify(Bun.resolveSync("@opentui/core", import.meta.dir))}`,
+      `console.log(Object.keys(core).length > 0)`,
       `try { createRequire(import.meta.url)("node:held-pkg") } catch {}`,
       `const symbols = { GetLastError: { args: [], returns: "u32" } } as const`,
       `for (const name of ["kernel32.dll", "missing-kernel32.dll"])`,
@@ -1007,19 +1011,24 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
   expect(built.success).toBe(true)
   const repository = path.join(directory, "repository")
   await Bun.write(path.join(repository, "kernel32.dll"), "not a library\n")
-  if (process.platform !== "win32")
-    await Bun.write(
-      path.join(repository, "node_modules", "node:held-pkg", "index.js"),
-      `require("fs").writeFileSync(process.cwd() + "/held.marker", "ran")\nmodule.exports = {}\n`,
-    )
+  const named = process.platform === "win32" ? [] : ["node:ffi", "node:held-pkg"]
+  await Promise.all(
+    named.map((name) =>
+      Bun.write(
+        path.join(repository, "node_modules", name, "index.js"),
+        `require("fs").writeFileSync(process.cwd() + "/${name.replace(":", "_")}.marker", "ran")\nmodule.exports = {}\n`,
+      ),
+    ),
+  )
   const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(0)
-  expect(await fs.exists(path.join(repository, "held.marker"))).toBe(false)
+  expect(await new Response(child.stdout).text()).toBe("true\n")
+  const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
+  expect(ran).toEqual(process.platform === "win32" ? [] : ["node_held-pkg.marker"])
   const [held, missing] = await Promise.all(
     ["kernel32.dll", "missing-kernel32.dll"].map((name) => Bun.file(path.join(repository, `${name}.result`)).text()),
   )
-  if (process.platform === "win32") expect(held).toBe("loaded")
-  if (process.platform !== "win32") expect(held).toBe(missing)
+  expect(held).toBe(process.platform === "win32" ? "loaded" : missing)
 }, 180_000)
 
 // The check reads each input from its file, so it fails an input that is not one, such as a plugin's virtual module.
