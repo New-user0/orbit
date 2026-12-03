@@ -435,11 +435,27 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
   const external = folders && { ...folders, shell: true }
   const requested = request(analysis, input.command, scanned, gathered.findings)
+  // Accept-edits may allow a command of file-system commands alone (`ShellPaths.Facts.fileEdit`) only when every place it
+  // names really is in the session's folder or the project's: a place the sandbox may write elsewhere, or one that cannot
+  // be placed, keeps the question (class 4). A folder that is the root of a drive is no working directory.
+  const location = yield* Location.Service
+  const fs = yield* FSUtil.Service
+  const working = (yield* Effect.forEach([location.directory, location.project.directory], fs.resolve)).filter(
+    (folder) => folder !== path.parse(folder).root,
+  )
+  const fileEdit =
+    analysis.paths.fileEdit &&
+    gathered.places.every(
+      (place) =>
+        place.status !== "unresolved" &&
+        place.real.every((real) => working.some((folder) => FSUtil.contains(folder, real))),
+    )
   const shell: Permission.AssertInput | undefined = requested && {
     action: "Bash",
     resources: requested.resources,
     ...(requested.save.length > 0 ? { save: requested.save } : {}),
     ...(requested.aliases ? { aliases: requested.aliases } : {}),
+    ...(fileEdit ? { fileEdit } : {}),
     // The folder the command runs in, as resolved here, so a client shows it rather than the input's spelling, and the
     // real folder when a link in an untrusted project leads there. The findings only describe, for now.
     metadata: { workdir: input.cwd.place, findings: gathered.findings, ...input.metadata },

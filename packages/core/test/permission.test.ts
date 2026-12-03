@@ -2119,9 +2119,10 @@ describe("Permission.allowed", () => {
     }),
   )
 
+  // The command is asked by the fallthrough: a hook's allow answers only a question that no rule wrote.
   it.effect("creates no request, publishes nothing and runs no hook, so a hook's allow is not seen", () =>
     Effect.gen(function* () {
-      yield* setup([{ action: "bash", resource: "*", effect: "ask" }])
+      yield* setup([])
       const service = yield* Permission.Service
       const bus = yield* Bus.Service
       const events: string[] = []
@@ -2143,6 +2144,12 @@ describe("Permission.allowed", () => {
       // The control: `ask` runs the hook, which allows.
       expect((yield* service.ask(command("ls -a"))).effect).toBe("allow")
       expect(ran).toEqual(["hook"])
+      // An ask that a rule wrote stays an ask whatever the hook says (permissions-7).
+      yield* setRules([{ action: "bash", resource: "*", effect: "ask" }])
+      const written = yield* service.ask({ ...command("ls -a"), id: Permission.ID.create() })
+      expect(written.effect).toBe("ask")
+      expect(ran).toEqual(["hook", "hook"])
+      yield* service.reply({ requestID: written.id, reply: "reject" })
     }),
   )
 })

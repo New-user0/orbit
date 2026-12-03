@@ -650,7 +650,7 @@ export function bash(input: BashInput): Facts {
       add(state, { command: index, role: "write", via: "redirect", text: redirect.target, literal: redirect.literal, glob: redirect.glob, tilde: redirect.tilde !== false })
     }
   })
-  state.facts.fileEdit = !input.sensitive && bashFileEdit(input, state.facts, verdicts)
+  state.facts.fileEdit = !input.sensitive && bashFileEdit(input, state.facts)
   return state.facts
 }
 
@@ -801,21 +801,22 @@ function place(state: State, index: number, target: Word) {
   state.bases = [...new Set([...state.bases, ...probe.candidates])]
 }
 
-// Mirrors the reference: a command that edits files may be allowed in accept-edits mode when it is one of a few plain
-// programs, run directly (no wrapper, no environment prefix), and every other command is read-only.
-function bashFileEdit(input: BashInput, facts: Facts, verdicts: ShellReadOnly.Verdict[]) {
+// The file-system commands accept-edits allows: every command of the input is one of them, run directly (no wrapper, no
+// environment prefix), and `sed` only to substitute in place. A list that mixes in any other command, read-only or not,
+// is asked as it would be in default.
+const FILE_SYSTEM = ["mkdir", "touch", "rm", "rmdir", "mv", "cp"]
+
+function bashFileEdit(input: BashInput, facts: Facts) {
   if (input.commands.length === 0 || facts.unvalidatable.length > 0 || facts.directoryChanges > 0) return false
   if (facts.files.some((item) => item.role !== "read" && (item.form !== "literal" || item.flags.length > 0))) return false
-  return input.commands.every((command, index) => {
+  return input.commands.every((command) => {
     const direct = command.inner.length === command.argv.length && command.env.length === 0 && !command.wrapper
+    const name = headName(command.argv[0]?.value ?? "", input.ctx)
+    if (!direct || (!FILE_SYSTEM.includes(name) && name !== "sed")) return false
     // A program in the working folder (a relative PATH entry, or a local file of that name) is not the system's `rm`.
-    if (
-      direct &&
-      ["mkdir", "touch", "rm", "rmdir", "mv", "cp"].includes(headName(command.argv[0]?.value ?? "", input.ctx)) &&
-      !ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)
-    )
-      return true
-    return verdicts[index].ok
+    if (ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)) return false
+    if (name !== "sed") return true
+    return command.argv.every((item) => item.literal) && ShellReadOnly.inPlaceSubstitution(command.argv.slice(1).map((item) => item.value))
   })
 }
 
@@ -1071,8 +1072,9 @@ function redirects(state: State, input: PowerShellInput) {
   }
 }
 
-// Mirrors the reference: only a plain pipeline of commands, each a content edit or a harmless output step, with no
-// redirect to a file and nothing that moves the working folder or creates a link.
+// The content edits accept-edits allows: a plain pipeline in which every command is one of the four cmdlets, with
+// arguments read before it runs, no redirect to a file and nothing that moves the working folder or creates a link. A
+// pipeline that mixes in any other command, read-only or not, is asked as it would be in default.
 function powershellFileEdit(input: PowerShellInput, facts: Facts) {
   const commands = input.commands
   const summary = input.summary
@@ -1088,7 +1090,7 @@ function powershellFileEdit(input: PowerShellInput, facts: Facts) {
   return commands.every((command) => {
     if (command.application || command.dynamicHead || command.source?.placeholder) return false
     if (command.source?.redirects.some((item) => item.kind === "file" && !item.nullSink)) return false
-    if (!EDITS.has(command.head)) return command.readOnly
+    if (!EDITS.has(command.head)) return false
     return command.source!.arguments.every((argument) =>
       argument.kind === "CommandParameterAst"
         ? argument.bound === undefined || (CONSTANT.has(argument.bound.kind) && argument.bound.value !== undefined && !/[$(@{[]/.test(argument.bound.text))

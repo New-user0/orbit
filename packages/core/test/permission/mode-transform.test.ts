@@ -537,7 +537,9 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
 
   it.live("the shell's file-system commands, and nothing else", () =>
     Effect.gen(function* () {
-      const setup = yield* server()
+      // The rows are bash commands, so the session's shell is bash on every platform: Git Bash on Windows, where the
+      // tests' shell is otherwise PowerShell (test/preload.ts).
+      const setup = yield* server({ shell: "bash" })
       yield* Effect.gen(function* () {
         const defaults = yield* run(setup, "default", shellRows)
         const accepted = yield* run(setup, "accept-edits", shellRows)

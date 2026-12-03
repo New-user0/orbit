@@ -26,43 +26,23 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { executeTool, type ToolExecution } from "./tool"
 
-// permissions-7-p1 adds `Agent.postureRule` and `Agent.isPostureRule`, `Permission.AssertInput.traits` and
-// `Permission.Request.mode`. Until then these views type what the tests use, so that the package typechecks on the test
-// branch while every test still fails there for want of the behaviour. The builder replaces them with direct calls and
-// plain fields, and deletes the views (keep the stack and the helpers below them).
-
-/** What `AssertInput.traits` carries: the resolved traits of the calling tool, and whether it is an MCP tool. */
-export interface Traits {
-  readonly readOnly: boolean
-  readonly requiresUserInteraction: boolean
-  readonly mcp: boolean
-}
-
 /** An assertion with the traits a tool hands Permission. */
-export type TraitInput = Permission.AssertInput & { readonly traits?: Traits }
+export type TraitInput = Permission.AssertInput
 
 /** An edit tool's traits: not read-only, needs nobody, not MCP. */
-export const editTraits: Traits = { readOnly: false, requiresUserInteraction: false, mcp: false }
+export const editTraits: Permission.Traits = { readOnly: false, requiresUserInteraction: false, mcp: false }
 
-const marks = Agent as unknown as {
-  readonly postureRule?: <A extends object>(rule: A) => A
-  readonly isPostureRule?: (rule: object) => boolean
-}
+/** A rule marked as the default posture (permissions-8a's mark), which a mode may lift. */
+export const postureRule = (rule: Permission.Rule): Permission.Rule => Agent.postureRule(rule)
 
-/**
- * A rule marked as the default posture (permissions-8a's mark). On the base the mark does not exist and the rule stays
- * unmarked, which makes it a rule someone wrote: no mode lifts it, so every row that expects a lift fails there.
- */
-export const postureRule = (rule: Permission.Rule): Permission.Rule => marks.postureRule?.(rule) ?? rule
-
-/** Whether `rule` carries the posture mark; false on the base, where nothing can. */
-export const isPostureRule = (rule: Permission.Rule) => marks.isPostureRule?.(rule) ?? false
+/** Whether `rule` carries the posture mark. */
+export const isPostureRule = (rule: Permission.Rule) => Agent.isPostureRule(rule)
 
 /** A permission mode, as a root session selects it. */
-export type Mode = Parameters<PermissionMode.Interface["select"]>[0]["mode"]
+export type Mode = Permission.Request["mode"] & {}
 
 /** The mode a question was asked in, as the server put it on the request. */
-export const modeOf = (request: Permission.Request) => (request as Permission.Request & { readonly mode?: Mode }).mode
+export const modeOf = (request: Permission.Request) => request.mode
 
 // The stack.
 
