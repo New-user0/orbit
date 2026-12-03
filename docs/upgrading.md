@@ -3308,7 +3308,8 @@ rewritten; the mode decides at the moment of the check.
   a project, an agent definition or a session wrote (the built-in `.env` asks included), a managed ask, an ask a plugin
   hook adds, a tool that waits for a person (`AskUserQuestion`), and a place that a link in a folder you have not
   trusted leads out to. Deny rules still deny. Once policy turns bypass off, a session kept in bypass allows nothing
-  more at its next check, even before its move to default is recorded.
+  more at its next check, even before its move to default is recorded. A `!` span of a command that you run is decided
+  as the same command through the shell tool is, so bypass answers its question for a folder outside the project.
 - **Accept-edits** allows the same kind of question only for an edit (Edit, Write, NotebookEdit, Patch) whose every
   place, followed through links, is in the session's folder or the project's worktree, and for a shell command made of
   `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and an in-place `sed` substitution alone (in PowerShell, `Set-Content`,
@@ -3331,8 +3332,10 @@ Two more changes come with this:
   each question still pending in its family is decided again, plugin hooks included, in whichever folder a session of
   the family runs (a child that entered a worktree included). One that is now allowed is answered as approved once, and
   closes for clients like a reply; one that would now be refused, or still asks, stays for the person. A person's reply
-  and this re-check never both answer the same question. A check that was being decided when the mode changed is
-  decided by the new mode, and its question, if one is still asked, names that mode.
+  and this re-check never both answer the same question. A check that was waiting in a plugin hook when the mode
+  changed is decided by the new mode, whichever way it moved: one that bypass or accept-edits allowed before the hook
+  is asked in default and refused in don't-ask, and one that default asked about runs in bypass. The hooks are handed
+  the new mode's answer and decide again, and a question that is still asked names that mode.
 
 `Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
 older than this leaves it out.

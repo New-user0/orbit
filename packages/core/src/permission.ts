@@ -673,10 +673,11 @@ const layer = Layer.effect(
       // and so does a rule of the default posture.
       const explicit = decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
       // The mode stage: the root's mode in force, read now, lifts the asks it may (`lifts`). Rules are never rewritten.
+      // What the rules give under a mode: an ask while one of their asks is not lifted.
       const asks = decisions.some((rule) => rule.effect === "ask")
-      const mode = asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined
-      const effect: Permission.Effect =
+      const ruled = (mode: Permission.Mode | undefined): Permission.Effect =>
         asks && decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
+      const effect = ruled(asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined)
       // With the hooks left out, the configuration policies still refuse, as their plugin's hook would (`refusedByPolicy`).
       const refused = hooked ? undefined : refusedByPolicy(input)
       if (refused !== undefined) return { effect: "deny" as const, message: refused, rules }
@@ -692,24 +693,6 @@ const layer = Layer.effect(
             })
           : Effect.succeed({ effect: handed, message: undefined as string | undefined })
       const event = yield* judge(effect)
-      // A hook's allow answers the question nobody wrote; an ask that a rule wrote stays an ask, in every mode.
-      const answered = event.effect === "allow" && effect === "ask" && explicit ? ("ask" as const) : event.effect
-      // Don't-ask runs last, after the hooks and the managed layer, and reads the mode again: a mode selected while a hook
-      // ran decides the call. What is still an ask is refused, with nothing asked. An ask that the rules gave (`fromRules`,
-      // not a managed ask) and that the mode in force now lifts is decided by that reading too: the hooks are handed the
-      // allow it gives, as they would have been, and a hook may still ask or refuse. So an ask is decided by one mode, the
-      // one it names (`Request.mode`).
-      const settle = Effect.fnUntraced(function* (result: Result, fromRules: boolean) {
-        if (result.effect !== "ask") return result
-        const now = (yield* modes.resolve(input.sessionID))?.rootMode
-        if (now === "dont-ask")
-          return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
-        if (!fromRules || !decisions.every((rule, index) => lifts(input, now, rule, input.resources[index]!)))
-          return { ...result, mode: now }
-        const again = yield* judge("allow")
-        if (again.effect !== "ask") return { effect: again.effect, message: again.message, rules: result.rules }
-        return { effect: "ask" as const, message: again.message, rules: result.rules, mode: now }
-      })
       // The managed layer runs last and in core, so no plugin hook (nor a later classifier) can override it. Order:
       // configured deny > managed rule > plugin hooks > grants and config rules > default ask.
       const layer = [
@@ -721,6 +704,39 @@ const layer = Layer.effect(
         current.organization === undefined
           ? "Blocked by managed settings"
           : `Blocked by ${current.organization}'s managed settings`
+      // What the hooks' answer to `handed` decides with the rules and a managed allow. A hook's allow answers the question
+      // nobody wrote; an ask that a rule wrote stays an ask, in every mode. A managed allow lifts only the default ask that
+      // no rule spoke to. It never undoes an ask that a rule or a plugin hook gave (the hook left the effect as it was
+      // handed it, or it is not lifted), nor a hook's deny, and it does not decide a place that a link in an untrusted
+      // project leads out to. Only a managed ask or deny overrides those.
+      const outcome = (handed: Permission.Effect, answer: typeof event): Result => {
+        const answered = answer.effect === "allow" && handed === "ask" && explicit ? "ask" : answer.effect
+        const lifted =
+          answered === "ask" &&
+          handed === "ask" &&
+          !explicit &&
+          decided.length > 0 &&
+          decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
+        return { effect: lifted ? "allow" : answered, message: answer.message, rules: all }
+      }
+      // Don't-ask runs last, after the hooks and the managed layer, and reads the mode again: a mode selected while a hook
+      // ran decides the call. What is still an ask is refused, with nothing asked, and so is an allow that only the first
+      // reading's lift gave (`liftedFirst`), since the rules ask in don't-ask. When the rules (`fromRules`, not a managed
+      // ask) give something else under the mode read now than what the hooks were handed, the hooks are handed what the
+      // rules give now and decide again, as they would have: an ask the new mode lifts is handed the allow, which a hook
+      // may still ask about or refuse, and an allow the new mode no longer lifts is handed the ask, which a hook's allow
+      // answers only where it answers any ask (`outcome`). So a call is decided by one mode, the one an ask names
+      // (`Request.mode`).
+      const settle = Effect.fnUntraced(function* (result: Result, fromRules: boolean) {
+        const liftedFirst = fromRules && asks && effect === "allow"
+        if (result.effect === "deny" || (result.effect === "allow" && !liftedFirst)) return result
+        const now = (yield* modes.resolve(input.sessionID))?.rootMode
+        if (now === "dont-ask")
+          return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
+        const handed = ruled(now)
+        const again = !fromRules || handed === effect ? result : outcome(handed, yield* judge(handed))
+        return again.effect === "ask" ? { ...again, mode: now } : again
+      })
       // denied_domains binds every URL-bearing action and beats grants, config allows and hook allows. Only the deny list
       // does: allowed_domains and allow_managed_domains_only govern the shell sandbox, never a fetch.
       if (
@@ -739,19 +755,7 @@ const layer = Layer.effect(
           },
           false,
         )
-      // A managed allow lifts only the default ask that no rule spoke to. It never undoes an ask that a rule or a plugin
-      // hook gave (the hook left `effect` as it was handed it, or it is not lifted), nor a hook's deny, and it does not
-      // decide a place that a link in an untrusted project leads out to. Only a managed ask or deny overrides those.
-      const lifted =
-        answered === "ask" &&
-        effect === "ask" &&
-        !explicit &&
-        decided.length > 0 &&
-        decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
-      return yield* settle(
-        { effect: lifted ? "allow" : answered, message: event.message, rules: all },
-        effect === "ask",
-      )
+      return yield* settle(outcome(effect, event), true)
     })
 
     const denied = Effect.fn("Permission.denied")(function* (input: AssertInput) {

@@ -333,8 +333,8 @@ export type Authorize = {
   portable: boolean
   /** The folders the command may write when it runs inside the sandbox. Unset when it runs without one. */
   writable?: readonly string[]
-  /** Who asks: the session, the agent and the tool call, when there is one. */
-  base: Pick<Permission.AssertInput, "sessionID" | "agent" | "source">
+  /** Who asks: the session, the agent and the tool call, when there is one, and traits when no tool call brings them. */
+  base: Pick<Permission.AssertInput, "sessionID" | "agent" | "source" | "traits">
   /** More for the shell request's metadata, such as the text a client titles it with. */
   metadata?: Record<string, unknown>
 }
