@@ -106,6 +106,14 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["packages/tui/src/context/keymap.tsx", "context.require(MODE.key, value)"],
   ),
   ...held(
+    "Orbit's own CPU profile, taken on SIGPROF: an inspector Session of its own process that posts only Profiler.enable, Profiler.start and Profiler.stop, so it evaluates no code and opens no port",
+    ["packages/cli/src/cpu-profile.ts", `import { Session } from "node:inspector"`],
+  ),
+  ...held("imports bun:ffi for the one dlopen of Orbit's pty, held below", [
+    "packages/core/src/pty/pty.bun.ts",
+    `import { dlopen } from "bun:ffi"`,
+  ]),
+  ...held(
     "Orbit opens kernel32.dll only on Windows, where it is one of the known DLLs that the loader maps from System32 and never looks up in a folder; elsewhere Bun would open a bare name from the folder",
     [
       "packages/core/src/pty/pty.bun.ts",
@@ -123,8 +131,8 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", `requireModule("node:ffi")`],
   ),
   ...held(
-    "hands bun:ffi to OpenTUI's backend, which reads only its dlopen (each call held below), JSCallback, ptr, suffix and toArrayBuffer",
-    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", 'createBunBackend(requireModule("bun:ffi"))'],
+    "asks for bun:ffi for OpenTUI's backend, which reads only its dlopen (each call held below), JSCallback, ptr, suffix and toArrayBuffer",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", 'requireModule("bun:ffi")'],
   ),
   ...["chunk-bun-sjw2d9bq.js", "parser.worker.js"].flatMap((file) =>
     held("OpenTUI's getBuiltinModule, which the file calls only with node:worker_threads, node:path and node:url", [
@@ -169,6 +177,31 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
         `new node.Worker(createWorkerBootstrapSource(resolvedSpecifier), { eval: true, type: "module", name: options.name })`,
       ],
     ),
+  ),
+  // web-tree-sitter, which OpenTUI's parser worker bundles and the terminal UI also imports.
+  ...[
+    ["node_modules/@opentui/core/parser.worker.js", "new WebAssembly.Instance(module2, { e: { f: func2 } })"],
+    ["node_modules/web-tree-sitter/tree-sitter.js", 'new WebAssembly.Instance(module2, { "e": { "f": func2 } })'],
+  ].flatMap(([input, instance]) =>
+    held(
+      "web-tree-sitter compiles the tree-sitter runtime, whose path comes from OpenTUI's bundled import inside the binary, and the grammars of the parsers that OpenTUI lists: its built-in ones, which the binary embeds, and none of Orbit's (packages/tui/src/parsers-config.ts adds none); a grammar given by URL is cached under OpenTUI's global data folder, not the folder the binary starts in. A grammar runs inside WebAssembly with only the imports tree-sitter gives it",
+      [input, instance],
+      ...[
+        "WebAssembly.instantiate(binary2, imports)",
+        "WebAssembly.instantiateStreaming(response, imports)",
+        "WebAssembly.Module",
+        "new WebAssembly.Module(new Uint8Array(bytes))",
+        "new WebAssembly.Instance(binary, info)",
+        "WebAssembly.instantiate(binary, info)",
+        "new WebAssembly.Module(binary)",
+        "new WebAssembly.Instance(module, info)",
+      ].map((lookup): [string, string] => [input, lookup]),
+    ),
+  ),
+  ...held(
+    "photon compiles the wasm that the binary embeds, at the path that packages/core/src/image/photon.ts sets from its bundled file import, or else beside the module, inside the binary",
+    ["node_modules/@silvia-odwyer/photon-node/photon_rs.js", "new WebAssembly.Module(bytes)"],
+    ["node_modules/@silvia-odwyer/photon-node/photon_rs.js", "new WebAssembly.Instance(wasmModule, imports)"],
   ),
   ...held(
     "starts OpenTUI's tree-sitter worker from the path its options or OTUI_TREE_SITTER_WORKER_PATH give, or else parser.worker.js beside the module's import.meta.url, inside the binary",
@@ -221,6 +254,18 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["node_modules/@ff-labs/fff-bun/src/ffi.ts", "dlopen(binaryPath, ffiDefinition)"],
   ),
   ...held(
+    "imports bun:ffi for fff's binding: the one dlopen of the library the binary embeds, held above, and the types, pointers and callbacks of its calls",
+    [
+      "node_modules/@ff-labs/fff-bun/src/ffi.ts",
+      `import { CString, dlopen, FFIType, type JSCallback, type Pointer, ptr, read, } from "bun:ffi";`,
+    ],
+    ["node_modules/@ff-labs/fff-bun/src/finder.ts", `import { FFIType, JSCallback, type Pointer } from "bun:ffi";`],
+  ),
+  ...held(
+    "imports bun:ffi for bun-pty's binding: the one dlopen of the library the binary embeds, held below, and the types and pointers of its calls",
+    ["node_modules/bun-pty/src/terminal.ts", `import { dlopen, FFIType, ptr } from "bun:ffi";`],
+  ),
+  ...held(
     "in a compiled build Bun folds process.platform and process.arch of the target and embeds the library, so the require returns a path inside the binary and the search that ends in the folder's node_modules is not reached; dlopen opens that path, or BUN_PTY_LIB",
     [
       "node_modules/bun-pty/src/terminal.ts",
@@ -246,6 +291,10 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
       "(0, _rewriteStackTrace.endHiddenCallStack)(require)",
     ],
     ["node_modules/@babel/core/lib/config/files/import.cjs", "import(filepath)"],
+    [
+      "node_modules/@babel/core/lib/config/files/module-types.js",
+      "m._compile((0, _transformFile.transformFileSync)(filename, Object.assign({}, opts, { filename })).code, filename)",
+    ],
     ["node_modules/@babel/core/lib/config/files/plugins.js", "require.resolve(id)"],
     ...["plugins.js", "configuration.js"].map((file): [string, string] => [
       `node_modules/@babel/core/lib/config/files/${file}`,

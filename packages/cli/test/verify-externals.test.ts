@@ -8,7 +8,7 @@ import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
 import { verifyRuntimeLookups } from "../script/runtime-lookups"
 import { lookupsInDependencies } from "../script/runtime-requires"
-import { inertModules, posixMembers, runtimeModules, runtimeSurface } from "../script/runtime-surface"
+import { bannedModules, inertModules, posixMembers, runtimeModules, runtimeSurface } from "../script/runtime-surface"
 import { inertObjects } from "../script/runtime-surface-inert"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -649,23 +649,28 @@ test("a name the table holds because Bun carries it loads nothing from the folde
 // The bundler does not follow a lookup through `import.meta`, a `require` it cannot see called, `createRequire`, a
 // `Worker`, `dlopen` or another loader of runtime-surface.ts, and the metafile does not list one, so verifyExternals
 // cannot see them: verifyRuntimeLookups parses the source of each input instead. Each row is one spelling, with the file
-// of the folder that it runs, or undefined when the compiled row does not run it for a marker. A row that names a
-// `./native-` file opens a library, compiles C or loads an extension, and the compiled row checks it by its error. Every
-// row's file starts with `lookupHeader`, which holds no lookup itself ("passes %s" below shows it passing).
+// of the folder that it runs, or undefined when the compiled row does not run it for a marker, and the imports it needs
+// above its file. A row that names a `./native-` file opens a library, compiles C or loads an extension, and the
+// compiled row checks it by its error. A row that names a `.wasm` file gets a WebAssembly program that calls the `mark`
+// it is given, which writes the marker. Every row's file starts with `lookupHeader`, which holds no lookup itself
+// ("passes %s" below shows it passing).
 const lookupHeader = [
   `import threads from "node:worker_threads"`,
   `import { Worker as Thread } from "node:worker_threads"`,
   `import nodeModule, { createRequire, createRequire as makeRequire } from "node:module"`,
-  `import { dlopen } from "bun:ffi"`,
-  `import * as ffi from "bun:ffi"`,
   `import { Database } from "bun:sqlite"`,
   `import { DatabaseSync } from "node:sqlite"`,
   `const symbols = { f: { args: [], returns: "void" } } as const`,
   `const source = { f: { args: [], returns: "int" } } as const`,
-  `console.log(threads, typeof nodeModule, typeof ffi, symbols, source)`,
+  `console.log(threads, typeof nodeModule, symbols, source)`,
 ].join("\n")
 
-const runtimeLookups: [string, string, string | undefined][] = [
+const ffiImport = `import { dlopen } from "bun:ffi"`
+const ffiNamespace = `import * as ffi from "bun:ffi"`
+// The function a WebAssembly row hands its program, which writes the marker of `file`.
+const mark = (file: string) => `{ env: { mark: () => fs.writeFileSync("${file}.marker", "ran") } }`
+
+const runtimeLookups: [string, string, string | undefined, string?][] = [
   ["a call of import.meta.require", `import.meta.require("meta-pkg")`, "node_modules/meta-pkg/index.js"],
   [
     "an alias of import.meta.require",
@@ -848,7 +853,7 @@ const runtimeLookups: [string, string, string | undefined][] = [
   ],
   ["require called with new", `new require("new-require-pkg")`, undefined],
   ["a Worker of a name joined with a number", `new Worker("./numbered-" + 1 + "-worker.js")`, "numbered-1-worker.js"],
-  ["a bun:ffi dlopen of a file", `dlopen("./native-ffi.lib", symbols)`, undefined],
+  ["a bun:ffi dlopen of a file", `dlopen("./native-ffi.lib", symbols)`, undefined, ffiImport],
   ["a process.dlopen of a file", `process.dlopen({ exports: {} }, "./native-addon.node")`, undefined],
   [
     "import.meta destructured into require beside names it may read",
@@ -994,21 +999,24 @@ const runtimeLookups: [string, string, string | undefined][] = [
     "a bun:ffi dlopen of a computed name",
     `const library = "./native-computed.lib"\ndlopen(library, symbols)`,
     undefined,
+    ffiImport,
   ],
   ["a Worker of a path beside the module", `new Worker(import.meta.dir + "/beside-worker.js")`, undefined],
   ["a Worker of a URL", `new Worker(new URL("./url-worker.js", import.meta.url))`, undefined],
   // The loaders that runtime-surface.ts classifies beyond require, Worker and dlopen (round 7). A compiled binary
   // compiles the folder's C file for each cc row and opens the folder's file for each extension row.
-  ["bun:ffi cc of a C file", `ffi.cc({ source: "./native-cc.c", symbols: source })`, undefined],
+  ["bun:ffi cc of a C file", `ffi.cc({ source: "./native-cc.c", symbols: source })`, undefined, ffiNamespace],
   [
     "bun:ffi cc destructured under another name",
     `const { cc: compile } = ffi\ncompile({ source: "./native-renamed-cc.c", symbols: source })`,
     undefined,
+    ffiNamespace,
   ],
   [
     "bun:ffi cc of the module's default",
     `ffi.default.cc({ source: "./native-default-cc.c", symbols: source })`,
     undefined,
+    ffiNamespace,
   ],
   [
     "bun:ffi cc of the module that require returns",
@@ -1025,18 +1033,25 @@ const runtimeLookups: [string, string, string | undefined][] = [
     `process.getBuiltinModule("bun:ffi").cc({ source: "./native-builtin-cc.c", symbols: source })`,
     undefined,
   ],
-  ["bun:ffi cc read by its quoted name", `ffi["cc"]({ source: "./native-quoted-cc.c", symbols: source })`, undefined],
+  [
+    "bun:ffi cc read by its quoted name",
+    `ffi["cc"]({ source: "./native-quoted-cc.c", symbols: source })`,
+    undefined,
+    ffiNamespace,
+  ],
   [
     "bun:ffi's default destructured",
     `const { default: inner } = ffi\ninner.cc({ source: "./native-destructured-cc.c", symbols: source })`,
     undefined,
+    ffiNamespace,
   ],
   [
     "bun:ffi's default destructured in a nested pattern",
     `const { default: { cc: nested } } = ffi\nnested({ source: "./native-nested-cc.c", symbols: source })`,
     undefined,
+    ffiNamespace,
   ],
-  ["bun:ffi passed on", `console.log(ffi)`, undefined],
+  ["bun:ffi passed on", `console.log(ffi)`, undefined, ffiNamespace],
   ["an import() of bun:ffi that is not awaited", `import("bun:ffi").then((loaded) => loaded.cc)`, undefined],
   ["a SQLite extension of a Database", `new Database(":memory:").loadExtension("./native-ext.lib")`, undefined],
   [
@@ -1130,6 +1145,132 @@ const runtimeLookups: [string, string, string | undefined][] = [
     `import.meta.require("sqlite")`,
     "node_modules/sqlite/index.js",
   ],
+  // The ban list of code-loading APIs (round 9): a module of bannedModules fails wherever it is named, whatever the
+  // code does with it, and so does each loader of WebAssembly, `Bun.FFI`, `ShadowRealm`, `_extensions` and `_compile`
+  // of node:module, and `startRemoteDebugger` of bun:jsc. Each row that names a file runs the folder's code in the
+  // compiled binary.
+  [
+    "node:vm imported and run on a file's text",
+    `vm.runInThisContext(fs.readFileSync("./vm-import.js", "utf8"))`,
+    "vm-import.js",
+    `import vm from "node:vm"`,
+  ],
+  [
+    "runInNewContext imported from node:vm",
+    `runInNewContext(fs.readFileSync("./vm-named.js", "utf8"), { process })`,
+    "vm-named.js",
+    `import { runInNewContext } from "node:vm"`,
+  ],
+  [
+    "a require of node:vm",
+    `require("node:vm").runInThisContext(fs.readFileSync("./vm-require.js", "utf8"))`,
+    "vm-require.js",
+  ],
+  ["a require of vm", `require("vm").runInThisContext(fs.readFileSync("./vm-bare.js", "utf8"))`, "vm-bare.js"],
+  [
+    "an awaited import() of node:vm",
+    `const loadedVm = await import("node:vm")\nloadedVm.compileFunction(fs.readFileSync("./vm-await.js", "utf8"))()`,
+    "vm-await.js",
+  ],
+  [
+    "getBuiltinModule of node:vm",
+    `process.getBuiltinModule("node:vm").runInNewContext(fs.readFileSync("./vm-builtin.js", "utf8"), { process })`,
+    "vm-builtin.js",
+  ],
+  [
+    "import.meta.require of vm",
+    `import.meta.require("vm").createScript(fs.readFileSync("./vm-meta.js", "utf8")).runInThisContext()`,
+    "vm-meta.js",
+  ],
+  [
+    "WASI imported from node:wasi",
+    `console.log(new WASI({ version: "preview1" }))`,
+    undefined,
+    `import { WASI } from "node:wasi"`,
+  ],
+  [
+    "a WASI program read from a file",
+    `new WASI({ version: "preview1" }).start(new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("./wasi.wasm")), ${mark("wasi.wasm")}))`,
+    "wasi.wasm",
+    `import { WASI } from "node:wasi"`,
+  ],
+  ["a require of node:wasi", `console.log(new (require("node:wasi").WASI)({ version: "preview1" }))`, undefined],
+  [
+    "linkSymbols, CFunction and ptr imported from bun:ffi",
+    `console.log(linkSymbols, CFunction, ptr)`,
+    undefined,
+    `import { ptr, linkSymbols, CFunction } from "bun:ffi"`,
+  ],
+  ["linkSymbols of the module that require returns", `console.log(require("bun:ffi").linkSymbols)`, undefined],
+  ["Bun.FFI read for linkSymbols", `console.log(Bun.FFI.linkSymbols)`, undefined],
+  ["Bun.FFI destructured", `const { FFI } = Bun\nconsole.log(FFI.CFunction)`, undefined],
+  [
+    "WebAssembly.instantiate of a file's bytes",
+    `await WebAssembly.instantiate(fs.readFileSync("./instantiate.wasm"), ${mark("instantiate.wasm")})`,
+    "instantiate.wasm",
+  ],
+  [
+    "a WebAssembly.Instance of a WebAssembly.Module of a file's bytes",
+    `new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("./instance.wasm")), ${mark("instance.wasm")})`,
+    "instance.wasm",
+  ],
+  [
+    "a WebAssembly.Module of a file's bytes",
+    `console.log(new WebAssembly.Module(fs.readFileSync("./module.wasm")))`,
+    undefined,
+  ],
+  ["a WebAssembly.Instance", `const compiled = Date.now()\nconsole.log(new WebAssembly.Instance(compiled))`, undefined],
+  ["WebAssembly.compile of a file's bytes", `await WebAssembly.compile(fs.readFileSync("./compile.wasm"))`, undefined],
+  [
+    "WebAssembly.compileStreaming of a file",
+    `await WebAssembly.compileStreaming(new Response(Bun.file("./compile-streaming.wasm")))`,
+    undefined,
+  ],
+  [
+    "WebAssembly.instantiateStreaming of a file",
+    `await WebAssembly.instantiateStreaming(new Response(Bun.file("./streaming.wasm"), { headers: { "content-type": "application/wasm" } }), ${mark("streaming.wasm")})`,
+    "streaming.wasm",
+  ],
+  [
+    "WebAssembly destructured under another name",
+    `const { instantiate: start } = WebAssembly\nawait start(fs.readFileSync("./destructured.wasm"), ${mark("destructured.wasm")})`,
+    "destructured.wasm",
+  ],
+  [
+    "WebAssembly of the global object bound to a name",
+    `const Wasm = globalThis.WebAssembly\nawait Wasm.instantiate(fs.readFileSync("./bound.wasm"), ${mark("bound.wasm")})`,
+    "bound.wasm",
+  ],
+  ["WebAssembly passed on", `console.log(WebAssembly)`, undefined],
+  [
+    "a loader of node:module's _extensions",
+    `nodeModule._extensions[".js"](require.main, "./extensions.js")`,
+    undefined,
+  ],
+  [
+    "_extensions of the Module of node:module",
+    `nodeModule.Module._extensions[".node"](require.main, "./extensions.node")`,
+    undefined,
+  ],
+  [
+    "_compile of the main module",
+    `require.main?._compile(fs.readFileSync("./compile.js", "utf8"), "compile.js")`,
+    undefined,
+  ],
+  ["_compile of process.mainModule", `process.mainModule?._compile("void 0", "main.js")`, undefined],
+  [
+    "a ShadowRealm that evaluates a file's text",
+    `new ShadowRealm().evaluate(fs.readFileSync("./realm.js", "utf8"))`,
+    undefined,
+  ],
+  ["a require of node:repl", `require("node:repl").start({ prompt: "" })`, undefined],
+  ["an import() of node:inspector", `const debug = await import("node:inspector")\ndebug.open()`, undefined],
+  [
+    "getBuiltinModule of node:inspector/promises",
+    `console.log(process.getBuiltinModule("node:inspector/promises"))`,
+    undefined,
+  ],
+  ["startRemoteDebugger of bun:jsc", `require("bun:jsc").startRemoteDebugger()`, undefined],
   // A name is held as the loader wherever a declaration of its own may shadow it, as in a variable or a parameter.
   [
     "a variable named Worker",
@@ -1143,13 +1284,17 @@ const runtimeLookups: [string, string, string | undefined][] = [
   ],
 ]
 
-test.each(runtimeLookups)("fails %s", async (_, source) => {
-  const meta = await metafile({ "lookup.ts": `${lookupHeader}\n${source}\n` }, ["lookup.ts"])
-  expect(() => verifyExternals(meta)).not.toThrow()
-  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
-    /Build leaves lookups to the runtime, .* \(in .*lookup\.ts\)$/,
-  )
-})
+// Each row is given as three values, since a test with more parameters than its row has values is handed `done`.
+test.each(runtimeLookups.map(([name, source, , imports]) => [name, source, imports ?? ""] as const))(
+  "fails %s",
+  async (_, source, imports) => {
+    const meta = await metafile({ "lookup.ts": `${imports}\n${lookupHeader}\n${source}\n` }, ["lookup.ts"])
+    expect(() => verifyExternals(meta)).not.toThrow()
+    await expect(verifyRuntimeLookups(meta)).rejects.toThrow(
+      /Build leaves lookups to the runtime, .* \(in .*lookup\.ts\)$/,
+    )
+  },
+)
 
 // The bundler follows these spellings and lists the name, so verifyExternals fails them.
 test.each([
@@ -1254,13 +1399,13 @@ const cleanLookups = [
   ],
   // The members of an owner that runtime-surface.ts classifies as loading nothing, read in the ways the check follows.
   [
-    "members of bun:ffi that load nothing",
-    `const { ptr, toBuffer } = ffi\nconst bound = ffi\nconsole.log(ffi.ptr, ptr, toBuffer, bound.CString, typeof ffi.cc, !ffi, ffi.native)`,
+    "members of WebAssembly that load nothing",
+    `const { validate, Memory } = WebAssembly\nconst bound = WebAssembly\nconsole.log(WebAssembly.validate(new Uint8Array()), validate, Memory, bound.Table, typeof WebAssembly.instantiate, !WebAssembly)`,
   ],
-  ["a module of the runtime required for its effect", `require("bun:ffi")`],
+  ["a module of the runtime required for its effect", `require("node:module")`],
   [
-    "an awaited import() of bun:ffi read for a member that loads nothing",
-    `const loaded = await import("bun:ffi")\nconsole.log(loaded.ptr)`,
+    "an awaited import() of node:module read for a member that loads nothing",
+    `const loaded = await import("node:module")\nconsole.log(loaded.builtinModules)`,
   ],
   [
     "members of node:module that load nothing",
@@ -1270,7 +1415,7 @@ const cleanLookups = [
   ["Bun's members that start a program, which the program lookup rule covers", `console.log(Bun.which("git"), Bun.$)`],
   ["a test of Bun's ModuleGraph", `console.log(typeof Bun.ModuleGraph, !Bun.ModuleGraph)`],
   ["getBuiltinModule of a module of the runtime", `console.log(process.getBuiltinModule("node:fs").readFileSync)`],
-  ["a resolver asked for a module the check follows", `console.log(Bun.resolveSync("bun:ffi"))`],
+  ["a resolver asked for a module the check follows", `console.log(Bun.resolveSync("node:module"))`],
   ["the forms in a comment or a string", `// new Worker("./x.js")\nconsole.log("import.meta.require('x')")`],
 ] as const
 
@@ -1328,7 +1473,9 @@ test("shows a lookup on one line of at most 120 characters", async () => {
 // top of a module, so these are not rows of the controls above.
 test("passes a loader exported under its own name, and another name exported as a loader's", async () => {
   const meta = await metafile(
-    { "exports.ts": `${lookupHeader}\nconst value = 1\nexport { dlopen, createRequire, value as Worker }\n` },
+    {
+      "exports.ts": `${lookupHeader}\nimport { dlopen } from "node:process"\nconst value = 1\nexport { dlopen, createRequire, value as Worker }\n`,
+    },
     ["exports.ts"],
   )
   expect(await verifyRuntimeLookups(meta)).toEqual(new Set())
@@ -1361,6 +1508,16 @@ const declaredLookups = [
   ["bun:ffi in an exported declaration", `import * as ffi from "bun:ffi"\nexport const exported = ffi`],
   ["require in an exported declaration", `export const load = require`],
   ["an import of a module of the runtime that runtime-surface.ts does not classify", `import "node:quic"`],
+  // A module of bannedModules fails wherever it is named, whatever an import takes from it (round 9).
+  ["node:vm re-exported", `export * from "node:vm"`],
+  ["an import of node:vm for its effect", `import "node:vm"`],
+  ["an import of bun:ffi for its effect", `import "bun:ffi"`],
+  ["an import of ptr from bun:ffi", `import { ptr } from "bun:ffi"\nconsole.log(ptr)`],
+  ["node:wasi imported as a namespace", `import * as wasi from "node:wasi"\nconsole.log(wasi)`],
+  ["a TypeScript import of node:repl", `import repl = require("node:repl")\nconsole.log(repl)`],
+  ["an import of node:inspector", `import inspector from "node:inspector"\nconsole.log(inspector)`],
+  ["FFI imported from bun", `import { FFI } from "bun"\nconsole.log(FFI.ptr)`],
+  ["startRemoteDebugger imported from bun:jsc", `import { startRemoteDebugger } from "bun:jsc"\nstartRemoteDebugger()`],
   ["an import of ModuleGraph from bun", `import { ModuleGraph } from "bun"\nawait new ModuleGraph().import("./x.js")`],
 ] as const
 
@@ -1374,19 +1531,19 @@ test("passes imports and exports of a module the check follows that take nothing
   const meta = await metafile(
     {
       "declared.ts": [
-        `import ffi, { ptr, dlopen as open, type cc } from "bun:ffi"`,
+        `import Module, { builtinModules as names, createRequire as open, type runMain } from "node:module"`,
         `import type { BunPlugin, plugin as register } from "bun"`,
         `import { $, file } from "bun"`,
         `import { builtinModules } from "node:module"`,
-        `export { ptr as pointer } from "bun:ffi"`,
+        `export { isBuiltin as builtin } from "node:module"`,
         `export type { Database } from "bun:sqlite"`,
         `let plugin: BunPlugin | undefined`,
-        `let compile: typeof cc | typeof register | undefined`,
+        `let compile: typeof runMain | typeof register | undefined`,
         `namespace Space {
   export const value = 1
 }`,
         `import alias = Space.value`,
-        `console.log(typeof ffi, ptr, typeof open, $, file, builtinModules, plugin, compile, alias)`,
+        `console.log(typeof Module, names, typeof open, $, file, builtinModules, plugin, compile, alias)`,
       ].join("\n"),
     },
     ["declared.ts"],
@@ -1406,7 +1563,7 @@ test("passes imports and exports of a module the check follows that take nothing
 // `posixMembers`, and Linux has each of them.
 test("classifies every member of the runtime", async () => {
   expect(unclassified(await walkRuntime(runtimeSurface), runtimeSurface)).toEqual([])
-  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
+  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules), ...Object.keys(bannedModules)]
   expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
 }, 60_000)
 
@@ -1482,16 +1639,89 @@ test.each(changedTables)(
   60_000,
 )
 
+// Each row plants a member in the runtime where the walk of round 8 did not look, as a Bun that adds one there would,
+// and the walk of that runtime reports it (round 9). A row whose plant holds a loader inside a member classifies that
+// member as inert, so the walk must go into the member's value to report it: inert classifies a leaf, not what it
+// holds.
+const planted: [string, string, (table: Surface) => void, RegExp][] = [
+  [
+    "a loader that a getter returns, of a member classified as inert",
+    `Object.defineProperty(Array, "planted", { get: () => ({ load() {} }), configurable: true })`,
+    (table) => void (table["global.Array"].inert += " planted"),
+    /^globalThis\.Array\.planted \(global\.Array\.planted\) has no entry$/,
+  ],
+  [
+    "a loader named by a symbol",
+    `Object.defineProperty(Array, Symbol.for("orbit.planted"), { value: function load() {} })`,
+    () => {},
+    /^globalThis\.Array\.\[orbit\.planted\]$/,
+  ],
+  [
+    "a loader in an object that is not a function, of a member classified as inert",
+    `Object.defineProperty(Array, "box", { value: { load() {} } })`,
+    (table) => void (table["global.Array"].inert += " box"),
+    /^globalThis\.Array\.box \(global\.Array\.box\) has no entry$/,
+  ],
+  [
+    "a loader in an object that is not a function, of a module of inertModules",
+    `Object.defineProperty(require("node:path").posix, "planted", { value: function load() {} })`,
+    () => {},
+    /^import\("node:path"\)\.posix\.planted$/,
+  ],
+  [
+    "a loader on a prototype that only another prototype names",
+    `Object.defineProperty(Object.getPrototypeOf(Int8Array.prototype), "planted", { value: function load() {} })`,
+    () => {},
+    /^globalThis\.Int8Array\.\[\[Prototype\]\]\.prototype\.planted$/,
+  ],
+  [
+    "a loader on the prototype of an object whose class no member names",
+    `Object.defineProperty(Object.getPrototypeOf(require("node:test").mock), "planted", { value: function load() {} })`,
+    () => {},
+    /^import\("node:test"\)\.mock\.\[\[Prototype\]\]\.planted$/,
+  ],
+  [
+    "a loader under another name, classified as inert",
+    `Object.defineProperty(Array, "plantedOpen", { value: process.dlopen })`,
+    (table) => void (table["global.Array"].inert += " plantedOpen"),
+    /^globalThis\.Array\.plantedOpen \(loader (node:)?process\.dlopen\) is classified as inert$/,
+  ],
+  [
+    "a member of a module of bannedModules under another name",
+    `Object.defineProperty(Array, "plantedVm", { value: require("node:vm").runInThisContext })`,
+    (table) => void (table["global.Array"].inert += " plantedVm"),
+    /^globalThis\.Array\.plantedVm \(banned vm\) is classified as inert$/,
+  ],
+  [
+    "a function constructor that compiles a string, classified as inert",
+    `Object.defineProperty(Array, "plantedMaker", { value: (async () => {}).constructor })`,
+    (table) => void (table["global.Array"].inert += " plantedMaker"),
+    /^globalThis\.Array\.plantedMaker \(string AsyncFunction\) is classified as inert$/,
+  ],
+]
+
+test.each(planted)(
+  "the walk of the runtime reports %s",
+  async (_, plant, change, problem) => {
+    const table: Surface = structuredClone(runtimeSurface)
+    change(table)
+    expect(unclassified(await walkRuntime(table, plant), table)).toContainEqual(expect.stringMatching(problem))
+  },
+  60_000,
+)
+
 type Surface = typeof runtimeSurface
 
-/** What the fixture finds when it walks the runtime by `table`. */
-async function walkRuntime(table: Surface) {
+/** What the fixture finds when it walks the runtime by `table`, after running `plant`. */
+async function walkRuntime(table: Surface, plant?: string) {
   // The compiled binary has no preload, and the preload of this package's bunfig.toml adds listeners to process, so the
   // fixture runs in a folder without one.
   const directory = await fs.mkdtemp(path.join(root, "surface-"))
   await Bun.write(path.join(directory, "table.json"), JSON.stringify(table))
+  if (plant) await Bun.write(path.join(directory, "plant.cjs"), `${plant}\n`)
   const fixture = path.join(import.meta.dir, "fixture/runtime-surface.ts")
-  const child = Bun.spawn([process.execPath, fixture, path.join(directory, "table.json")], {
+  const planting = plant ? [path.join(directory, "plant.cjs")] : []
+  const child = Bun.spawn([process.execPath, fixture, path.join(directory, "table.json"), ...planting], {
     cwd: directory,
     stdin: "ignore",
     stdout: "pipe",
@@ -1515,7 +1745,8 @@ async function walkRuntime(table: Surface) {
 function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: Surface) {
   const reached = surface.objects.flatMap((item) => {
     const entry = table[item.key]
-    if (!entry) return [`${item.path} (${item.key}) has no entry`]
+    // An object that holds no member but data needs no entry.
+    if (!entry) return item.members.length > 0 ? [`${item.path} (${item.key}) has no entry`] : []
     const known = new Set([...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)])
     return [
       ...item.members.filter((member) => !known.has(member)).map((member) => `${item.path}.${member}`),
@@ -1539,7 +1770,7 @@ function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: S
       .filter((member) => !present.has(member) && !(process.platform === "win32" && posixMembers.has(member)))
       .map((member) => `${key}.${member}`)
   })
-  const classified = [...Object.keys(runtimeModules), ...Object.keys(inertModules)]
+  const classified = [...Object.keys(runtimeModules), ...Object.keys(inertModules), ...Object.keys(bannedModules)]
   const builtins = surface.builtins
     .map((name) => name.replace(/^node:/, ""))
     .filter((name) => !classified.includes(name))
@@ -1558,6 +1789,13 @@ test("each loader of runtime-surface.ts has a row that fails it", () => {
   )
   expect(
     loaders.filter((name) => !sources.some((source) => new RegExp(`\\b${name.replace("$", "\\$")}\\b`).test(source))),
+  ).toEqual([])
+  // So is each module of bannedModules, by a specifier of its own.
+  const specifiers = [...sources, ...runtimeLookups.flatMap(([, , , imports]) => imports ?? [])].join("\n")
+  expect(
+    Object.keys(bannedModules).filter(
+      (name) => !specifiers.includes(`"${name.startsWith("bun") ? name : `node:${name}`}"`),
+    ),
   ).toEqual([])
 })
 
@@ -1858,10 +2096,14 @@ test("fails an input it cannot read", async () => {
 // What the rows above refuse runs in the compiled binary: each lookup loads the folder's file. The binary waits until
 // every lookup has written its marker, or 60 s, because a worker writes its marker after the binary started it. A
 // native library cannot write a marker, so each dlopen row asks for a file the folder holds, which is not a library, and
-// for one it does not hold: the two errors differ only because the runtime opened the folder's file.
+// for one it does not hold: the two errors differ only because the runtime opened the folder's file. The folder's
+// script writes its marker through `process`, the one name that each loader gives it (a `node:vm` context only what the
+// row hands it), and its WebAssembly program calls the `mark` that the row hands it, at its start or, for WASI, from
+// `_start`.
 test("each lookup that verifyRuntimeLookups refuses loads the folder's code in the compiled binary", async () => {
   const directory = await fs.mkdtemp(path.join(root, "lookups-"))
   const loading = runtimeLookups.flatMap(([, source, file]) => (file ? [{ source, file }] : []))
+  const imports = [...new Set(runtimeLookups.flatMap(([, , , lines]) => (lines ? lines.split("\n") : [])))]
   const markers = loading.map((lookup) => `${lookup.file.replaceAll("/", "_")}.marker`)
   const natives = runtimeLookups.flatMap(([, source]) => {
     const name = source.match(/"\.\/(native-[^"]+)"/)?.[1]
@@ -1871,6 +2113,7 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     path.join(directory, "entry.ts"),
     [
       lookupHeader,
+      ...imports,
       `import fs from "node:fs"`,
       ...loading.map((lookup) => `try {\n${lookup.source}\n} catch {}`),
       // The error each native row gives for the folder's file, then for a name the folder does not hold.
@@ -1896,7 +2139,9 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     ...loading.map((lookup, index) =>
       Bun.write(
         path.join(repository, lookup.file),
-        `require("fs").writeFileSync(process.cwd() + "/${markers[index]}", "ran")\nmodule.exports = {}\n`,
+        lookup.file.endsWith(".wasm")
+          ? wasm(lookup.file === "wasi.wasm")
+          : `process.getBuiltinModule("fs").writeFileSync(process.cwd() + "/${markers[index]}", "ran")\n`,
       ),
     ),
     // SQLite also tries the name with the platform's library suffix and reports the error of its last try.
@@ -1917,6 +2162,23 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     expect({ row: natives[index].source, error: present }).not.toEqual({ row: natives[index].source, error: missing })
   }
 }, 180_000)
+
+// A WebAssembly program that imports `env.mark` and calls it: at its start, or, for WASI, from the `_start` it exports
+// with its memory.
+function wasm(wasi: boolean) {
+  const section = (id: number, bytes: number[]) => [id, bytes.length, ...bytes]
+  const name = (text: string) => [text.length, ...new TextEncoder().encode(text)]
+  return new Uint8Array([
+    ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    ...section(1, [1, 0x60, 0, 0]),
+    ...section(2, [1, ...name("env"), ...name("mark"), 0, 0]),
+    ...section(3, [1, 0]),
+    ...(wasi
+      ? [...section(5, [1, 0, 1]), ...section(7, [2, ...name("memory"), 2, 0, ...name("_start"), 0, 1])]
+      : section(8, [1])),
+    ...section(10, [1, 4, 0, 0x10, 0, 0x0b]),
+  ])
+}
 
 // The ModuleGraph rows above run the folder's file in the compiled binary; the same import of a file the folder does
 // not hold fails, so the module that ran came from the folder the binary starts in (round 8).

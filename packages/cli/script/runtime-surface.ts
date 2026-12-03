@@ -9,32 +9,38 @@ import { inertObjects } from "./runtime-surface-inert"
  *
  * The walk has two parts (its fixture, test/fixture/runtime-surface.ts, says each step). The first reaches the objects
  * that the check follows: the global object, each module of `runtimeModules` and each object that a member gives an
- * owner. The second reaches the rest: each module of `inertModules`, the prototype of each function it reaches, and
- * each function it reaches that has members of its own (a class's static members), keyed by the object it was found on
- * and the member; it leaves out a member of these that holds a number, a string or another primitive, which is data.
- * Each object the walk reaches has an entry, and so does each object that an entry names as an owner: an entry here,
- * or in `inertObjects` (runtime-surface-inert.ts) when every member is inert. The walk does not reach an object that a
- * member holds and that is not a function (`Intl`, `fs.promises`), the value of a getter, an object that a call
- * returns, an object that is only a prototype of another, or a member named by a symbol (FU-M6-006).
+ * owner. The second reaches everything else that those objects and each module of `inertModules` reach: every member,
+ * named by a string or a symbol, with the value it holds or that its getter returns, whether a function or another
+ * object, and the prototype of every object (`[[Prototype]]`). It goes into an inert member's value too: inert
+ * classifies a member, not what the member holds. It stops at a member that is a loader or an owned loader, which the
+ * check denies, at a module of `bannedModules`, which it fails, at the values of `machineData` and at data (a number,
+ * a string or another primitive), which it does not list. An object found twice keeps the key it was first found
+ * under: the key of the object it was found on and the member. Each object the walk reaches that holds more than data
+ * has an entry, and so does each object that an entry names as an owner: an entry here, or in `inertObjects`
+ * (runtime-surface-inert.ts) when every member is inert. A member that holds what another member classifies as more
+ * than inert has that member's kind, or the walk names it. The walk does not reach an object that only a call returns,
+ * or the state that a getter of a prototype reads from an instance (FU-M6-006).
  *
  * Each entry is one object of the runtime: a module of the runtime, a global object, a class or a prototype. Its
  * `members` are the ones that can do more than return data, each with what it does:
  *
- * - `loader`: loads a module, a native library, C source, a SQLite extension or a file by a name, a path or a URL, or
- *   finds the file that one would load. The check denies it wherever a member or a name of that name is read, through
- *   whatever object, unless an entry of `lookupsInDependencies` holds it.
- * - `owned loader`: the same, under a name that ordinary code also uses (`cc`, `run`, `build`). The check denies it where
- *   it is read from its owner, and follows the owner: from its module's specifier, a `default` or another member that is
- *   the owner, an import, a destructuring, a binding, a `require`, an `await import()` or `getBuiltinModule`. Any other
- *   use of an owner that holds one (an argument, a return, an export) fails.
- * - `string`: runs code given as a string or as bytes, which the check does not follow (FU-M6-005).
- * - `program`: starts a program, which the program lookup rule covers (`ProgramLookup`, `which` and
- *   `CrossSpawnSpawner` in packages/util; class 10).
+ * - `loader`: loads a module, a native library, a SQLite extension, a file or code by a name, a path, a URL or bytes,
+ *   or finds the file that one would load. The check denies it wherever a member or a name of that name is read,
+ *   through whatever object, unless an entry of `lookupsInDependencies` holds it.
+ * - `owned loader`: the same, under a name that ordinary code also uses (`run`, `build`, `instantiate`, `Module`). The
+ *   check denies it where it is read from its owner, and follows the owner: from its module's specifier, a `default` or
+ *   another member that is the owner, an import, a destructuring, a binding, a `require`, an `await import()` or
+ *   `getBuiltinModule`. Any other use of an owner that holds one (an argument, a return, an export) fails.
+ * - `string`: compiles code given as a string: `eval`, `Function` and the constructors of async and generator
+ *   functions, which only `.constructor` reaches. The check does not follow them (FU-M6-005).
+ * - `program`: starts a program, or drives one it started, which the program lookup rule covers (`ProgramLookup`,
+ *   `which` and `CrossSpawnSpawner` in packages/util; class 10).
  * - `{ owner }`: an object that has an entry of its own.
  *
  * `inert` lists the other members, which load and run nothing. An object of the second part of the walk has no owned
  * loader and no owner, because the check does not follow it to them, and a module in `inertModules` has only inert
- * members.
+ * members. The modules that run code as what they are for (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl` and
+ * `node:inspector`) are `bannedModules`, which the check fails wherever they are named.
  */
 export type SurfaceKind = "loader" | "owned loader" | "string" | "program" | { owner: string }
 
@@ -45,7 +51,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       Bun: { owner: "Bun" },
       process: { owner: "process" },
       WebAssembly: { owner: "WebAssembly" },
-      ShadowRealm: { owner: "ShadowRealm" },
+      ShadowRealm: "loader",
       global: { owner: "global" },
       globalThis: { owner: "global" },
       self: { owner: "global" },
@@ -59,7 +65,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   Bun: {
     members: {
       default: { owner: "Bun" },
-      FFI: { owner: "Bun.FFI" },
+      FFI: "owned loader",
       ModuleGraph: { owner: "Bun.ModuleGraph" },
       resolve: "owned loader",
       resolveSync: "loader",
@@ -83,11 +89,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   },
   "Bun.ModuleGraph.prototype": {
     members: { constructor: { owner: "Bun.ModuleGraph" }, import: "owned loader", run: "owned loader" },
-    inert: "dispose",
-  },
-  "Bun.FFI": {
-    members: { dlopen: "loader" },
-    inert: "CString linkSymbols ptr read toArrayBuffer toBuffer viewSource",
+    inert: "[Symbol.dispose] dispose",
   },
   process: {
     members: {
@@ -112,36 +114,15 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   },
   WebAssembly: {
     members: {
-      compile: "string",
-      compileStreaming: "string",
-      instantiate: "string",
-      instantiateStreaming: "string",
-      Module: "string",
-      Instance: "string",
+      compile: "owned loader",
+      compileStreaming: "owned loader",
+      instantiate: "owned loader",
+      instantiateStreaming: "owned loader",
+      Module: "owned loader",
+      Instance: "owned loader",
     },
     inert:
       "CompileError Exception Global JSTag LinkError Memory RuntimeError SuspendError Suspending Table Tag promising validate",
-  },
-  ShadowRealm: {
-    members: { prototype: { owner: "ShadowRealm.prototype" } },
-    inert: "length name",
-  },
-  "ShadowRealm.prototype": {
-    members: { constructor: { owner: "ShadowRealm" }, importValue: "loader", evaluate: "string" },
-    inert: "",
-  },
-  "bun:ffi": {
-    members: {
-      default: { owner: "bun:ffi" },
-      native: { owner: "bun:ffi.native" },
-      dlopen: "loader",
-      cc: "owned loader",
-    },
-    inert: "CFunction CString FFIType JSCallback linkSymbols ptr read suffix toArrayBuffer toBuffer viewSource",
-  },
-  "bun:ffi.native": {
-    members: { dlopen: "loader" },
-    inert: "callback",
   },
   "bun:sqlite": {
     members: { default: { owner: "bun:sqlite.Database" }, Database: { owner: "bun:sqlite.Database" } },
@@ -154,7 +135,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   "bun:sqlite.Database.prototype": {
     members: { constructor: { owner: "bun:sqlite.Database" }, loadExtension: "loader" },
     inert:
-      "aggregate clearQueryCache close exec fileControl function handle inTransaction onDelete onInsert onUpdate prepare query run serialize transaction",
+      "[Bun.Database.cache.count] [Symbol.dispose] [prepareOwned] aggregate clearQueryCache close exec fileControl function handle inTransaction onDelete onInsert onUpdate prepare query run serialize transaction",
   },
   "node:sqlite": {
     members: { default: { owner: "node:sqlite" }, DatabaseSync: { owner: "node:sqlite.DatabaseSync" } },
@@ -167,7 +148,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   "node:sqlite.DatabaseSync.prototype": {
     members: { constructor: { owner: "node:sqlite.DatabaseSync" }, loadExtension: "loader" },
     inert:
-      "aggregate applyChangeset close createSession createTagStore deserialize enableDefensive enableLoadExtension exec function location open prepare serialize setAuthorizer",
+      "[Symbol.dispose] aggregate applyChangeset close createSession createTagStore deserialize enableDefensive enableLoadExtension exec function location open prepare serialize setAuthorizer",
   },
   module: {
     members: {
@@ -178,11 +159,12 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       _resolveFilename: "loader",
       _findPath: "loader",
       _preloadModules: "loader",
+      _extensions: "loader",
       runMain: "owned loader",
       register: "owned loader",
     },
     inert:
-      "SourceMap _cache _debug _extensions _initPaths _nodeModulePaths _pathCache _resolveLookupPaths _stat builtinModules constants enableCompileCache findSourceMap flushCompileCache getCompileCacheDir globalPaths isBuiltin syncBuiltinESMExports wrap wrapper",
+      "SourceMap _cache _debug _initPaths _nodeModulePaths _pathCache _resolveLookupPaths _stat builtinModules constants enableCompileCache findSourceMap flushCompileCache getCompileCacheDir globalPaths isBuiltin syncBuiltinESMExports wrap wrapper",
   },
   "module.Module": {
     members: {
@@ -193,46 +175,21 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       _resolveFilename: "loader",
       _findPath: "loader",
       _preloadModules: "loader",
+      _extensions: "loader",
       runMain: "owned loader",
       register: "owned loader",
     },
     inert:
-      "SourceMap _cache _debug _extensions _initPaths _nodeModulePaths _pathCache _resolveLookupPaths _stat builtinModules constants enableCompileCache findSourceMap flushCompileCache getCompileCacheDir globalPaths isBuiltin length name syncBuiltinESMExports wrap wrapper",
+      "SourceMap _cache _debug _initPaths _nodeModulePaths _pathCache _resolveLookupPaths _stat builtinModules constants enableCompileCache findSourceMap flushCompileCache getCompileCacheDir globalPaths isBuiltin length name syncBuiltinESMExports wrap wrapper",
   },
   "module.Module.prototype": {
-    members: { require: "loader", _compile: "string" },
+    members: { require: "loader", _compile: "loader" },
     inert: "",
-  },
-  vm: {
-    members: {
-      default: { owner: "vm" },
-      Module: "string",
-      Script: "string",
-      SourceTextModule: "string",
-      compileFunction: "string",
-      createScript: "string",
-      runInContext: "string",
-      runInNewContext: "string",
-      runInThisContext: "string",
-    },
-    inert: "SyntheticModule constants createContext isContext measureMemory",
   },
   worker_threads: {
     members: { default: { owner: "worker_threads" }, Worker: "loader" },
     inert:
       "BroadcastChannel MessageChannel MessagePort SHARE_ENV getEnvironmentData isInternalThread isMainThread isMarkedAsUntransferable markAsUncloneable markAsUntransferable moveMessagePortToContext parentPort postMessageToThread receiveMessageOnPort resourceLimits setEnvironmentData threadId threadName workerData",
-  },
-  wasi: {
-    members: { default: { owner: "wasi" }, WASI: "string" },
-    inert: "",
-  },
-  repl: {
-    members: { default: { owner: "repl" }, REPLServer: "string", repl: "string", start: "string" },
-    inert: "REPL_MODE_SLOPPY REPL_MODE_STRICT Recoverable _builtinLibs builtinModules isValidSyntax writer",
-  },
-  inspector: {
-    members: { default: { owner: "inspector" }, Session: "string", open: "string" },
-    inert: "close console url waitForDebugger",
   },
   "node:test": {
     members: {
@@ -264,44 +221,57 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
     inert: "",
   },
   "bun:jsc": {
-    members: { default: { owner: "bun:jsc" }, startRemoteDebugger: "string" },
+    members: { default: { owner: "bun:jsc" }, startRemoteDebugger: "owned loader" },
     inert:
       "bytecodeOrderStats callerSourceOrigin codeCoverageForFile describe describeArray deserialize drainMicrotasks edenGC estimateShallowMemoryUsageOf fullGC gcAndSweep generateHeapSnapshotForDebugging getProtectedObjects getRandomSeed heapSize heapStats isRope jscDescribe jscDescribeArray memoryUsage noFTL noInline noOSRExitFuzzing numberOfDFGCompiles optimizeNextInvocation percentAvailableMemoryInUse profile releaseWeakRefs reoptimizationRetryCount samplingProfilerStackTraces serialize setRandomSeed setTimeZone setTimezone startSamplingProfiler totalCompileTime",
   },
   // The objects that classifying the runtime walks and the check does not follow (the prototypes and static members of
-  // the classes above), which hold a member that does more than return data. Each of the others is in inertObjects.
+  // the classes above, and what they hold), which hold a member that does more than return data. Each of the others is
+  // in inertObjects. A key that holds `[[Prototype]]` is an object that the walk reached only as the prototype of the
+  // object before it: the function constructors that only the prototypes of async and generator functions name.
   "Bun.$": {
     members: { Shell: "program" },
-    inert: "ShellError ShellPromise braces escape",
+    inert: "ShellError ShellPromise [env] braces escape",
   },
   "Bun.$.ShellPromise.prototype": {
     members: { run: "program" },
     inert: "arrayBuffer blob bytes constructor cwd env json lines nothrow quiet text then throws",
   },
-  "Bun.WebView.prototype": {
-    members: { evaluate: "string", cdp: "string", navigate: "program" },
+  "Bun.Terminal.prototype": {
+    members: { constructor: "program" as const },
     inert:
-      "click close constructor goBack goForward loading onNavigated onNavigationFailed press reload resize screenshot scroll scrollTo title type url",
+      "[Symbol.asyncDispose] close closed controlFlags inputFlags localFlags outputFlags ref resize setRawMode unref write",
   },
-  "vm.Module.prototype": {
-    members: { evaluate: "string" },
-    inert: "constructor context error identifier link namespace status",
-  },
-  "vm.Script.prototype": {
-    members: { runInContext: "string", runInNewContext: "string", runInThisContext: "string" },
-    inert: "cachedData cachedDataProduced cachedDataRejected constructor createCachedData sourceMapURL",
-  },
-  "wasi.WASI.prototype": {
-    members: { start: "string" },
-    inert: "constructor fstatSync getImports getUnusedFileDescriptor refreshMemory setMemory shortPause",
-  },
-  "inspector.Session.prototype": {
-    members: { post: "string" },
-    inert: "connect connectToMainThread constructor disconnect",
+  // The page that a WebView shows runs in the browser it starts, not in the binary.
+  "Bun.WebView.prototype": {
+    members: { constructor: "program" as const, evaluate: "program", cdp: "program", navigate: "program" },
+    inert:
+      "[Symbol.asyncDispose] [Symbol.dispose] click close goBack goForward loading onNavigated onNavigationFailed press reload resize screenshot scroll scrollTo title type url",
   },
   "child_process.ChildProcess.prototype": {
-    members: { spawn: "program" },
-    inert: "connected constructor kill ref stderr stdin stdio stdout unref",
+    members: { constructor: "program" as const, spawn: "program" },
+    inert: "[Symbol.dispose] [kHandle] connected kill ref stderr stdin stdio stdout unref",
+  },
+  "global.Function.prototype": {
+    members: { constructor: "string" as const },
+    inert: "[Symbol.hasInstance] apply arguments bind call caller toString",
+  },
+  "worker_threads.postMessageToThread.[[Prototype]]": {
+    members: { constructor: "string" as const },
+    inert: "",
+  },
+  "fs/promises.glob.[[Prototype]]": {
+    members: { constructor: "string" as const },
+    inert: "prototype",
+  },
+  "node:process.allowedNodeEnvironmentFlags.[[Prototype]].values.[[Prototype]]": {
+    members: { constructor: "string" as const },
+    inert: "prototype",
+  },
+  // `os.constants.dlopen` holds the flags of a native library's loading, which are numbers; the name is a loader's.
+  "os.constants": {
+    members: { dlopen: "loader" },
+    inert: "errno priority signals",
   },
 }
 
@@ -326,22 +296,41 @@ export const posixMembers = new Set([
  */
 export const runtimeModules: Record<string, string> = {
   bun: "Bun",
-  "bun:ffi": "bun:ffi",
   "bun:sqlite": "bun:sqlite",
   "bun:jsc": "bun:jsc",
   sqlite: "node:sqlite",
   process: "node:process",
   module: "module",
-  vm: "vm",
   worker_threads: "worker_threads",
-  wasi: "wasi",
-  repl: "repl",
-  inspector: "inspector",
-  "inspector/promises": "inspector",
   test: "node:test",
   cluster: "cluster",
   child_process: "child_process",
 }
+
+/**
+ * The modules of the runtime that load or run code by a path, from a string, from bytes or from a native library as
+ * what they are for, each with what it runs. They are not classified member by member: `verifyRuntimeLookups` fails each
+ * one wherever it is named, as it fails any module of the runtime that `runtimeModules` and `inertModules` do not name
+ * (an import, a re-export, a `require`, an `import()`, `getBuiltinModule` and a resolver), unless an entry of
+ * `lookupsInDependencies` holds that use with its reason. The walk of the runtime does not go into them, and fails on a
+ * member elsewhere that holds one of them or one of their members.
+ */
+export const bannedModules: Record<string, string> = {
+  "bun:ffi": "opens native libraries (dlopen), compiles C (cc) and calls raw pointers (linkSymbols, CFunction)",
+  vm: "runs JavaScript from a string (runInThisContext, runInNewContext, compileFunction, Script)",
+  wasi: "runs a WebAssembly program with access to files",
+  repl: "evaluates JavaScript that it reads",
+  inspector: "evaluates JavaScript through the debugger protocol (Session.post) and opens a debugger port",
+  "inspector/promises": "the same as inspector",
+}
+
+/**
+ * The members of `process` whose values differ by machine and by run, which the walk of the runtime does not go into,
+ * wherever it finds them: the standard streams, whose class and state depend on what each one is connected to (`tty`,
+ * `fs` and `net` export each class, and the walk reaches it there), and the build options of the runtime, which are
+ * data.
+ */
+export const machineData = ["stdin", "stdout", "stderr", "config"] as const
 
 /** The modules of the runtime that load, run and start nothing, each with what it holds. */
 export const inertModules: Record<string, string> = {
