@@ -605,10 +605,12 @@ describe("every reason the server refuses the restore target, at startup recover
 
 // Class 7: an arming this build cannot read costs only its own session. Startup recovery undoes it to default with one
 // log line and still resumes every claimed execution. Mutations: read the arming without decoding it, and recovery dies
-// before it resumes anything; skip an unreadable arming, and it stays armed.
+// before it resumes anything; skip an unreadable arming, and it stays armed. The claimed session holds a run's arming
+// of its own, so recovery has two armed sessions to undo. Mutation: undo only one of the armed sessions it lists, and
+// the other stays armed.
 describe("an arming this build cannot read, across a restart", () => {
   it.live(
-    "is undone to default at startup recovery, and a claimed sibling still resumes",
+    "is undone to default at startup recovery, and a claimed sibling still resumes, its own run undone too",
     () =>
       Effect.gen(function* () {
         const root = (yield* tmpdirScoped()).path
@@ -629,6 +631,10 @@ describe("an arming this build cannot read, across a restart", () => {
           .where(eq(SessionTable.id, sibling.id))
           .run()
           .pipe(Effect.orDie)
+        const selecting = yield* Context.get(running, Instance.Service).provide(claimed)(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+        yield* selecting.select({ sessionID: claimed.id, mode: "accept-edits", source: "api", scope: "run" })
         yield* sessions.prompt({ sessionID: claimed.id, text: "Write notes.txt" })
         yield* first.wait(1)
         yield* Scope.close(before, Exit.void)
@@ -647,6 +653,13 @@ describe("an arming this build cannot read, across a restart", () => {
         expect(
           (yield* eventRows(db, sibling.id)).filter((event) => event.type === MODE_EVENT).map((event) => event.data),
         ).toEqual([{ sessionID: sibling.id, mode: "default", source: "revert" }])
+        expect(yield* armed(db, claimed.id)).toEqual({ run: null, mode: "default" })
+        expect(
+          (yield* eventRows(db, claimed.id))
+            .filter((event) => event.type === MODE_EVENT)
+            .map((event) => event.data)
+            .at(-1),
+        ).toEqual({ sessionID: claimed.id, mode: "default", allow_bypass: false, source: "revert" })
       }),
     60_000,
   )
