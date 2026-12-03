@@ -102,6 +102,22 @@ test("the notice on stream-json is one line", async () => {
   for (const part of ["offline", "second", "third", "red", "evil"]) expect(parsed.message).toContain(part)
 })
 
+// The sink keeps the line whole by itself, whatever text reaches it: `bypassDecision` flattens the server's error first,
+// so the row above alone would pass with any writer. Mutation: write the line with `JSON.stringify` (U+2028, U+2029,
+// U+009B and U+202E stay raw).
+test("the notice line on stream-json writes out every line separator and control it is given", () => {
+  const notice = "first\u2028second\u2029third\u009b31mred\u202eevil"
+  const written = printed()
+  printBypassNotice(notice, "stream-json")
+
+  expect(written.err).toEqual([])
+  expect(written.out).toHaveLength(1)
+  const text = written.out[0]!.slice(0, -1)
+  for (const raw of ["\n", "\r", "\u2028", "\u2029", "\u009b", "\u202e"])
+    expect({ raw: raw.codePointAt(0), found: text.includes(raw) }).toEqual({ raw: raw.codePointAt(0), found: false })
+  expect(JSON.parse(text)).toMatchObject({ type: "warning", message: notice })
+})
+
 test("prints nothing when there is no notice", () => {
   const written = printed()
   printBypassNotice(undefined, "json")

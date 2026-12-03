@@ -835,7 +835,10 @@ describe("PermissionMode: availability (permissions-5c)", () => {
           const service = yield* modes(created.id)
           const state = yield* service.state(created.id)
           expect(state.mode).toBe("default")
-          expect(typeof state.notice).toBe("string")
+          // The notice gives the refusal's own reason before saying where the session started. Mutation: a fixed
+          // notice without the reason.
+          expect(state.notice).toContain(`The ${row.setup.config?.permission_mode} permission mode`)
+          expect(state.notice).toEndWith(", so the session started in default.")
         }).pipe(Effect.provide(setup.stack))
       }),
     )
@@ -907,6 +910,26 @@ describe("PermissionMode: availability (permissions-5c)", () => {
       setup: { config: policies(statement("deny", "bypass")), userConfig: policies(statement("allow", "bypass")) },
       door: "create",
       mode: "bypass",
+    },
+    // Only bypass and auto can be unavailable: what refuses them leaves every other mode. Mutation: run the checks for
+    // every mode but default (an unreadable managed file refuses accept-edits, disable_auto_mode refuses dont-ask).
+    {
+      name: "managed settings that cannot be read leave a requested accept-edits",
+      setup: { managedUnreadable: true },
+      door: "create",
+      mode: "accept-edits",
+    },
+    {
+      name: "managed settings that cannot be read leave select accept-edits",
+      setup: { managedUnreadable: true },
+      door: "select",
+      mode: "accept-edits",
+    },
+    {
+      name: "managed disable_auto_mode leaves a requested dont-ask",
+      setup: { managed: { disable_auto_mode: true } },
+      door: "create",
+      mode: "dont-ask",
     },
   ]
   for (const row of available)
