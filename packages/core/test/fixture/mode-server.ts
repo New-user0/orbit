@@ -54,7 +54,11 @@ export const modeServerFiles = Effect.fn("modeServerFiles")(function* (root: str
   return Location.Ref.make({ directory: AbsolutePath.make(repo) })
 })
 
-/** One server process over the files under `root`. Two built in turn over the same `root` are a restart. */
+/**
+ * One server process over the files under `root`. Two built in turn over the same `root` are a restart. Like the
+ * server's application group, its group does not list the managed settings: they are read when a service in it depends
+ * on them, or else with the first Location.
+ */
 export const modeServer = (root: string, llm: TestLLM.TestInterface) =>
   AppNodeBuilder.build(
     LayerNode.group([
@@ -67,7 +71,6 @@ export const modeServer = (root: string, llm: TestLLM.TestInterface) =>
       SessionRestart.node,
       Job.node,
       KV.node,
-      ManagedSettings.node,
       ManagedPolicy.node,
       Instance.node,
     ]),

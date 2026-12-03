@@ -7,6 +7,7 @@ import { Database } from "../../database/database.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { ManagedSettings } from "../../managed-settings.js"
 import { PermissionMode } from "../../permission/mode.js"
 import { Session } from "../../session.js"
 import { SessionEvent } from "../event.js"
@@ -262,6 +263,10 @@ export const node = makeGlobalNode({
     Bus.node,
     Database.node,
     ManagedPolicy.node,
+    // The managed settings files fill the policy only when their service builds, which a server otherwise does with its
+    // first Location. Recovery's undo reads the policy before it builds any Location, so the files are read before this
+    // node builds (class 8).
+    ManagedSettings.node,
     Job.node,
     Session.node,
     Instance.node,

@@ -390,7 +390,9 @@ describe("a run's re-send that entered plan, across a restart", () => {
 // withhold every target whatever its mode (`withheld = bypassOff`), and accept-edits, dont-ask and auto with policy off
 // resume in default; withhold bypass whatever policy says (`withheld = mode === "bypass"`), and bypass/allowed/on resumes
 // in default; write its bypass availability as recorded, and every allowed/off row keeps it; write policy alone, and
-// every not-allowed/on row turns it on.
+// every not-allowed/on row turns it on; drop `ManagedSettings.node` from SessionRestart's deps, and every allowed/on row
+// keeps bypass availability (bypass/allowed/on resumes in bypass), since the server's group, like `modeServer`'s, reads
+// the managed settings only with the first Location, after recovery's undo.
 describe("a run's undo across a restart, after policy turned bypass off", () => {
   for (const row of policyCells)
     it.live(
@@ -441,13 +443,14 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
           const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
           const again = Context.get(restarted, Session.Service)
           const db = Context.get(restarted, Database.Service).db
-          const modes = yield* Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))(
-            PermissionMode.Service.use(Effect.succeed),
-          )
+          // Nothing builds the session's Location before recovery, so recovery reads the policy on its own, as it does
+          // on the real server at boot.
+          const inLocation = Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))
           const observed: Permission.Mode[] = []
           yield* second.push(
             Stream.fromEffect(
-              modes.resolve(created.id).pipe(
+              PermissionMode.Service.use((modes) => modes.resolve(created.id)).pipe(
+                inLocation,
                 Effect.orDie,
                 Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
               ),
@@ -471,6 +474,7 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
               .map((event) => event.data),
           ).toEqual([{ sessionID: created.id, source: "revert", ...row.revert }])
           expect(yield* armed(db, created.id)).toEqual({ run: null, mode: row.revert.mode })
+          const modes = yield* PermissionMode.Service.use(Effect.succeed).pipe(inLocation)
           const state = yield* modes.state(created.id)
           expect([state.mode, state.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
           if (!row.policy) return
