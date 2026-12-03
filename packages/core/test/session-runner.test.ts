@@ -13532,6 +13532,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
 describe("clients-ux-26 part 1 restart settle reads", () => {
   // The coordinator forks the drain when the layer is built, so the logger joins the layer rather than the test body.
   const warnings: string[] = []
+  const compactionWarnings: string[] = []
   const readIt = testEffect(
     layer.pipe(
       Layer.provideMerge(
@@ -13539,6 +13540,11 @@ describe("clients-ux-26 part 1 restart settle reads", () => {
           Logger.make(({ message }) => {
             if (Array.isArray(message) && message[0] === "could not settle a subagent cut off by a restart")
               warnings.push(message[0])
+            if (
+              Array.isArray(message) &&
+              message[0] === "could not estimate a compaction cut off by a restart: no model"
+            )
+              compactionWarnings.push(message[0])
           }),
         ]),
       ),
@@ -13613,6 +13619,41 @@ describe("clients-ux-26 part 1 restart settle reads", () => {
 
         expect(s.requests).toHaveLength(1)
         expect(warnings).toHaveLength(read ? 1 : 0)
+      }),
+    )
+
+  // A compaction cut off by a restart in a Session that names no model and holds no response to size it on: nothing
+  // can be sized or sent, so it fails with no spend and one log line. Control: a Session whose model no longer resolves
+  // sizes it on that model and logs nothing.
+  const childModel = { id: ID.make("child-model"), providerID: Provider.ID.make("fake") }
+  for (const named of [false, true])
+    readIt.effect(
+      `a compaction cut off by a restart ${named ? "logs nothing when the Session's model no longer resolves" : "logs one line when nothing names a model"}`,
+      Effect.gen(function* () {
+        compactionWarnings.length = 0
+        const s = yield* setup
+        s.modelHooks.set(
+          named ? childModel.id : "undefined",
+          Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({ providerID: childModel.providerID, modelID: childModel.id }),
+          ),
+        )
+        if (named)
+          yield* s.db
+            .update(SessionTable)
+            .set({ model: childModel })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const inputID = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto", inputID, recent: "" })
+        yield* s.resume.pipe(Effect.exit)
+
+        const settled = (yield* s.session.context(sessionID)).find((message) => message.id === inputID)
+        expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+        expect(compactionWarnings).toHaveLength(named ? 0 : 1)
       }),
     )
 })
