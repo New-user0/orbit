@@ -1835,7 +1835,9 @@ every other extension):
 - Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
   `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
   `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
-  external. Proof: `packages/cli/test/verify-externals.test.ts`.
+  external, and `verifyRuntimeLookups`, which reads the source of each input for an `import.meta.require` or a
+  `new Worker` of a literal name, lookups that the metafile does not list. Proof:
+  `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -3221,13 +3223,23 @@ kind in turn.
   `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
   `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
   reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
-  fails until a replacement in `runtime-requires.ts` takes its place. A static import fails when an entry of
-  `external` covers it, read as Bun reads it: a name covers its package and every subpath, and a name with one `*`
-  covers each specifier that starts with the text before the `*` and ends with the text after it. The plugins and
-  external names that the build uses are in `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  fails until a replacement in `runtime-requires.ts` takes its place. A static import of a bare name or a `./` or `../`
+  path fails when an entry of `external` covers it, read as Bun reads it: a name covers its package and every subpath,
+  and a name with one `*` covers each specifier that starts with the text before the `*` and ends with the text after
+  it. Any other static import fails unless it names a module of the runtime: Bun builds an import of a specifier that
+  starts with `//` or a URL scheme without resolving it, and the compiled binary loads it through a network share on
+  Windows or as `./http:/...` from the folder on Linux. The plugins and external names that the build uses are in
+  `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
   `buildPlugins` passes every plugin through `refuseExternals`, which fails the build when a plugin's `onResolve`
   returns a result marked `external` or a plugin changes `external` through `config` or `initialOptions`, because the
   metafile records an import made external that way just as it records a dropped one.
+- `verifyRuntimeLookups(metafile)` in the same file runs after `verifyExternals` and reads the source of every input of
+  the build, because the metafile does not list a lookup through `import.meta.require` or a `new Worker` of a literal
+  name, and the compiled binary loads each from the folder. It fails on a read of `import.meta.require` (a call, `?.`,
+  `["require"]`, an alias or a destructured `require`) unless it is a call with the quoted name of a module of the
+  runtime and nothing else, on a `new Worker` or `new <name>.Worker` whose first argument is a string or template
+  literal, and on an input that is not a file it can read. Like the other checks, it reads text, so a comment or a
+  string with one of those forms fails the build too.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3855,21 +3867,39 @@ The program-wide register of every follow-up, these gaps included, with each one
   it does so, through an `onResolve` result or a change to `config.external` or `initialOptions.external`, in `setup`
   or in `onStart` ("refuses %s"); the metafile cannot tell such an import from a dropped one, so the check could not
   fail it afterwards. A plugin with native code (`onBeforeParse`) is not covered, and the build uses none. An entry of
-  the table passes only its exact specifier and
-  the import kinds its reason covers, so a `require` of node-gyp or of its script, a static import of it and an
-  `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's reason does not cover"). `verifyArtifact` still scans the output text for a `#` name
-  in the forms Bun writes in an unsplit build (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a
-  dependency builds while it runs; its alias set covers the whole file, so a minifier that reuses the alias name for
-  another call could fail the build wrongly. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload
-  options instead of copying them. What remains open is a lookup whose name is computed: a `require(variable)`, a
-  `createRequire` lookup or an `import.meta.resolve` of a name the bundler cannot see never reaches the metafile. Look
-  for `__require(`, a `require` that is assigned, `createRequire` and `import.meta.resolve` in the unminified bundle
-  when a dependency changes. A caught `import()` of a name the bundle does not hold loads the package from the folder
-  the binary starts in, unless Bun carries the name itself: "a name the table holds because Bun carries it loads
-  nothing from the folder the binary starts in" pins both, the bare `node-fetch` and two controls that run the
-  folder's code, `node-fetch/lib/index.js` and a name that Bun does not carry. The same row pins that a guarded
-  `require` of a name Bun does not carry runs nothing from the folder on Bun 1.4.5; the check fails it all the same,
-  so that a change in Bun cannot open that lookup.
+  the table passes only its exact specifier and the import kinds its reason covers, so a `require` of node-gyp or of
+  its script, a static import of it and an `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's
+  reason does not cover"). A static import of a specifier that starts with `//` or a URL scheme fails, since Bun
+  builds it without resolving it ("fails a static import of %s (%s)": `http:`, `https:` and `//host` fail the check,
+  `file:` fails the build), and "a static import of a // or URL specifier runs a file that the build does not hold"
+  shows a compiled binary loading one through this machine's administrative share on Windows and from `./http:/` in the
+  folder on Linux. The metafile does not list a lookup through `import.meta.require` or a `new Worker` of a literal
+  name, so `verifyRuntimeLookups` reads the source of every input for them ("fails %s", one row for each spelling: a
+  call of a package, of a file and of a name built from a runtime module's name, an alias, a destructured `require`,
+  `?.`, `["require"]`, and a `Worker` or `worker_threads` `Worker` of a package, a file or a template literal), and
+  "each lookup that verifyRuntimeLookups refuses loads the folder's code in the compiled binary" shows every one of
+  them running the folder's file. A call with the quoted name of a module of the runtime, a `Worker` whose name is
+  computed and the other properties of `import.meta` pass ("passes import.meta.require of a module of the runtime, a
+  computed Worker and the rest of import.meta"), and an input that is not a file fails ("fails an input it cannot
+  read"). It reads text, not syntax, so a comment or a string that holds one of the forms fails the build too.
+  `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
+  (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias
+  set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly.
+  That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
+  minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
+  other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
+  instead of copying them. What remains open is a lookup whose name is computed or that goes through a name the scan
+  does not know: a `require(variable)`, an `import(variable)`, a `createRequire` lookup, `module.require`, a
+  `new Worker(variable)`, an `import.meta.require` reached through `import.meta` bound to another name, and an
+  `import.meta.resolve` (which returns a path and loads nothing itself) never reach the metafile or the scan. Look for
+  `__require(`, a `require` that is assigned, `createRequire`, `import(` with a variable, `new Worker(` and
+  `import.meta` in the unminified bundle when a dependency changes. The real CLI graph holds none of the forms that
+  `verifyRuntimeLookups` refuses ("the cli build graph has no external outside the table" runs the check on it). A
+  caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
+  Bun carries the name itself: "a name the table holds because Bun carries it loads nothing from the folder the binary
+  starts in" pins both, the bare `node-fetch` and two controls that run the folder's code, `node-fetch/lib/index.js` and
+  a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
+  from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
   The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
