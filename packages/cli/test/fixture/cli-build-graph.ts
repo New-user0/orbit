@@ -1,12 +1,12 @@
 // Builds the CLI's source graph the way script/build.ts does, with its own plugins, external names and splitting, and
 // without `compile`, then posts what verifyExternals, verifyRuntimeLookups, verifySimulationGraph and
-// verifyRuntimeRequires answered for it. verify-externals.test.ts runs it in a Worker with a deadline, because the
+// verifyRuntimeRequires answered for it, and each entry of lookupsInDependencies that holds no lookup of the graph. verify-externals.test.ts runs it in a Worker with a deadline, because the
 // bundle is large. The output folder comes as the last of the Worker's `argv`, which the Worker holds from its start: a
 // message posted to it before its module has set a handler would be dropped, and the row would wait out its deadline.
 import path from "node:path"
 import type { BunPlugin } from "bun"
 import { buildExternal, buildPlugins } from "../../script/build-plugins"
-import { verifyRuntimeRequires } from "../../script/runtime-requires"
+import { lookupsInDependencies, verifyRuntimeRequires } from "../../script/runtime-requires"
 import { verifyRuntimeLookups } from "../../script/runtime-lookups"
 import { verifyExternals, verifySimulationGraph } from "../../script/verify-artifact"
 
@@ -51,7 +51,13 @@ async function check(outdir: string) {
     await Promise.all(
       [
         async () => verifyExternals(result.metafile!, buildExternal),
-        () => verifyRuntimeLookups(result.metafile!),
+        // Every entry of the table holds a lookup of the graph, so an entry stays only while its lookup does.
+        async () => {
+          const held = await verifyRuntimeLookups(result.metafile!)
+          const unused = lookupsInDependencies.filter((entry) => !held.has(entry))
+          if (unused.length > 0)
+            throw new Error(`No input holds: ${unused.map((entry) => `${entry.lookup} (${entry.input})`).join(", ")}`)
+        },
         async () => verifySimulationGraph(graph.simulationInputs),
         async () => verifyRuntimeRequires(graph.replacedRuntimeRequires),
       ].map((verify) =>

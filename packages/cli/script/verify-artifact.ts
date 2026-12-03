@@ -87,8 +87,8 @@ export const leftToRuntime: readonly { path: string; kinds: readonly ImportKind[
  * over a network share, so every other static import fails, unless it names a module of the runtime (`node:`, `bun:`).
  * A static import that a plugin makes external looks the same as a dropped one, so `refuseExternals` in
  * build-plugins.ts fails the build where a plugin does it. A relative file that is not there fails like a bare name.
- * The metafile lists no lookup through `import.meta`, `createRequire`, `Worker` or `dlopen`: `verifyRuntimeLookups` in
- * runtime-lookups.ts checks those.
+ * The metafile lists no lookup that the bundler did not resolve: `verifyRuntimeLookups` in runtime-lookups.ts reads the
+ * sources for those.
  */
 export function verifyExternals(metafile: BuildMetafile, external: string[] = []) {
   const stray = Object.entries(metafile.inputs).flatMap(([input, item]) =>

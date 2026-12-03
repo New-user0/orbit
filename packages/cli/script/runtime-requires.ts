@@ -25,12 +25,11 @@ import type { BunPlugin } from "bun"
  *
  * The names the bundle may still leave to the runtime, and why each loads nothing from the folder, are `leftToRuntime`
  * in verify-artifact.ts, and the build fails on any other one (`verifyExternals`) and on a static import of a `//` or URL
- * specifier. It also fails on each use of `import.meta`, `require`, `createRequire`, `Worker` or `dlopen` in the source
- * of any input that the bundler does not follow, unless `lookupsInDependencies` holds it (`verifyRuntimeLookups` in
- * runtime-lookups.ts). Neither check decides a lookup whose name is computed (`require(variable)`, `import(variable)`,
- * `new Worker(variable)`) or that reaches a loader through a name the source computes (`globalThis[name]`), so look
- * for those in the unminified bundle when a dependency changes. A workflow, suite, plugin or provider that Orbit loads
- * is imported on purpose.
+ * specifier. It also fails on each lookup in the source of an input that the bundler did not resolve, whatever its
+ * argument, unless `lookupsInDependencies` below holds it with its reason (`verifyRuntimeLookups` in
+ * runtime-lookups.ts). Neither check sees a loader that the source reaches through a name it computes and binds to a
+ * name that is not a loader's (`const load = globalThis[name]`), or code built from a string (`eval`, `new Function`),
+ * so look for those in the unminified bundle when a dependency changes (FU-M6-005 in docs/follow-ups.md).
  */
 const replacements = [
   {
@@ -60,6 +59,188 @@ const replacements = [
   },
 ]
 
+/**
+ * The lookups in the CLI's graph that the rules of `verifyRuntimeLookups` (runtime-lookups.ts) fail, and why each loads
+ * nothing from the folder the binary starts in. The check denies every lookup that the bundler did not resolve, so a
+ * computed name, a resolver, a `Worker` or a `dlopen` passes only through an entry here. Each entry names the end of one
+ * input's path (so it covers each copy of a package that ends there) and the exact lookup, as the build's error prints
+ * it. Another lookup in the same input fails until an entry of its own gives its reason, and "the cli build graph has no
+ * external outside the table" fails on an entry that no input of the graph uses.
+ */
+export const lookupsInDependencies: readonly { input: string; lookup: string; reason: string }[] = [
+  // Orbit's own code.
+  ...held(
+    "loads a module that Orbit loads on purpose (a workflow or suite file, a plugin or a provider package); each caller is in the inventory of loaders in docs/untrusted-repositories.md and gated on trust (class 1)",
+    ["packages/flow/src/load.ts", "import(pathToFileURL(file).href)"],
+    ["packages/util/src/runtime/import.bun.ts", "import(specifier)"],
+    ["packages/util/src/runtime/import.bun.ts", "Bun.resolveSync(specifier, directory)"],
+  ),
+  ...held(
+    "finds the files that a plugin Orbit loaded imports, to watch them for a reload; it reads their paths and loads nothing",
+    ["packages/plugin/src/source.bun.ts", "Bun.resolveSync(item.path, path.dirname(file))"],
+    ["packages/plugin/src/source.bun.ts", "createRequire(file).resolve(requested)"],
+    ["packages/plugin/src/source.bun.ts", "Bun.resolveSync(requested, path.dirname(file))"],
+  ),
+  ...held("Provider.loadPackage resolves a package this way only when the process is not a compiled binary", [
+    "packages/core/src/provider.ts",
+    "import.meta.resolve(specifier)",
+  ]),
+  ...held(
+    "build-plugins.ts replaces this module with a require of the @parcel/watcher package of the target, which the bundle holds",
+    [
+      "packages/core/src/filesystem/watcher-binding.ts",
+      "require( process.env.ORBIT_PARCEL_WATCHER_PATH ?? `@parcel/watcher-${process.platform}-${process.arch}${process.platform",
+    ],
+  ),
+  ...held(
+    "a function or method of Orbit named require that finds a record by its ID; it is not the runtime's require",
+    ["packages/core/src/shell.ts", "require(id)"],
+    ["packages/core/src/shell.ts", "require(input.id)"],
+    ["packages/core/src/permission/mode-node.ts", "require(sessionID)"],
+    ["packages/core/src/permission/mode-node.ts", "require(input.sessionID)"],
+    ["packages/cli/src/acp/turn.ts", "input.sessions.require(params.sessionId)"],
+    ["packages/cli/src/acp/service.ts", "input.sessions.require(params.sessionId)"],
+    ["packages/tui/src/context/keymap.tsx", "context.require(MODE.key, value)"],
+  ),
+  ...held(
+    "Orbit opens kernel32.dll only on Windows, where it is one of the known DLLs that the loader maps from System32 and never looks up in a folder; elsewhere Bun would open a bare name from the folder",
+    [
+      "packages/core/src/pty/pty.bun.ts",
+      `dlopen("kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" }, GetLastError: { args: [], retu`,
+    ],
+  ),
+  // OpenTUI, the terminal UI's renderer.
+  ...held(
+    "OpenTUI asks for node:ffi only when the runtime is not Bun, so the compiled binary never asks for it; Bun would look a node: name that it does not know up in the folder's node_modules",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", `requireModule("node:ffi")`],
+  ),
+  ...held(
+    "OpenTUI's importModule, which the file calls only with bun:ffi, and with node:ffi when the runtime is not Bun",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", "import(specifier)"],
+  ),
+  ...held("OpenTUI's wrapper of node:ffi's dlopen, which it builds only when the runtime is not Bun", [
+    "node_modules/@opentui/core/chunk-bun-sjw2d9bq.js",
+    "nodeFfi.dlopen(toNodeLibraryPath(path), normalizeNodeDefinitions(symbols))",
+  ]),
+  ...held(
+    "OpenTUI's wrapper of bun:ffi's dlopen: each call of the wrapper in the file is a lookup that the check judges on its own",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", "bun.dlopen(path, normalizeBunDefinitions(symbols))"],
+  ),
+  ...held(
+    "opens OpenTUI's native library at the path that the platform package the bundle holds returns, inside the binary, or under OTUI_ASSET_ROOT",
+    [
+      "node_modules/@opentui/core/chunk-bun-sjw2d9bq.js",
+      `dlopen(resolvedLibPath, { setLogCallback: { args: ["ptr"], returns: "void" }, createEventSink: { args: ["ptr"], returns:`,
+    ],
+  ),
+  ...held(
+    "imports one of OpenTUI's own bundled asset loaders, by its specifier resolved against the module's import.meta.url, which is inside the binary",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", "import(moduleUrl.href)"],
+  ),
+  ...held(
+    "under Bun OpenTUI takes the path of the tree-sitter wasm from its bundled import, which the bundle embeds, and resolves the name only when that import gives no path",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", "import.meta.resolve(TREE_SITTER_WASM_ASSET_KEY)"],
+    ["node_modules/@opentui/core/parser.worker.js", `import.meta.resolve("web-tree-sitter/tree-sitter.wasm")`],
+  ),
+  ...["chunk-bun-sjw2d9bq.js", "parser.worker.js"].flatMap((file) =>
+    held(
+      "returns the runtime's Worker into `var Worker`, a name the check holds as a loader, so each `new Worker` of the file is checked; the shim with `eval` runs only where the runtime has no Worker, and Bun has one",
+      [`node_modules/@opentui/core/${file}`, "return globalWithWorker.Worker;"],
+      [
+        `node_modules/@opentui/core/${file}`,
+        `new node.Worker(createWorkerBootstrapSource(resolvedSpecifier), { eval: true, type: "module", name: options.name })`,
+      ],
+    ),
+  ),
+  ...held(
+    "starts OpenTUI's tree-sitter worker from the path its options or OTUI_TREE_SITTER_WORKER_PATH give, or else parser.worker.js beside the module's import.meta.url, inside the binary",
+    ["node_modules/@opentui/core/chunk-bun-sjw2d9bq.js", "new Worker(workerPath)"],
+  ),
+  ...held(
+    "resolves the imports of a terminal UI plugin that Orbit loads on purpose, against that plugin's module; the TUI plugin loader is gated on trust (class 1)",
+    ["node_modules/@opentui/core/runtime-plugin.js", "import.meta.resolve(specifier, parent)"],
+  ),
+  // The native libraries that the compiled binary embeds.
+  ...held(
+    "in a compiled build Bun folds process.platform and process.arch of the target, and FFF_LIBC by define, embeds the library and lists it in the metafile, so the import returns a path inside the binary",
+    [
+      "node_modules/@ff-labs/fff-bun/src/embedded.ts",
+      'import(`@ff-labs/fff-bin-darwin-${process.arch}/libfff_c.dylib`, { with: { type: "file" }, })',
+    ],
+    [
+      "node_modules/@ff-labs/fff-bun/src/embedded.ts",
+      'import(`@ff-labs/fff-bin-win32-${process.arch}/fff_c.dll`, { with: { type: "file" }, })',
+    ],
+    [
+      "node_modules/@ff-labs/fff-bun/src/embedded.ts",
+      'import( `@ff-labs/fff-bin-linux-${process.arch}-${typeof FFF_LIBC === "string" ? FFF_LIBC : "gnu"}/libfff_c.so`, { with:',
+    ],
+  ),
+  ...held(
+    "opens the fff library that the binary embeds: findBinary, which runtime-requires.ts replaces, finds nothing",
+    ["node_modules/@ff-labs/fff-bun/src/ffi.ts", "dlopen(binaryPath, ffiDefinition)"],
+  ),
+  ...held(
+    "in a compiled build Bun folds process.platform and process.arch of the target and embeds the library, so the require returns a path inside the binary and the search that ends in the folder's node_modules is not reached; dlopen opens that path, or BUN_PTY_LIB",
+    [
+      "node_modules/bun-pty/src/terminal.ts",
+      'require(`../rust-pty/target/release/${process.platform === "win32" ? "rust_pty.dll" : process.platform === "darwin" ? (p',
+    ],
+    [
+      "node_modules/bun-pty/src/terminal.ts",
+      "dlopen(libPath, { bun_pty_spawn: { args: [FFIType.cstring, FFIType.cstring, FFIType.cstring, FFIType.i32, FFIType.i32], ",
+    ],
+  ),
+  // Modules that the replacements above take the place of, so the bundle does not hold their lookups.
+  ...held(
+    "runtime-requires.ts replaces this module or lookup, so the bundle does not hold it",
+    ["node_modules/js-yaml/lib/js-yaml/type/js/function.js", `_require('esprima')`],
+    ["node_modules/@ff-labs/fff-bun/src/download.ts", "require.resolve(`${packageName}/package.json`)"],
+    ["node_modules/debug/src/node.js", "require('supports-color')"],
+  ),
+  // Babel, which transforms the source of a terminal UI plugin.
+  ...held(
+    "Babel loads plugins, presets and config files by name or path through these; the solid transform, Orbit's only call of Babel, passes configFile: false and babelrc: false and gives its plugins and presets as objects",
+    [
+      "node_modules/@babel/core/lib/config/files/module-types.js",
+      "(0, _rewriteStackTrace.endHiddenCallStack)(require)",
+    ],
+    ["node_modules/@babel/core/lib/config/files/import.cjs", "import(filepath)"],
+    ["node_modules/@babel/core/lib/config/files/plugins.js", "require.resolve(id)"],
+    ...["plugins.js", "configuration.js"].map((file): [string, string] => [
+      `node_modules/@babel/core/lib/config/files/${file}`,
+      `((v, w) => (v = v.split("."), w = w.split("."), +v[0] > +w[0] || v[0] == w[0] && +v[1] >= +w[1]))(process.versions.node,`,
+    ]),
+  ),
+  ...held(
+    "a method of Babel's import builder named require, which writes a require into the code it generates and loads nothing",
+    ["node_modules/@babel/helper-module-imports/lib/import-injector.js", "builder.require()"],
+  ),
+  ...held(
+    'babel-plugin-module-resolver looks for a Babel config only for its `cwd: "babelrc"` option, and the solid transform passes it only resolvePath',
+    ["node_modules/find-babel-config/src/index.js", "require(file)"],
+  ),
+  ...held(
+    "browserslist loads these for a config's `extends`, a `browserslist-stats.json`, or an `in` or `supports` query; Babel's resolve-targets, which hands it the folder's config, is replaced by its browser build, which reads none, and the solid transform passes no targets",
+    ["node_modules/browserslist/node.js", "require(require.resolve(name, { paths: ['.', ctx.path] }))"],
+    ["node_modules/browserslist/node.js", "require.resolve(name, { paths: ['.', ctx.path] })"],
+    [
+      "node_modules/browserslist/node.js",
+      "require( // Use forward slashes for module paths, also on Windows. require.resolve(path.posix.join(name, 'browserslist-s",
+    ],
+    [
+      "node_modules/browserslist/node.js",
+      "require.resolve(path.posix.join(name, 'browserslist-stats.json'), { paths: ['.'] })",
+    ],
+    ["node_modules/browserslist/node.js", "require('caniuse-lite/data/regions/' + code + '.js')"],
+    ["node_modules/browserslist/node.js", "require('caniuse-lite/data/features/' + name + '.js')"],
+  ),
+  ...held(
+    "npmPath is the folder above the URL of packages/util/src/npm-config.ts, inside the binary, so this names no file of the folder the binary starts in",
+    ["node_modules/@npmcli/config/lib/index.js", "require(join(this.npmPath, 'package.json'))"],
+  ),
+]
+
 export function runtimeRequires(replaced: Set<string>): BunPlugin {
   return {
     name: "orbit-runtime-requires",
@@ -80,4 +261,8 @@ export function verifyRuntimeRequires(replaced: ReadonlySet<string>) {
     throw new Error(
       `Build graph never loaded what runtime-requires replaces: ${missing.map((replacement) => replacement.name).join(", ")}`,
     )
+}
+
+function held(reason: string, ...lookups: [input: string, lookup: string][]) {
+  return lookups.map(([input, lookup]) => ({ input, lookup, reason }))
 }
