@@ -491,8 +491,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   into plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
   `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
   hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
-  exact shape Orbit makes is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id` on the route)
-  before anything is written, so it never reaches the plan file path or reminder text. The fields that lowering sends to the model as user text without
+  exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
+  on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
+  chosen for the session as given, so the export of a session created under such an ID without that shape is refused
+  too, and imports once its file's `info.id` holds a new generated ID. The fields that lowering sends to the model as user text without
   escaping them are stored through the envelope escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses
   for shell and subagent rows: a synthetic row's text, a prompt's text and each of its skills' text, a skill row's text,
   a shell row's command and a `location-switched` row's directory. A prompt's skills' text and its text are escaped
@@ -502,7 +504,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   with its text escaped, so it reaches the model as user text and never as a system message, and an imported native
   compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line, so the
   transcript it stands for is replayed in its place. Proof: `core/test/session-transfer.test.ts` (each part, with
-  controls: a known agent kept, an ID Orbit made accepted, a live shell notice escaped the same way; "imported text
+  controls: a known agent kept, a generated ID accepted, a session created under `ses_mywork` refused and then
+  imported under a generated ID, a live shell notice escaped the same way; "imported text
   cannot forge an envelope, field by field" has one row per field above and a row each for a tag split between two
   skills' texts and between the last skill's text and the prompt's text, and checks each lowered message's text parts
   joined with nothing and with a line break; "an imported system row reaches the model as user text", "an imported

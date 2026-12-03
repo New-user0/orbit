@@ -22,7 +22,7 @@ const session = (id: string, directory: string) => ({
   messages: [{ id: "msg_first", type: "user", text: "First", time: { created: 1 } }],
 })
 
-// The server refuses a session ID that Orbit did not make with a 400 that says why (`InvalidRequestError`, field
+// The server refuses a session ID without the generated shape with a 400 that says why (`InvalidRequestError`, field
 // `info.id`). `orb session import` is a door of that refusal, so it prints the server's reason and the field, not only
 // the status text "Bad Request" (class 13). The real route answers here, through a private server in the folder.
 // Limit 75 s: two starts of `orb` with a private server. Under four busy loops with import-export.test.ts beside it, six
@@ -43,10 +43,10 @@ test("orb session import prints the server's reason when it refuses a malformed 
   expect({ code: refused.exitCode, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
     code: 1,
     stdout: "",
-    stderr: `Failed to import session: The imported session ID does not have the shape of an Orbit session ID (info.id)${os.EOL}`,
+    stderr: `Failed to import session: The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID (info.id)${os.EOL}`,
   })
 
-  // Control: an ID Orbit makes imports through the same door.
+  // Control: an ID of the generated shape imports through the same door.
   const imported = await run("valid.json")
   expect({ code: imported.exitCode, stdout: imported.stdout }).toEqual({
     code: 0,

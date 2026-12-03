@@ -3216,8 +3216,10 @@ line, so the session runs as your default agent. The same goes for the agent a s
 mode, by selecting another mode or by approving a plan: the agent its history says it planned from is kept only when
 the folder has it and it is not hidden, and otherwise the session leaves Plan mode for your default agent, with one log
 line, whether the history came with an imported file or the agent was removed after the session entered Plan mode. A
-session ID that does not have the exact shape Orbit gives one is refused before anything is written: the route answers
-400 with an `InvalidRequestError` whose `field` is `info.id`. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
+session ID that does not have the exact generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or
+digits) is refused before anything is written: the route answers 400 with an `InvalidRequestError` whose `field` is
+`info.id`. This includes the export of a session you created under an ID of your own (with `orb --session <id>` or the
+`id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. The text of the file's prompts (and the skills they carry), synthetic messages, system messages and skill messages, a shell
 message's command and a moved session's folder are stored with any `<system-reminder>` or `<system-update>` tag
 escaped, so the model reads it as text; this includes Orbit's own reminders in a session exported from Orbit. A
 prompt's text and its skills' text are escaped together, so a tag cut across them is escaped too. A system
@@ -3229,8 +3231,8 @@ replaced instead.
 built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError`, and
 `PlanMode.exitAgent` takes agents that can `resolve` as well as `select`.
 
-**What to do:** Give an imported session an ID made by Orbit (`Session.ID.create()`, or the ID of an exported
-session). To use the imported session in another mode or with another model or agent, select it after the import.
+**What to do:** When an import is refused for its ID, put a new generated ID (from `Session.ID.create()` in
+`@orbit/core`) in the file's `info.id` and import it again; the session's history imports under that ID. To use the imported session in another mode or with another model or agent, select it after the import.
 
 ## Plugins and SDK
 

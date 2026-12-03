@@ -539,6 +539,8 @@ describe("SessionTransfer.import: the session ID", () => {
     { name: "one character too short", id: () => valid().slice(0, -1) },
     // The time part is lowercase hexadecimal; the rest is base62.
     { name: "a time part that is not hexadecimal", id: () => `ses_${"g".repeat(12)}${valid().slice(16)}` },
+    // Mutation: let the time part take uppercase hexadecimal digits; this row then imports.
+    { name: "a time part in uppercase hexadecimal", id: () => `ses_${"A".repeat(12)}${valid().slice(16)}` },
     // A valid ID at the end of a path: the shape is checked from the first character, not only at the end.
     { name: "a valid ID after a path", id: () => `ses_../${valid()}` },
   ]
@@ -574,8 +576,8 @@ describe("SessionTransfer.import: the session ID", () => {
       }),
     )
 
-  // T9's control: an ID Orbit made imports.
-  it.live("an import with an ID Orbit made is accepted", () =>
+  // T9's control: a generated ID imports.
+  it.live("an import with a generated ID is accepted", () =>
     Effect.gen(function* () {
       const setup = yield* project()
       yield* Effect.gen(function* () {
@@ -583,6 +585,36 @@ describe("SessionTransfer.import: the session ID", () => {
         const data = yield* sessionFile(setup.location)
         const imported = yield* transfer.import({ data, location: setup.location })
         expect(imported.id).toBe(data.info.id)
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
+  // Create keeps an ID chosen for the session (`orb --session`, or `id` on `POST /api/session`) as given, so an export
+  // of such a session can lack the generated shape. Its import is refused with a message that says so and names the fix
+  // the docs give, and the same file under a new generated ID imports. Mutation: word the message as before ("does not
+  // have the shape of an Orbit session ID"); the message check then fails.
+  it.live("a session created under an ID of one's own is refused on import until its file has a generated ID", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const transfer = yield* SessionTransfer.Service
+        const created = yield* sessions.create({ id: Session.ID.make("ses_mywork"), location: setup.location })
+        expect(created.id).toBe(Session.ID.make("ses_mywork"))
+        const data = yield* transfer.export({ sessionID: created.id })
+        yield* sessions.remove(created.id)
+        const error = yield* transfer.import({ data, location: setup.location }).pipe(Effect.flip)
+        expect({ tag: error._tag, message: error.message }).toEqual({
+          tag: "SessionTransfer.InvalidError",
+          message:
+            "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID",
+        })
+        const generated = Session.ID.create()
+        const imported = yield* transfer.import({
+          data: { ...data, info: { ...data.info, id: generated } },
+          location: setup.location,
+        })
+        expect(imported.id).toBe(generated)
       }).pipe(Effect.provide(setup.stack))
     }),
   )

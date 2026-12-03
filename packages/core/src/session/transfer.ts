@@ -41,10 +41,13 @@ export class ImportConflictError extends Schema.TaggedError<ImportConflictError>
   { sessionID: Session.ID },
 ) {}
 
-/** The file's session ID is not one Orbit makes. It is not repeated here, since it is never trusted as text. */
+/**
+ * The file's session ID does not have the shape `Session.ID.create()` gives, which a session created under an ID of
+ * one's own (`orb --session`, or `id` on create) can lack. It is not repeated here, since it is never trusted as text.
+ */
 export class InvalidError extends Schema.TaggedError<InvalidError>()("SessionTransfer.InvalidError", {}) {
   override get message() {
-    return "The imported session ID does not have the shape of an Orbit session ID"
+    return "The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID"
   }
 }
 
