@@ -3269,9 +3269,9 @@ rewritten; the mode decides at the moment of the check.
   place, followed through links, is in the session's folder or the project's worktree, and for a shell command made of
   `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and an in-place `sed` substitution alone (in PowerShell, `Set-Content`,
   `Add-Content`, `Clear-Content` and `Remove-Item`), with arguments that can be read before it runs and every place
-  it names inside. A command list that mixes in any other command, even a read-only one, is asked as before. The question
-  for a folder outside the project is never answered by accept-edits, and a worktree that is the root of a drive counts
-  as no working directory.
+  it names inside. A command list that mixes in any other command, even a read-only one, or that reads a file by a
+  redirect (`mkdir made < in`), is asked as before. The question for a folder outside the project is never answered by
+  accept-edits, and a worktree that is the root of a drive counts as no working directory.
 - **Don't-ask** refuses whatever would still be asked once the plugin hooks and the managed rules have spoken, with a
   message naming the mode that the model reads as the tool's result. Nobody is asked and no question is created. A
   plugin hook's allow of a call that no rule asks about still runs it.
