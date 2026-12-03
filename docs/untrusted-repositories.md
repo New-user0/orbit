@@ -3255,20 +3255,33 @@ kind in turn.
   module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). Every other
   loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
   a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
-  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies every
-  member of each module of the runtime that has one that does more than return data, of the global object, `Bun`,
-  `process` and `WebAssembly`, and of the classes and prototypes that reach a loader (`Database`, `DatabaseSync`, CJS
-  `Module`, `ShadowRealm`), as a loader, an owned loader, code from a string or bytes, a program start or inert, and
-  every other module of the runtime as inert with what it holds; "classifies every member of the runtime" fails when
-  this Bun has a module or a member that the table does not classify, a classified member it does not have, or an inert
-  member that holds an object the table follows. A loader (`require`, `createRequire`, `Worker`, `dlopen`,
+  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies each
+  member of the objects of the runtime that a walk of it reaches, as a loader, an owned loader, code from a string or
+  bytes, a program start or inert. The walk first reaches the objects that the check follows: the global object, each
+  module of the runtime that has a member that does more than return data, and each object that a member gives an
+  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ShadowRealm`, `ModuleGraph` and
+  their prototypes). It then reaches each other module of the runtime (`inertModules`, which also says what each
+  holds), the prototype of each function it reaches, and each function it reaches that has members of its own (a
+  class's static members); the objects of this part whose members are all inert are listed in
+  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  Bun reaches an object that has no entry or a member that its entry does not classify, when an entry or a classified
+  member is not there, when an inert member holds an object the check follows, when an object of the second part holds
+  an owned loader or an owner (the check would not follow it there), when a module of `inertModules` holds a member that
+  is not inert, and when a module of the runtime is not classified; "the walk of the runtime fails %s" changes the
+  table and shows each of these failing, among them the table of round 7, which classified `ModuleGraph` as inert. The
+  walk does not reach an object that a member holds and that is not a function (`Intl`, `fs.promises`), the value of a
+  getter, an object that a call returns, a prototype that is only another object's prototype, or a member named by a
+  symbol (FU-M6-006). A loader (`require`, `createRequire`, `Worker`, `dlopen`,
   `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `importValue`, `_load`, `_resolveFilename`,
   `_findPath` and `_preloadModules`) fails as a name, a member (`.x` or `["x"]`), an import or destructuring that
   renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
   same name shadows it. An owned loader has a name that ordinary code also uses (`cc` of `bun:ffi`, `runMain` and
-  `register` of `node:module`, `run` of `node:test`, and `resolve`, `plugin`, `build` and `cron` of `Bun`), so it fails
+  `register` of `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build` and `cron` of `Bun`, and `current` of
+  `Bun.ModuleGraph` with `import` and `run` of its prototype, so that `new Bun.ModuleGraph()`, which imports a module by
+  a name or a path from the folder, fails), so it fails
   where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
-  (`default`, `Module`, `test`, and `Bun` read from anything), an import, a destructuring, a binding, a `require`, an
+  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` read from anything), an import, a destructuring,
+  a binding, a `require`, an
   `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
   awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
   owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
@@ -3378,8 +3391,9 @@ kind in turn.
 - When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
   assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `node:vm`, `WebAssembly`, `dlopen`, `cc`,
   `loadExtension`, `setCustomSQLite`, `importValue`, `runMain` and imports of `#` names. When Bun changes, classify each
-  module and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
-  before the binary is built with it. The
+  object and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
+  (or, when all its members are inert, in `packages/cli/script/runtime-surface-inert.ts`) before the binary is built
+  with it. The
   binary imports no `#name` at runtime, and a `package.json` `imports` field would map one to a file of the repository.
   When the set of dependencies changes, probe the build rather than reading it: put a marker-writing decoy in
   `node_modules` for each package name in `bun.lock` and see which ones run.
@@ -3943,15 +3957,21 @@ The program-wide register of every follow-up, these gaps included, with each one
   `import()` of `bun:ffi` that is not awaited, `loadExtension` of a `Database`, of a `node:sqlite` `DatabaseSync` and
   renamed, `Database.setCustomSQLite`, `Bun.FFI.dlopen`, `importValue` of a `ShadowRealm`, `runMain`, `_load`,
   `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
-  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, `Bun` read from the global object or destructured,
+  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, a `ModuleGraph` of `Bun` asked to import a file by a
+  relative path or a path under the working folder, destructured under another name, bound to a name from the global
+  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `Bun` read from the
+  global object or destructured,
   `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
   table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
   an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
   an owned loader, a re-export of `cc`, of all of `bun:ffi`, of it as a namespace or of the default of `node:module`,
-  `bun:ffi` or `require` in an exported declaration, and `import "node:quic"`), and "passes imports and exports of a
+  `bun:ffi` or `require` in an exported declaration, an import of `ModuleGraph` from `bun`, and `import "node:quic"`),
+  and "passes imports and exports of a
   module the check follows that take nothing that loads" is their control. "each lookup that verifyRuntimeLookups
   refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
-  (among them `importValue` of a `ShadowRealm` and both `runMain` rows), and the folder's file opened for each row that
+  (among them `importValue` of a `ShadowRealm`, both `runMain` rows and the five `ModuleGraph` rows that import a file;
+  "a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold" is their
+  control), and the folder's file opened for each row that
   names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
   `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
   `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a
@@ -3991,8 +4011,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   `compileFunction`, `Script`, `createScript`, `SourceTextModule`, `Module`), `WebAssembly` (`compile`, `instantiate`,
   their streaming forms, `Module`, `Instance`) of bytes read from a file, `WASI`, `node:repl`, `node:inspector`'s
   `open` and `Session`, `startRemoteDebugger` of `bun:jsc`, `evaluate` of a `ShadowRealm` and `_compile` of a CJS
-  `Module`. Starting a program (`node:child_process`, `fork` and `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`,
-  `Bun.which`, `process.execve`) is the program lookup rule's, not this check's. Look for those in
+  `Module`, and on the prototypes that the walk reaches, `evaluate` of a `node:vm` module, the `runIn` members of a
+  `node:vm` `Script`, `start` of a `WASI`, `post` of an inspector `Session` and `evaluate` and `cdp` of a
+  `Bun.WebView`. A loader on an object that the walk does not reach is open too (FU-M6-006). Starting a program
+  (`node:child_process`, `fork` and `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`,
+  `process.execve`, and on the prototypes the walk reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise,
+  `Bun.$.Shell` and `navigate` of a `Bun.WebView`) is the program lookup rule's, not this check's. Look for those in
   the unminified bundle when a dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
   outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
   the table" runs the check on it). A
