@@ -72,6 +72,10 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       plugin: "owned loader",
       build: "owned loader",
       cron: "owned loader",
+      // Its scan, transform and transformSync run the file that a `with { type: "macro" }` import of the source they
+      // are given names, from the folder the binary starts in. Only scanImports and a `macro: false` transpiler run
+      // none, and the check does not follow what a constructor returns, so each use of the class fails.
+      Transpiler: "owned loader",
       $: "program",
       spawn: "program",
       spawnSync: "program",
@@ -81,7 +85,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
       which: "program",
     },
     inert:
-      "Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter Glob Image JSON5 JSONC JSONL MD4 MD5 RedisClient S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 SQL TOML Transpiler XML YAML allocUnsafe argv color concatArrayBuffers connect cwd deepEquals deepMatch deflateSync dns embeddedFiles enableANSIColors env escapeHTML fetch file fileURLToPath gc generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect isMainThread isStandaloneExecutable jest listen main markdown mmap nanoseconds origin password pathToFileURL peek postgres randomUUIDv5 randomUUIDv7 readableStreamToArray readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON readableStreamToText redis registerMacro revision s3 secrets semver serve sha shrink sleep sleepSync sliceAnsi sql stderr stdin stdout stringWidth stripANSI udpSocket unsafe version version_with_sha wrapAnsi write zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync",
+      "Archive ArrayBufferSink CSRF Cookie CookieMap CryptoHasher FetchSession FileSystemRouter Glob Image JSON5 JSONC JSONL MD4 MD5 RedisClient S3Client SHA1 SHA224 SHA256 SHA384 SHA512 SHA512_256 SQL TOML XML YAML allocUnsafe argv color concatArrayBuffers connect cwd deepEquals deepMatch deflateSync dns embeddedFiles enableANSIColors env escapeHTML fetch file fileURLToPath gc generateHeapSnapshot gunzipSync gzipSync hash indexOfLine inflateSync inspect isMainThread isStandaloneExecutable jest listen main markdown mmap nanoseconds origin password pathToFileURL peek postgres randomUUIDv5 randomUUIDv7 readableStreamToArray readableStreamToArrayBuffer readableStreamToBlob readableStreamToBytes readableStreamToFormData readableStreamToJSON readableStreamToText redis registerMacro revision s3 secrets semver serve sha shrink sleep sleepSync sliceAnsi sql stderr stdin stdout stringWidth stripANSI udpSocket unsafe version version_with_sha wrapAnsi write zstdCompress zstdCompressSync zstdDecompress zstdDecompressSync",
   },
   "Bun.ModuleGraph": {
     members: { prototype: { owner: "Bun.ModuleGraph.prototype" }, current: "owned loader" },

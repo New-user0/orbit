@@ -3293,7 +3293,10 @@ kind in turn.
   `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build`, `cron` and `FFI` of `Bun`, `compile`,
   `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and `Instance` of `WebAssembly`, whatever bytes
   they are given, `startRemoteDebugger` of `bun:jsc`, and `current` of `Bun.ModuleGraph` with `import` and `run` of its
-  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails), so it
+  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails, and
+  `Transpiler` of `Bun`, whose `scan`, `transform` and `transformSync` run the file that a `with { type: "macro" }`
+  import of the source they are given names; only its `scanImports` and a transpiler made with `macro: false` run
+  none, and the check does not follow what a constructor returns, so each use of the class fails), so it
   fails
   where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
   (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` and `WebAssembly` read from anything), an import,
@@ -3311,7 +3314,8 @@ kind in turn.
   holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
   the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
   SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
-  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `getBuiltinModule` of drizzle and of
+  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
+  plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
   provider-utils, the uses of `bun:ffi` by Orbit's pty, OpenTUI, fff and bun-pty for the libraries that the binary
   embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
   web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
@@ -3979,8 +3983,10 @@ The program-wide register of every follow-up, these gaps included, with each one
   `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
   `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, a `ModuleGraph` of `Bun` asked to import a file by a
   relative path or a path under the working folder, destructured under another name, bound to a name from the global
-  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `Bun` read from the
-  global object or destructured,
+  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `scan`, `transform`
+  and `transformSync` of a `Bun.Transpiler`, and a `Transpiler` imported from `bun`, destructured under another name,
+  bound to a name from the global `Bun` or read from a required `bun`, `Bun` read from the global object or
+  destructured,
   `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
   table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
   an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
@@ -3991,7 +3997,8 @@ The program-wide register of every follow-up, these gaps included, with each one
   refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
   (among them `importValue` of a `ShadowRealm`, both `runMain` rows and the five `ModuleGraph` rows that import a file;
   "a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold" is their
-  control), and the folder's file opened for each row that
+  control, and the seven `Transpiler` rows run the folder's macro file; "a Bun.Transpiler of the compiled binary runs
+  the folder's macro file, except through scanImports or macro: false" is theirs), and the folder's file opened for each row that
   names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
   `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
   `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a

@@ -85,6 +85,13 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["packages/plugin/src/source.bun.ts", "createRequire(file).resolve(requested)"],
     ["packages/plugin/src/source.bun.ts", "Bun.resolveSync(requested, path.dirname(file))"],
   ),
+  ...held(
+    "scans the source of a plugin that Orbit loads on purpose for the files it imports, just before Host.load imports it; a macro import in that source runs the file it names, which the plugin's own code can run as well, and each caller of the plugin loader is in the inventory of loaders in docs/untrusted-repositories.md and gated on trust (class 1)",
+    [
+      "packages/plugin/src/source.bun.ts",
+      'new Bun.Transpiler({ loader: file.endsWith("tsx") ? "tsx" : file.endsWith("jsx") ? "jsx" : /\\.[cm]?ts$/.test(file) ? "ts',
+    ],
+  ),
   ...held("Provider.loadPackage resolves a package this way only when the process is not a compiled binary", [
     "packages/core/src/provider.ts",
     "import.meta.resolve(specifier)",

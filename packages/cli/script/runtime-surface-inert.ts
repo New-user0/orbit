@@ -74,7 +74,6 @@ export const inertObjects: Record<string, string> = {
   "Bun.SQL.toPascal": "column",
   "Bun.SQL.toPascal.column": "from",
   "Bun.TOML": "parse stringify",
-  "Bun.Transpiler.prototype": "constructor scan scanImports transform transformSync",
   "Bun.WebView": "closeAll prototype",
   "Bun.XML": "parse stringify",
   "Bun.YAML": "parse stringify",

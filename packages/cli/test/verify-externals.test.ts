@@ -669,6 +669,8 @@ const ffiImport = `import { dlopen } from "bun:ffi"`
 const ffiNamespace = `import * as ffi from "bun:ffi"`
 // The function a WebAssembly row hands its program, which writes the marker of `file`.
 const mark = (file: string) => `{ env: { mark: () => fs.writeFileSync("${file}.marker", "ran") } }`
+// A source whose macro import names `file`, as a string literal, which a Bun.Transpiler row hands its transpiler.
+const macro = (file: string) => JSON.stringify(`import { m } from "./${file}" with { type: "macro" }\nconsole.log(m())`)
 
 const runtimeLookups: [string, string, string | undefined, string?][] = [
   ["a call of import.meta.require", `import.meta.require("meta-pkg")`, "node_modules/meta-pkg/index.js"],
@@ -1122,6 +1124,44 @@ const runtimeLookups: [string, string, string | undefined, string?][] = [
   ],
   ["the current ModuleGraph", `await Bun.ModuleGraph.current?.import("./current-graph.js")`, undefined],
   ["run of a ModuleGraph's prototype", `const { run } = Bun.ModuleGraph.prototype\nconsole.log(run)`, undefined],
+  // Bun.Transpiler runs the file that a macro import of the source it is given names, from the folder the binary starts
+  // in, when it scans or transforms that source (round 10).
+  [
+    "transformSync of a Bun.Transpiler",
+    `new Bun.Transpiler({ loader: "ts" }).transformSync(${macro("transpiler-sync.ts")})`,
+    "transpiler-sync.ts",
+  ],
+  [
+    "transform of a Bun.Transpiler",
+    `await new Bun.Transpiler({ loader: "ts" }).transform(${macro("transpiler-async.ts")})`,
+    "transpiler-async.ts",
+  ],
+  [
+    "scan of a Bun.Transpiler",
+    `new Bun.Transpiler({ loader: "ts" }).scan(${macro("transpiler-scan.ts")})`,
+    "transpiler-scan.ts",
+  ],
+  [
+    "a Transpiler imported from bun",
+    `new Transpiler({ loader: "ts" }).transformSync(${macro("imported-transpiler.ts")})`,
+    "imported-transpiler.ts",
+    `import { Transpiler } from "bun"`,
+  ],
+  [
+    "a Transpiler destructured from Bun under another name",
+    `const { Transpiler: Maker } = Bun\nnew Maker({ loader: "ts" }).scan(${macro("destructured-transpiler.ts")})`,
+    "destructured-transpiler.ts",
+  ],
+  [
+    "a Transpiler of the global Bun bound to a name",
+    `const Maker = globalThis.Bun.Transpiler\nawait new Maker({ loader: "ts" }).transform(${macro("bound-transpiler.ts")})`,
+    "bound-transpiler.ts",
+  ],
+  [
+    "a Transpiler of a required bun",
+    `new (require("bun").Transpiler)({ loader: "ts" }).transformSync(${macro("required-transpiler.ts")})`,
+    "required-transpiler.ts",
+  ],
   ["getBuiltinModule of a computed name", `const id = "node:fs"\nprocess.getBuiltinModule(id)`, undefined],
   [
     "a resolver asked for a module of the runtime that runtime-surface.ts does not classify",
@@ -2219,4 +2259,54 @@ test("a ModuleGraph of the compiled binary loads the folder's file, and fails fo
   expect(await Bun.file(path.join(repository, "missing-graph.js.error")).text()).toContain(
     "Cannot find module './missing-graph.js'",
   )
+}, 180_000)
+
+// The Bun.Transpiler rows above run the folder's macro file in the compiled binary. Of its methods, scanImports runs
+// none, and a transpiler made with `macro: false` refuses the import, so the folder's file runs only through scan,
+// transform and transformSync; the check fails each use of the class all the same (round 10).
+test("a Bun.Transpiler of the compiled binary runs the folder's macro file, except through scanImports or macro: false", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "transpiler-"))
+  const calls = [
+    ["transformSync", `{ loader: "ts" }`, "sync.ts"],
+    ["transform", `{ loader: "ts" }`, "async.ts"],
+    ["scan", `{ loader: "ts" }`, "scan.ts"],
+    ["scanImports", `{ loader: "ts" }`, "scan-imports.ts"],
+    ["transformSync", `{ loader: "ts", macro: false }`, "disabled.ts"],
+  ] as const
+  await Bun.write(
+    path.join(directory, "entry.ts"),
+    [
+      `import fs from "node:fs"`,
+      ...calls.map(
+        ([method, options, file]) =>
+          `try {\n  await new Bun.Transpiler(${options}).${method}(${macro(file)})\n} catch (error) {\n  fs.writeFileSync("${file}.error", String(error))\n}`,
+      ),
+    ].join("\n"),
+  )
+  const built = await Bun.build({
+    entrypoints: [path.join(directory, "entry.ts")],
+    format: "esm",
+    metafile: true,
+    compile: { ...autoload, outfile: path.join(directory, "binary") },
+  })
+  expect(built.success).toBe(true)
+  const refused = await verifyRuntimeLookups(built.metafile!).then(
+    () => "",
+    (error: unknown) => String(error),
+  )
+  expect(refused.match(/new Bun\.Transpiler\([^)]*\) \(in [^,]*entry\.ts\)/g)).toHaveLength(calls.length)
+  const repository = path.join(directory, "repository")
+  await Promise.all(
+    calls.map(([, , file]) =>
+      Bun.write(
+        path.join(repository, file),
+        `process.getBuiltinModule("fs").writeFileSync(process.cwd() + "/${file}.marker", "ran")\nexport const m = () => 1\n`,
+      ),
+    ),
+  )
+  const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  expect(await child.exited).toBe(0)
+  const written = (await fs.readdir(repository)).filter((name) => !calls.some(([, , file]) => name === file))
+  expect(written.toSorted()).toEqual(["async.ts.marker", "disabled.ts.error", "scan.ts.marker", "sync.ts.marker"])
+  expect(await Bun.file(path.join(repository, "disabled.ts.error")).text()).toContain("Macros are disabled")
 }, 180_000)
