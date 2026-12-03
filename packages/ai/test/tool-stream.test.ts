@@ -126,7 +126,7 @@ describe("ToolStream", () => {
     }),
   )
 
-  it.effect("finalizes incomplete local input using the partial JSON parser", () =>
+  it.effect("fails incomplete local input as an input error that keeps the raw text", () =>
     Effect.gen(function* () {
       const tools = ToolStream.start(ToolStream.empty<string>(), "item_1", {
         id: "call_1",
@@ -139,13 +139,13 @@ describe("ToolStream", () => {
         tools: {},
         events: [
           { type: "tool-input-end", id: "call_1", name: "lookup" },
-          { type: "tool-call", id: "call_1", name: "lookup", input: { query: "partial" }, partialInput: true },
+          { type: "tool-input-error", id: "call_1", name: "lookup", raw: '{"query":"partial' },
         ],
       })
     }),
   )
 
-  it.effect("repairs malformed string escapes in final local input", () =>
+  it.effect("never repairs malformed string escapes in final local input", () =>
     Effect.gen(function* () {
       const tools = ToolStream.start(ToolStream.empty<string>(), "item_1", {
         id: "call_1",
@@ -156,18 +156,12 @@ describe("ToolStream", () => {
 
       expect(finished.events).toEqual([
         { type: "tool-input-end", id: "call_1", name: "lookup" },
-        {
-          type: "tool-call",
-          id: "call_1",
-          name: "lookup",
-          input: { path: "A\\H", text: "first\tsecond" },
-          partialInput: true,
-        },
+        { type: "tool-input-error", id: "call_1", name: "lookup", raw: '{"path":"A\\H","text":"first\tsecond"}' },
       ])
     }),
   )
 
-  it.effect("defaults unrecoverable local input to an empty object", () =>
+  it.effect("fails local input that is not JSON as an input error, never as a call with {}", () =>
     Effect.gen(function* () {
       const tools = ToolStream.start(ToolStream.empty<string>(), "item_1", {
         id: "call_1",
@@ -178,12 +172,12 @@ describe("ToolStream", () => {
 
       expect(finished.events).toEqual([
         { type: "tool-input-end", id: "call_1", name: "lookup" },
-        { type: "tool-call", id: "call_1", name: "lookup", input: {}, partialInput: true },
+        { type: "tool-input-error", id: "call_1", name: "lookup", raw: "invalid" },
       ])
     }),
   )
 
-  it.effect("recovers incomplete input alongside valid parallel tool calls", () =>
+  it.effect("fails incomplete input alongside valid parallel tool calls", () =>
     Effect.gen(function* () {
       const valid = ToolStream.start(ToolStream.empty<number>(), 0, {
         id: "call_valid",
@@ -203,7 +197,7 @@ describe("ToolStream", () => {
           { type: "tool-input-end", id: "call_valid", name: "lookup" },
           { type: "tool-call", id: "call_valid", name: "lookup", input: { query: "weather" } },
           { type: "tool-input-end", id: "call_invalid", name: "lookup" },
-          { type: "tool-call", id: "call_invalid", name: "lookup", input: { query: "partial" }, partialInput: true },
+          { type: "tool-input-error", id: "call_invalid", name: "lookup", raw: '{"query":"partial' },
         ],
       })
     }),
@@ -269,34 +263,45 @@ describe("ToolStream partial input marker", () => {
     finishAll: (input: string, providerExecuted?: boolean) =>
       ToolStream.finishAll(ADAPTER, started(input, providerExecuted)),
   }
-  const inputs: ReadonlyArray<{ name: string; input: string; marked: boolean; hostedFails?: boolean }> = [
-    { name: "complete JSON", input: '{"path":"a.ts"}', marked: false },
+  // A call is marked (`partialInput`) only when it has no argument text. Text that is not valid JSON is an input error.
+  const inputs: ReadonlyArray<{ name: string; input: string; outcome: "call" | "marked" | "input error" }> = [
+    { name: "complete JSON", input: '{"path":"a.ts"}', outcome: "call" },
     // Marked for a local call so it waits for the finish. A provider-executed one already ran: nothing is left to hold.
-    { name: "no arguments", input: "", marked: true, hostedFails: false },
-    { name: "JSON cut off in a string", input: '{"path":"a.ts","content":"par', marked: true },
-    { name: "JSON cut off after a key", input: '{"path":', marked: true },
-    { name: "a malformed escape", input: '{"path":"A\\H"}', marked: true },
-    { name: "text that is not JSON", input: "invalid", marked: true },
+    { name: "no arguments", input: "", outcome: "marked" },
+    { name: "JSON cut off in a string", input: '{"path":"a.ts","content":"par', outcome: "input error" },
+    { name: "JSON cut off after a key", input: '{"path":', outcome: "input error" },
+    { name: "a malformed escape", input: '{"path":"A\\H"}', outcome: "input error" },
+    { name: "text that is not JSON", input: "invalid", outcome: "input error" },
   ]
+  const verbs = { call: "does not mark", marked: "marks", "input error": "fails as an input error" }
 
   Object.entries(finalizers).forEach(([finalizer, finalize]) => {
     inputs.forEach((fixture) => {
-      it.effect(`${finalizer} ${fixture.marked ? "marks" : "does not mark"} ${fixture.name}`, () =>
+      it.effect(`${finalizer} ${verbs[fixture.outcome]} ${fixture.name}`, () =>
         Effect.gen(function* () {
-          const calls = ((yield* finalize(fixture.input)).events ?? []).filter(LLMEvent.is.toolCall)
+          const events = (yield* finalize(fixture.input)).events ?? []
+          const calls = events.filter(LLMEvent.is.toolCall)
 
+          if (fixture.outcome === "input error") {
+            // Counted first: Bun's toEqual takes a list of `undefined` markers for an empty list.
+            expect(calls).toHaveLength(0)
+            return expect(events.filter(LLMEvent.is.toolInputError)).toEqual([
+              { type: "tool-input-error", id: "call_1", name: "write", raw: fixture.input },
+            ])
+          }
+          expect(events.filter(LLMEvent.is.toolInputError)).toHaveLength(0)
           expect(calls).toHaveLength(1)
-          expect(calls[0].partialInput).toBe(fixture.marked ? true : undefined)
+          expect(calls[0].partialInput).toBe(fixture.outcome === "marked" ? true : undefined)
         }),
       )
 
       it.effect(
-        `${finalizer} keeps provider-executed ${fixture.name} ${(fixture.hostedFails ?? fixture.marked) ? "terminal" : "unmarked"}`,
+        `${finalizer} keeps provider-executed ${fixture.name} ${fixture.outcome === "input error" ? "terminal" : "unmarked"}`,
         () =>
           Effect.gen(function* () {
             const exit = yield* Effect.exit(finalize(fixture.input, true))
 
-            if (fixture.hostedFails ?? fixture.marked) return expect(Exit.isFailure(exit)).toBe(true)
+            if (fixture.outcome === "input error") return expect(Exit.isFailure(exit)).toBe(true)
             const calls = Exit.isSuccess(exit) ? (exit.value.events ?? []).filter(LLMEvent.is.toolCall) : []
             expect(calls).toHaveLength(1)
             expect(calls[0].partialInput).toBeUndefined()
@@ -608,8 +613,89 @@ describe("ToolStream.gateOnFinish", () => {
       }).pipe(Effect.provide(Logger.layer([logger])))
 
       expect(warnings).toEqual([
-        'Dropped 2 tool call(s) rebuilt from incomplete input: the response finished with "length"',
+        'Dropped 2 tool call(s) with no argument text or with argument text that is not valid JSON: the response finished with "length"',
       ])
     }),
   )
+
+  // The input error of a streamed call whose argument text is not valid JSON waits for the finish like a marked call: an
+  // output limit may have cut the text off, and then the input is settled as truncated, not reported as malformed.
+  describe("input errors", () => {
+    const malformed = (id: string) => LLMEvent.toolInputError({ id, name: "write", raw: '{"path":' })
+    const outcome = (events: ReadonlyArray<LLMEvent>) =>
+      events.flatMap((event) => {
+        if (LLMEvent.is.toolCall(event)) return [`call ${event.id}`]
+        if (LLMEvent.is.toolInputError(event)) return [`input error ${event.id}`]
+        return []
+      })
+
+    FinishReason.literals.forEach((reason) => {
+      it.effect(`${verdicts[reason]} a streamed input error when the response finishes with ${reason}`, () =>
+        Effect.gen(function* () {
+          const error = malformed("call_1")
+          const result = yield* gate(
+            script(LLMEvent.stepStart({ index: 0 }), ...input("call_1"), error, stepFinish(reason), finish(reason)),
+          )
+
+          expect(result.seen).toEqual([
+            LLMEvent.stepStart({ index: 0 }),
+            ...input("call_1"),
+            ...(verdicts[reason] === "released" ? [error] : []),
+            stepFinish(reason),
+            finish(reason),
+          ])
+        }),
+      )
+    })
+
+    it.effect("drops a streamed input error when the stream fails or ends without a finish", () =>
+      Effect.gen(function* () {
+        const failed = yield* gate(
+          script(...input("call_1"), malformed("call_1"), whole("call_2")).pipe(Stream.concat(Stream.fail(failure))),
+        )
+        const ended = yield* gate(script(...input("call_1"), malformed("call_1"), whole("call_2")))
+
+        expect(outcome(failed.seen)).toEqual(["call call_2"])
+        expect(failed.exit).toEqual(Exit.fail(failure))
+        expect(outcome(ended.seen)).toEqual(["call call_2"])
+      }),
+    )
+
+    // Only a cut-off call is held, and a call with no streamed start cannot be one: text tools decode each block whole.
+    it.effect("passes an input error whose input never started in this step, whatever the finish", () =>
+      Effect.gen(function* () {
+        const limited = yield* gate(script(malformed("call_1"), stepFinish("length"), finish("length")))
+        const ended = yield* gate(script(malformed("call_1")))
+
+        expect(outcome(limited.seen)).toEqual(["input error call_1"])
+        expect(outcome(ended.seen)).toEqual(["input error call_1"])
+      }),
+    )
+
+    // A final argument text can arrive with no deltas (Open Responses `output_item.done`), so no streamed text marks it.
+    // A block that follows still does not vouch for text that failed to parse.
+    it.effect("keeps holding an input error when a later block starts", () =>
+      Effect.gen(function* () {
+        const events = [
+          LLMEvent.toolInputStart({ id: "a", name: "write" }),
+          malformed("a"),
+          LLMEvent.toolInputStart({ id: "b", name: "write" }),
+          whole("b"),
+        ]
+        const done = yield* gate(script(...events, stepFinish("tool-calls"), finish("tool-calls")))
+        const limited = yield* gate(script(...events, stepFinish("length"), finish("length")))
+
+        expect(outcome(done.seen)).toEqual(["input error a", "call b"])
+        expect(outcome(limited.seen)).toEqual(["call b"])
+      }),
+    )
+
+    it.effect("passes a streamed input error that arrives after a releasing finish", () =>
+      Effect.gen(function* () {
+        const result = yield* gate(script(...input("call_1"), stepFinish("stop"), malformed("call_1"), finish("stop")))
+
+        expect(outcome(result.seen)).toEqual(["input error call_1"])
+      }),
+    )
+  })
 })
