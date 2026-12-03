@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer } from "effect"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Agent } from "@orbit/core/agent"
@@ -18,9 +18,11 @@ import { ProjectTable } from "@orbit/core/project/sql"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionTable } from "@orbit/core/session/sql"
+import { SessionEvent } from "@orbit/core/session/event"
 import { SessionStore } from "@orbit/core/session/store"
 import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
+import { until } from "../lib/permission-mode-transform"
 
 // permissions-7-p1: what the mode transform reads besides the mode. The session is in the mode the stand-in reader gives
 // (`PermissionMode.Reader` is what the mode service installs), so each row decides one thing on Permission alone: which
@@ -130,6 +132,41 @@ describe("permissions-7-p1: the working directories of accept-edits", () => {
         "in the session folder": yield* decide(edit("notes.txt")),
         "elsewhere on the drive": yield* decide(edit(path.join(root, "orbit-mode-working-elsewhere", "x.txt"))),
       }).toEqual({ "in the session folder": "allow", "elsewhere on the drive": "ask" })
+    }),
+  )
+})
+
+describe("permissions-7-p1: a pending question keeps what decides it", () => {
+  // The re-check after a mode change decides a question with the inputs it was asked with: a shell command that
+  // ShellGuard found to be file-system commands inside the working directories (`fileEdit`) settles when the session
+  // moves to accept-edits, and the same command without that finding stays pending. Mutation: leave `fileEdit` off the
+  // pending question (the first stays pending).
+  it.live("a shell question that ShellGuard found to edit files inside settles on accept-edits", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([Agent.postureRule({ action: "Bash", resource: "*", effect: "ask" })])
+      const permission = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const shell = (fileEdit: boolean): Permission.AssertInput => ({
+        id: Permission.ID.create(),
+        sessionID,
+        action: "Bash",
+        resources: [fileEdit ? "mkdir made" : "ls"],
+        traits,
+        ...(fileEdit ? { fileEdit } : {}),
+      })
+      const edits = shell(true)
+      const other = shell(false)
+      const settled = yield* Effect.forEach([edits, other], (input) =>
+        permission.assert(input).pipe(Effect.exit, Effect.forkChild),
+      )
+      const pending = () => permission.forSession(sessionID).pipe(Effect.map((list) => list.map((item) => item.id)))
+      yield* until(pending().pipe(Effect.map((list) => list.length === 2)))
+      state.mode = "accept-edits"
+      yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "accept-edits", source: "api" })
+      yield* Fiber.join(settled[0]!).pipe(Effect.timeout("20 seconds"))
+      expect(yield* pending()).toEqual([other.id!])
+      yield* permission.reply({ requestID: other.id!, reply: "reject" })
     }),
   )
 })

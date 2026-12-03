@@ -774,7 +774,7 @@ const layer = Layer.effect(
     })
 
     const allowed = Effect.fn("Permission.allowed")(function* (input: AssertInput) {
-      return (yield* evaluateInput(yield* withTraits(input), false)).effect === "allow"
+      return (yield* evaluateInput(input, false)).effect === "allow"
     })
 
     function request(input: AssertInput, result: Result): Request {
