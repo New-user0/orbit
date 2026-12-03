@@ -285,6 +285,57 @@ describe("permissions-7 T8: a question made after a selection's re-check pass li
       expect(exit._tag === "Some" && Exit.isSuccess(exit.value)).toBe(true)
     }),
   )
+
+  // The same window for `ask`, which returns once its question is pending: the question it leaves is settled as allowed
+  // once, and none is left for a person. Mutation: drop that read in `ask` (the question stays pending).
+  it.live("is decided again once it is pending, when ask made it", () =>
+    Effect.gen(function* () {
+      const late = Session.ID.make("ses_mode_working_late_ask")
+      state.mode = "default"
+      yield* setup([Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" })], [sessionID, late])
+      const permission = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const pending = (id: Session.ID) =>
+        permission.forSession(id).pipe(Effect.map((list) => list.map((item) => item.id)))
+      const replies: string[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          if (event.type !== Permission.Event.Replied.type) return
+          const data = event.data as { sessionID: Session.ID; reply: string }
+          if (data.sessionID === late) replies.push(data.reply)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const barrier = yield* permission.assert(edit("barrier.txt")).pipe(Effect.exit, Effect.forkChild)
+      yield* until(pending(sessionID).pipe(Effect.map((list) => list.length === 1)))
+
+      const hold = {
+        sessionID: late,
+        at: 2,
+        reads: 0,
+        entered: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      }
+      state.hold = hold
+      const question = { ...edit("late.txt"), sessionID: late }
+      const asked = yield* permission.ask(question).pipe(Effect.forkChild)
+      yield* Deferred.await(hold.entered).pipe(Effect.timeout("20 seconds"))
+      state.mode = "bypass"
+      yield* bus.publish(SessionEvent.PermissionModeSelected, { sessionID, mode: "bypass", source: "api" })
+      expect(Exit.isSuccess(yield* Fiber.join(barrier).pipe(Effect.timeout("20 seconds")))).toBe(true)
+      expect(yield* pending(late)).toEqual([])
+      yield* Deferred.succeed(hold.release, undefined)
+      const result = yield* Fiber.join(asked).pipe(
+        Effect.timeout("20 seconds"),
+        Effect.ensuring(Effect.sync(() => void (state.hold = undefined))),
+      )
+      const left = yield* pending(late)
+      for (const id of left) yield* permission.reply({ requestID: id, reply: "reject" })
+      expect({ effect: result.effect, left }).toEqual({ effect: "ask", left: [] })
+      yield* until(Effect.sync(() => replies.length > 0)).pipe(Effect.timeout("20 seconds"))
+      expect(replies).toEqual(["once"])
+    }),
+  )
 })
 
 describe("permissions-7-p1: the probes apply the mode", () => {

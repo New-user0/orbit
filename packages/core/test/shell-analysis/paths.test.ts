@@ -366,6 +366,11 @@ describe("fileEdit in bash", () => {
     "sed -i s/a/b/w out f",
     "sed -i s/a/b/e f",
     "sed -i 1d f",
+    // The `s` command alone, with no address, `/` as its delimiter and at most one digit of count.
+    "sed -i 1s/a/b/ f",
+    "sed -i 's/a/b/;s/c/d/' f",
+    "sed -i 's|a|b|' f",
+    "sed -i s/a/b/10 f",
     "sed -i -e s/a/b/ f",
     "sed -i -f s.sed f",
     'sed -i "$S" f',

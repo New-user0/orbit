@@ -904,15 +904,17 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
   // asks about the check still asks, and its question names the mode it was asked in. The next check agrees. Mutations:
   // read the mode once when the evaluation starts (the don't-ask row asks); lift by the mode read before the hooks only
   // (the bypass and accept-edits rows leave a question pending, labelled with the new mode); lift by the new reading
-  // without asking the hooks again (the row whose hook asks runs).
+  // without asking the hooks again (the row whose hook asks runs); take a hook's refusal of that allow for an ask (the row
+  // whose hook refuses leaves a question pending).
   const rows = [
-    { mode: "dont-ask", hookAsks: false, held: "refused", next: "deny" },
-    { mode: "bypass", hookAsks: false, held: "ran", next: "allow" },
-    { mode: "accept-edits", hookAsks: false, held: "ran", next: "allow" },
-    { mode: "bypass", hookAsks: true, held: "asked in bypass", next: "allow" },
+    { mode: "dont-ask", hook: "", held: "refused", next: "deny" },
+    { mode: "bypass", hook: "", held: "ran", next: "allow" },
+    { mode: "accept-edits", hook: "", held: "ran", next: "allow" },
+    { mode: "bypass", hook: " that asks", held: "asked in bypass", next: "allow" },
+    { mode: "bypass", hook: " that refuses what would run", held: "refused", next: "allow" },
   ] as const
   for (const row of rows)
-    it.live(`${row.mode} selected while a child's check waits in a hook${row.hookAsks ? " that asks" : ""}`, () =>
+    it.live(`${row.mode} selected while a child's check waits in a hook${row.hook}`, () =>
       Effect.gen(function* () {
         const setup = yield* project()
         yield* Effect.gen(function* () {
@@ -932,7 +934,9 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
                       Effect.andThen(Deferred.await(release)),
                       Effect.andThen(
                         Effect.sync(() => {
-                          if (row.hookAsks) event.effect = "ask"
+                          if (row.hook === " that asks") event.effect = "ask"
+                          if (row.hook === " that refuses what would run" && event.effect === "allow")
+                            event.effect = "deny"
                         }),
                       ),
                     )
@@ -970,8 +974,13 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
           for (const request of asked) yield* permission.reply({ requestID: request.id, reply: "reject" })
           const exit = yield* Fiber.join(held)
           const outcome = asked.length > 0 ? `asked in ${asked[0]!.mode}` : Exit.isSuccess(exit) ? "ran" : "refused"
-          expect({ outcome, questions: asked.length }).toEqual({ outcome: row.held, questions: row.hookAsks ? 1 : 0 })
-          if (row.held === "refused" && Exit.isFailure(exit)) expect(String(exit.cause)).toMatch(DONT_ASK)
+          expect({ outcome, questions: asked.length }).toEqual({
+            outcome: row.held,
+            questions: row.hook === " that asks" ? 1 : 0,
+          })
+          if (row.mode === "dont-ask" && Exit.isFailure(exit)) expect(String(exit.cause)).toMatch(DONT_ASK)
+          if (row.hook === " that refuses what would run" && Exit.isFailure(exit))
+            expect(String(exit.cause)).toContain("Permission.BlockedError")
 
           expect((yield* decide(check("next.txt"))).effect).toBe(row.next)
           if (row.mode !== "dont-ask") return
