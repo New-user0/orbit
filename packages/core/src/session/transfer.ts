@@ -94,6 +94,7 @@ const layer = Layer.effect(
     const sessions = yield* Session.Service
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
+    const host = yield* PermissionMode.Probe
     const encodeMessage = Schema.encodeSync(SessionMessage.Info)
 
     // The file's agent is kept only when the person has it once the Location's plugins are applied, and it is not
@@ -153,7 +154,7 @@ const layer = Layer.effect(
         // A child follows its top-level session's mode, so only a top-level session starts in one.
         const start =
           input.data.info.parentID === undefined
-            ? yield* PermissionMode.starting(locations, policy, input.location, { sessionID }).pipe(
+            ? yield* PermissionMode.starting(locations, policy, host, input.location, { sessionID }).pipe(
                 // Only a requested mode can be refused, and an import requests none.
                 Effect.catchTag("PermissionMode.UnavailableError", Effect.die),
               )
@@ -262,7 +263,16 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [App.node, Bus.node, Database.node, LocationServiceMap.node, ManagedPolicy.node, Project.node, Session.node],
+  deps: [
+    App.node,
+    Bus.node,
+    Database.node,
+    LocationServiceMap.node,
+    ManagedPolicy.node,
+    PermissionMode.probeNode,
+    Project.node,
+    Session.node,
+  ],
 })
 
 // An imported file is as untrusted as a clone, so the import writes the text that the live publishers escape through

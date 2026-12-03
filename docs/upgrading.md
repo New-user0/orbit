@@ -3244,6 +3244,58 @@ machine the session was exported from, remove that session first (`orb session d
 for its messages, whose IDs the file keeps. When an import is refused for a message, remove the session the refusal
 names before importing the file again. To use the imported session in another mode or with another model or agent, select it after the import.
 
+### The server decides when bypass and auto can be used, and moves sessions out of them when policy changes
+
+The server now decides, in one place, whether bypass and auto may be used: for a session that asks for a mode when it is
+created, for one that starts in its folder's `permission_mode`, and for a later selection. Default, accept-edits, plan
+and dont-ask are always available. A refused request or selection fails with `PermissionMode.UnavailableError`, which
+now carries `reason` and `message` beside `mode`, and writes nothing. The reasons, checked in this order, are:
+
+- `environment`: bypass while the server runs as root (user 0) on Linux or macOS. Set `ORBIT_SANDBOXED=1` (or `true`)
+  in the server's own environment when it runs in a sandbox, such as a container; nothing else is guessed. Windows is
+  not checked.
+- `managed`: managed settings set `disable_bypass_permissions`, or the new `disable_auto_mode`; a managed settings file
+  is there and could not be read (a folder in its place, a file that is not JSON), since what it turned off is then
+  unknown; or a `permission.mode` statement denies the mode.
+- `not_allowed`: selecting bypass on a session that was not created in bypass or with `allowBypass`. Before, any
+  session could select it.
+- `unsupported`: auto, which nothing in this build can decide requests for.
+
+The new policy action `permission.mode` goes in `experimental.policies`:
+`{ "action": "permission.mode", "resource": "bypass", "effect": "deny" }`. Its statements are ranked by scope as the
+other actions' are, with the organization's last, so a project's `allow` does not lift your own `deny`. Only `bypass`
+and `auto`, written exactly, are honoured; a statement for another mode or a pattern is logged once and ignored. A folder
+that is not trusted cannot add one, as before for `experimental`.
+
+A configured mode that is unavailable starts the session in default, with one log line and the notice in the mode's
+state, as a configured bypass under `disable_bypass_permissions` already did. `allowBypass` is not recorded while bypass
+is unavailable. When policy changes, every top-level session of the folder kept in bypass, or in auto, moves to default
+at once, by one selection with the source `policy`; a plan session's kept mode moves too, so leaving plan lands in
+default. The same happens when a folder's services start after the policy changed while the server was down, and when a
+session moves into a folder whose own statements turn its mode off. A session also reads as default from the moment its
+folder refuses its mode, before that move is recorded, so leaving plan then lands in default too. Lifting the policy
+restores no mode, and bypass can be selected again on a session that may use it. A new server now reads the
+managed settings when it starts, so the first session it creates already obeys them.
+
+The `warning` line that `--format json` and `stream-json` print when managed settings refuse `--auto` or `--yolo` now
+writes U+2028, U+2029 and other control characters as escapes, so it stays one line. Since `bypass` in
+`config.effective` is now false for each of these reasons, the notice that `orb`, `orb run`, `orb loop`, flow and eval
+print, the TUI's auto-accept toast and the feedback a flow `auto` node gets no longer say that the organization's managed
+settings turned bypass off: they say the server does not allow it, because its settings or its organization's policy
+turn it off or it runs as root without `ORBIT_SANDBOXED=1`. When the server does not report `permissions` (it is older)
+or cannot be asked, the TUI's toast and a flow `auto` node's feedback no longer name those causes either: like the CLI's
+notice, they say that it cannot be confirmed that the server allows it, and why (the server does not report it, or it
+could not be asked). Before, the TUI showed no toast when the server could not be asked. In every case permission prompts
+stay on and an `auto` node's asks are rejected. Showing the server's own reason for a refusal comes with each client's
+change.
+
+**Affects:** servers that run as root, organizations that manage settings, people whose config sets
+`"permission_mode": "auto"`, and code built on `@orbit/core`: `PermissionMode.UnavailableError` has the new fields,
+and `select` of bypass needs a session created in bypass or with `allowBypass`.
+
+**What to do:** If the server runs as root inside a sandbox, set `ORBIT_SANDBOXED=1` in its environment. Otherwise
+nothing; to turn a mode off, add a `permission.mode` statement or the managed key.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

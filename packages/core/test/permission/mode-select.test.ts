@@ -211,14 +211,17 @@ describe("PermissionMode: select, resolve and state", () => {
         expect((yield* sessions.get(created.id)).permissionMode).toBe("accept-edits")
       }).pipe(Effect.provide(off.stack))
 
-      // Control: the same selection with the managed flag off.
+      // Control: the same selection with the managed flag off, on a root that may use bypass (permissions-5c).
       const open = yield* server()
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
-        const created = yield* sessions.create({ location: open.location })
+        const created = yield* sessions.create({ location: open.location, allowBypass: true })
         const service = yield* modes(created.id)
         yield* service.select({ sessionID: created.id, mode: "bypass", source: "api" })
-        expect(yield* modeEvents(created.id)).toMatchObject([{ mode: "bypass", source: "api" }])
+        expect(yield* modeEvents(created.id)).toMatchObject([
+          { mode: "default", source: "create", allow_bypass: true },
+          { mode: "bypass", source: "api" },
+        ])
         expect((yield* service.state(created.id)).mode).toBe("bypass")
       }).pipe(Effect.provide(open.stack))
     }),
@@ -605,7 +608,7 @@ describe("PermissionMode: the agent in force decides plan", () => {
   // event); log at every check (more than one line).
   const unstartable: ReadonlyArray<{
     readonly name: string
-    readonly create?: "plan"
+    readonly create?: "plan" | "bypass"
     readonly select: ReadonlyArray<Permission.Mode>
     /** A kept mode written to the row as a history from another build would leave it. */
     readonly forge?: string
@@ -630,16 +633,22 @@ describe("PermissionMode: the agent in force decides plan", () => {
       selecting: "default",
       writes: { agent: 0, mode: 1 },
     },
+    // Auto cannot be selected (permissions-5c), so it is kept as a history from another build leaves it, and the
+    // selection after the move compares default with it. Nothing can run auto yet, so its own folder reads it as default
+    // before the move too.
     {
       name: "a kept auto",
-      select: ["auto"],
-      before: "auto",
+      select: ["accept-edits"],
+      forge: "auto",
+      before: "default",
       after: "default",
-      selecting: "auto",
-      writes: { agent: 0, mode: 0 },
+      selecting: "default",
+      writes: { agent: 0, mode: 1 },
     },
+    // Bypass is selected only on a root that may use it (permissions-5c), so this one is created in bypass.
     {
       name: "a kept bypass",
+      create: "bypass",
       select: ["bypass"],
       before: "bypass",
       after: "default",
@@ -1176,6 +1185,52 @@ describe("Session.create and the Location's services", () => {
         const created = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
         expect([created.permissionMode, created.allowBypass]).toEqual(["accept-edits", false])
       }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})
+
+// permissions-5c: a new server's first session already sees the managed settings, though no Location has read its config
+// yet (a server builds them with a Location's config otherwise). The Location here cannot start, so nothing but the
+// session service reads them. Mutation: drop the managed settings from Session's dependencies (the request is created in
+// bypass, and with bypass available).
+describe("the managed settings on a new server", () => {
+  it.live("are read before the first session decides its mode", () =>
+    Effect.gen(function* () {
+      const broken = Layer.effect(
+        LocationServiceMap.Service,
+        LayerMap.make(
+          () => Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<LocationServices>,
+        ),
+      )
+      const root = (yield* tmpdirScoped()).path
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(root, "managed"))
+        await fs.writeFile(
+          path.join(root, "managed", "managed-settings.json"),
+          JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+        )
+      })
+      // The managed settings are replaced, not listed: as in a server's graph, only what depends on them reads them.
+      const stack = AppNodeBuilder.build(
+        LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionStore.node, Session.node, Instance.node]),
+        [
+          Bus.node.replace(Bus.configured({ persist: true })),
+          Global.node.replace(Global.layerWith({ home: path.join(root, "home"), config: path.join(root, "config") })),
+          ManagedSettings.node.replace(ManagedSettings.configured({ directory: path.join(root, "managed") })),
+          SessionExecution.node.replace(SessionExecution.noopLayer),
+          Watcher.node.replace(Layer.succeed(Watcher.Service, { subscribe: () => Effect.succeed(Stream.empty) })),
+          offlineModels,
+          LocationServiceMap.node.replace(broken),
+        ],
+      )
+      const location = Location.Ref.make({ directory: AbsolutePath.make(path.join(root, "repo")) })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const error = yield* sessions.create({ location, permissionMode: "bypass" }).pipe(Effect.flip)
+        expect(error).toMatchObject({ _tag: "PermissionMode.UnavailableError", mode: "bypass", reason: "managed" })
+        const created = yield* sessions.create({ location, allowBypass: true })
+        expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
+      }).pipe(Effect.provide(stack))
     }),
   )
 })
