@@ -3212,17 +3212,18 @@ when such a switch was the first one after the run selected and the session had 
 does not say which agent the session ran as.
 A selection that enters or leaves plan now names in its agent switch the agent the session ran as, even when the
 session had no agent of its own and ran as the configured default. The undo is written when that busy period ends,
-whether it finished, failed or the person stopped it, and before the session can be seen idle, so a client that waits
-for idle and then selects the run's mode again before its next prompt sets it for that prompt's busy period. Prompts
-that the busy period's work delivers before it ends stay inside it. Sending the run's selection again while one is
-waiting to be undone keeps the first target and belongs to that same busy period, so it is undone with it. If the
-server stops before the busy period ends, the next server start undoes every such selection before it resumes any
-work. Any selection made without the scope while one is waiting, by another client, cancels the undo, so it is never
-overwritten, even when it selects plan or the mode the run already set. If organization policy turns bypass off before
-the undo is written, at the busy period's end or at the next server start, the undo puts back default instead of bypass
-and turns bypass availability off, as starting a session does. A run that selects a
-mode and is stopped before it sends any prompt, while the server keeps running, leaves the selection in place until the
-session's next busy period ends.
+whether it finished, failed, the person stopped it, or the server stopped it after its folder was quiet for the
+inactivity limit, and before the session can be seen idle, so a client that waits for idle and then selects the run's
+mode again before its next prompt sets it for that prompt's busy period. Prompts that the busy period's work delivers
+before it ends stay inside it. Sending the run's selection again while one is waiting to be undone keeps the first
+target and belongs to that same busy period, so it is undone with it. A server that shuts down, or stops, before the
+busy period ends keeps the selection until it next starts, and that start undoes every such selection before it
+resumes any work. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
+it is never overwritten, even when it selects plan or the mode the run already set. If organization policy turns
+bypass off before the undo is written, at the busy period's end or at the next server start, the undo puts back
+default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off, as
+starting a session does. A run that selects a mode and is stopped before it sends any prompt, while the server keeps
+running, leaves the selection in place until the session's next busy period ends.
 
 **Affects:** code built on `@orbit/core` that selects a mode for a headless run.
 
