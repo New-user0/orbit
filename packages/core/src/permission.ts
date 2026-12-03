@@ -737,14 +737,14 @@ const layer = Layer.effect(
       // selected while a hook ran decides the call, however many times it changed. When the rules give something else
       // under that reading than what the hooks were handed, the hooks are handed what the rules give now and decide
       // again, as they would have, a managed allow lifts that answer as it lifts any (`outcome`), and the mode is read
-      // again after them. An ask the new mode lifts is handed the allow, which a hook may still ask about or refuse; an
-      // allow that only a lift gave (`lifted`) is handed the ask, which a hook's allow answers only where it answers any
-      // ask. Under a managed ask the hooks are handed the new value too, so one that refuses it refuses the held check as
-      // it refuses a new one, while the managed ask still binds over any other answer. A hook's deny is its decision about
-      // the call and keeps its own message. Only a reading that agrees with what the hooks were last handed decides:
-      // don't-ask then refuses what is still an ask, or a call that needs a person, with nothing asked. So a call is
-      // decided by one mode, the one an ask names (`Request.mode`), as a new check made then would be. Each further run of
-      // the hooks follows a selection made while they ran, so this ends.
+      // again after them. An ask the new mode lifts is handed the allow, which a hook may still ask about or refuse, even
+      // where a hook or a managed allow had answered it; an allow that a lift gave is handed the ask, which a hook's allow
+      // answers only where it answers any ask. Under a managed ask the hooks are handed the new value too, so one that
+      // refuses it refuses the held check as it refuses a new one, while the managed ask still binds over any other
+      // answer. A hook's deny is its decision about the call and keeps its own message. Only a reading that agrees with
+      // what the hooks were last handed decides: don't-ask then refuses what is still an ask, or a call that needs a
+      // person, with nothing asked. So a call is decided by one mode, the one an ask names (`Request.mode`), as a new
+      // check made then would be. Each further run of the hooks follows a selection made while they ran, so this ends.
       const settle = (
         handed: Permission.Effect,
         answer: typeof event,
@@ -753,12 +753,13 @@ const layer = Layer.effect(
           const result: Result = bound
             ? { effect: answer.effect === "deny" ? "deny" : "ask", message: answer.message, rules: all }
             : outcome(handed, answer)
-          // Rules with no ask give the allow in every mode, so `asks` only spares that allow a reading of the mode.
-          const lifted = asks && handed === "allow" && result.effect === "allow"
-          if (result.effect === "deny" || (result.effect === "allow" && !lifted && !person)) return result
+          // Rules with no ask give the allow in every mode, so `asks` only spares that allow a reading of the mode. Over
+          // rules that ask, an allow is read again however it came: from a lift, or from a hook or a managed allow that
+          // answered the ask, which a new mode would hand the hooks as an allow.
+          if (result.effect === "deny" || (result.effect === "allow" && !asks && !person)) return result
           const now = (yield* modes.resolve(input.sessionID))?.rootMode
           const given = ruled(now)
-          if (given !== handed && (result.effect === "ask" || lifted)) return yield* settle(given, yield* judge(given))
+          if (given !== handed) return yield* settle(given, yield* judge(given))
           if (now === "dont-ask" && (result.effect === "ask" || person))
             return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
           return result.effect === "ask" ? { ...result, mode: now } : result

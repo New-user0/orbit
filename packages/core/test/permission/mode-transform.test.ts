@@ -1226,7 +1226,10 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
   // refused, while the same rows begun in default run). A managed ask binds in every mode but don't-ask, which refuses
   // it; the hooks are handed the new mode's value under it as well, so only their refusal changes it (T12b). A managed
   // allow lifts the default ask the hooks are handed after the hold, as it lifts that ask when default was in force all
-  // along.
+  // along. An allow that a managed allow gave the default ask is not kept when bypass is selected during the hold: a new
+  // check in bypass hands the hooks the allow, so the held one is handed it too, and a hook that refuses what would run
+  // refuses it (mutation: decide such an allow without reading the mode, `handed === "allow"` in `settle`'s reading
+  // condition: that row runs).
   const rows = [
     { from: "default", mode: "dont-ask", hook: "", held: "refused", next: "deny" },
     { from: "default", mode: "bypass", hook: "", held: "ran", next: "allow" },
@@ -1252,6 +1255,14 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
     { from: "default", mode: "dont-ask", hook: " that answers a question", held: "ran", next: "deny" },
     { from: "bypass", mode: "dont-ask", hook: " under a managed allow", managed: "allow", held: "ran", next: "deny" },
     { from: "default", mode: "dont-ask", hook: " under a managed allow", managed: "allow", held: "ran", next: "deny" },
+    {
+      from: "default",
+      mode: "bypass",
+      hook: " that refuses what would run, under a managed allow",
+      managed: "allow",
+      held: "refused",
+      next: "allow",
+    },
   ] as const
   for (const row of rows)
     it.live(`${row.mode} selected while a child's check begun in ${row.from} waits in a hook${row.hook}`, () =>
@@ -1278,7 +1289,7 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
                       Effect.andThen(
                         Effect.sync(() => {
                           if (row.hook === " that asks") event.effect = "ask"
-                          if (row.hook === " that refuses what would run" && event.effect === "allow")
+                          if (row.hook.startsWith(" that refuses what would run") && event.effect === "allow")
                             event.effect = "deny"
                           if (row.hook === " that refuses a question" && event.effect === "ask") event.effect = "deny"
                           if (row.hook === " that answers a question" && event.effect === "ask") event.effect = "allow"
