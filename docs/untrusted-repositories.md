@@ -513,23 +513,36 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the session is
   imported into, with that folder's project and subpath, on both sides, and the session's own place is the caller's
   folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
-  workspace. Proof: `core/test/session-transfer.test.ts` (each part, with
-  controls: a known agent kept, a generated ID accepted, a session created under `ses_mywork` refused and then
-  imported under a generated ID, refused for its messages while that session is stored and imported with its history
-  once it is removed, a message ID stored by another session and one repeated in the file each refused, a live shell notice escaped the same way; "imported text
-  cannot forge an envelope, field by field" has one row per field above and a row each for a tag split between two
-  skills' texts and between the last skill's text and the prompt's text, and checks each lowered message's text parts
-  joined with nothing and with a line break; "an imported system row reaches the model as user text", "an imported
-  native compaction window is dropped, and its transcript kept"; "the turn the file ended in", one row per next input,
-  each with the live session it was exported from as its control; "leaving plan", a hidden, an unknown and a known
-  planned-from agent through each door; "the places it names", a UNC host, a forward-slash UNC host, a device path to a
-  UNC host, another local folder and a workspace the file sets, each in the move before a step, in the place the move
-  after a step left and in the session's own place, with both diff scopes finding the change made in the import's folder
-  and no Location built for any other, and a live session moved with `Session.move` diffing a prompt from before the
-  move in the folder it ran in as its control), `core/test/tool-plan-mode.test.ts` ("returns to the default agent when the
-  agent the session planned from is gone") and
-  `server/test/session-import.test.ts` ("refuses an imported session ID Orbit could not have made, as an invalid
-  request"). Assistant text and tool input reach the model in the assistant's role and are not escaped on import.
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
+  controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
+  import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
+  in the configured mode, not the file's" and "an imported child records no mode of its own"; "an imported history picks
+  no limit or model for the next turn" (rows "the person's next prompt after a turn that did not go idle", "a wake-up
+  after a turn that did not go idle" and "a wake-up after the turn went idle", each with the live session it was
+  exported from as its control); "an imported entry into plan naming" (rows "Orbit's hidden compaction agent", "an agent
+  the person does not have", "an agent the person's config defines" and "an agent whose name holds control characters",
+  each left through both doors); "an import with a malformed session ID is refused before anything is written" (rows "a
+  path that climbs out", "the prefix alone", "a valid prefix with a slash", "a valid prefix with a backslash", "one
+  character too long", "one character too short", "a time part that is not hexadecimal", "a time part in uppercase
+  hexadecimal" and "a valid ID after a path"), with the controls "an import with a generated ID is accepted", "a session
+  created under an ID of one's own is refused on import until its file has a generated ID" and "a session created under
+  an ID of one's own imports under a generated ID once the session it came from is removed"; "an import with a message
+  ID" (rows "stored by another session" and "repeated in the file"); "imported text cannot forge an envelope, field by
+  field" (rows "a prompt's text", "a prompt's skill text", "a prompt's skill text after a skill without text", "a tag
+  split between two skills' texts", "a tag split between the last skill's text and the prompt's text", "a skill row's
+  text", "a shell row's command", "a synthetic row's text", "a reminder row's text" and "a system row's text", each
+  lowered message's text parts checked joined with nothing and with a line break, and a live shell notice escaped the
+  same way as the control), "an imported system row reaches the model as user text", "an imported native compaction
+  window is dropped, and its transcript kept"; "an import names its own folder, never" (each of "a UNC host", "a UNC
+  host spelled with forward slashes", "a device path to a UNC host", "another local folder" and "a workspace the file
+  sets" in "the move before the step", "the place the move after the step left" and "the session's own place", with both
+  diff scopes finding the change made in the import's folder and no Location built for any other), "an imported move
+  that names no place it left still names none" and the control "a live session moved to another folder diffs a prompt
+  from before the move where it ran"; `core/test/tool-plan-mode.test.ts` "returns to the default agent when the agent
+  the session planned from is gone"; and `server/test/session-import.test.ts` "refuses an imported session ID Orbit
+  could not have made, as an invalid request" and "refuses an imported message ID taken" (rows "by the session the file
+  was exported from" and "by an earlier message of the file").
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
