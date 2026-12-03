@@ -36,7 +36,7 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     input: "packages/core/src/pty/pty.bun.ts",
     lookup: `dlopen("kernel32.dll")`,
     reason:
-      "kernel32.dll is one of Windows' known DLLs, which the loader maps from System32 and never looks up in a folder",
+      "Orbit opens kernel32.dll only on Windows, where it is one of the known DLLs that the loader maps from System32 and never looks up in a folder; elsewhere Bun would open a bare name from the folder",
   },
 ]
 

@@ -3906,9 +3906,10 @@ The program-wide register of every follow-up, these gaps included, with each one
   the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
   own input ("passes a lookup that lookupsInDependencies names, in its input only"), and "a lookup that
   lookupsInDependencies holds loads nothing from the folder the binary starts in" pins the two reasons that are about
-  the runtime: `kernel32.dll` loads from System32 on Windows, and a compiled binary that loads OpenTUI never asks for
-  its `node:ffi`, though on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`, as the
-  row's control shows. The check parses the source file, so it judges the source of an input that a plugin replaces
+  the runtime: Orbit opens `kernel32.dll` only on Windows, which loads it from System32 whatever the folder holds, while
+  on Linux Bun's `dlopen` opens a bare name from the folder; and a compiled binary that loads OpenTUI never asks for its
+  `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`. The row's
+  controls show both. The check parses the source file, so it judges the source of an input that a plugin replaces
   (js-yaml's `js/function` type, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
   `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
   (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias

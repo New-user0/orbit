@@ -981,11 +981,11 @@ test("passes a lookup that lookupsInDependencies names, in its input only", asyn
 })
 
 // Two reasons of lookupsInDependencies are about the runtime: OpenTUI asks for `node:ffi` only when the runtime is not
-// Bun, and Windows maps kernel32.dll from System32. A compiled binary that loads the real OpenTUI and opens kernel32.dll
-// runs in a folder that holds a file of each name (a `node:` folder only where the file system allows the name). Its
-// controls: a `node:` name that Bun does not know, asked for the same way, runs the folder's package on Linux, which is
-// why the table holds OpenTUI's lookup for its reason and not for its name; and a dlopen of a name that no folder holds,
-// whose error matches kernel32's on Linux, where the folder's file is not opened.
+// Bun, and Orbit opens kernel32.dll only on Windows, which maps it from System32. A compiled binary that loads the real
+// OpenTUI and opens kernel32.dll runs in a folder that holds a file of each name (a `node:` folder only where the file
+// system allows the name). Its controls show why each reason is about when the lookup runs and not about its name: a
+// `node:` name that Bun does not know, asked for the same way, runs the folder's package on Linux, and elsewhere the
+// dlopen opens the folder's kernel32.dll, which fails otherwise than a dlopen of a name that no folder holds.
 test("a lookup that lookupsInDependencies holds loads nothing from the folder the binary starts in", async () => {
   const directory = await fs.mkdtemp(path.join(root, "held-"))
   await Bun.write(
@@ -1028,7 +1028,12 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
   const [held, missing] = await Promise.all(
     ["kernel32.dll", "missing-kernel32.dll"].map((name) => Bun.file(path.join(repository, `${name}.result`)).text()),
   )
-  expect(held).toBe(process.platform === "win32" ? "loaded" : missing)
+  if (process.platform === "win32") expect(held).toBe("loaded")
+  if (process.platform !== "win32") expect(held).not.toBe(missing)
+  const pty = await Bun.file(path.join(import.meta.dir, "../../core/src/pty/pty.bun.ts")).text()
+  expect(pty.replaceAll("\r\n", "\n")).toContain(
+    `if (process.platform === "win32") {\n  const library = dlopen("kernel32.dll", {`,
+  )
 }, 180_000)
 
 // The check reads each input from its file, so it fails an input that is not one, such as a plugin's virtual module.
