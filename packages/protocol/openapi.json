@@ -15591,7 +15591,7 @@
             },
             "required": ["bypass", "always"],
             "additionalProperties": false,
-            "description": "What the server leaves open about permission prompts. Absent from a server that predates it, which clients read as bypass refused."
+            "description": "What the server leaves open about permission prompts. Absent from a server that predates it; clients then cannot confirm bypass and keep asking."
           },
           "plugins": {
             "type": "object",

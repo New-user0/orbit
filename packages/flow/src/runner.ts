@@ -91,13 +91,20 @@ class Paused extends Error {}
 
 const BUDGET_GATE = "budget"
 
-// What the agent of an `auto` node is told when the server does not leave the mode open. The server answers only yes or
-// no, for its managed keys, a `permission.mode` statement of any scope or its root guard alike, so no one cause is named.
-const UNAVAILABLE =
-  "Skipping permission prompts is not available on this server (its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1), so this request was rejected."
-
-const REJECTED =
-  "This workflow runs unattended and does not approve actions that need permission. Continue without this action, or explain what you would need."
+// What the agent is told when its ask is rejected, by policy. `reject` is a node that runs unattended. The others are an
+// `auto` node whose mode the server did not confirm: only its refusal names causes, and all of them, since its no covers
+// its settings, a `permission.mode` statement of any scope and its root guard alike; an answer that is missing or could
+// not be read says only that it cannot be confirmed (class 13).
+const FEEDBACK = {
+  reject:
+    "This workflow runs unattended and does not approve actions that need permission. Continue without this action, or explain what you would need.",
+  unavailable:
+    "Skipping permission prompts is not available on this server (its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1), so this request was rejected.",
+  unreported:
+    "This run cannot confirm that the server allows skipping permission prompts (the server does not report it), so this request was rejected.",
+  unreachable:
+    "This run cannot confirm that the server allows skipping permission prompts (it could not be asked), so this request was rejected.",
+}
 
 export async function run(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {})
@@ -191,9 +198,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const used = new Set<string>()
   const policies = new Map<string, Policy>()
   // The server can turn bypass off. It is read once per run, so an `auto` policy anywhere in it (a node, a team
-  // member, the run's default) is downgraded here and nowhere else.
-  const bypass = options.client && !source ? await bypassAllowed(options.client, options.directory) : true
-  const policy = (wanted: "reject" | "auto"): Policy => (wanted === "auto" && !bypass ? "unavailable" : wanted)
+  // member, the run's default) is downgraded here and nowhere else, to a rejection that says why.
+  const bypass = options.client && !source ? await bypassAnswer(options.client, options.directory) : "open"
+  const policy = (wanted: "reject" | "auto"): Policy => (wanted === "auto" && bypass !== "open" ? bypass : wanted)
   const listener = new AbortController()
   if (options.client && !source) void answerPermissions(options.client, policies, listener.signal)
   log(`${source ? `replaying ${source.id} as` : previous ? "resuming" : "started"} ${id}`)
@@ -886,14 +893,17 @@ async function pool<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency: numb
   return results
 }
 
-// `unavailable` is an `auto` policy that the server's refusal of the mode turned into a rejection with its own feedback.
-type Policy = "reject" | "auto" | "unavailable"
+// Every policy but `auto` rejects, with its own feedback.
+type Policy = "auto" | keyof typeof FEEDBACK
 
-// Whether the server leaves the mode that approves every ask open. A server that cannot say, or does not report it,
-// counts as closed: a run then rejects what an `auto` node asks for instead of approving it.
-async function bypassAllowed(client: OrbitClient, directory: string) {
-  const effective = await client.config.effective({ location: { directory } }).catch(() => undefined)
-  return effective?.permissions?.bypass === true
+// Whether the server leaves the mode that approves every ask open. Only a yes opens it: a refusal, a server that does
+// not report it (older than the answer) and a read that fails each make a run reject what an `auto` node asks for.
+function bypassAnswer(client: OrbitClient, directory: string) {
+  return client.config.effective({ location: { directory } }).then(
+    (effective) =>
+      effective.permissions === undefined ? "unreported" : effective.permissions.bypass ? "open" : "unavailable",
+    () => "unreachable" as const,
+  )
 }
 
 // The run answers permission requests for its own sessions and their subagents, by the node's policy.
@@ -912,8 +922,7 @@ async function answerPermissions(client: OrbitClient, policies: Map<string, Poli
       .reply({
         sessionID: event.data.sessionID,
         requestID: event.data.id,
-        decision: policy === "auto" ? "once" : "reject",
-        ...(policy === "reject" ? { message: REJECTED } : policy === "unavailable" ? { message: UNAVAILABLE } : {}),
+        ...(policy === "auto" ? { decision: "once" } : { decision: "reject", message: FEEDBACK[policy] }),
       })
       .catch(() => undefined)
   }

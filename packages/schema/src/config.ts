@@ -238,7 +238,7 @@ export const Effective = Schema.Struct({
       }),
     }).annotate({
       description:
-        "What the server leaves open about permission prompts. Absent from a server that predates it, which clients read as bypass refused.",
+        "What the server leaves open about permission prompts. Absent from a server that predates it; clients then cannot confirm bypass and keep asking.",
     }),
   ),
   plugins: Schema.optionalKey(

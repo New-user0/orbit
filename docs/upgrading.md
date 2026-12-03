@@ -3239,8 +3239,12 @@ writes U+2028, U+2029 and other control characters as escapes, so it stays one l
 `config.effective` is now false for each of these reasons, the notice that `orb`, `orb run`, `orb loop`, flow and eval
 print, the TUI's auto-accept toast and the feedback a flow `auto` node gets no longer say that the organization's managed
 settings turned bypass off: they say the server does not allow it, because its settings or its organization's policy
-turn it off or it runs as root without `ORBIT_SANDBOXED=1`. Showing the server's own reason for a refusal comes with each
-client's change.
+turn it off or it runs as root without `ORBIT_SANDBOXED=1`. When the server does not report `permissions` (it is older)
+or cannot be asked, the TUI's toast and a flow `auto` node's feedback no longer name those causes either: like the CLI's
+notice, they say that it cannot be confirmed that the server allows it, and why (the server does not report it, or it
+could not be asked). Before, the TUI showed no toast when the server could not be asked. In every case permission prompts
+stay on and an `auto` node's asks are rejected. Showing the server's own reason for a refusal comes with each client's
+change.
 
 **Affects:** servers that run as root, organizations that manage settings, people whose config sets
 `"permission_mode": "auto"`, and code built on `@orbit/core`: `PermissionMode.UnavailableError` has the new fields,
