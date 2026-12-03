@@ -1236,12 +1236,14 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
 // the binary, and bun-pty opens its library without the error that the folder's file would give.
 test("a native library that lookupsInDependencies holds for being embedded loads from inside the binary", async () => {
   const directory = await fs.mkdtemp(path.join(root, "embedded-"))
-  const fff = path.join(path.dirname(Bun.resolveSync("@ff-labs/fff-bun", import.meta.dir)), "embedded.ts")
+  // Both are dependencies of the core, which an install that does not hoist keeps out of reach of this package.
+  const core = path.join(import.meta.dir, "../../core")
+  const fff = path.join(path.dirname(Bun.resolveSync("@ff-labs/fff-bun", core)), "embedded.ts")
   await Bun.write(
     path.join(directory, "entry.ts"),
     [
       `import { embeddedLibPath } from ${JSON.stringify(fff)}`,
-      `import ${JSON.stringify(Bun.resolveSync("bun-pty", import.meta.dir))}`,
+      `import ${JSON.stringify(Bun.resolveSync("bun-pty", core))}`,
       `console.log(embeddedLibPath)`,
     ].join("\n"),
   )
