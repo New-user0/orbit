@@ -55,7 +55,6 @@ const decodeModel = Schema.decodeUnknownOption(Model.Ref)
  *   period promotes (the doorbell in `SessionRunCoordinator`);
  * - the first steer after a fork that stops before an idle marker, such as a fork before a queued prompt;
  * - the first steer after a committed revert, which deletes the idle marker that followed the history it keeps;
- * - the first steer after an import of a session that was exported in the middle of a turn;
  * - the first steer after a crash cut off a subagent's Session, or after a shutdown interrupted it without a reason:
  *   neither records an idle marker, and the next start resumes only top-level Sessions and background subagents, so it
  *   clears the claim of any other child (`SessionStore.releaseChildClaims`) without publishing a terminal event.
@@ -63,9 +62,10 @@ const decodeModel = Schema.decodeUnknownOption(Model.Ref)
  *   reload: a steered compaction admitted while the last response streams, a queued one admitted at any point in the
  *   turn, a move, or a reload, runs after the turn's last response, in the same drain. The busy period does not
  *   settle, so no idle marker is written, and a steer that arrives while it runs is promoted next and joins the finished turn.
- * A queued input starts a new turn in all six. Closing them for steers takes a durable record of where the history was
- * cut or where the turn started, and nothing records either yet. For the fifth, the start could publish the terminal
- * event that it does not publish when it clears the claim.
+ * A queued input starts a new turn in all five. Closing them for steers takes a durable record of where the history was
+ * cut or where the turn started, and nothing records either yet. For the fourth, the start could publish the terminal
+ * event that it does not publish when it clears the claim. An imported session ends in its file's last turn too, but
+ * the import stores no prompt's options and no notice kind, so a steer after it inherits none of them.
  */
 export const current: (
   db: DatabaseService,
