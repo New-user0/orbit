@@ -9,6 +9,7 @@ import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
 import { Location } from "@orbit/core/location"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
 import {
@@ -249,6 +250,37 @@ describe("permissions-7 T1: the mode table", () => {
   })
 
   test.todo("safety checks sit between plan and the mode lift (permissions-4)")
+})
+
+describe("FU-M6-004: a root left in bypass after policy closed it lifts nothing", () => {
+  // The revocation pass can miss a root that a create writes just after the pass listed the roots, so the root keeps
+  // bypass on disk until the next policy change. The lift reads the root's mode in force at each check, which policy
+  // decides at that check, so such a root lifts nothing. The row stands the pass's miss in for the race: the policy flips
+  // and no `config.updated` reaches the Location, so no pass runs and the stored mode stays bypass. Mutation: lift by the
+  // mode the root's row records (the second check reads allow).
+  it.live("the next liftable ask after the flip is asked", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const root = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
+        yield* agentRules(root.id, { "t-none": [] })
+        const check = (resource: string) => ({
+          action: "Edit",
+          resources: [resource],
+          agent: Agent.ID.make("t-none"),
+          traits: editTraits,
+          sessionID: root.id,
+        })
+        // The control: bypass lifts the fallthrough ask while policy allows it.
+        expect((yield* decide(check("before.txt"))).effect).toBe("allow")
+        const policy = yield* ManagedPolicy.Service
+        yield* policy.set("file", { statements: [], restrictions: { disable_bypass_permissions: true } })
+        expect((yield* sessions.get(root.id)).permissionMode).toBe("bypass")
+        expect((yield* decide(check("after.txt"))).effect).toBe("ask")
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
 })
 
 /** Waits until the session's tools are registered, which their plugins do once they start. */
