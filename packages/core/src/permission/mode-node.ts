@@ -269,10 +269,11 @@ const layer = Layer.effect(
             const found = yield* require(input.sessionID)
             if (found.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
             // A run's selection over one that another server process armed undoes that one first: it ended with its
-            // process, and this run arms its own. Any other selection disarms it below anyway.
+            // process, and this run arms its own. Any other selection disarms it below anyway. The lock is held, so the
+            // arming the undo reads is still another process's: only this process writes its own.
             const row =
               input.scope === "run" && found.permission_run !== null && found.permission_run.owner !== boot
-                ? yield* PermissionMode.undoHeld(undo, input.sessionID, (owner) => owner !== boot).pipe(
+                ? yield* PermissionMode.undoHeld(undo, input.sessionID).pipe(
                     Effect.andThen(require(input.sessionID)),
                   )
                 : found

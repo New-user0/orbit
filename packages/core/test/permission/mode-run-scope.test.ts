@@ -412,6 +412,31 @@ describe("another client's selection during the run wins", () => {
     )
 })
 
+// An undo disarms the run whatever else its event carries. The server's own undo names no scope, but the event's schema
+// lets a `revert` carry `scope: "run"` and a restore target, and a row that records one must not arm a second undo, which
+// would put the run's restore target back at the end of a later busy period. Mutation: let only the scope decide
+// whether a selection keeps the arming (drop the `source === "revert"` check in the projector). The row then stays armed.
+it.live(
+  "an undo that names the run's scope and a restore target still disarms the run",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* start()
+      yield* s.select({ sessionID: s.sessionID, mode: "accept-edits", source: "api", scope: "run" })
+      expect((yield* s.armed())?.run).toEqual({ mode: "default", allow_bypass: false, moved: false })
+
+      yield* s.bus.publish(SessionEvent.PermissionModeSelected, {
+        sessionID: s.sessionID,
+        mode: "default",
+        source: "revert",
+        scope: "run",
+        restore: { mode: "accept-edits", allow_bypass: false },
+      })
+
+      expect(yield* s.armed()).toEqual({ run: null, mode: "default" })
+    }),
+  ROW_LIMIT,
+)
+
 // Class 8, another client's change without a selection on this session: organization policy turns bypass off while the
 // run's step is held. The undo decides the restore target's availability when it runs, as starting a session does, so it
 // never writes bypass that a selection at the same moment is refused. The rows are every cell of `policyCells` (every
