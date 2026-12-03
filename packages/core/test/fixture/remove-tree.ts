@@ -26,7 +26,11 @@ export async function removeTree(folder: string, options: { deadline?: number; p
       (error: NodeJS.ErrnoException) => error,
     )
     if (error === undefined) return
-    if (!HELD.has(String(error.code)) || Date.now() - started >= limit)
+    // An error that no holder causes fails at once and without the list: listing starts PowerShell, which takes
+    // seconds on a loaded machine, and no process explains such an error.
+    if (!HELD.has(String(error.code)))
+      throw new Error(`${folder} could not be removed (${error.code})`, { cause: error })
+    if (Date.now() - started >= limit)
       throw new Error(
         `${folder} could not be removed within ${limit / 1000} s (${error.code}). Processes still running that ` +
           `${parents.join(", ")} started:\n${await running(parents)}`,
