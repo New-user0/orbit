@@ -1837,8 +1837,9 @@ every other extension):
   `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
   external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
   `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
-  `import()`, `import.meta`, a resolver, `createRequire`, `Worker` or `dlopen` that the bundler did not resolve,
-  lookups that the metafile does not list. Proof:
+  `import()`, `import.meta` or another loader that `runtimeSurface` in `packages/cli/script/runtime-surface.ts`
+  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `cc`, `loadExtension` and `runMain`) that the
+  bundler did not resolve, lookups that the metafile does not list. Proof:
   `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
@@ -3248,23 +3249,41 @@ kind in turn.
   argument (an `import()` may add attributes that are all string literals), is not called with `?.`, and the metafile
   lists, for that input and that kind, the name that the argument spells with string literals, parentheses and `+`;
   `verifyExternals` then judges what the bundler left to the runtime. A call of any other `require`, of
-  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of `Bun.resolve` or
-  `Bun.resolveSync`, and the calls above, also pass when their one argument is a plain string literal that names a
-  module of the runtime. `new Worker(...)` and `dlopen(...)` pass only through an entry of `lookupsInDependencies`.
-  Every other call fails: a second argument, a spread, a comma, `?.`, a computed name, a name spelled in parts that the
-  metafile does not list, or a name that a resolver returns. The loaders are `require`, `createRequire`, `Worker`,
-  `dlopen`, `resolveSync` and `Bun`, as a name, a member (`.x` or `["x"]`), an import or destructuring that renames one,
-  or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the same name
-  shadows it. A loader passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`, and
-  `Bun` for any member but `resolve` or in a destructuring that does not take `resolve`. `import.meta` passes only as a
+  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of
+  `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, also pass when their one argument is
+  a plain string literal that names a module of the runtime that `packages/cli/script/runtime-surface.ts` classifies; a
+  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). Every other
+  loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
+  a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
+  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies every
+  member of each module of the runtime that has one that does more than return data, of the global object, `Bun`,
+  `process` and `WebAssembly`, and of the classes and prototypes that reach a loader (`Database`, `DatabaseSync`, CJS
+  `Module`, `ShadowRealm`), as a loader, an owned loader, code from a string or bytes, a program start or inert, and
+  every other module of the runtime as inert with what it holds; "classifies every member of the runtime" fails when
+  this Bun has a module or a member that the table does not classify, a classified member it does not have, or an inert
+  member that holds an object the table follows. A loader (`require`, `createRequire`, `Worker`, `dlopen`,
+  `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `importValue`, `_load`, `_resolveFilename`,
+  `_findPath` and `_preloadModules`) fails as a name, a member (`.x` or `["x"]`), an import or destructuring that
+  renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
+  same name shadows it. An owned loader has a name that ordinary code also uses (`cc` of `bun:ffi`, `runMain` and
+  `register` of `node:module`, `run` of `node:test`, and `resolve`, `plugin`, `build` and `cron` of `Bun`), so it fails
+  where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
+  (`default`, `Module`, `test`, and `Bun` read from anything), an import, a destructuring, a binding, a `require`, an
+  `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
+  awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
+  owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
+  table has a row. A loader passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`, and
+  an owner for a member that is not an owned loader or in a destructuring that takes none. `import.meta` passes only as a
   read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
   one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
   exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
   not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
   holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
-  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the native libraries that the
-  binary embeds, OpenTUI's worker and library loaders, the modules that a replacement takes the place of, the Babel
-  and browserslist lookups that Orbit's one call of Babel does not reach, and the branches for another target that a
+  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
+  SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
+  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `getBuiltinModule` of drizzle and of
+  provider-utils, the modules that a replacement takes the place of, the Babel and browserslist lookups that Orbit's one
+  call of Babel does not reach, and the branches for another target that a
   compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
   lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
   as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
@@ -3357,7 +3376,10 @@ kind in turn.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
 - When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
-  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `dlopen` and imports of `#` names. The
+  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `node:vm`, `WebAssembly`, `dlopen`, `cc`,
+  `loadExtension`, `setCustomSQLite`, `importValue`, `runMain` and imports of `#` names. When Bun changes, classify each
+  module and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
+  before the binary is built with it. The
   binary imports no `#name` at runtime, and a `package.json` `imports` field would map one to a file of the repository.
   When the set of dependencies changes, probe the build rather than reading it: put a marker-writing decoy in
   `node_modules` for each package name in `bun.lock` and see which ones run.
@@ -3915,9 +3937,24 @@ The program-wide register of every follow-up, these gaps included, with each one
   `.resolve` of a `createRequire` result, `Bun.resolveSync` or `Bun.resolve` returns; each of those resolvers asked for
   a fixed name, read as a value or reached through `Bun` bound to another name or destructured; and a computed name
   given to `require`, `import()`, `new Worker`, `dlopen` or a `createRequire` result, a `Worker` of a path beside the
-  module or of a URL, and a loader's name taken by a variable or a destructured parameter). "each lookup that
-  verifyRuntimeLookups refuses loads the folder's code in the compiled binary" shows every row that loads code running
-  the folder's file, and the folder's file opened for each `dlopen` row. The spellings that the bundler does follow, a
+  module or of a URL, and a loader's name taken by a variable or a destructured parameter; and for the loaders that
+  `runtimeSurface` adds, `cc` of `bun:ffi` through its namespace, its `default`, a `require`, an awaited `import()`,
+  `getBuiltinModule`, a quoted name and a destructuring under another name, `bun:ffi` and `node:module` passed on, an
+  `import()` of `bun:ffi` that is not awaited, `loadExtension` of a `Database`, of a `node:sqlite` `DatabaseSync` and
+  renamed, `Database.setCustomSQLite`, `Bun.FFI.dlopen`, `importValue` of a `ShadowRealm`, `runMain`, `_load`,
+  `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
+  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, `Bun` read from the global object or destructured,
+  `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
+  table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
+  an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
+  an owned loader, a re-export of `cc`, of all of `bun:ffi`, of it as a namespace or of the default of `node:module`,
+  `bun:ffi` or `require` in an exported declaration, and `import "node:quic"`), and "passes imports and exports of a
+  module the check follows that take nothing that loads" is their control. "each lookup that verifyRuntimeLookups
+  refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
+  (among them `importValue` of a `ShadowRealm` and both `runMain` rows), and the folder's file opened for each row that
+  names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
+  `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
+  `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a
   `require` or `import()` of a name in parentheses, after a comment, joined or in a template, `(require)(...)`,
   `require?.(...)` and `module.require`, are listed in the metafile ("verifyExternals fails %s"). A read that loads
   nothing, a module of the runtime named by a plain string literal, a type, a declaration, and a free `require`,
@@ -3946,9 +3983,16 @@ The program-wide register of every follow-up, these gaps included, with each one
   That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
   minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
   other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
-  instead of copying them. What remains open (FU-M6-005) is a loader reached through a name that the source computes
-  and bound to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis, "Worker")`, a
-  module namespace such as `nodeModule[key]`), and code built from a string (`eval`, `new Function`). Look for those in
+  instead of copying them. What remains open (FU-M6-005) is a loader reached through reflection: a name that the source
+  computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
+  "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+  `.constructor`; and code built from a string or bytes, which `runtimeSurface` classifies as `string` and the check
+  does not follow: `eval`, `Function`, `node:vm` (`runInThisContext`, `runInNewContext`, `runInContext`,
+  `compileFunction`, `Script`, `createScript`, `SourceTextModule`, `Module`), `WebAssembly` (`compile`, `instantiate`,
+  their streaming forms, `Module`, `Instance`) of bytes read from a file, `WASI`, `node:repl`, `node:inspector`'s
+  `open` and `Session`, `startRemoteDebugger` of `bun:jsc`, `evaluate` of a `ShadowRealm` and `_compile` of a CJS
+  `Module`. Starting a program (`node:child_process`, `fork` and `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`,
+  `Bun.which`, `process.execve`) is the program lookup rule's, not this check's. Look for those in
   the unminified bundle when a dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
   outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
   the table" runs the check on it). A
