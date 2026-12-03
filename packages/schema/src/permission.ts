@@ -23,6 +23,13 @@ export const Source = Schema.Union([
 ]).annotate({ identifier: "Permission.Source" })
 export type Source = typeof Source.Type
 
+export const Mode = Schema.Literals(["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"]).annotate({
+  identifier: "Permission.Mode",
+  description:
+    "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide",
+})
+export type Mode = typeof Mode.Type
+
 const RequestFields = {
   sessionID: SessionID,
   action: Schema.String,
@@ -34,6 +41,9 @@ const RequestFields = {
   // Set on an Edit or Write question: a person may answer it once with their own version of the file instead of the
   // proposal. The server keeps the text it read, so the reply carries only the new content.
   revisable: Schema.Boolean.pipe(optional),
+  // The mode the session was in when the question was asked. A server older than this field leaves it out, and a client
+  // reads its absence as not known, never as a mode.
+  mode: Mode.pipe(optional),
 }
 
 export const Request = Schema.Struct({
@@ -41,13 +51,6 @@ export const Request = Schema.Struct({
   ...RequestFields,
 }).annotate({ identifier: "Permission.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
-
-export const Mode = Schema.Literals(["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"]).annotate({
-  identifier: "Permission.Mode",
-  description:
-    "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide",
-})
-export type Mode = typeof Mode.Type
 
 export const ModeSource = Schema.Literals(["create", "config", "api", "tool", "policy", "revert"]).annotate({
   identifier: "Permission.ModeSource",

@@ -114,6 +114,8 @@ export const Plugin = {
                         const providers = (yield* ctx.websearch.providers()).data
                         const defaultProvider = providers[0]
                         if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
+                        // The consent form is a question to the person, so don't-ask refuses the search before it.
+                        yield* permission.consult({ sessionID: context.sessionID, action: name })
                         const response = yield* forms.ask({
                           sessionID: context.sessionID,
                           title: "Web Search",

@@ -107,14 +107,21 @@ const disk = Effect.fn("disk")(function* () {
 })
 
 describe("plan mode tools", () => {
-  it.live("declares that both tools wait for the person and are not read-only", () =>
+  // ExitPlanMode puts the plan to the person; EnterPlanMode only switches the agent and asks nobody, so don't-ask, which
+  // refuses a call that needs a person, lets it run.
+  it.live("declares that only ExitPlanMode waits for the person, and neither is read-only", () =>
     Effect.gen(function* () {
       const paths = yield* disk()
       yield* Effect.gen(function* () {
         const registry = yield* Tool.Service
         yield* expectRegistryAsks(registry, ["EnterPlanMode", "ExitPlanMode"])
-        for (const name of ["EnterPlanMode", "ExitPlanMode"])
-          expect(yield* toolTraits(registry, name)).toMatchObject({ readOnly: false, requiresUserInteraction: true })
+        expect({
+          enter: yield* toolTraits(registry, "EnterPlanMode"),
+          exit: yield* toolTraits(registry, "ExitPlanMode"),
+        }).toMatchObject({
+          enter: { readOnly: false, requiresUserInteraction: false },
+          exit: { readOnly: false, requiresUserInteraction: true },
+        })
       }).pipe(Effect.provide(server({ ...paths, decisions: [] }).layer))
     }),
   )

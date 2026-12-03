@@ -1,13 +1,13 @@
 export * as PermissionMode from "./mode.js"
 
 import { eq, isNotNull, sql } from "drizzle-orm"
-import { Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Context, Effect, Exit, Layer, Option, Schema, type Scope } from "effect"
 import { Agent } from "@orbit/schema/agent"
 import type { Document, Entry } from "@orbit/schema/config"
 import { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
 import { AbsolutePath } from "@orbit/schema/schema"
-import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { makeGlobalNode, makeLocationNode } from "@orbit/util/effect/app-node"
 import { plain } from "@orbit/util/plain"
 import type { Bus } from "../bus.js"
 import { Config } from "../config.js"
@@ -165,6 +165,35 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/PermissionMode") {}
+
+/**
+ * Where Permission reads the mode in force for a session, at each check. The service that keeps the modes waits on the
+ * plugins, whose host needs Permission, so Permission cannot depend on it: that service installs its `resolve` here
+ * when it is built, for as long as its scope is open. In a stack without it, a check reads no mode (`undefined`), which
+ * lifts nothing, refuses nothing for a mode and puts no mode on a question.
+ */
+export interface Reading {
+  readonly install: (resolve: Interface["resolve"]) => Effect.Effect<void, never, Scope.Scope>
+  readonly resolve: (sessionID: SessionSchema.ID) => Effect.Effect<Resolved | undefined, NotFoundError>
+}
+
+export class Reader extends Context.Service<Reader, Reading>()("@orbit/PermissionMode/Reader") {}
+
+export const readerNode = makeLocationNode({
+  service: Reader,
+  layer: Layer.sync(Reader, () => {
+    const state: { installed?: Interface["resolve"] } = {}
+    return Reader.of({
+      install: (resolve) =>
+        Effect.acquireRelease(
+          Effect.sync(() => void (state.installed = resolve)),
+          () => Effect.sync(() => void (state.installed === resolve && delete state.installed)),
+        ),
+      resolve: (sessionID) => state.installed?.(sessionID) ?? Effect.succeed(undefined),
+    })
+  }),
+  deps: [],
+})
 
 const isMode = Schema.is(Permission.Mode)
 // One line per bad value for the life of the process, so that a long history read again does not flood the log.

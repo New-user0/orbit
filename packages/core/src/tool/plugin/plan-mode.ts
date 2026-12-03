@@ -42,7 +42,6 @@ export const Plugin = {
       editor.add({
         name: "EnterPlanMode",
         options: { codemode: false },
-        traits: { requiresUserInteraction: true },
         description:
           "Switch to Plan mode to research and design an approach before changing any files. Use it for large tasks, tasks with several reasonable approaches, or when the user asks for a plan. In Plan mode you can read and search but not edit; finish by calling ExitPlanMode with the plan.",
         input: EnterInput,
