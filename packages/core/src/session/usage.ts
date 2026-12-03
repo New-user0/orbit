@@ -43,7 +43,7 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info)
  */
 export const priced = (costs: Model.Info["cost"]) => costs.some((cost) => cost.tier === undefined)
 
-/** The rate for a model with no price when the default model has none either, per million tokens. */
+/** The rate for a model with no price when the default model has none either or is free, per million tokens. */
 export const FIXED_TIER: Model.Info["cost"] = [
   {
     input: Money.USDPerMillionTokens.make(5),

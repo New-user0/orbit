@@ -1558,19 +1558,30 @@ describe("clients-ux-26 part 1 pricing", () => {
     )
   }
 
-  // A free default model is a price, so a model with none is priced at its zero rates.
-  it.effect("a free default model prices a model with no price at zero", () =>
-    Effect.gen(function* () {
-      reset({ default: zeroRates })
-      const s = yield* setup
-      expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(zeroRates))
-    }),
-  )
+  // A default model with a base input or output rate lends that price, whatever its other rates.
+  for (const [name, cost] of [
+    ["an input rate alone", rate(3, 0, 0, 0)],
+    ["an output rate alone", rate(0, 15, 0, 0)],
+  ] as const)
+    it.effect(`a default model with ${name} prices a model with no price`, () =>
+      Effect.gen(function* () {
+        reset({ default: cost })
+        const s = yield* setup
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(cost))
+      }),
+    )
 
+  // A free default model charges nothing, so it is no rate for a model whose price is unknown: an unknown cost is not
+  // zero (class 7). The model that is itself free still counts zero ("a model with zero rates (a free model) keeps its
+  // own rate" below). Without any available model, `Model.Service.default()` is undefined; with models but no
+  // configured `model`, it is the newest available one (`catalog.test.ts`, "falls back to newest available model when
+  // no default is configured"), which the default rows here stand for.
   for (const [name, fallback] of [
     ["the default model has no price", [] as Model.Info["cost"]],
     ["the default model has a price past a context size alone", unpriced[1]![1]],
-    ["no default model is configured", undefined],
+    ["the default model is free", zeroRates],
+    ["the default model charges for cache reads alone", rate(0, 0, 0.3, 0)],
+    ["no model is available", undefined],
   ] as const)
     it.effect(`falls back to the fixed tier when ${name}`, () =>
       Effect.gen(function* () {

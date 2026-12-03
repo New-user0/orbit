@@ -4312,8 +4312,10 @@ A cost limit (`--max-cost`, `turn.maxCost`) used to refuse a turn with `limit.co
 and when anything in the turn carried tokens with a cost of zero or no tokens at all; a token limit refused with
 `limit.tokens-unknown` when a response or record reported no tokens. Both refusals are gone, so the earlier notes that
 describe them no longer apply. A model with no price is now priced at the rate of the default model (the configured
-`model`, or the first available one), or, when that has no price either, at $5 input, $25 output, $0.50 cache read and
-$6.25 cache write per million tokens. The price applies wherever the model is used: the turn's responses, the fallback
+`model`, or the first available one), or, when that has no price either or charges nothing for input and output (a free
+default model), at $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens, so a model whose
+price is unknown never counts as free (`session-turn.test.ts`, "falls back to the fixed tier when the default model is
+free" and "a default model with an input rate alone prices a model with no price"). The price applies wherever the model is used: the turn's responses, the fallback
 model, subagents, titles, compaction, side queries and generations. A model has a price when its catalog entry gives
 one, a price of zero included: a free model counts zero. models.dev and the two live provider catalogs (Modal, and the
 one that prices by billing batch) used to list a model they give no price as free, with every rate at zero; they now

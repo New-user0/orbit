@@ -139,7 +139,8 @@ const layer = Layer.effect(
 
     // Every request and every recorder of its spend resolves its model here, so a model with no price is priced here:
     // at the rate of the default model, or at the fixed tier when that has no price either. Its spend then counts toward
-    // a cost limit instead of ending the turn.
+    // a cost limit instead of ending the turn. A free default model charges nothing, so it is no rate for a model whose
+    // price is unknown: that one takes the fixed tier too, and an unknown cost never counts as zero.
     const resolveModel = (session: SessionSchema.Info) =>
       models.resolve(session, model.available).pipe(
         Effect.flatMap((resolved) =>
@@ -148,7 +149,9 @@ const layer = Layer.effect(
             : model.default().pipe(
                 Effect.map((fallback) => ({
                   ...resolved,
-                  cost: fallback && SessionUsage.priced(fallback.cost) ? fallback.cost : SessionUsage.FIXED_TIER,
+                  cost: fallback?.cost.some((cost) => cost.tier === undefined && (cost.input > 0 || cost.output > 0))
+                    ? fallback.cost
+                    : SessionUsage.FIXED_TIER,
                 })),
               ),
         ),
