@@ -3262,8 +3262,8 @@ kind in turn.
   owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ShadowRealm`, `ModuleGraph` and
   their prototypes). It then reaches each other module of the runtime (`inertModules`, which also says what each
   holds), the prototype of each function it reaches, and each function it reaches that has members of its own (a
-  class's static members); the objects of this part whose members are all inert are listed in
-  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  class's static members), and leaves out a member of these that holds a number, a string or another primitive; the
+  objects of this part whose members are all inert are listed in `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
   Bun reaches an object that has no entry or a member that its entry does not classify, when an entry or a classified
   member is not there, when an inert member holds an object the check follows, when an object of the second part holds
   an owned loader or an owner (the check would not follow it there), when a module of `inertModules` holds a member that

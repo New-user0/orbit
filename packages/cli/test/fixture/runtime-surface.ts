@@ -10,7 +10,8 @@
 // has members of its own (a class's static members) and otherwise its `prototype`. A prototype that holds no member but
 // its `constructor` is skipped. Each object is keyed by the key of the object it was found on and the member, and an
 // object found twice keeps its first key. The walk reads only members that hold a value, never a getter, and does not
-// walk an object that a member holds and that is not a function.
+// walk an object that a member holds and that is not a function. It lists no member of the second part that holds a
+// primitive value.
 import { builtinModules } from "node:module"
 import { inertModules, runtimeModules, runtimeSurface } from "../../script/runtime-surface"
 
@@ -24,10 +25,14 @@ const read = (value: object, member: string) => {
   const descriptor = Object.getOwnPropertyDescriptor(value, member)
   return descriptor && "value" in descriptor ? (descriptor.value as unknown) : undefined
 }
-// The members that every function may have. A function with any other has members of its own.
+// The members that every function may have. A function with any other that is not a primitive has members of its own.
 const functionMembers = new Set(["length", "name", "prototype", "caller", "arguments"])
 const isObject = (value: unknown): value is object =>
   value !== null && (typeof value === "object" || typeof value === "function")
+const primitive = (value: object, member: string) => {
+  const descriptor = Object.getOwnPropertyDescriptor(value, member)
+  return descriptor !== undefined && "value" in descriptor && !isObject(descriptor.value)
+}
 // Bun gives these two of its own modules only without `node:`.
 const bare = new Set(["undici", "ws"])
 const load = async (name: string) => {
@@ -83,7 +88,8 @@ function found(item: Item): Item[] {
     if (item.module && member === "default") return [{ ...item, path: at.path, value, module: false }]
     if (member === "prototype") return typeof item.value === "function" ? prototypeOf(item, at.key, at.path) : []
     if (typeof value !== "function") return []
-    if (Object.getOwnPropertyNames(value).some((name) => !functionMembers.has(name))) return [{ ...at, value }]
+    if (Object.getOwnPropertyNames(value).some((name) => !functionMembers.has(name) && !primitive(value, name)))
+      return [{ ...at, value }]
     return prototypeOf({ ...at, value }, `${at.key}.prototype`, `${at.path}.prototype`)
   })
 }
@@ -109,7 +115,11 @@ console.log(
       ...followed.map((item) => ({ item, walked: false })),
       ...walked.map((item) => ({ item, walked: true })),
     ].map((entry) => {
-      const members = Object.getOwnPropertyNames(entry.item.value)
+      // A member of the second part that holds a number, a string or another primitive is data, and the names of the
+      // numeric constants of node:constants differ by system.
+      const members = Object.getOwnPropertyNames(entry.item.value).filter(
+        (member) => !entry.walked || !primitive(entry.item.value, member),
+      )
       const kinds = table[entry.item.key]?.members ?? {}
       return {
         key: entry.item.key,

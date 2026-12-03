@@ -11,10 +11,11 @@ import { inertObjects } from "./runtime-surface-inert"
  * that the check follows: the global object, each module of `runtimeModules` and each object that a member gives an
  * owner. The second reaches the rest: each module of `inertModules`, the prototype of each function it reaches, and
  * each function it reaches that has members of its own (a class's static members), keyed by the object it was found on
- * and the member. Each object the walk reaches has an entry, and so does each object that an entry names as an owner:
- * an entry here, or in `inertObjects` (runtime-surface-inert.ts) when every member is inert. The walk does not reach an
- * object that a member holds and that is not a function (`Intl`, `fs.promises`), the value of a getter, an object that
- * a call returns, an object that is only a prototype of another, or a member named by a symbol (FU-M6-006).
+ * and the member; it leaves out a member of these that holds a number, a string or another primitive, which is data.
+ * Each object the walk reaches has an entry, and so does each object that an entry names as an owner: an entry here,
+ * or in `inertObjects` (runtime-surface-inert.ts) when every member is inert. The walk does not reach an object that a
+ * member holds and that is not a function (`Intl`, `fs.promises`), the value of a getter, an object that a call
+ * returns, an object that is only a prototype of another, or a member named by a symbol (FU-M6-006).
  *
  * Each entry is one object of the runtime: a module of the runtime, a global object, a class or a prototype. Its
  * `members` are the ones that can do more than return data, each with what it does:
@@ -271,7 +272,7 @@ export const runtimeSurface: Record<string, { members: Record<string, SurfaceKin
   // the classes above), which hold a member that does more than return data. Each of the others is in inertObjects.
   "Bun.$": {
     members: { Shell: "program" },
-    inert: "ShellError ShellPromise braces escape length name",
+    inert: "ShellError ShellPromise braces escape",
   },
   "Bun.$.ShellPromise.prototype": {
     members: { run: "program" },

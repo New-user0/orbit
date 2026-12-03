@@ -1532,8 +1532,9 @@ function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: S
     table[key]?.inert === inertObjects[key] ? [] : [`${key} hides its entry of inertObjects`],
   )
   const missing = Object.entries(table).flatMap(([key, entry]) => {
-    const present = new Set(surface.objects.filter((item) => item.key === key).flatMap((item) => item.members))
-    if (present.size === 0) return [`${key} (not reached)`]
+    const objects = surface.objects.filter((item) => item.key === key)
+    if (objects.length === 0) return [`${key} (not reached)`]
+    const present = new Set(objects.flatMap((item) => item.members))
     return [...Object.keys(entry.members), ...entry.inert.split(" ").filter(Boolean)]
       .filter((member) => !present.has(member) && !(process.platform === "win32" && posixMembers.has(member)))
       .map((member) => `${key}.${member}`)
