@@ -953,7 +953,9 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
   // the new reading without asking the hooks again (the row whose hook asks runs); take a hook's refusal of that allow
   // for an ask (the row whose hook refuses leaves a question pending); keep the allow the reading before the hooks gave
   // (every row begun in bypass or accept-edits runs); ask in default without handing the hooks the ask (the rows whose
-  // hook refuses or answers the question ask).
+  // hook refuses or answers the question ask); hand the hooks the new mode's answer after they refused (the bypass row
+  // whose hook refuses a question runs); hand the hooks the new mode's answer over a managed ask (the managed row runs).
+  // A managed ask binds in every mode but don't-ask, which refuses it, so the hooks are not asked again under it.
   const rows = [
     { from: "default", mode: "dont-ask", hook: "", held: "refused", next: "deny" },
     { from: "default", mode: "bypass", hook: "", held: "ran", next: "allow" },
@@ -965,11 +967,16 @@ describe("permissions-7 T12: a child's check reads the root's mode at that momen
     { from: "accept-edits", mode: "default", hook: "", held: "asked in default", next: "ask" },
     { from: "bypass", mode: "default", hook: " that refuses a question", held: "refused", next: "ask" },
     { from: "bypass", mode: "default", hook: " that answers a question", held: "ran", next: "ask" },
+    { from: "default", mode: "bypass", hook: " that refuses a question", held: "refused", next: "allow" },
+    { from: "default", mode: "bypass", hook: " over a managed ask", held: "asked in bypass", next: "allow" },
   ] as const
   for (const row of rows)
     it.live(`${row.mode} selected while a child's check begun in ${row.from} waits in a hook${row.hook}`, () =>
       Effect.gen(function* () {
-        const setup = yield* project()
+        // The managed row asks about the held file in the managed layer, which no mode lifts.
+        const setup = yield* project(
+          row.hook === " over a managed ask" ? { managed: { permissions: [rule("Edit", "held.txt", "ask")] } } : {},
+        )
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
           const root = yield* sessions.create({ location: setup.location, permissionMode: row.from, allowBypass: true })

@@ -673,10 +673,10 @@ const layer = Layer.effect(
       // and so does a rule of the default posture.
       const explicit = decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
       // The mode stage: the root's mode in force, read now, lifts the asks it may (`lifts`). Rules are never rewritten.
-      // What the rules give under a mode: an ask while one of their asks is not lifted.
+      // What the rules give under a mode: an ask while one of their asks is not lifted (`lifts` passes every other rule).
       const asks = decisions.some((rule) => rule.effect === "ask")
       const ruled = (mode: Permission.Mode | undefined): Permission.Effect =>
-        asks && decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
+        decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
       const effect = ruled(asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined)
       // With the hooks left out, the configuration policies still refuse, as their plugin's hook would (`refusedByPolicy`).
       const refused = hooked ? undefined : refusedByPolicy(input)
@@ -708,14 +708,14 @@ const layer = Layer.effect(
       // nobody wrote; an ask that a rule wrote stays an ask, in every mode. A managed allow lifts only the default ask that
       // no rule spoke to. It never undoes an ask that a rule or a plugin hook gave (the hook left the effect as it was
       // handed it, or it is not lifted), nor a hook's deny, and it does not decide a place that a link in an untrusted
-      // project leads out to. Only a managed ask or deny overrides those.
+      // project leads out to. Only a managed ask or deny overrides those. No mode lifts a written ask, so the hooks were
+      // handed an ask whenever one is `explicit`, and a handed ask means a resource asked, so `decided` is not empty.
       const outcome = (handed: Permission.Effect, answer: typeof event): Result => {
-        const answered = answer.effect === "allow" && handed === "ask" && explicit ? "ask" : answer.effect
+        const answered = answer.effect === "allow" && explicit ? "ask" : answer.effect
         const lifted =
           answered === "ask" &&
           handed === "ask" &&
           !explicit &&
-          decided.length > 0 &&
           decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
         return { effect: lifted ? "allow" : answered, message: answer.message, rules: all }
       }
@@ -728,7 +728,8 @@ const layer = Layer.effect(
       // answers only where it answers any ask (`outcome`). So a call is decided by one mode, the one an ask names
       // (`Request.mode`).
       const settle = Effect.fnUntraced(function* (result: Result, fromRules: boolean) {
-        const liftedFirst = fromRules && asks && effect === "allow"
+        // A managed ask (`fromRules` false) hands settle an ask or a deny, never an allow, so this reads only the rules.
+        const liftedFirst = asks && effect === "allow"
         if (result.effect === "deny" || (result.effect === "allow" && !liftedFirst)) return result
         const now = (yield* modes.resolve(input.sessionID))?.rootMode
         if (now === "dont-ask")
