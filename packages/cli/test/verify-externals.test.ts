@@ -731,6 +731,36 @@ const runtimeLookups: [string, string, string | undefined][] = [
   ["a Worker whose name follows a comment", `new Worker(/**/"./comment-worker.js")`, "comment-worker.js"],
   ["a parenthesised Worker", `new (Worker)("./paren-callee-worker.js")`, "paren-callee-worker.js"],
   ["a Worker read by its quoted name", `new globalThis["Worker"]("./bracket-worker.js")`, "bracket-worker.js"],
+  [
+    "a Worker read by a template name",
+    "new globalThis[`Wor${'k'}er`](\"./template-key-worker.js\")",
+    "template-key-worker.js",
+  ],
+  [
+    "a Worker read by a template literal name",
+    'new globalThis[`Worker`]("./literal-key-worker.js")',
+    "literal-key-worker.js",
+  ],
+  [
+    "a Worker read by a parenthesised name",
+    `new globalThis[("Worker")]("./paren-key-worker.js")`,
+    "paren-key-worker.js",
+  ],
+  [
+    "Bun destructured by a template name that is not constant",
+    `const part = "sol"\nconst { [\`re\${part}ve\`]: find } = Bun\nfind("template-resolve-pkg", ".")`,
+    undefined,
+  ],
+  [
+    "Bun destructured by a binding joined to a name",
+    `const part = "re"\nconst { [part + "solve"]: find } = Bun\nfind("joined-resolve-pkg", ".")`,
+    undefined,
+  ],
+  [
+    "Bun destructured by a name joined to a binding",
+    `const part = "solve"\nconst { ["re" + part]: find } = Bun\nfind("joined-resolve-pkg", ".")`,
+    undefined,
+  ],
   ["a Worker of a joined name", `new Worker("./joined-" + "worker.js")`, "joined-worker.js"],
   ["a Worker of a template with a constant part", "new Worker(`./${'sub'}-worker.js`)", "sub-worker.js"],
   ["an alias of Worker", `const Alias = Worker\nnew Alias("./alias-worker.js")`, "alias-worker.js"],
@@ -1010,6 +1040,32 @@ test.each([
   expect(() => verifyExternals(meta)).toThrow(` ${name} (from `)
 })
 
+// The metafile lists a name for an input, not for one call: a lookup that the bundler did not resolve fails even when the
+// free `require` of the same input asks for the name that the lookup spells.
+test.each([
+  [
+    "a require bound to what createRequire returns, of a name the free require of its input asks for",
+    `try { require("./present.js") } catch {}\nexport function load() {\n  const require = createRequire(import.meta.url)\n  return require("./present.js")\n}`,
+    `require("./present.js")`,
+  ],
+  [
+    "a require of a name built from a binding, which the free require of its input spells in full",
+    `try { require("undefinedpkg") } catch {}\nexport function load(prefix: string) {\n  return require(prefix + "pkg")\n}`,
+    `require(prefix + "pkg")`,
+  ],
+])("fails %s", async (_, source, lookup) => {
+  const meta = await metafile(
+    {
+      "listed.ts": `${lookupHeader}\n${source}\n`,
+      "present.js": "module.exports = 1\n",
+      "node_modules/undefinedpkg/index.js": "module.exports = 1\n",
+    },
+    ["listed.ts"],
+  )
+  expect(() => verifyExternals(meta)).not.toThrow()
+  await expect(verifyRuntimeLookups(meta)).rejects.toThrow(`: ${lookup} (in `)
+})
+
 // The controls: what loads nothing from the folder, what loads only a module of the runtime, and what the bundler
 // resolved. Each source runs only when NEVER is set.
 const cleanLookups = [
@@ -1022,6 +1078,7 @@ const cleanLookups = [
   ],
   ["a test of Worker", `console.log(typeof Worker, typeof threads.Worker, !Worker, !Bun)`],
   ["a read of require that loads nothing", `console.log(typeof require, require.cache, require.main)`],
+  ["new.target", `class Made {\n  constructor() {\n    console.log(new.target)\n  }\n}\nconsole.log(new Made())`],
   [
     "names that declare something called like a loader",
     `function local(require: unknown) { return typeof require }\nconst box = { Worker: 1, dlopen() {} }\nclass Holder { createRequire = 1 }\nconsole.log(local, box, Holder)`,
