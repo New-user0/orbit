@@ -1,6 +1,4 @@
 import { describe, expect } from "bun:test"
-import fs from "fs/promises"
-import path from "path"
 import { eq, sql } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Logger, Queue, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError } from "@orbit/ai"
@@ -102,14 +100,13 @@ const start = Effect.fn("start")(function* (
       host: Context.get(context, PermissionMode.Probe),
       locations: Context.get(context, LocationServiceMap.Service),
     },
-    /** Writes the person's config and has the session's Location read it again. */
-    config: (body: Record<string, unknown>) =>
-      Effect.gen(function* () {
-        yield* Effect.promise(() => fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(body)))
-        const config = yield* inLocation(Config.Service.use(Effect.succeed))
-        if (config.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
-        yield* config.reload()
-      }),
+    root,
+    /** Has the session's Location read its config again. */
+    reload: Effect.gen(function* () {
+      const config = yield* inLocation(Config.Service.use(Effect.succeed))
+      if (config.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
+      yield* config.reload()
+    }),
     sessionID,
     directory: location.directory,
     modes,
@@ -477,11 +474,14 @@ describe("policy that turns bypass off during the run", () => {
 // target with `PermissionMode.availability`, the one decision every door that sets a mode makes, so each reason it knows
 // (the root guard, disable_bypass_permissions, a managed or a folder's permission.mode statement, managed settings that
 // cannot be read) refuses the undo as it refuses a selection at that moment. The reason turns on while the run's step is
-// held, and is lifted once the busy period has ended; lifting it puts back nothing, as 5c's revocation does not.
+// held, and is lifted once the busy period has ended; lifting it puts back nothing, as 5c's revocation does not. The
+// folder's statement is in the project config of the session's own folder, and its control puts it in another folder's.
 // Mutations, each failing the rows named: decide the target from disable_bypass_permissions alone (every other refused
 // bypass row ends in bypass, and every other refused dont-ask row keeps bypass available); read no folder entries (the
-// folder rows); pass a Probe the undo does not read (the root rows); write the target's mode whatever `availability`
-// says (every refused bypass row); write bypass availability as recorded (every refused row keeps it).
+// folder rows); read the config of the folder above the session's, `path.dirname(row.directory)` (the folder rows);
+// read the config of the control's folder, `other` beside it (the folder rows and their controls); pass a Probe the
+// undo does not read (the root rows); write the target's mode whatever `availability` says (every refused bypass row);
+// write bypass availability as recorded (every refused row keeps it).
 describe("every reason the server refuses the restore target, at the end of the busy period", () => {
   for (const row of refusalCells)
     it.live(
@@ -490,7 +490,7 @@ describe("every reason the server refuses the restore target, at the end of the 
         Effect.gen(function* () {
           const process = host()
           const s = yield* start({ allowBypass: true, host: process })
-          const levers = { policy: s.policy, host: process, config: s.config }
+          const levers = { policy: s.policy, host: process, root: s.root, reload: s.reload }
           const held = yield* Deferred.make<void>()
           yield* s.llm.push(s.step("first", held))
           yield* s.select({ sessionID: s.sessionID, mode: row.from, source: "api" })

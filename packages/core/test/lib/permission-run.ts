@@ -1,3 +1,5 @@
+import fs from "fs/promises"
+import path from "path"
 import { asc, eq } from "drizzle-orm"
 import { type Context, Effect, Schema } from "effect"
 import { ConfigPolicy } from "@orbit/schema/config/policy"
@@ -115,9 +117,22 @@ export const host = (): Host => ({ platform: "linux", uid: 1000, env: {} })
 export interface Levers {
   readonly policy: Context.Service.Shape<typeof ManagedPolicy.Service>
   readonly host: Host
-  /** Writes the person's config, which the session's Location reads, and has the Location read it again if it runs. */
-  readonly config: (body: Record<string, unknown>) => Effect.Effect<void>
+  /** The folder the server's files are under (`modeServerFiles`): the session's folder is its repository, `repo`. */
+  readonly root: string
+  /** Has the session's Location read its config again, when it runs. */
+  readonly reload: Effect.Effect<void>
 }
+
+/**
+ * Writes the project config that `folder` under the root supplies, its `orbit.json`, and has the session's Location read
+ * its config again. Only `repo`'s is the config of the session's folder: the person's own config, which every Location
+ * reads, is left as it is, so a statement written here applies only when the undo reads the folder it was written in.
+ */
+const project = (levers: Levers, folder: "repo" | "other", body: Record<string, unknown>) =>
+  Effect.promise(async () => {
+    await fs.mkdir(path.join(levers.root, folder), { recursive: true })
+    await fs.writeFile(path.join(levers.root, folder, "orbit.json"), JSON.stringify(body))
+  }).pipe(Effect.andThen(levers.reload))
 
 const denyBypass = Schema.decodeUnknownSync(ConfigPolicy.Info)({
   action: "permission.mode",
@@ -128,7 +143,9 @@ const denyBypass = Schema.decodeUnknownSync(ConfigPolicy.Info)({
 /**
  * Every reason the server refuses bypass for (`PermissionMode.availability`: the root guard and each managed reason),
  * each with what turns it on, and a control the root guard lets through. Auto is no row: no session is kept in auto, so
- * no run arms with it (the undo of an arming of auto is pinned directly, in mode-run-scope.test.ts).
+ * no run arms with it (the undo of an arming of auto is pinned directly, in mode-run-scope.test.ts). The folder's
+ * statement is written in the project config of the session's own folder, which no other Location reads, and its
+ * control writes the same statement in another folder's, so these rows decide which folder the undo reads.
  */
 const reasons: ReadonlyArray<{
   readonly name: string
@@ -151,9 +168,14 @@ const reasons: ReadonlyArray<{
     off: (levers) => levers.policy.set("file", { statements: [], restrictions: {}, unreadable: true }),
   },
   {
-    name: "a permission.mode statement in the config the session's folder reads",
+    name: "a permission.mode statement in the project config of the session's folder",
     refused: true,
-    off: (levers) => levers.config({ experimental: { policies: [denyBypass] } }),
+    off: (levers) => project(levers, "repo", { experimental: { policies: [denyBypass] } }),
+  },
+  {
+    name: "control: a permission.mode statement in another folder's project config",
+    refused: false,
+    off: (levers) => project(levers, "other", { experimental: { policies: [denyBypass] } }),
   },
   {
     name: "a server that runs as root without ORBIT_SANDBOXED",
@@ -178,7 +200,8 @@ const reasons: ReadonlyArray<{
 export const lift = (levers: Levers) =>
   Effect.gen(function* () {
     yield* levers.policy.set("file", { statements: [], restrictions: {} })
-    yield* levers.config({})
+    yield* project(levers, "repo", {})
+    yield* project(levers, "other", {})
     levers.host.uid = 1000
     levers.host.env = {}
   })
@@ -186,7 +209,7 @@ export const lift = (levers: Levers) =>
 /**
  * Every reason of `reasons` against a run armed to restore bypass and one armed to restore dont-ask, both with bypass
  * available, and the undo each expects: a refused bypass is undone to default, any refusal turns bypass availability
- * off, and the control puts back both. Lifting the reason afterwards puts back nothing, so `revert` is also the state
+ * off, and each control puts back both. Lifting the reason afterwards puts back nothing, so `revert` is also the state
  * after `lift`.
  */
 export const refusalCells = reasons.flatMap((reason) =>

@@ -493,11 +493,14 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
 // the reason turns on while the server is stopped (the root guard and the folder's statement as the next server's process
 // and files, the managed reasons as the policy it holds before recovery), and startup recovery decides the target with
 // `PermissionMode.availability` before it resumes the claimed execution. The rows are `refusalCells`, the table the end of
-// a busy period runs (mode-run-scope.test.ts). Lifting the reason once the work has ended puts back nothing. Mutations,
-// each failing the rows named: decide the target from disable_bypass_permissions alone (every other refused bypass row
-// resumes in bypass, and every other refused dont-ask row keeps bypass available); read no folder entries (the folder
-// rows); pass recovery a Probe the undo does not read (the root rows); write the target's mode whatever `availability`
-// says (every refused bypass row); write bypass availability as recorded (every refused row keeps it).
+// a busy period runs (mode-run-scope.test.ts), so the folder's statement is in the project config of the session's own
+// folder and its control puts it in another folder's. Lifting the reason once the work has ended puts back nothing.
+// Mutations, each failing the rows named: decide the target from disable_bypass_permissions alone (every other refused
+// bypass row resumes in bypass, and every other refused dont-ask row keeps bypass available); read no folder entries
+// (the folder rows); read the config of the folder above the session's, `path.dirname(row.directory)` (the folder
+// rows); read the config of the control's folder, `other` beside it (the folder rows and their controls); pass recovery
+// a Probe the undo does not read (the root rows); write the target's mode whatever `availability` says (every refused
+// bypass row); write bypass availability as recorded (every refused row keeps it).
 describe("every reason the server refuses the restore target, at startup recovery", () => {
   for (const row of refusalCells)
     it.live(
@@ -507,8 +510,6 @@ describe("every reason the server refuses the restore target, at startup recover
           const root = (yield* tmpdirScoped()).path
           const location = yield* modeServerFiles(root, {})
           const process = host()
-          const writeConfig = (body: Record<string, unknown>) =>
-            Effect.promise(() => fs.writeFile(path.join(root, "config", "orbit.json"), JSON.stringify(body)))
 
           // The first server: the run's selection is armed from `from`, then the step is held until the server stops.
           const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
@@ -541,7 +542,7 @@ describe("every reason the server refuses the restore target, at startup recover
           const again = Context.get(restarted, Session.Service)
           const db = Context.get(restarted, Database.Service).db
           const policy = Context.get(restarted, ManagedPolicy.Service)
-          yield* row.off({ policy, host: process, config: writeConfig })
+          yield* row.off({ policy, host: process, root, reload: Effect.void })
           const inLocation = Context.get(restarted, Instance.Service).provide(yield* again.get(created.id))
           const observed: Permission.Mode[] = []
           yield* second.push(
@@ -587,14 +588,12 @@ describe("every reason the server refuses the restore target, at startup recover
           yield* lift({
             policy,
             host: process,
-            config: (body) =>
-              writeConfig(body).pipe(
-                Effect.andThen(
-                  config.reload === undefined
-                    ? Effect.die(new Error("the Location's config cannot reload"))
-                    : config.reload(),
-                ),
-              ),
+            root,
+            reload: Effect.suspend(() =>
+              config.reload === undefined
+                ? Effect.die(new Error("the Location's config cannot reload"))
+                : config.reload(),
+            ),
           })
           const lifted = yield* modes.state(created.id)
           expect([lifted.mode, lifted.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
