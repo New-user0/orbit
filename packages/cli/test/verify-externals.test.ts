@@ -8,7 +8,14 @@ import { autoload } from "../script/autoload"
 import { buildExternal, buildPlugins, refuseExternals } from "../script/build-plugins"
 import { verifyRuntimeLookups } from "../script/runtime-lookups"
 import { lookupsInDependencies } from "../script/runtime-requires"
-import { bannedModules, inertModules, posixMembers, runtimeModules, runtimeSurface } from "../script/runtime-surface"
+import {
+  bannedModules,
+  inertModules,
+  posixMembers,
+  requireSurface,
+  runtimeModules,
+  runtimeSurface,
+} from "../script/runtime-surface"
 import { inertObjects } from "../script/runtime-surface-inert"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -1292,6 +1299,60 @@ const runtimeLookups: [string, string, string | undefined, string?][] = [
     `nodeModule.Module._extensions[".node"](require.main, "./extensions.node")`,
     undefined,
   ],
+  // The `extensions` of the runtime's `require` is node:module's `_extensions` (round 11): each spelling of a `require`
+  // reaches it, and its `.node` handler opens the folder's file as a native library.
+  ["extensions of require", `require.extensions[".node"]({ exports: {} }, "./native-require-ext.node")`, undefined],
+  [
+    "extensions of require read by its quoted name",
+    `require["extensions"][".node"]({ exports: {} }, "./native-quoted-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of require read with ?.",
+    `require?.extensions[".node"]({ exports: {} }, "./native-optional-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of import.meta.require",
+    `import.meta.require.extensions[".node"]({ exports: {} }, "./native-meta-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of what createRequire returns",
+    `createRequire(import.meta.url).extensions[".node"]({ exports: {} }, "./native-made-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of what createRequire returns, bound to a name",
+    `const made = createRequire(import.meta.url)\nmade.extensions[".node"]({ exports: {} }, "./native-bound-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of an alias of require",
+    `const load = require\nload.extensions[".node"]({ exports: {} }, "./native-alias-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions destructured from require",
+    `const { extensions } = require\nextensions[".node"]({ exports: {} }, "./native-destructured-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions destructured under another name from import.meta.require",
+    `const { extensions: handlers } = import.meta.require\nhandlers[".node"]({ exports: {} }, "./native-renamed-ext.node")`,
+    undefined,
+  ],
+  [
+    "extensions of require bound to a name",
+    `const loaders = require.extensions\nloaders[".node"]({ exports: {} }, "./native-member-ext.node")`,
+    undefined,
+  ],
+  // runtime-surface.ts classifies the members of no loader but `require`, so a read of another loader's member fails.
+  [
+    "a member of a loader whose members the table does not classify",
+    `console.log(createRequire.main, Worker.cache)`,
+    undefined,
+  ],
   [
     "_compile of the main module",
     `require.main?._compile(fs.readFileSync("./compile.js", "utf8"), "compile.js")`,
@@ -1408,7 +1469,11 @@ const cleanLookups = [
     `const { url, dir } = import.meta\nconsole.log(url, dir, import.meta.dir + "/w.js", import.meta?.env)`,
   ],
   ["a test of Worker", `console.log(typeof Worker, typeof threads.Worker, !Worker, !Bun)`],
-  ["a read of require that loads nothing", `console.log(typeof require, require.cache, require.main)`],
+  // The members of the runtime's `require` that runtime-surface.ts classifies as inert, through each spelling of one.
+  [
+    "a read of require that loads nothing",
+    `const made = createRequire(import.meta.url)\nconsole.log(typeof require, require.cache, require.main, require.name, import.meta.require.cache, made.main, createRequire(import.meta.url).length, typeof require.extensions, !made.extensions)`,
+  ],
   ["new.target", `class Made {\n  constructor() {\n    console.log(new.target)\n  }\n}\nconsole.log(new Made())`],
   [
     "names that declare something called like a loader",
@@ -1745,6 +1810,13 @@ const planted: [string, string, (table: Surface) => void, RegExp][] = [
     (table) => void (table["global.Array"].inert += " plantedMaker"),
     /^globalThis\.Array\.plantedMaker \(string AsyncFunction\) is classified as inert$/,
   ],
+  // The runtime's `require`, a loader that the walk does not go into (round 11).
+  [
+    "a member on the prototype of the runtime's require",
+    `Object.defineProperty(Object.getPrototypeOf(require), "planted", { value: function load() {} })`,
+    () => {},
+    /^require\.planted$/,
+  ],
 ]
 
 test.each(planted)(
@@ -1753,6 +1825,57 @@ test.each(planted)(
     const table: Surface = structuredClone(runtimeSurface)
     change(table)
     expect(unclassified(await walkRuntime(table, plant), table)).toContainEqual(expect.stringMatching(problem))
+  },
+  60_000,
+)
+
+// Each row changes `requireSurface` as a Bun that adds a member to the runtime's `require`, or a table that misses one,
+// would, after an optional plant, and the walk of that runtime fails (round 11). The first is the classification that
+// round 10's check made, which passed a read of `.extensions`.
+const changedRequire: [string, string, (table: typeof requireSurface) => void, RegExp][] = [
+  [
+    "the extensions of require classified as inert",
+    "",
+    (table) => {
+      delete table.members.extensions
+      table.inert += " extensions"
+    },
+    /^require\.extensions \(loader module(\.Module)?\._extensions\) is classified as inert$/,
+  ],
+  [
+    "a member of require that holds _extensions under another name, classified as inert",
+    `Object.defineProperty(Object.getPrototypeOf(require), "handlers", { get: () => require("node:module")._extensions })`,
+    (table) => void (table.inert += " handlers"),
+    /^require\.handlers \(loader module(\.Module)?\._extensions\) is classified as inert$/,
+  ],
+  [
+    "the extensions of require judged as a loader it does not hold",
+    "",
+    (table) => void (table.members.extensions = "_compile"),
+    /^require\.extensions \(loader module(\.Module)?\._extensions\) is not _compile$/,
+  ],
+  [
+    "a member of require left out",
+    "",
+    (table) => void (table.inert = table.inert.replace(/\bcache\b/, "")),
+    /^require\.cache$/,
+  ],
+  [
+    "a member of require that the runtime does not have",
+    "",
+    (table) => void (table.inert += " missing"),
+    /^require\.missing \(not on the runtime's require\)$/,
+  ],
+]
+
+test.each(changedRequire)(
+  "the walk of the runtime fails %s",
+  async (_, plant, change, problem) => {
+    const table = structuredClone(requireSurface)
+    change(table)
+    expect(unclassified(await walkRuntime(runtimeSurface, plant || undefined), runtimeSurface, table)).toContainEqual(
+      expect.stringMatching(problem),
+    )
   },
   60_000,
 )
@@ -1783,13 +1906,18 @@ async function walkRuntime(table: Surface, plant?: string) {
   expect(code).toBe(0)
   const surface: {
     builtins: string[]
+    require: { name: string; kind: string | null }[]
     objects: { key: string; path: string; walked: boolean; members: string[]; hidden: string[] }[]
   } = JSON.parse(text)
   return surface
 }
 
-/** Each way the runtime that the fixture walked differs from what `table` classifies. */
-function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: Surface) {
+/** Each way the runtime that the fixture walked differs from what `table` and `requireTable` classify. */
+function unclassified(
+  surface: Awaited<ReturnType<typeof walkRuntime>>,
+  table: Surface,
+  requireTable: typeof requireSurface = requireSurface,
+) {
   const reached = surface.objects.flatMap((item) => {
     const entry = table[item.key]
     // An object that holds no member but data needs no entry.
@@ -1822,18 +1950,39 @@ function unclassified(surface: Awaited<ReturnType<typeof walkRuntime>>, table: S
     .map((name) => name.replace(/^node:/, ""))
     .filter((name) => !classified.includes(name))
     .map((name) => `${name} (a module of the runtime)`)
-  return [...reached, ...modules, ...hidden, ...missing, ...builtins]
+  // The runtime's `require`: each member is classified, a member the table judges as a loader holds what the rest of
+  // the table classifies as that loader, and an inert member holds nothing that it classifies as more.
+  const requireInert = new Set(requireTable.inert.split(" ").filter(Boolean))
+  const requireMembers = surface.require.flatMap((member) => {
+    const loader = Object.hasOwn(requireTable.members, member.name) ? requireTable.members[member.name] : undefined
+    if (loader === "require.resolve") return []
+    if (loader !== undefined)
+      return member.kind?.startsWith("loader ") && member.kind.endsWith(`.${loader}`)
+        ? []
+        : [`require.${member.name} (${member.kind}) is not ${loader}`]
+    if (!requireInert.has(member.name)) return [`require.${member.name}`]
+    return member.kind ? [`require.${member.name} (${member.kind}) is classified as inert`] : []
+  })
+  const requireNames = new Set(surface.require.map((member) => member.name))
+  const requireMissing = [...Object.keys(requireTable.members), ...requireInert]
+    .filter((name) => !requireNames.has(name))
+    .map((name) => `require.${name} (not on the runtime's require)`)
+  return [...reached, ...modules, ...hidden, ...missing, ...builtins, ...requireMembers, ...requireMissing]
 }
 
 // Every loader that runtime-surface.ts classifies has a row above that it fails, so dropping one from the table fails
 // that row.
 test("each loader of runtime-surface.ts has a row that fails it", () => {
   const sources = [...runtimeLookups.map(([, source]) => source), ...declaredLookups.map(([, source]) => source)]
-  const loaders = Object.values(runtimeSurface).flatMap((entry) =>
-    Object.entries(entry.members).flatMap(([name, kind]) =>
-      kind === "loader" || kind === "owned loader" ? [name] : [],
+  const loaders = [
+    ...Object.values(runtimeSurface).flatMap((entry) =>
+      Object.entries(entry.members).flatMap(([name, kind]) =>
+        kind === "loader" || kind === "owned loader" ? [name] : [],
+      ),
     ),
-  )
+    // And each member of the runtime's `require` that is judged as a loader.
+    ...Object.keys(requireSurface.members),
+  ]
   expect(
     loaders.filter((name) => !sources.some((source) => new RegExp(`\\b${name.replace("$", "\\$")}\\b`).test(source))),
   ).toEqual([])

@@ -312,6 +312,21 @@ export const runtimeModules: Record<string, string> = {
 }
 
 /**
+ * The members of the runtime's `require`: the one function that the free `require`, `import.meta.require`,
+ * `module.require` and what `createRequire` returns are, which Bun 1.4.5 gives a prototype of its own before
+ * `Function.prototype`. The walk of the runtime stops at a loader, so it lists these apart: every member of that
+ * function and of its prototypes before `Function.prototype`, with what the rest of this file classifies its value as.
+ * `verifyRuntimeLookups` judges a read of each member of `members` as the loader it names: `extensions` is node:module's
+ * `_extensions`, whose handlers compile a file or open a native library by its path, and `resolve` is judged by the
+ * rule of `require.resolve`. A read of an `inert` member passes. This file classifies the members of no other loader,
+ * so a read of a member of any other loader fails.
+ */
+export const requireSurface: { members: Record<string, string>; inert: string } = {
+  members: { extensions: "_extensions", resolve: "require.resolve" },
+  inert: "cache length main name",
+}
+
+/**
  * The modules of the runtime that load or run code by a path, from a string, from bytes or from a native library as
  * what they are for, each with what it runs. They are not classified member by member: `verifyRuntimeLookups` fails each
  * one wherever it is named, as it fails any module of the runtime that `runtimeModules` and `inertModules` do not name

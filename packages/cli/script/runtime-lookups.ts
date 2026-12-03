@@ -3,7 +3,7 @@ import path from "node:path"
 import type { BuildMetafile } from "bun"
 import ts from "typescript"
 import { lookupsInDependencies } from "./runtime-requires"
-import { inertModules, runtimeModules, runtimeSurface } from "./runtime-surface"
+import { inertModules, requireSurface, runtimeModules, runtimeSurface } from "./runtime-surface"
 
 /**
  * Fails when a module of the build reaches a loader or a resolver of the runtime in a way that the bundler did not
@@ -24,7 +24,9 @@ import { inertModules, runtimeModules, runtimeSurface } from "./runtime-surface"
  * The loaders are the members that runtime-surface.ts classifies as loaders. One of them is a name, a member of that
  * name (`.x` or `["x"]`), an import or destructuring renamed from one, or a name that a declaration anywhere in the same
  * file binds one to. A name is held as its loader even where a parameter or a declaration of its own shadows it. A
- * loader also passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`.
+ * loader also passes when it is read with `typeof` or `!`. A member of a `require` is judged as `requireSurface` in
+ * runtime-surface.ts classifies it: `extensions` as the loader `_extensions`, `resolve` by the rule above, and one it
+ * classifies as inert (`cache`, `main`) passes. A read of a member of any other loader fails.
  * An owned loader (`Bun.build`, `WebAssembly.instantiate`) fails where it is read from its owner. The check follows
  * such an owner from its module's specifier, from a member that is the owner (`default`, `Bun`, `WebAssembly`), and
  * through an import, a destructuring, a binding, a `require`, an `await import()` or `getBuiltinModule`; any other use
@@ -97,8 +99,8 @@ const namedOwners = new Map(
   ),
 )
 const metaReads = new Set(["url", "dir", "dirname", "file", "filename", "path", "main", "env"])
-// Members that load nothing. A `.require` read from one of them is a loader of its own.
-const loaderReads = new Set(["cache", "extensions", "main"])
+// The members of the runtime's `require` that load nothing. A `.require` read from one of them is a loader of its own.
+const requireReads = new Set(requireSurface.inert.split(" "))
 
 /**
  * The lookups in one source file that no rule passes, each as the text the build's error prints. Each lookup that
@@ -238,10 +240,14 @@ function judge(
     (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
     parent.expression === reference
   ) {
-    if (memberName(parent) === "resolve" && loader === "require")
+    // Only the members of `require` are classified, so a member of another loader fails below.
+    const member = loader === "require" ? memberName(parent) : undefined
+    if (member !== undefined && requireReads.has(member)) return
+    const kind =
+      member !== undefined && Object.hasOwn(requireSurface.members, member) ? requireSurface.members[member] : undefined
+    if (kind === "require.resolve")
       return calls(parent.parent, parent) ? loads(parent.parent, true, listed, "require-resolve") : shown(parent.parent)
-    // The loader cannot be the name of the member, which is a loader of its own.
-    if (ts.isPropertyAccessExpression(parent) && loaderReads.has(parent.name.text)) return
+    if (kind !== undefined) return judge(parent, kind, undefined, aliases)
   }
   // A declaration that binds the loader to a name makes that name a loader of the file, so each use of it is judged.
   return bound(parent, loader, aliases)

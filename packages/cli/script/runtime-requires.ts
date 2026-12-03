@@ -299,6 +299,11 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
       "(0, _rewriteStackTrace.endHiddenCallStack)(require)",
     ],
     ["node_modules/@babel/core/lib/config/files/import.cjs", "import(filepath)"],
+    // ensureTsSupport, which runs only to load a .ts, .cts or .mts config file.
+    ...[`[".ts"]`, `[".cts"]`, `[".mts"]`, `[".js"]`, "[ext]"].map((member): [string, string] => [
+      "node_modules/@babel/core/lib/config/files/module-types.js",
+      `require.extensions${member}`,
+    ]),
     [
       "node_modules/@babel/core/lib/config/files/module-types.js",
       "m._compile((0, _transformFile.transformFileSync)(filename, Object.assign({}, opts, { filename })).code, filename)",

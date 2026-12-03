@@ -16,8 +16,9 @@
 // object it was found on and the member, and an object found twice keeps its first key. A member of the second part
 // that holds a number, a string or another primitive is data and is not listed; a getter is listed whatever it returns.
 // The members of `process` that `machineData` names hold what differs by machine and by run (the standard streams and
-// the build options), so the walk does not go into their values, wherever it finds them.
-import { builtinModules } from "node:module"
+// the build options), so the walk does not go into their values, wherever it finds them. Last, it lists the members of
+// the runtime's `require`, a loader that the walk does not go into, which the table classifies in `requireSurface`.
+import { builtinModules, createRequire } from "node:module"
 import { bannedModules, inertModules, machineData, runtimeModules, runtimeSurface } from "../../script/runtime-surface"
 
 // The table the walk follows: runtimeSurface, or the one in the JSON file the first argument names, which the test
@@ -191,9 +192,37 @@ for (const item of [...followed, ...walked]) {
 }
 for (const item of followed) classified.set(item.value, item.key)
 
+// The runtime's `require`, which the walk does not go into because it is a loader: each member of what `createRequire`
+// returns, of the free `require` and of `import.meta.require`, and of their prototypes before Function.prototype, with
+// what the table classifies its value as (a getter is read from the function), once for each name and kind.
+const requires = [createRequire(import.meta.url), require, import.meta.require] as unknown as Record<
+  PropertyKey,
+  unknown
+>[]
+const requireMembers = [
+  ...new Map(
+    requires.flatMap((loader) =>
+      chainOf(loader).flatMap((value) =>
+        // oxlint-disable-next-line no-restricted-globals -- The walk lists the members named by symbols, which only reflection gives.
+        Reflect.ownKeys(value).map((key) => {
+          const name = typeof key === "symbol" ? `[${key.description ?? ""}]` : key
+          const kind = classified.get(read(() => loader[key], loader)) ?? null
+          return [`${name} ${kind}`, { name, kind }] as const
+        }),
+      ),
+    ),
+  ).values(),
+]
+
+// `value` and the objects it inherits from, before Function.prototype.
+function chainOf(value: object | null): object[] {
+  return value === null || value === Function.prototype ? [] : [value, ...chainOf(Object.getPrototypeOf(value))]
+}
+
 console.log(
   JSON.stringify({
     builtins: builtinModules,
+    require: requireMembers,
     objects: [
       ...followed.map((item) => ({ item, walked: false })),
       ...walked.map((item) => ({ item, walked: true })),

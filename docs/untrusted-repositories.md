@@ -3305,8 +3305,15 @@ kind in turn.
   `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
   awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
   owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
-  table has a row. A loader passes when it is read with `typeof` or `!`, or for `.cache`, `.extensions` or `.main`, and
-  an owner for a member that is not an owned loader or in a destructuring that takes none. `import.meta` passes only as a
+  table has a row. A loader passes when it is read with `typeof` or `!`, and an owner for a member that is not an owned
+  loader or in a destructuring that takes none. A member of a `require` (the free one, `import.meta.require`,
+  `module.require` or what `createRequire` returns, which share one function in Bun 1.4.5) is judged as
+  `requireSurface` in runtime-surface.ts classifies it: `extensions`, which is node:module's `_extensions` and whose
+  `.node` handler opens the folder's file as a native library in the compiled binary, as that loader, through each
+  spelling (a dot or a quoted name, `?.`, a binding, a destructuring); `resolve` by the rule of `require.resolve`; and
+  `cache`, `main`, `length` and `name` pass. The walk of the runtime lists every member of that function and of its
+  prototypes, and fails on one the table does not classify, on an inert one that holds a loader, and on a loader one
+  that does not hold the loader it names. A read of a member of any other loader fails. `import.meta` passes only as a
   read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
   one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
   exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
@@ -3320,7 +3327,7 @@ kind in turn.
   embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
   web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
   embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
-  `_compile` of a config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
+  `_compile` and the `require.extensions` handlers of a TypeScript config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
   compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
   lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
   as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
