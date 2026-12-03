@@ -61,6 +61,22 @@ export const probeNode = makeGlobalNode({
   deps: [],
 })
 
+/**
+ * This server process, as the run selections it arms record it. A run's selection ends with the process that made it:
+ * a busy period, or a run's selection, of another process undoes it first, and a server that does not recover undoes
+ * its own when it stops.
+ */
+export class Boot extends Context.Service<Boot, { readonly id: string }>()("@orbit/PermissionMode/Boot") {}
+
+// One per process: two servers that share a database are two processes.
+const processID = crypto.randomUUID()
+
+export const bootNode = makeGlobalNode({
+  service: Boot,
+  layer: Layer.succeed(Boot, Boot.of({ id: processID })),
+  deps: [],
+})
+
 /** What decides whether a mode is available, read at the moment of the check. */
 export interface Inputs {
   readonly process: Process
@@ -189,80 +205,103 @@ export interface Undo {
  * availability are put back only while `availability` allows them, decided as starting a session decides them: a
  * target the server would refuse at that moment, for any reason, is undone to default, and bypass availability to off.
  */
-export const revert = Effect.fn("PermissionMode.revert")(function* (undo: Undo, sessionID: SessionSchema.ID) {
+export const revert = Effect.fn("PermissionMode.revert")(function* (
+  undo: Undo,
+  sessionID: SessionSchema.ID,
+  whose?: Whose,
+) {
   yield* locks.withLock(sessionID)(
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       selecting.add(sessionID)
-      // Read as written and decoded here, so that an arming this build cannot read costs only its own session.
-      const row = yield* undo.db
-        .select({
-          agent: SessionTable.agent,
-          directory: SessionTable.directory,
-          workspace_id: SessionTable.workspace_id,
-          run: sql<string | null>`${SessionTable.permission_run}`,
-        })
-        .from(SessionTable)
-        .where(eq(SessionTable.id, sessionID))
-        .get()
-        .pipe(Effect.orDie)
-      if (row?.run === undefined || row.run === null) return
-      const restore = decodeRestore(row.run)
-      if (Option.isNone(restore)) {
-        yield* Effect.logWarning("unreadable run-scoped permission mode, undone to default", { sessionID })
-        return yield* undo.bus.publish(SessionEvent.PermissionModeSelected, {
-          sessionID,
-          mode: "default",
-          source: "revert",
-        })
-      }
-      // Decided when the undo runs, since policy, the folder's config or the server's process can turn a mode off after
-      // the run's selection recorded its target. Policy is read after the folder's config, which can take a while to
-      // load, so only the decision comes between that read and the write; a change that still lands in between is the
-      // revocation pass's, which takes this session from `selecting`.
-      const entries = yield* read(
-        undo.locations,
-        Location.Ref.make({
-          directory: AbsolutePath.make(row.directory),
-          workspaceID: row.workspace_id ?? undefined,
-        }),
-        sessionID,
-        "location config could not be read, so no permission.mode statement of it applies to a run's undo",
-      )
-      const inputs = { process: undo.host, policy: undo.policy.current(), entries, allowBypass: true }
-      const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
-      const refused = availability(target, inputs)
-      if (refused !== undefined)
-        yield* Effect.logWarning("a run's undo target is unavailable, undone to default", {
-          sessionID,
-          mode: target,
-          reason: refused.reason,
-        })
-      const reverted = [
-        SessionEvent.PermissionModeSelected,
-        {
-          sessionID,
-          mode: refused === undefined ? target : "default",
-          allow_bypass: restore.value.allow_bypass && availability("bypass", inputs) === undefined,
-          source: "revert",
-        },
-      ] as const
-      // No agent to go back to when nothing crossed plan, or when the first switch after the arming named none. A session
-      // with one has switched since, so it has an agent of its own; that check only narrows the type.
-      const back = restore.value.back
-      if (
-        restore.value.moved ||
-        back === undefined ||
-        back === null ||
-        row.agent === null ||
-        (row.agent === PlanMode.agent) === (back === PlanMode.agent)
-      )
-        return yield* undo.bus.publishAll([reverted])
-      yield* undo.bus.publishAll([
-        [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
-        reverted,
-      ])
+      return undoHeld(undo, sessionID, whose)
     }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(sessionID)))),
   )
+})
+
+/**
+ * Which armings an undo applies to, by the server process that armed them (`Boot`): undefined for an arming that
+ * records none or cannot be read.
+ */
+export type Whose = (owner: string | undefined) => boolean
+
+/**
+ * `revert` for a caller that holds the session's lock (`locks`) and has put it in `selecting`: a select that undoes
+ * another process's arming before it arms its own.
+ */
+export const undoHeld = Effect.fn("PermissionMode.undoHeld")(function* (
+  undo: Undo,
+  sessionID: SessionSchema.ID,
+  whose: Whose = () => true,
+) {
+  // Read as written and decoded here, so that an arming this build cannot read costs only its own session.
+  const row = yield* undo.db
+    .select({
+      agent: SessionTable.agent,
+      directory: SessionTable.directory,
+      workspace_id: SessionTable.workspace_id,
+      run: sql<string | null>`${SessionTable.permission_run}`,
+    })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (row?.run === undefined || row.run === null) return
+  const restore = decodeRestore(row.run)
+  if (!whose(Option.isSome(restore) ? restore.value.owner : undefined)) return
+  if (Option.isNone(restore)) {
+    yield* Effect.logWarning("unreadable run-scoped permission mode, undone to default", { sessionID })
+    return yield* undo.bus.publish(SessionEvent.PermissionModeSelected, {
+      sessionID,
+      mode: "default",
+      source: "revert",
+    })
+  }
+  // Decided when the undo runs, since policy, the folder's config or the server's process can turn a mode off after
+  // the run's selection recorded its target. Policy is read after the folder's config, which can take a while to
+  // load, so only the decision comes between that read and the write; a change that still lands in between is the
+  // revocation pass's, which takes this session from `selecting`.
+  const entries = yield* read(
+    undo.locations,
+    Location.Ref.make({
+      directory: AbsolutePath.make(row.directory),
+      workspaceID: row.workspace_id ?? undefined,
+    }),
+    sessionID,
+    "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+  )
+  const inputs = { process: undo.host, policy: undo.policy.current(), entries, allowBypass: true }
+  const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
+  const refused = availability(target, inputs)
+  if (refused !== undefined)
+    yield* Effect.logWarning("a run's undo target is unavailable, undone to default", {
+      sessionID,
+      mode: target,
+      reason: refused.reason,
+    })
+  const reverted = [
+    SessionEvent.PermissionModeSelected,
+    {
+      sessionID,
+      mode: refused === undefined ? target : "default",
+      allow_bypass: restore.value.allow_bypass && availability("bypass", inputs) === undefined,
+      source: "revert",
+    },
+  ] as const
+  // No agent to go back to when nothing crossed plan, or when the first switch after the arming named none. A session
+  // with one has switched since, so it has an agent of its own; that check only narrows the type.
+  const back = restore.value.back
+  if (
+    restore.value.moved ||
+    back === undefined ||
+    back === null ||
+    row.agent === null ||
+    (row.agent === PlanMode.agent) === (back === PlanMode.agent)
+  )
+    return yield* undo.bus.publishAll([reverted])
+  yield* undo.bus.publishAll([
+    [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
+    reverted,
+  ])
 })
 
 // What the projector keeps in `permission_run` while a run is armed (`SessionTable.permission_run`).
@@ -273,23 +312,25 @@ const decodeRestore = Schema.decodeUnknownOption(
       allow_bypass: Schema.Boolean,
       back: Schema.optional(Schema.NullOr(Schema.String)),
       moved: Schema.Boolean,
+      owner: Schema.optional(Schema.String),
     }),
   ),
 )
 
 /**
- * Undoes every run's selection still armed. A server that recovers does this when it starts
- * (`SessionRestart.revertRuns`), before it admits any request or resumes any execution: the runs that made them ended
- * with the server that stopped.
+ * Undoes every run's selection still armed, or those `whose` names. A server that recovers undoes them all when it
+ * starts (`SessionRestart.revertRuns`), before it admits any request or resumes any execution: the runs that made them
+ * ended with the server that stopped. A server that does not recover undoes its own when it stops
+ * (`SessionRestart.revertOwnRuns`).
  */
-export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (undo: Undo) {
+export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (undo: Undo, whose?: Whose) {
   const armed = yield* undo.db
     .select({ id: SessionTable.id })
     .from(SessionTable)
     .where(isNotNull(SessionTable.permission_run))
     .all()
     .pipe(Effect.orDie)
-  yield* Effect.forEach(armed, (row) => revert(undo, row.id), { discard: true })
+  yield* Effect.forEach(armed, (row) => revert(undo, row.id, whose), { discard: true })
 })
 
 /** Why a top-level session started in default instead of its configured mode, when it did. */

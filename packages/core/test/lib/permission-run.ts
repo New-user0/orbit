@@ -42,14 +42,36 @@ export const modeEvents = (db: Database.Interface["db"], sessionID: Session.ID) 
     Effect.map((rows) => rows.filter((row) => row.type === MODE_EVENT).map((row) => row.data)),
   )
 
-/** The armed undo of a run's selection, and the stored mode, as the session's row records them. */
+/**
+ * The armed undo of a run's selection, and the stored mode, as the session's row records them. The server process that
+ * armed it is left out (each server of `modeServer` is a process of its own); `armedBy` reads it.
+ */
 export const armed = (db: Database.Interface["db"], sessionID: Session.ID) =>
   db
     .select({ run: SessionTable.permission_run, mode: SessionTable.permission_mode })
     .from(SessionTable)
     .where(eq(SessionTable.id, sessionID))
     .get()
-    .pipe(Effect.orDie)
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => {
+        if (row?.run === null || row?.run === undefined) return row
+        const { owner: _, ...run } = row.run
+        return { ...row, run }
+      }),
+    )
+
+/** The server process (`PermissionMode.Boot`) that armed the session's run, if one is armed and records it. */
+export const armedBy = (db: Database.Interface["db"], sessionID: Session.ID) =>
+  db
+    .select({ run: SessionTable.permission_run })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.run?.owner),
+    )
 
 /**
  * A mode a run's selection can record as what its undo returns to: every mode but plan, which is never kept, and auto,

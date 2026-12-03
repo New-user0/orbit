@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { HttpServer } from "effect/unstable/http"
 import { Database } from "@orbit/core/database/database"
+import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
@@ -106,7 +107,7 @@ describe("startup recovery on the server's application group", () => {
 // serving within the wait. The SDK host's row is in packages/sdk/test/restart-undo.test.ts. Mutation: fork `revertRuns`
 // with the resume (or leave it to `resumeSuspendedSessions`) in fetch.ts or process.ts, and its row serves while the
 // undo is held. The control is a server without a lifecycle, which never recovers: it serves at once and leaves the
-// arming in place.
+// arming, which another process made, in place, when it serves and when it stops.
 const entryRows = [
   {
     name: "ServerFetch.make",
@@ -206,10 +207,11 @@ describe("each entry point that recovers undoes armed runs before it serves", ()
           yield* Fiber.join(serving).pipe(Effect.timeout("30 seconds"))
           yield* Deferred.succeed(unlock, undefined)
           yield* Fiber.join(holder)
-          expect(yield* stored(created.id)).toEqual({
-            mode: "accept-edits",
-            run: { mode: "bypass", allow_bypass: true, moved: false },
-          })
+          const left = { mode: "accept-edits", run: { mode: "bypass", allow_bypass: true, moved: false } }
+          expect(yield* stored(created.id)).toEqual(left)
+          // The arming names no process of this server, so its stop leaves it to the server that made it.
+          yield* Scope.close(second, Exit.void)
+          expect(yield* stored(created.id)).toEqual(left)
           return
         }
         // Long enough for every entry point to build and serve on an idle machine; one that waits for the undo never
@@ -220,6 +222,77 @@ describe("each entry point that recovers undoes armed runs before it serves", ()
         yield* Fiber.join(holder)
         yield* Fiber.join(serving).pipe(Effect.timeout("30 seconds"))
         expect(yield* stored(created.id)).toEqual({ mode: "bypass", run: null })
+      }),
+    )
+})
+
+// Class 8, review round 10: a server without the managed lifecycle (the CLI's private `orb serve --stdio`) never
+// recovers, so when it stops it undoes the runs its process armed, rather than leave them to another server on the same
+// database. The managed server keeps its own: its next start undoes them. A run of this process arms after the server
+// serves (`PermissionMode.Boot` is one per process, and this test is that process); another process's arming is the
+// control row of "each entry point that recovers undoes armed runs before it serves". Mutations: drop the undo at stop
+// in process.ts, and the row without a lifecycle keeps bypass; run it with the lifecycle too, and the managed row loses
+// its arming; undo every arming at stop (`revertOwnRuns` without its filter), and that control row loses its arming.
+const stopRows = [
+  { name: "without a lifecycle, it undoes them", lifecycle: false, mode: "accept-edits", armed: false },
+  { name: "with the managed lifecycle, it keeps them for its next start", lifecycle: true, mode: "bypass", armed: true },
+] as const
+
+describe("a server's stop and the runs its process armed", () => {
+  for (const row of stopRows)
+    it.live(row.name, () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const project = path.join(root, "project")
+        yield* Effect.promise(() =>
+          Promise.all(
+            [path.join(root, "managed"), path.join(root, "config"), project].map((dir) =>
+              fs.mkdir(dir, { recursive: true }),
+            ),
+          ),
+        )
+        const options = {
+          database: { path: path.join(root, "orbit.sqlite") },
+          config: { directory: path.join(root, "config") },
+          managed: { directory: path.join(root, "managed") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: true },
+        }
+        // The services a run of this process selects through, over the server's database.
+        const first = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+        const running = yield* Layer.buildWithScope(
+          createRoutes(options).pipe(Layer.provide(HttpServer.layerServices)),
+          first,
+        )
+        const created = yield* Context.get(running, Session.Service).create({
+          location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+          title: "armed",
+          allowBypass: true,
+        })
+        const modes = yield* Context.get(running, Instance.Service).provide(created)(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+        yield* modes.select({ sessionID: created.id, mode: "accept-edits", source: "api" })
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        yield* ServerProcess.start<never, never>(
+          { ...options, hostname: "127.0.0.1", port: 0, password: "secret" },
+          row.lifecycle ? { onListen: () => Effect.succeed(Effect.void) } : undefined,
+        ).pipe(Effect.provideService(Scope.Scope, second))
+        yield* modes.select({ sessionID: created.id, mode: "bypass", source: "api", scope: "run" })
+        yield* Scope.close(second, Exit.void)
+
+        const stored = yield* Context.get(running, Database.Service)
+          .db.select({ mode: SessionTable.permission_mode, run: SessionTable.permission_run })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, created.id))
+          .get()
+          .pipe(Effect.orDie)
+        expect(stored?.mode).toBe(row.mode)
+        expect(stored?.run !== null).toBe(row.armed)
       }),
     )
 })

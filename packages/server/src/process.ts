@@ -114,11 +114,16 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
       applicationScope,
     )
-    if (lifecycle) {
-      yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
-        Effect.provideService(Scope.Scope, applicationScope),
-      )
-    }
+    const restart = Context.get(context, SessionRestart.Service)
+    if (lifecycle) yield* installRestartContinuity(restart).pipe(Effect.provideService(Scope.Scope, applicationScope))
+    // A server without the managed lifecycle never recovers, so it undoes the runs it armed when it stops, before its
+    // services close, rather than leave them to the next busy period of another server on the same database.
+    if (!lifecycle)
+      yield* Effect.addFinalizer(() =>
+        restart.revertOwnRuns.pipe(
+          Effect.catchCause((cause) => Effect.logError("failed to undo this server's run-scoped modes", { cause })),
+        ),
+      ).pipe(Effect.provideService(Scope.Scope, applicationScope))
     if (options.retention !== false)
       yield* SessionRetention.schedule(retentionSetting(Context.get(context, LocationServiceMap.Service))).pipe(
         Effect.provideService(SessionRetention.Service, Context.get(context, SessionRetention.Service)),

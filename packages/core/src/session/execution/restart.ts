@@ -54,6 +54,12 @@ export interface Interface {
    * `resumeSuspendedSessions`'s own among them, wait for that one and undo nothing armed since by this server's runs.
    */
   readonly revertRuns: Effect.Effect<void>
+  /**
+   * Undoes every run's selection of the mode that this server process armed and that is still armed. A server that
+   * does not recover runs this when it stops, since no start of its own will undo them; another server's are left to
+   * that server.
+   */
+  readonly revertOwnRuns: Effect.Effect<void>
 }
 
 /**
@@ -82,15 +88,15 @@ export const layer = (options?: Options) =>
       const store = yield* SessionStore.Service
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
-      const revertRuns = yield* Effect.cached(
-        PermissionMode.revertAll({
-          bus,
-          db: (yield* Database.Service).db,
-          policy: yield* ManagedPolicy.Service,
-          host: yield* PermissionMode.Probe,
-          locations: yield* LocationServiceMap.Service,
-        }),
-      )
+      const undo = {
+        bus,
+        db: (yield* Database.Service).db,
+        policy: yield* ManagedPolicy.Service,
+        host: yield* PermissionMode.Probe,
+        locations: yield* LocationServiceMap.Service,
+      }
+      const boot = (yield* PermissionMode.Boot).id
+      const revertRuns = yield* Effect.cached(PermissionMode.revertAll(undo))
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
@@ -224,6 +230,7 @@ export const layer = (options?: Options) =>
 
       return Service.of({
         revertRuns,
+        revertOwnRuns: PermissionMode.revertAll(undo, (owner) => owner === boot),
         resumeSuspendedSessions: Effect.gen(function* () {
           // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind. A
           // server that awaited it before serving finds it done.
@@ -280,6 +287,7 @@ export const node = makeGlobalNode({
     Database.node,
     ManagedPolicy.node,
     PermissionMode.probeNode,
+    PermissionMode.bootNode,
     LocationServiceMap.node,
     Job.node,
     Session.node,

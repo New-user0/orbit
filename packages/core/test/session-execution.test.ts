@@ -1468,13 +1468,14 @@ function buildExecution(
         Layer.provide(Layer.succeed(SessionStore.Service, store)),
         Layer.provide(Layer.succeed(Job.Service, jobs)),
         Layer.provide(ManagedPolicy.layer),
-        // The process and the Locations the undo of a run's mode reads. No row here arms a run, so it reads neither.
+        // The process, its boot and the Locations the undo of a run's mode reads. No row here arms a run, so it reads none.
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(
               PermissionMode.Probe,
               PermissionMode.Probe.of({ platform: "win32", uid: undefined, env: {} }),
             ),
+            Layer.succeed(PermissionMode.Boot, PermissionMode.Boot.of({ id: "session-execution" })),
             locations,
           ),
         ),

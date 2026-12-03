@@ -77,6 +77,7 @@ export const modeServer = (root: string, llm: TestLLM.TestInterface, host?: Perm
       Instance.node,
       // Listed so that a test can pass the undo of a run what the server passes it.
       PermissionMode.probeNode,
+      PermissionMode.bootNode,
       LocationServiceMap.node,
     ]),
     [
@@ -97,6 +98,10 @@ export const modeServer = (root: string, llm: TestLLM.TestInterface, host?: Perm
       llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) }),
+      ),
+      // Each server is a process of its own, as a restart or a second server on the same database is.
+      PermissionMode.bootNode.replace(
+        Layer.succeed(PermissionMode.Boot, PermissionMode.Boot.of({ id: crypto.randomUUID() })),
       ),
       ...(host === undefined
         ? []

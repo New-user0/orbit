@@ -91,6 +91,7 @@ export const layer = Layer.effect(
       host: yield* PermissionMode.Probe,
       locations: yield* LocationServiceMap.Service,
     }
+    const boot = (yield* PermissionMode.Boot).id
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -144,10 +145,19 @@ export const layer = Layer.effect(
       })
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+      // A run's selection that another server process armed ended with that process, so it is undone before this busy
+      // period claims the session and runs any of its work.
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
-          bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+          PermissionMode.revert(undo, sessionID, (owner) => owner !== boot),
+        ).pipe(
+          Effect.andThen(
+            reportLifecycle(
+              sessionID,
+              bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+            ),
+          ),
         ),
       drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
@@ -158,7 +168,8 @@ export const layer = Layer.effect(
             const outcome = terminal(exit, reason)
             // A run's selection of the mode lasts for the busy period that releases the claim, and is undone before its
             // end is published, so a client that waits for idle and then selects again arms the next busy period. A
-            // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work.
+            // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work (a server
+            // that does not recover undoes it as it stops).
             if (outcome.type !== "interrupted" || outcome.reason !== "shutdown")
               yield* PermissionMode.revert(undo, sessionID)
             if (outcome.type === "succeeded") {
@@ -226,6 +237,7 @@ export const node = makeGlobalNode({
     Job.node,
     ManagedPolicy.node,
     PermissionMode.probeNode,
+    PermissionMode.bootNode,
     LocationServiceMap.node,
   ],
 })

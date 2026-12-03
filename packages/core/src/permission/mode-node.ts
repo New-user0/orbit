@@ -1,6 +1,6 @@
 export * as PermissionModeNode from "./mode-node.js"
 
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm"
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
@@ -69,6 +69,8 @@ const layer = Layer.effect(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
     const host = yield* PermissionMode.Probe
+    const boot = (yield* PermissionMode.Boot).id
+    const undo = { bus, db, policy, host, locations }
 
     // Read at the moment of each check, so a select made after policy changed is decided by the new policy even before
     // the change is delivered here.
@@ -264,8 +266,16 @@ const layer = Layer.effect(
         PermissionMode.locks.withLock(input.sessionID)(
           Effect.gen(function* () {
             PermissionMode.selecting.add(input.sessionID)
-            const row = yield* require(input.sessionID)
-            if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
+            const found = yield* require(input.sessionID)
+            if (found.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
+            // A run's selection over one that another server process armed undoes that one first: it ended with its
+            // process, and this run arms its own. Any other selection disarms it below anyway.
+            const row =
+              input.scope === "run" && found.permission_run !== null && found.permission_run.owner !== boot
+                ? yield* PermissionMode.undoHeld(undo, input.sessionID, (owner) => owner !== boot).pipe(
+                    Effect.andThen(require(input.sessionID)),
+                  )
+                : found
             const refused = yield* unavailable(input.mode, row)
             if (refused !== undefined) return yield* refused
             // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
@@ -325,6 +335,20 @@ const layer = Layer.effect(
                         ...(input.scope === undefined ? {} : { scope: input.scope }),
                         ...(restore === undefined ? {} : { restore }),
                       },
+                      // The arming records this server process with it, as local state the event does not carry.
+                      {
+                        commit: () =>
+                          restore === undefined
+                            ? Effect.void
+                            : db
+                                .update(SessionTable)
+                                .set({
+                                  permission_run: sql`json_set(${SessionTable.permission_run}, '$.owner', ${boot})`,
+                                })
+                                .where(eq(SessionTable.id, input.sessionID))
+                                .run()
+                                .pipe(Effect.orDie, Effect.asVoid),
+                      },
                     ],
                   ]
             const [first, ...rest] = [...switches, ...change]
@@ -360,6 +384,7 @@ export const node: LayerNode.Provider<
   layer,
   deps: [
     PermissionMode.probeNode,
+    PermissionMode.bootNode,
     Bus.node,
     Database.node,
     Config.node,

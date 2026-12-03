@@ -24,6 +24,7 @@ import {
   STARTED_EVENT,
   SYNTHETIC_EVENT,
   armed,
+  armedBy,
   eventRows,
   host,
   lift,
@@ -752,6 +753,133 @@ describe("work admitted at boot, before startup recovery resumes anything", () =
           const revert = events.find((event) => event.type === MODE_EVENT && event.data.source === "revert")
           const started = events.find((event) => event.type === STARTED_EVENT)
           expect(revert?.seq).toBeLessThan(started?.seq ?? -1)
+        }),
+      60_000,
+    )
+})
+
+// Class 8, review round 10: a run's selection made on a server that does not recover (the CLI's private `orb serve
+// --stdio`) outlives that server, and another server on the same database file (the managed server, whose startup
+// undo already ran) runs the session's next prompt. The arming records the server process that made it, and a busy
+// period of any other process undoes it before it claims the session, as a run's selection of another process does
+// before it arms; a server's own arming is kept for its own busy period. Server A is built first and its startup undo
+// awaited; server B arms bypass from default and then stops, or is abandoned as a process that died; A then prompts.
+// Each row's step on A records the mode in force when it runs. Mutations: drop the undo before a busy period starts
+// (execution.ts `started`), and every B row but "A's run selects after B's" runs in bypass; drop the undo before a
+// run's selection arms, and "A's run selects after B's" runs in default; drop the arming's record of its process, or
+// undo every arming at a busy period's start, and "control: A's own arming" runs in default.
+describe("two servers over one database file", () => {
+  const twoServerRows: ReadonlyArray<{
+    readonly name: string
+    /** Who arms the run: B, or A itself. */
+    readonly arms: "A" | "B"
+    /** How B ends before A prompts: stopped, or abandoned without its scope closing, as a process that died. */
+    readonly ends?: "stopped" | "died"
+    /** Whether B prompts and holds its step before it ends. */
+    readonly midTurn?: boolean
+    /** A run's selection that A makes before it prompts. */
+    readonly select?: Permission.Mode
+    /** The mode A's step runs in. */
+    readonly observed: Permission.Mode
+    /** Whether A's busy period undoes another process's arming before it starts, rather than its own when it ends. */
+    readonly foreign: boolean
+  }> = [
+    { name: "B stopped mid-turn", arms: "B", ends: "stopped", midTurn: true, observed: "default", foreign: true },
+    { name: "B stopped while idle", arms: "B", ends: "stopped", observed: "default", foreign: true },
+    { name: "B died mid-turn", arms: "B", ends: "died", midTurn: true, observed: "default", foreign: true },
+    { name: "B died while idle", arms: "B", ends: "died", observed: "default", foreign: true },
+    {
+      name: "A's run selects after B's",
+      arms: "B",
+      ends: "stopped",
+      select: "accept-edits",
+      observed: "accept-edits",
+      foreign: false,
+    },
+    { name: "control: A's own arming", arms: "A", observed: "bypass", foreign: false },
+  ]
+  for (const row of twoServerRows)
+    it.live(
+      `the other server's next prompt runs in the restore target: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {})
+
+          // Server A, the managed server: it recovered when it started, before B existed.
+          const llmA = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const scopeA = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(scopeA, Exit.void))
+          const a = yield* Layer.buildWithScope(modeServer(root, llmA), scopeA)
+          yield* Context.get(a, SessionRestart.Service).revertRuns
+          const sessionsA = Context.get(a, Session.Service)
+          const db = Context.get(a, Database.Service).db
+          const created = yield* sessionsA.create({
+            location,
+            title: "run scope",
+            agent: Agent.ID.make("build"),
+            allowBypass: true,
+          })
+          const modesA = yield* Context.get(a, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+
+          // Server B, a private server on the same database file.
+          const llmB = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const held = yield* Deferred.make<void>()
+          yield* llmB.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
+          const scopeB = yield* Scope.make()
+          // A process that died never ran its finalizers; the test closes its scope only once the row is over.
+          yield* Effect.addFinalizer(() => Scope.close(scopeB, Exit.void))
+          const b = yield* Layer.buildWithScope(modeServer(root, llmB), scopeB)
+          const modesB = yield* Context.get(b, Instance.Service).provide(created)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          yield* (row.arms === "A" ? modesA : modesB).select({
+            sessionID: created.id,
+            mode: "bypass",
+            source: "api",
+            scope: "run",
+          })
+          expect(yield* armedBy(db, created.id)).toBe(Context.get(row.arms === "A" ? a : b, PermissionMode.Boot).id)
+          if (row.midTurn) {
+            yield* Context.get(b, Session.Service).prompt({ sessionID: created.id, text: "Write notes.txt" })
+            yield* llmB.wait(1)
+          }
+          if (row.ends === "stopped") yield* Scope.close(scopeB, Exit.void)
+          expect(yield* armed(db, created.id)).toEqual({
+            run: { mode: "default", allow_bypass: true, moved: false },
+            mode: "bypass",
+          })
+
+          if (row.select !== undefined) {
+            yield* modesA.select({ sessionID: created.id, mode: row.select, source: "api", scope: "run" })
+            expect(yield* armedBy(db, created.id)).toBe(Context.get(a, PermissionMode.Boot).id)
+          }
+          const before = (yield* eventRows(db, created.id)).at(-1)?.seq ?? -1
+          const observed: Permission.Mode[] = []
+          yield* llmA.push(
+            Stream.fromEffect(
+              modesA.resolve(created.id).pipe(
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+          )
+          yield* llmA.always(TestLLM.text("Done.", "text-done"))
+          yield* sessionsA.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+          yield* llmA.wait(1).pipe(Effect.timeout("30 seconds"))
+          yield* sessionsA.wait(created.id).pipe(Effect.timeout("30 seconds"))
+
+          expect(observed).toEqual([row.observed])
+          const events = (yield* eventRows(db, created.id)).filter((event) => event.seq > before)
+          const reverts = events.filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
+          const started = events.find((event) => event.type === STARTED_EVENT)
+          // Another process's arming is undone before A's busy period starts; A's own is undone when it ends.
+          expect(reverts).toHaveLength(1)
+          if (row.foreign) expect(reverts[0]?.seq).toBeLessThan(started?.seq ?? -1)
+          if (!row.foreign) expect(reverts[0]?.seq).toBeGreaterThan(started?.seq ?? Number.MAX_SAFE_INTEGER)
+          expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
         }),
       60_000,
     )
