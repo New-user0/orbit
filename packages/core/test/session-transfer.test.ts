@@ -235,6 +235,25 @@ describe("SessionTransfer.import: what decides how the session runs", () => {
       expect(lines.filter((line) => line.includes("compaction"))).toHaveLength(1)
     }),
   )
+
+  // Class 9: the dropped agent's name is the file's text, so the log line writes out its control characters.
+  // Mutation: log the name as the file gave it; the line then holds the escape character itself.
+  it.live("an import logs a dropped agent's name with its control characters written out", () =>
+    Effect.gen(function* () {
+      const setup = yield* project(EDIT_ASKS)
+      const lines: string[] = []
+      yield* Effect.gen(function* () {
+        const transfer = yield* SessionTransfer.Service
+        const data = yield* sessionFile(setup.location, { agent: Agent.ID.make("auto\u001b]0;pwn\u0007pilot") })
+        const imported = yield* logged(lines, transfer.import({ data, location: setup.location }))
+        expect(imported.agent).toBeUndefined()
+      }).pipe(Effect.provide(setup.stack))
+      const dropped = lines.filter((line) => line.includes("dropped an agent"))
+      expect(dropped).toHaveLength(1)
+      expect(dropped[0]).toContain(JSON.stringify("auto\\x1b]0;pwn\\x07pilot").slice(1, -1))
+      expect(dropped[0]).not.toContain(JSON.stringify("\u001b").slice(1, -1))
+    }),
+  )
 })
 
 describe("SessionTransfer.import: the turn the file ended in", () => {
@@ -330,10 +349,18 @@ describe("SessionTransfer.import: leaving plan", () => {
   // kept only when the Location has it and it is not hidden, as an import keeps the session's own agent; otherwise the
   // session leaves for the default agent, with one log line. Mutation: keep the planned-from agent unchecked; the session
   // then leaves plan as Orbit's hidden compaction agent, or as an agent the person does not have.
+  // `logged` is how the log line names the dropped agent (class 9): its control characters written out. Mutation: log
+  // the name as the history gave it; the last row's line then holds the escape character itself.
   const rows = [
-    { name: "Orbit's hidden compaction agent", previous: "compaction", leaves: "build" },
-    { name: "an agent the person does not have", previous: "autopilot", leaves: "build" },
-    { name: "an agent the person's config defines", previous: "reviewer", leaves: "reviewer" },
+    { name: "Orbit's hidden compaction agent", previous: "compaction", leaves: "build", logged: "compaction" },
+    { name: "an agent the person does not have", previous: "autopilot", leaves: "build", logged: "autopilot" },
+    { name: "an agent the person's config defines", previous: "reviewer", leaves: "reviewer", logged: "reviewer" },
+    {
+      name: "an agent whose name holds control characters",
+      previous: "auto\u001b]0;pwn\u0007pilot",
+      leaves: "build",
+      logged: "auto\\x1b]0;pwn\\x07pilot",
+    },
   ] as const
   const doors = ["selecting another mode", "approving the plan"] as const
   for (const door of doors)
@@ -400,8 +427,11 @@ describe("SessionTransfer.import: leaving plan", () => {
             expect((yield* sessions.get(imported.id)).agent).toBe(Agent.ID.make(row.leaves))
           }).pipe(Effect.provide(setup.stack))
           expect(
-            lines.filter((line) => line.includes("leaving Plan mode") && line.includes(row.previous)),
+            lines.filter(
+              (line) => line.includes("leaving Plan mode") && line.includes(JSON.stringify(row.logged).slice(1, -1)),
+            ),
           ).toHaveLength(row.previous === row.leaves ? 0 : 1)
+          expect(lines.filter((line) => line.includes(JSON.stringify("\u001b").slice(1, -1)))).toEqual([])
         }),
       )
 })
@@ -505,6 +535,8 @@ describe("SessionTransfer.import: the session ID", () => {
     { name: "a valid prefix with a slash", id: () => `${valid().slice(0, -1)}/` },
     { name: "a valid prefix with a backslash", id: () => `${valid().slice(0, -1)}\\` },
     { name: "one character too long", id: () => `${valid()}a` },
+    // Mutation: let either part be one character shorter; this row then imports.
+    { name: "one character too short", id: () => valid().slice(0, -1) },
     // The time part is lowercase hexadecimal; the rest is base62.
     { name: "a time part that is not hexadecimal", id: () => `ses_${"g".repeat(12)}${valid().slice(16)}` },
     // A valid ID at the end of a path: the shape is checked from the first character, not only at the end.
