@@ -86,6 +86,27 @@ describe("the allow of a working directory", () => {
     }),
   )
 
+  // Added by the test gate of permissions-6-p1 (class 4). An entry that names a working directory through a link places
+  // an allow for each name of it: a file named through the link, as the entry names it, and the same file named where it
+  // really is. Control: a folder outside it is asked about. Mutation: place the allow for the real folder alone (the link
+  // row asks).
+  it.live("a working directory named through a link decides a file named either way", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const alias = path.join(l.root, "alias")
+      yield* Effect.promise(() => link(l.working, alias))
+      const decided = yield* Effect.gen(function* () {
+        yield* seed(l)
+        return {
+          link: yield* answer(path.join(alias, "a.txt")),
+          real: yield* answer(path.join(l.working, "a.txt")),
+          outside: yield* answer(path.join(l.outside, "a.txt")),
+        }
+      }).pipe(provide(l, [directoriesDocument("user", [alias])]))
+      expect(decided).toEqual({ link: "allow", real: "allow", outside: "ask" })
+    }),
+  )
+
   // Spec 2.3: the placed allows are Orbit's own, so they never decide a place that a link of an untrusted project leads
   // out to (`escaped`), even when it leads into a working directory. Trust-first keeps such a session from starting; this
   // row keeps the rule pinned. Control: the same link in a trusted project is decided by where it leads, the working

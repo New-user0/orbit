@@ -75,14 +75,16 @@ const naming = (lines: readonly { readonly level: string; readonly text: string 
 
 describe("WorkingDirectories.current", () => {
   // T4. Every scope names working directories, and they are one list: config order, each real folder once, the first
-  // spelling kept. Mutation: concatenate the scopes without the dedupe (the user's folder comes twice and the link to the
-  // second folder joins).
+  // spelling kept. Each scope names a folder no other scope names, so a scope left out is missed. Mutations: concatenate
+  // the scopes without the dedupe (the user's folder comes twice and the link to the second folder joins); read no flag
+  // scope (its own folder is gone).
   it.live("unions every scope once, config before session", () =>
     Effect.gen(function* () {
       const l = yield* layout
       const folder = (name: string) => path.join(l.root, name)
+      const names = ["remote", "user-a", "user-b", "project-dir", "local-dir", "flag-dir", "managed"]
       yield* Effect.promise(async () => {
-        await Promise.all(["remote", "user-a", "user-b", "project-dir", "local-dir", "managed"].map((name) => fs.mkdir(folder(name))))
+        await Promise.all(names.map((name) => fs.mkdir(folder(name))))
         await link(folder("user-b"), folder("link-to-b"))
       })
       const result = yield* current(l, [
@@ -91,11 +93,11 @@ describe("WorkingDirectories.current", () => {
         directoriesDocument("project", [folder("project-dir")]),
         directoriesDocument("local", [folder("local-dir")]),
         // The same folder again, and a link to one already listed: neither is a second working directory.
-        directoriesDocument("flag", [folder("user-a"), folder("link-to-b")]),
+        directoriesDocument("flag", [folder("user-a"), folder("link-to-b"), folder("flag-dir")]),
         directoriesDocument("managed", [folder("managed")]),
       ])
       const expected = yield* Effect.forEach(
-        ["remote", "user-a", "user-b", "project-dir", "local-dir", "managed"],
+        names,
         (name) => real(folder(name)).pipe(Effect.map((resolved) => [folder(name), resolved, "config"])),
       )
       expect(result.directories.map((item): string[] => [item.folder, item.real, item.source])).toEqual(expected)
@@ -158,17 +160,27 @@ describe("the folder question in a working directory", () => {
         sibling: "ask",
       })
 
-      // The working directory itself written as `~/...`, relative to the session folder, and as Git Bash writes it.
-      const entries = [tilde(home), path.join("..", "working"), ...(win ? [gitBash(l.working)] : [])]
-      const spelled = yield* Effect.gen(function* () {
-        yield* seed(l)
-        return {
-          home: yield* answer(path.join(home, "a.txt")),
-          working: yield* answer(inside),
-          sibling: yield* answer(path.join(l.outside, "a.txt")),
-        }
-      }).pipe(provide(l, [directoriesDocument("user", entries)]))
-      expect(spelled).toEqual({ home: "allow", working: "allow", sibling: "ask" })
+      // The working directory itself written as `~/...`, relative to the session folder, and as Git Bash writes it, each
+      // spelling in a config of its own, so no other entry names the folder for it. Mutation: read a relative entry from
+      // the server process's folder (the relative row asks).
+      const decide = (entry: string) =>
+        Effect.gen(function* () {
+          yield* seed(l)
+          return {
+            home: yield* answer(path.join(home, "a.txt")),
+            working: yield* answer(inside),
+            sibling: yield* answer(path.join(l.outside, "a.txt")),
+          }
+        }).pipe(provide(l, [directoriesDocument("user", [entry])]))
+      expect({
+        tilde: yield* decide(tilde(home)),
+        relative: yield* decide(path.join("..", "working")),
+        ...(win ? { gitBash: yield* decide(gitBash(l.working)) } : {}),
+      }).toEqual({
+        tilde: { home: "allow", working: "ask", sibling: "ask" },
+        relative: { home: "ask", working: "allow", sibling: "ask" },
+        ...(win ? { gitBash: { home: "ask", working: "allow", sibling: "ask" } } : {}),
+      })
     }),
   )
 
@@ -469,6 +481,25 @@ describe("WorkingDirectories entries and contains", () => {
       )
       expect(result.value).toEqual([[l.working], [l.working], [l.outside]])
       expect(naming(result.lines, file)).toEqual(["Warn", "Warn"])
+    }),
+  )
+
+  // Added by the test gate of permissions-6-p1. Two checks that meet a new reading of the config at the same moment make
+  // the set once: the first holds the lock while it reads the disk, the second waits for it and takes its set, so the bad
+  // entry is logged once. Without the lock the second starts while the first waits on the disk, every time. Mutation:
+  // drop the lock (both make the set, and the file is logged twice).
+  it.live("makes the set once for two checks at the same moment", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "a-file")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const result = yield* using(l, { entries: [directoriesDocument("user", [file, l.working])] }, (service) =>
+        Effect.all([service.current(sessionID), service.current(sessionID)], { concurrency: "unbounded" }).pipe(
+          Effect.map((sets) => sets.map((set) => set.map((item): string => item.folder))),
+        ),
+      )
+      expect(result.value).toEqual([[l.working], [l.working]])
+      expect(naming(result.lines, file)).toEqual(["Warn"])
     }),
   )
 
