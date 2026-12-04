@@ -1832,6 +1832,16 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
+  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
+  `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
+  external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
+  `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
+  `import()`, `import.meta` or another loader that `runtimeSurface` in `packages/cli/script/runtime-surface.ts`
+  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `loadExtension`, `runMain` and WebAssembly's
+  `instantiate`) that the bundler did not resolve, lookups that the metafile does not list, and each use of a module of
+  its `bannedModules` (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl`, `node:inspector`). Proof:
+  `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -3205,12 +3215,123 @@ kind in turn.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
-  three `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module), and
-  the build fails when a replacement matched no module. Add one when a dependency leaves a name to the runtime and the
-  lookup can load code. Two names are not replaced, because nothing loads code through either today (Known gaps, under
-  "Build checks"): `node-gyp`, which the bundle leaves to the runtime and npm only looks up, and `bufferutil`, which is
-  not in the bundle today and would be left to the runtime, and resolve from the working folder, if a change ever
-  bundled the npm `ws`.
+  four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
+  debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a
+  dependency leaves a name to the runtime and the lookup can load code.
+- `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
+  after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
+  that is not another output of the build, a module of the runtime (`ws` and `undici` among them, which Bun carries, so
+  their packages in the folder never run) or an entry of `leftToRuntime`, and names the kind,
+  the specifier and the input that asked. Each entry is exact: it names one specifier and the import kinds its reason
+  covers, and another subpath or kind of the same package fails. `leftToRuntime` holds `node-gyp/bin/node-gyp.js` as a
+  `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
+  `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
+  reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
+  fails until a replacement in `runtime-requires.ts` takes its place. A static import of a bare name or a `./` or `../`
+  path that Bun cannot resolve fails the build, except a name that Bun carries as a module of its own that `isBuiltin`
+  does not know (`node-fetch`, `utf-8-validate`, `isomorphic-fetch`, `@vercel/fetch` and `abort-controller`): the check
+  passes those, and a package of the same name in the folder never runs ("passes a static import of a name that Bun
+  carries", and the static imports in "a name the table holds because Bun carries it loads nothing from the folder the
+  binary starts in"). Such a static import fails when an entry of `external` covers it, read as Bun reads it: a name
+  covers its package and every subpath, and a name with one `*` covers each specifier that starts with the text before
+  the `*` and ends with the text after
+  it. Any other static import fails unless it names a module of the runtime: Bun builds an import of a specifier that
+  starts with `//` or a URL scheme without resolving it, and the compiled binary loads it through a network share on
+  Windows or as `./http:/...` from the folder on Linux. The plugins and external names that the build uses are in
+  `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  `buildPlugins` passes every plugin through `refuseExternals`, which fails the build when a plugin's `onResolve`
+  returns a result marked `external` or a plugin changes `external` through `config` or `initialOptions`, because the
+  metafile records an import made external that way just as it records a dropped one.
+- `verifyRuntimeLookups(metafile)` in `packages/cli/script/runtime-lookups.ts` runs after `verifyExternals` and parses,
+  with the TypeScript parser, the source of every input that the JavaScript loader reads, because the metafile does not
+  list a lookup that the bundler did not resolve, and the compiled binary loads each one from the folder. It denies by
+  default and decides by where a loader is used, not by how it is spelled, so comments, parentheses, line breaks and
+  escapes change nothing. A call of the free `require` or `require.resolve`, or an `import()`, passes when it has one
+  argument (an `import()` may add attributes that are all string literals), is not called with `?.`, and the metafile
+  lists, for that input and that kind, the name that the argument spells with string literals, parentheses and `+`;
+  `verifyExternals` then judges what the bundler left to the runtime. A call of any other `require`, of
+  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of
+  `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, also pass when their one argument is
+  a plain string literal that names a module of the runtime that `packages/cli/script/runtime-surface.ts` classifies; a
+  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). So does each
+  module of `bannedModules` in runtime-surface.ts, which runs code as what it is for and is not classified member by
+  member: `bun:ffi` (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `node:vm`, `node:wasi`, `node:repl`, `node:inspector`
+  and `inspector/promises`, whatever an import, a `require`, an `import()` or `getBuiltinModule` takes from it. Every other
+  loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
+  a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
+  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies each
+  member of the objects of the runtime that a walk of it reaches, as a loader, an owned loader, code from a string or
+  bytes, a program start or inert. The walk first reaches the objects that the check follows: the global object, each
+  module of the runtime that has a member that does more than return data, and each object that a member gives an
+  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ModuleGraph` and their
+  prototypes). It then reaches everything that these objects and each other module of the runtime (`inertModules`,
+  which also says what each holds) reach: every member, named by a string or a symbol, the value that it holds or that
+  its getter returns (a getter of a prototype is not called: it reads an instance), every object that a member holds,
+  whether a function or not, and the prototype of every object. It goes into the value of an inert member, because
+  inert classifies a member and not what it holds, and stops only at data (a number, a string or another primitive,
+  which it does not list), at a loader or an owned loader, which the check denies, at a module of `bannedModules`, and
+  at `process.stdin`, `stdout`, `stderr` and `config` (`machineData`), whose values differ by machine and by run; the
+  objects that hold more than data and whose members are all inert are listed in
+  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  Bun reaches an object that holds more than data and has no entry, or a member that its entry does not classify, when
+  an entry or a classified member is not there, when an inert member holds what another member classifies as more than
+  inert (an owner, a loader, code from a string, a program, or a module of `bannedModules` or one of its members), when
+  an object of the second part holds an owned loader or an owner (the check would not follow it there), when a module of
+  `inertModules` holds a member that is not inert, and when a module of the runtime is not classified; "the walk of the
+  runtime fails %s" changes the table and shows each of these failing, among them the table of round 7, which
+  classified `ModuleGraph` as inert, and "the walk of the runtime reports %s" plants a loader in the runtime where the
+  walk of round 8 did not look (under a getter, under a symbol, in an object that is not a function of a member or of a
+  module of `inertModules`, on a prototype that only another prototype names, on the prototype of an object whose class
+  no member names, under another name than a loader's, a member of `node:vm` and the constructor of async functions)
+  and shows the walk reporting each. So a Bun that adds a member at one of those places fails until it is classified.
+  The walk does not reach an object that only a call returns (FU-M6-006). A loader (`require`, `createRequire`,
+  `Worker`, `dlopen`, `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `ShadowRealm`, `_load`,
+  `_resolveFilename`, `_findPath`, `_preloadModules`, `_extensions` and `_compile`) fails as a name, a member (`.x` or
+  `["x"]`), an import or destructuring that
+  renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
+  same name shadows it. An owned loader has a name that ordinary code also uses (`runMain` and `register` of
+  `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build`, `cron` and `FFI` of `Bun`, `compile`,
+  `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and `Instance` of `WebAssembly`, whatever bytes
+  they are given, `startRemoteDebugger` of `bun:jsc`, and `current` of `Bun.ModuleGraph` with `import` and `run` of its
+  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails, and
+  `Transpiler` of `Bun`, whose `scan`, `transform` and `transformSync` run the file that a `with { type: "macro" }`
+  import of the source they are given names; only its `scanImports` and a transpiler made with `macro: false` run
+  none, and the check does not follow what a constructor returns, so each use of the class fails), so it
+  fails
+  where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
+  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` and `WebAssembly` read from anything), an import,
+  a destructuring,
+  a binding, a `require`, an
+  `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
+  awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
+  owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
+  table has a row. A loader passes when it is read with `typeof` or `!`, and an owner for a member that is not an owned
+  loader or in a destructuring that takes none. A member of a `require` (the free one, `import.meta.require`,
+  `module.require` or what `createRequire` returns, which share one function in Bun 1.4.5) is judged as
+  `requireSurface` in runtime-surface.ts classifies it: `extensions`, which is node:module's `_extensions` and whose
+  `.node` handler opens the folder's file as a native library in the compiled binary, as that loader, through each
+  spelling (a dot or a quoted name, `?.`, a binding, a destructuring); `resolve` by the rule of `require.resolve`; and
+  `cache`, `main`, `length` and `name` pass. The walk of the runtime lists every member of that function and of its
+  prototypes, and fails on one the table does not classify, on an inert one that holds a loader, and on a loader one
+  that does not hold the loader it names. A read of a member of any other loader fails. `import.meta` passes only as a
+  read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
+  one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
+  exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
+  not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
+  holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
+  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
+  SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
+  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
+  plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
+  provider-utils, the uses of `bun:ffi` by Orbit's pty, OpenTUI, fff and bun-pty for the libraries that the binary
+  embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
+  web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
+  embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
+  `_compile` and the `require.extensions` handlers of a TypeScript config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
+  compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
+  lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
+  as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
+  real graph fails on an entry that no input uses.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
@@ -3298,8 +3419,12 @@ kind in turn.
   with its task. A change must not widen one.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
-- When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
-  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `dlopen` and imports of `#` names. The
+- When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
+  follow: `new Function`, `eval`, `.constructor`, `Reflect.get` and a member read by a computed name (FU-M6-005), and a
+  method of an object that a call of the runtime returns (FU-M6-006). When Bun changes, classify each
+  object and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
+  (or, when all its members are inert, in `packages/cli/script/runtime-surface-inert.ts`) before the binary is built
+  with it. The
   binary imports no `#name` at runtime, and a `package.json` `imports` field would map one to a file of the repository.
   When the set of dependencies changes, probe the build rather than reading it: put a marker-writing decoy in
   `node_modules` for each package name in `bun.lock` and see which ones run.
@@ -3829,18 +3954,118 @@ The program-wide register of every follow-up, these gaps included, with each one
   node, accept a team member's session only when the run made it, and take no default model or eval models from the
   store, since the owner withholds the choice of a model from an untrusted folder. In a trusted folder a resumed run
   still takes all of these from the store as it records them. No task yet.
-- **Build checks.** `verifyArtifact` fails the build on an import or a `require` of a `#` name in the forms Bun writes in an unsplit build (`import("#x")`, `import"#x"`, `from"#x"`, `__require("#x")` and a call through the minified `import.meta.require` alias)
-  (`packages/cli/test/verify-artifact.test.ts`), and `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the
-  autoload options instead of copying them. The alias set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly, and a `splitting: true` build, where a chunk imports the alias from an earlier or later chunk, is not covered and has no test. It still does not fail the build on a stray bare name: a text scan of the
-  compiled binary finds hundreds of candidates, most of them guarded optional requires in dependencies (`ajv/dist/...`,
-  `node-fetch`, `@aws-sdk/signature-v4-crt`) and bytecode noise, so a reliable check needs the bundler's own list of
-  unresolved imports. Two names are not replaced in `packages/cli/script/runtime-requires.ts`, because nothing loads code through either
-  today. `bufferutil` is not in the bundle: the server uses the `ws` that Bun carries, and Bun carries `utf-8-validate`
-  but not `bufferutil`, so nothing asks for it. The npm `ws` package asks for it when it loads, so if a change ever
-  bundled that package, `bufferutil` would be left to the runtime, resolve from the working folder's `node_modules` and
-  run from there. `node-gyp/bin/node-gyp.js`, which the bundle does leave to the runtime, is only a path that npm looks
-  up with `require.resolve` and does not load, and Orbit installs with scripts off. Replace the first before the binary
-  imports the npm `ws`, and re-check the second before Orbit installs with scripts on.
+- **Build checks.** The build fails on every name that the bundler leaves to the runtime of the compiled binary,
+  unless it is another output of the build, a module of the runtime or an entry of `leftToRuntime`: `verifyExternals`
+  reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
+  name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
+  CLI graph with the plugins of `build.ts` and checks it). It reads a `*` in `external` as Bun does ("reads the external
+  entry %p as Bun does for %p", each row asking Bun first). A plugin that makes a name external fails the build where
+  it does so, through an `onResolve` result or a change to `config.external` or `initialOptions.external`, in `setup`
+  or in `onStart` ("refuses %s"); the metafile cannot tell such an import from a dropped one, so the check could not
+  fail it afterwards. A plugin with native code (`onBeforeParse`) is not covered, and the build uses none. An entry of
+  the table passes only its exact specifier and the import kinds its reason covers, so a `require` of node-gyp or of
+  its script, a static import of it and an `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's
+  reason does not cover"). A static import of a specifier that starts with `//` or a URL scheme fails, since Bun
+  builds it without resolving it ("fails a static import of %s (%s)": `http:`, `https:` and `//host` fail the check,
+  `file:` fails the build), and "a static import of a // or URL specifier runs a file that the build does not hold"
+  shows a compiled binary loading one through this machine's administrative share on Windows and from `./http:/` in the
+  folder on Linux. The metafile does not list a lookup that the bundler did not resolve, so `verifyRuntimeLookups`
+  parses the source of every input and denies each lookup that no rule of it passes ("fails %s", one row for each
+  spelling and use: among them `?.["require"]`, a parenthesised `import.meta`, a comment inside it, `import.meta` bound
+  to a name or read with `Reflect.get`, a `Worker` in parentheses, by its quoted name, aliased, imported or destructured
+  under another name, named with a unicode escape, through `Reflect.construct`, of a name in parentheses, after a
+  comment, with `as`, `!`, `satisfies`, an assertion, a spread, a comma, a conditional or a join; `require` through
+  `.call`, `.apply`, a comma, an alias or `globalThis`; what `createRequire` returns, called, aliased, imported under
+  another name or read from `node:module`; `dlopen` of `bun:ffi` and `process.dlopen` of a file; a free `require` with
+  a second argument, of a spread, of a name after a comma or called with `?.`, and an `import()` of a name after a
+  comma; a `require`, an `import()` or a `Worker` of a name that `import.meta.resolve`, `require.resolve`, the
+  `.resolve` of a `createRequire` result, `Bun.resolveSync` or `Bun.resolve` returns; each of those resolvers asked for
+  a fixed name, read as a value or reached through `Bun` bound to another name or destructured; and a computed name
+  given to `require`, `import()`, `new Worker`, `dlopen` or a `createRequire` result, a `Worker` of a path beside the
+  module or of a URL, and a loader's name taken by a variable or a destructured parameter; and for the loaders that
+  `runtimeSurface` adds, `cc` of `bun:ffi` through its namespace, its `default`, a `require`, an awaited `import()`,
+  `getBuiltinModule`, a quoted name and a destructuring under another name, `bun:ffi` and `node:module` passed on, an
+  `import()` of `bun:ffi` that is not awaited, `loadExtension` of a `Database`, of a `node:sqlite` `DatabaseSync` and
+  renamed, `Database.setCustomSQLite`, `Bun.FFI.dlopen`, `importValue` of a `ShadowRealm`, `runMain`, `_load`,
+  `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
+  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, a `ModuleGraph` of `Bun` asked to import a file by a
+  relative path or a path under the working folder, destructured under another name, bound to a name from the global
+  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `scan`, `transform`
+  and `transformSync` of a `Bun.Transpiler`, and a `Transpiler` imported from `bun`, destructured under another name,
+  bound to a name from the global `Bun` or read from a required `bun`, `Bun` read from the global object or
+  destructured,
+  `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
+  table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
+  an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
+  an owned loader, a re-export of `cc`, of all of `bun:ffi`, of it as a namespace or of the default of `node:module`,
+  `bun:ffi` or `require` in an exported declaration, an import of `ModuleGraph` from `bun`, and `import "node:quic"`),
+  and "passes imports and exports of a
+  module the check follows that take nothing that loads" is their control. "each lookup that verifyRuntimeLookups
+  refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
+  (among them `importValue` of a `ShadowRealm`, both `runMain` rows and the five `ModuleGraph` rows that import a file;
+  "a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold" is their
+  control, and the seven `Transpiler` rows run the folder's macro file; "a Bun.Transpiler of the compiled binary runs
+  the folder's macro file, except through scanImports or macro: false" is theirs), and the folder's file opened for each row that
+  names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
+  `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
+  `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a
+  `require` or `import()` of a name in parentheses, after a comment, joined or in a template, `(require)(...)`,
+  `require?.(...)` and `module.require`, are listed in the metafile ("verifyExternals fails %s"). A read that loads
+  nothing, a module of the runtime named by a plain string literal, a type, a declaration, and a free `require`,
+  `require.resolve` or `import()` whose name the metafile lists pass ("passes %s"), an input that does not parse fails
+  ("fails an input that does not parse"), and only inputs that the JavaScript loader reads are parsed ("reads each input
+  the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
+  own input ("passes a lookup that lookupsInDependencies names, in its input only"), and "a lookup that
+  lookupsInDependencies holds loads nothing from the folder the binary starts in" pins the two reasons that are about
+  the runtime: Orbit opens `kernel32.dll` only on Windows, which loads it from System32 whatever the folder holds, while
+  on Linux Bun's `dlopen` opens a bare name from the folder; and a compiled binary that loads OpenTUI never asks for its
+  `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`. The row's
+  controls show both. "a native library that lookupsInDependencies holds for being embedded loads from inside the
+  binary" pins the reason of the fff and bun-pty entries: a build that compiles as `build.ts` does folds the platform,
+  the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
+  file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
+  pinned version, and no test pins them: re-read an entry when its package changes, which the check of the real graph
+  forces, since a changed lookup is a new text. "an entry holds a lookup that the build for one target drops and the
+  build for another lists" builds isexe's branch with `process.platform` defined as a compiled build defines it: for
+  Windows the metafile does not list `require('./mode.js')` and the entry holds it, for Linux the metafile lists it,
+  and in another input it fails. The check parses the source file, so it judges the source of an input
+  that a plugin replaces (js-yaml's `js/function` type, fff-bun's download module, debug's lookup of `supports-color`
+  and the watcher binding, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
+  `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
+  (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias
+  set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly.
+  That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
+  minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
+  other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
+  instead of copying them. The code-loading APIs of the ban list fail the build wherever the bundle uses them, whatever
+  their argument, unless an entry of `lookupsInDependencies` holds the use with its reason: any use of `bun:ffi`
+  (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `Bun.FFI` and `process.dlopen`, `loadExtension` of a SQLite database,
+  `node:vm` and `node:wasi`, `createRequire`, `_load`, `_resolveFilename`, `_extensions` and `_compile` of
+  `node:module`, `Bun.plugin`, and `compile`, `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and
+  `Instance` of `WebAssembly`; and with them `node:repl`, `node:inspector`, `startRemoteDebugger` of `bun:jsc` and a
+  `ShadowRealm`. "fails %s" has a row for each spelling that round 9 reported (`vm.runInThisContext` of a file's text
+  through a default import, `runInNewContext` imported by name, a `require`, an awaited `import()`, `getBuiltinModule`
+  and `import.meta.require` of `node:vm`, `new WASI`, `linkSymbols`, `CFunction` and `ptr` of `bun:ffi`, and each
+  loader of `WebAssembly` given a file's bytes), and "each lookup that verifyRuntimeLookups refuses loads the folder's
+  code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
+  running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
+  source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
+  "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+  `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
+  function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
+  only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and
+  `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`, `process.execve`, and on the prototypes the walk
+  reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise, `Bun.$.Shell`, a `Bun.Terminal` and the page a
+  `Bun.WebView` shows) is the program lookup rule's, not this check's. Look for those in the unminified bundle when a
+  dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
+  outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
+  the table" runs the check on it). A
+  caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
+  Bun carries the name itself: "a name the table holds because Bun carries it loads nothing from the folder the binary
+  starts in" pins both, the bare `node-fetch` and two controls that run the folder's code, `node-fetch/lib/index.js` and
+  a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
+  from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
+  The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
   so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the
