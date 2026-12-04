@@ -1699,3 +1699,287 @@ describe("PatchTool records every file it changed, for code rewind", () => {
     ),
   )
 })
+
+// FU-M3-140: the hunks of one patch apply in order, each to what the earlier ones left. A later hunk on a file an earlier
+// hunk moved away or deleted is refused before anyone is asked, and the approval shows each hunk's change from the text
+// the earlier hunks leave, which is what is written (classes 7 and 8).
+describe("PatchTool hunk order", () => {
+  const patch = (...hunks: string[]) => `*** Begin Patch\n${hunks.join("\n")}\n*** End Patch`
+  const moveCD = "*** Update File: c.txt\n*** Move to: d.txt\n@@\n-c1\n+C1"
+  // The text a diff takes away and the text it leaves: a file of a few lines is all context.
+  const sides = (diff: string) => {
+    const lines = diff.split("\n")
+    const body = lines.slice(lines.findIndex((line) => line.startsWith("@@"))).filter((line) => /^[-+ ]/.test(line))
+    const side = (mark: string) =>
+      body
+        .filter((line) => line[0] === " " || line[0] === mark)
+        .map((line) => `${line.slice(1)}\n`)
+        .join("")
+    return { before: side("-"), after: side("+") }
+  }
+  const rows: ReadonlyArray<{
+    name: string
+    files: Record<string, string>
+    patch: string
+    // What each file holds after the call; undefined means it is not there.
+    expected: Record<string, string | undefined>
+    // For an accepted row, the text each approval entry, in order, shows as the file before its hunk.
+    before?: ReadonlyArray<string>
+    // For an accepted row, the text each result entry, in order, shows as the file after its hunk.
+    after?: ReadonlyArray<string>
+    // What the formatter makes of each file the patch leaves; it changes nothing when left out.
+    format?: (text: string) => string
+    // For a refused row, the path the refusal names.
+    refused?: string
+  }> = [
+    {
+      name: "a move onto d, then an update of d, updates the moved text",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: d.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": undefined, "d.txt": "C1\nC2\n" },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", "C1\nC2\n"],
+    },
+    {
+      name: "a move from c, then an update of c, is refused",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: c.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": "c1\nc2\n", "d.txt": undefined },
+      refused: "c.txt",
+    },
+    {
+      name: "a move from c, then a delete of c, is refused",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Delete File: c.txt"),
+      expected: { "c.txt": "c1\nc2\n", "d.txt": undefined },
+      refused: "c.txt",
+    },
+    {
+      name: "a move onto d, then a delete of d, removes both and shows the moved text removed",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Delete File: d.txt"),
+      expected: { "c.txt": undefined, "d.txt": undefined },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", ""],
+    },
+    {
+      name: "an add of a, then an update of a, updates the added text",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "a1\nA2\n" },
+      before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "a1\nA2\n"],
+    },
+    {
+      // The add keeps the BOM the file has, so the update applies to, and writes, the text with it.
+      name: "an add over a file with a BOM, then an update of it, keeps the BOM",
+      files: { "t.txt": "﻿keep me\n" },
+      patch: patch("*** Add File: t.txt\n+keep me\n+two", "*** Update File: t.txt\n@@\n-two\n+TWO"),
+      expected: { "t.txt": "﻿keep me\nTWO\n" },
+      before: ["keep me\n", "keep me\ntwo\n"],
+      after: ["keep me\ntwo\n", "keep me\nTWO\n"],
+    },
+    {
+      // The update leaves the BOM in the pending text, so the add over it keeps the BOM and shows the text without it.
+      name: "an update of a file with a BOM, then an add over it, keeps the BOM",
+      files: { "t.txt": "﻿keep me\ntwo\n" },
+      patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Add File: t.txt\n+new"),
+      expected: { "t.txt": "﻿new\n" },
+      before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+      after: ["keep me\nTWO\n", "new\n"],
+    },
+    {
+      name: "an update of a file with a BOM, then a delete of it, shows the updated text removed without the BOM",
+      files: { "t.txt": "﻿keep me\ntwo\n" },
+      patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Delete File: t.txt"),
+      expected: { "t.txt": undefined },
+      before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+      after: ["keep me\nTWO\n", ""],
+    },
+    {
+      name: "a delete of a, then an update of a, is refused",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Delete File: a.txt", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "a1\na2\n" },
+      refused: "a.txt",
+    },
+    {
+      name: "a delete of a, then an add of a, leaves the new text",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Delete File: a.txt", "*** Add File: a.txt\n+new"),
+      expected: { "a.txt": "new\n" },
+      // The add follows the delete, so it shows a new file, not the deleted text replaced.
+      before: ["a1\na2\n", ""],
+      after: ["", "new\n"],
+    },
+    {
+      name: "an update of a, then an add of a, shows the updated text replaced",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Add File: a.txt\n+new"),
+      expected: { "a.txt": "new\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "new\n"],
+    },
+    {
+      name: "an add of d, then a move of c onto d, shows the added text replaced",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch("*** Add File: d.txt\n+d1", moveCD),
+      expected: { "c.txt": undefined, "d.txt": "C1\nc2\n" },
+      before: ["", "c1\nc2\n", "d1\n"],
+      after: ["d1\n", "C1\nc2\n", "C1\nc2\n"],
+    },
+    // A move out of a file an earlier hunk wrote removes it, so only the destination is read back after the writes.
+    {
+      name: "an add of a, then a move of a onto b, leaves only b",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": undefined, "b.txt": "a1\nA2\n" },
+      before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "a1\nA2\n"],
+    },
+    {
+      name: "a move of c onto d, then a move of d onto e, leaves only e",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: d.txt\n*** Move to: e.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": undefined, "d.txt": undefined, "e.txt": "C1\nC2\n" },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", "C1\nC2\n"],
+    },
+    {
+      name: "an update of a, then a move of a onto b, leaves only b",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": undefined, "b.txt": "A1\nA2\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "A1\nA2\n"],
+    },
+    {
+      name: "two updates of a apply in order (control)",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": "A1\nA2\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "A1\nA2\n"],
+    },
+    // The formatter runs on what the patch leaves, so only the last hunk writing a file shows the formatted text.
+    {
+      name: "an add of a, then an update of a, shows the formatted text on the update only",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n@@\n-a2\n+x2"),
+      format: (text) => text.toUpperCase(),
+      expected: { "a.txt": "A1\nX2\n" },
+      before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "A1\nX2\n"],
+    },
+    {
+      name: "an add of d, then a move of c onto d, shows the formatted text on the move only",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch("*** Add File: d.txt\n+d1", moveCD),
+      format: (text) => text.toUpperCase(),
+      expected: { "c.txt": undefined, "d.txt": "C1\nC2\n" },
+      before: ["", "c1\nc2\n", "d1\n"],
+      after: ["d1\n", "C1\nC2\n", "C1\nC2\n"],
+    },
+  ]
+
+  for (const row of rows)
+    it.live(row.name, () =>
+      withTempTool((directory, registry) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Promise.all(
+              Object.entries(row.files).map(([name, text]) => fs.writeFile(path.join(directory, name), text)),
+            ),
+          )
+          const format = row.format
+          if (format)
+            formatFile = (file) =>
+              Effect.promise(async () => {
+                await fs.writeFile(file, format(await fs.readFile(file, "utf8")))
+                return true
+              })
+          const result = yield* executeTool(registry, call(row.patch))
+          const held = yield* Effect.promise(() =>
+            Promise.all(
+              Object.keys(row.expected).map((name) =>
+                fs.readFile(path.join(directory, name), "utf8").then(
+                  (text) => [name, text] as const,
+                  () => [name, undefined] as const,
+                ),
+              ),
+            ),
+          )
+          const edit = assertions.find((item) => item.action === "Edit")
+          if (row.refused) {
+            expect(result).toMatchObject({
+              status: "error",
+              error: {
+                message: expect.stringContaining(
+                  `patch verification failed: ${row.refused} was moved or deleted by an earlier hunk of this patch`,
+                ),
+              },
+            })
+            // Refused before anyone is asked, and nothing was written.
+            expect(edit).toBeUndefined()
+            expect(Object.fromEntries(held)).toEqual(row.expected)
+            return
+          }
+          expect(result.status).toBe("completed")
+          expect(Object.fromEntries(held)).toEqual(row.expected)
+          if (!row.before) return
+          const shown = (edit?.metadata?.files ?? []) as ReadonlyArray<{ readonly patch: string }>
+          expect(shown.map((file) => sides(file.patch).before)).toEqual([...row.before])
+          if (result.status !== "completed") return
+          // What a completed patch is drawn from: each hunk's entry shows the text that hunk left.
+          const drawn = (result.metadata?.files ?? []) as ReadonlyArray<{ readonly patch: string }>
+          expect(drawn.map((file) => sides(file.patch).after)).toEqual([...(row.after ?? [])])
+        }),
+      ),
+    )
+
+  // The destination's write is recorded once the moved-away source is skipped, so the session may change it next.
+  it.live(
+    "records the write of a move out of a file an earlier hunk updated, so a following patch of it is allowed",
+    () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => {
+          reset()
+          const source = path.join(tmp.path, "a.txt")
+          return Effect.promise(() => fs.writeFile(source, "a1\na2\n")).pipe(
+            Effect.andThen(
+              withTool(
+                tmp.path,
+                (registry) =>
+                  Effect.gen(function* () {
+                    yield* readNow(sessionID, source)
+                    const moved = yield* executeTool(
+                      registry,
+                      call(
+                        patch(
+                          "*** Update File: a.txt\n@@\n-a1\n+A1",
+                          "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2",
+                        ),
+                      ),
+                    )
+                    expect(moved.status).toBe("completed")
+                    const next = yield* executeTool(
+                      registry,
+                      call(patch("*** Update File: b.txt\n@@\n-A2\n+B2"), "call-patch-next"),
+                    )
+                    expect(next.status).toBe("completed")
+                    expect(yield* exists(source)).toBe(false)
+                    expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "b.txt"), "utf8"))).toBe(
+                      "A1\nB2\n",
+                    )
+                  }),
+                tmp.path,
+                "real",
+              ),
+            ),
+          )
+        },
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+  )
+})
