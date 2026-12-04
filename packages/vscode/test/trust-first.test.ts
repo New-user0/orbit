@@ -7,6 +7,7 @@ import { Controller, type TrustAnswer, type Update } from "../src/controller"
 import type { TrustView } from "../src/protocol"
 import { serve, until } from "./fixture/serve"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { runProgram } from "../../core/test/fixture/run-program"
 
 // trust-first: the chat asks before the first message in any folder that is not trusted, whatever the folder holds, and
 // without an answer of "trust" it starts nothing there: no session, no model request. Against a real `orb serve` that
@@ -163,3 +164,26 @@ for (const row of [
       if (!row.command) expect(text).toContain("Trust it from the banner above or by typing `orb trust` and the folder")
     }
   })
+
+// The same notes for a chat opened in a folder inside a repository: the folder trust is decided for is the
+// repository's, as the server reports it, and that is the one the advice names, not the editor's subfolder (class 3).
+// Mutation: name the editor's own folder instead of the server's (`this.directory`).
+test("the notes for a chat in a subfolder name the folder the server decides trust for", async () => {
+  const repo = await clone("advice-subfolder")
+  await runProgram(["git", "init", "--quiet"], { cwd: repo })
+  const sub = path.join(repo, "sub")
+  await fs.mkdir(sub)
+  const { controller, updates } = chat(main.client, sub, "later")
+
+  await controller.send("hello")
+  await controller.changes("msg_any")
+
+  const notes = updates.flatMap((update) =>
+    update.type === "item" && update.item.type === "note" && update.item.text.includes("is not trusted")
+      ? [update.item.text]
+      : [],
+  )
+  expect(notes).toHaveLength(2)
+  for (const text of notes) expect(text).toContain(`${repo} is not trusted`)
+  for (const text of notes) expect(text).toContain(`Trust it from the banner above or with \`orb trust ${repo}\``)
+})

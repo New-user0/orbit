@@ -179,6 +179,10 @@ describe("global", () => {
       const tmp = await tmpOf(real)
       expect(path.basename(tmp)).toBe("orbit")
       expect(fs.statSync(tmp).isDirectory()).toBe(true)
+      // A base reached through a junction is resolved too, and the folder under it keeps its name.
+      const junction = path.join(root, "tmp-junction")
+      fs.symlinkSync(real, junction, "junction")
+      expect(await tmpOf(junction)).toBe(path.join(real, "orbit"))
       fs.rmSync(root, { recursive: true, force: true })
       return
     }
