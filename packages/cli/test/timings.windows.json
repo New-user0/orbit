@@ -129,6 +129,7 @@
     "test/run-message.test.ts": 165,
     "test/stats.test.ts": 159,
     "test/verify-artifact.test.ts": 151,
+    "test/verify-externals.test.ts": 8382,
     "test/env.test.ts": 141,
     "test/run/context-report.test.ts": 136,
     "test/acp/tool.test.ts": 130,

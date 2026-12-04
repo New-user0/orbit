@@ -118,6 +118,7 @@
     "test/retained-image.test.ts": 121,
     "test/run/context-run.test.ts": 117,
     "test/verify-artifact.test.ts": 114,
+    "test/verify-externals.test.ts": 4174,
     "test/config-overlay-replace.test.ts": 106,
     "test/acp/tool.test.ts": 105,
     "test/stats.test.ts": 102,
