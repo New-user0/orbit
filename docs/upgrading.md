@@ -835,7 +835,7 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 ### A relative name in a path variable is read from the folder you start `orb` in, or not used
 
-Eleven variables name a file, a folder or a program: `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`, `ORBIT_MODELS_PATH`,
+Eleven of Orbit's variables name a file, a folder or a program: `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`, `ORBIT_MODELS_PATH`,
 `ORBIT_CA_CERTS` (a list separated like `PATH`), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`, `TACHYON_CERT_PATH`,
 `ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` name a file or a folder, and `ORBIT_GIT_BASH_PATH` and `ORBIT_PTY_BIN` a
 program. Every `orb` command now reads all eleven before it runs, connects or starts a server.
@@ -863,6 +863,16 @@ program or a bare name looked up on `PATH`: a relative `SHELL` or configured `sh
 `tools/bash`, or on Windows one read from the root of a drive (a name that starts with one backslash) or from a drive's
 folder (`C:tools\bash.exe`), is not used, and the default shell starts instead.
 
+The XDG base folders, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`, are
+not made absolute. As the XDG Base Directory spec says, one that is not an absolute path is now ignored, without a log
+line, and its default is used: `~/.local/share`, `~/.cache`, `~/.config` and `~/.local/state`, and for the terminal
+daemon a folder in the system's temporary folder. On Windows that includes a name that starts with one backslash or
+slash, a drive-relative name such as `C:state`, and the `\\?\` and `\\.\` forms. This holds for Orbit's own data, cache,
+config and state folders, the `service.json` a client looks for, the terminal daemon's folder, the editor keybindings
+file the terminal UI writes on Linux, and the Drive registry. Before, each process read a relative one from the folder
+it started in, so the service, which runs in your home folder, and `orb` started in a project used different folders and
+did not find each other.
+
 Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a folder or a program, with
 its kind", "a relative name of a file or a folder is made absolute against the folder orb started in, and a relative
 program, or anything relative given to orb serve, is not used", "each file of ORBIT_CA_CERTS is made absolute on its
@@ -874,12 +884,19 @@ a file, a folder or a program"; `packages/core/test/config/config-file-base.test
 an absolute explicit file"; `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash
 path is never looked up in the server's folder or started from the session's", "a Git Bash path that is not absolute is
 not used, and Git Bash is found from git instead" and "a Git Bash path that is not absolute is refused with one log
-line".
+line"; for the XDG base folders, `packages/util/test/global-roots.test.ts` "an XDG base folder that is not fully
+absolute is ignored", `packages/util/test/fs-util.test.ts` "FSUtil.fullyAbsolute",
+`packages/client/test/service-file.test.ts` "the client looks for service.json in the state folder the service writes it
+to" and "the Effect and Promise clients discover the service in the home folder when XDG_STATE_HOME is relative",
+`packages/core/test/persistent-pty-daemon.test.ts` "the terminal daemon's folder ignores an XDG_RUNTIME_DIR that is not
+fully absolute", `packages/tui/test/util/terminal-setup.test.ts` "each editor keeps its keybindings where the platform
+puts them" and `packages/simulation/test/manifest.test.ts` "the Drive registry ignores an XDG_STATE_HOME that is not
+fully absolute".
 
 **Affects:** people who set one of these variables to a relative name that they meant to be read from the folder a
 server or a session runs in, people who give `orb serve`, or a server they start without `orb`, a relative one, people
-whose `SHELL` or configured `shell` is a relative path with a folder part, and SDK callers that pass a relative
-`config.file` or `windows.gitbash`.
+whose `SHELL` or configured `shell` is a relative path with a folder part, SDK callers that pass a relative
+`config.file` or `windows.gitbash`, and people who set an XDG base folder to a relative path.
 
 **What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
 
