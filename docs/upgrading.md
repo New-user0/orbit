@@ -5574,7 +5574,8 @@ followed by an update of the new file now works. A hunk that names a file an ear
 or deleted is refused before you are asked, with "was moved or deleted by an earlier hunk of this patch", and nothing is
 written. A delete of the file a move just wrote removes it, and the approval shows the moved text removed. A move out
 of a file an earlier hunk added, updated or moved in completes and leaves only the destination. A file can still be
-added again after it is deleted.
+added again after it is deleted. Once the patch completes, each change on a file shows the text it wrote, and only the
+last change that writes the file shows it as written to disk, after the formatter.
 
 **Affects:** models and scripts that send multi-file patches which touch one file more than once.
 

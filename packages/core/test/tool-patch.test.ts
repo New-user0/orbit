@@ -1725,6 +1725,10 @@ describe("PatchTool hunk order", () => {
     expected: Record<string, string | undefined>
     // For an accepted row, the text each approval entry, in order, shows as the file before its hunk.
     before?: ReadonlyArray<string>
+    // For an accepted row, the text each result entry, in order, shows as the file after its hunk.
+    after?: ReadonlyArray<string>
+    // What the formatter makes of each file the patch leaves; it changes nothing when left out.
+    format?: (text: string) => string
     // For a refused row, the path the refusal names.
     refused?: string
   }> = [
@@ -1734,6 +1738,7 @@ describe("PatchTool hunk order", () => {
       patch: patch(moveCD, "*** Update File: d.txt\n@@\n-c2\n+C2"),
       expected: { "c.txt": undefined, "d.txt": "C1\nC2\n" },
       before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", "C1\nC2\n"],
     },
     {
       name: "a move from c, then an update of c, is refused",
@@ -1755,6 +1760,7 @@ describe("PatchTool hunk order", () => {
       patch: patch(moveCD, "*** Delete File: d.txt"),
       expected: { "c.txt": undefined, "d.txt": undefined },
       before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", ""],
     },
     {
       name: "an add of a, then an update of a, updates the added text",
@@ -1762,6 +1768,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n@@\n-a2\n+A2"),
       expected: { "a.txt": "a1\nA2\n" },
       before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "a1\nA2\n"],
     },
     {
       // The add keeps the BOM the file has, so the update applies to, and writes, the text with it.
@@ -1770,6 +1777,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Add File: t.txt\n+keep me\n+two", "*** Update File: t.txt\n@@\n-two\n+TWO"),
       expected: { "t.txt": "﻿keep me\nTWO\n" },
       before: ["keep me\n", "keep me\ntwo\n"],
+      after: ["keep me\ntwo\n", "keep me\nTWO\n"],
     },
     {
       // The update leaves the BOM in the pending text, so the add over it keeps the BOM and shows the text without it.
@@ -1778,6 +1786,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Add File: t.txt\n+new"),
       expected: { "t.txt": "﻿new\n" },
       before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+      after: ["keep me\nTWO\n", "new\n"],
     },
     {
       name: "an update of a file with a BOM, then a delete of it, shows the updated text removed without the BOM",
@@ -1785,6 +1794,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Delete File: t.txt"),
       expected: { "t.txt": undefined },
       before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+      after: ["keep me\nTWO\n", ""],
     },
     {
       name: "a delete of a, then an update of a, is refused",
@@ -1800,6 +1810,7 @@ describe("PatchTool hunk order", () => {
       expected: { "a.txt": "new\n" },
       // The add follows the delete, so it shows a new file, not the deleted text replaced.
       before: ["a1\na2\n", ""],
+      after: ["", "new\n"],
     },
     {
       name: "an update of a, then an add of a, shows the updated text replaced",
@@ -1807,6 +1818,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Add File: a.txt\n+new"),
       expected: { "a.txt": "new\n" },
       before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "new\n"],
     },
     {
       name: "an add of d, then a move of c onto d, shows the added text replaced",
@@ -1814,6 +1826,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Add File: d.txt\n+d1", moveCD),
       expected: { "c.txt": undefined, "d.txt": "C1\nc2\n" },
       before: ["", "c1\nc2\n", "d1\n"],
+      after: ["d1\n", "C1\nc2\n", "C1\nc2\n"],
     },
     // A move out of a file an earlier hunk wrote removes it, so only the destination is read back after the writes.
     {
@@ -1822,6 +1835,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
       expected: { "a.txt": undefined, "b.txt": "a1\nA2\n" },
       before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "a1\nA2\n"],
     },
     {
       name: "a move of c onto d, then a move of d onto e, leaves only e",
@@ -1829,6 +1843,7 @@ describe("PatchTool hunk order", () => {
       patch: patch(moveCD, "*** Update File: d.txt\n*** Move to: e.txt\n@@\n-c2\n+C2"),
       expected: { "c.txt": undefined, "d.txt": undefined, "e.txt": "C1\nC2\n" },
       before: ["c1\nc2\n", "C1\nc2\n"],
+      after: ["C1\nc2\n", "C1\nC2\n"],
     },
     {
       name: "an update of a, then a move of a onto b, leaves only b",
@@ -1836,6 +1851,7 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
       expected: { "a.txt": undefined, "b.txt": "A1\nA2\n" },
       before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "A1\nA2\n"],
     },
     {
       name: "two updates of a apply in order (control)",
@@ -1843,6 +1859,26 @@ describe("PatchTool hunk order", () => {
       patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n@@\n-a2\n+A2"),
       expected: { "a.txt": "A1\nA2\n" },
       before: ["a1\na2\n", "A1\na2\n"],
+      after: ["A1\na2\n", "A1\nA2\n"],
+    },
+    // The formatter runs on what the patch leaves, so only the last hunk writing a file shows the formatted text.
+    {
+      name: "an add of a, then an update of a, shows the formatted text on the update only",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n@@\n-a2\n+x2"),
+      format: (text) => text.toUpperCase(),
+      expected: { "a.txt": "A1\nX2\n" },
+      before: ["", "a1\na2\n"],
+      after: ["a1\na2\n", "A1\nX2\n"],
+    },
+    {
+      name: "an add of d, then a move of c onto d, shows the formatted text on the move only",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch("*** Add File: d.txt\n+d1", moveCD),
+      format: (text) => text.toUpperCase(),
+      expected: { "c.txt": undefined, "d.txt": "C1\nC2\n" },
+      before: ["", "c1\nc2\n", "d1\n"],
+      after: ["d1\n", "C1\nC2\n", "C1\nC2\n"],
     },
   ]
 
@@ -1855,6 +1891,13 @@ describe("PatchTool hunk order", () => {
               Object.entries(row.files).map(([name, text]) => fs.writeFile(path.join(directory, name), text)),
             ),
           )
+          const format = row.format
+          if (format)
+            formatFile = (file) =>
+              Effect.promise(async () => {
+                await fs.writeFile(file, format(await fs.readFile(file, "utf8")))
+                return true
+              })
           const result = yield* executeTool(registry, call(row.patch))
           const held = yield* Effect.promise(() =>
             Promise.all(
@@ -1886,6 +1929,10 @@ describe("PatchTool hunk order", () => {
           if (!row.before) return
           const shown = (edit?.metadata?.files ?? []) as ReadonlyArray<{ readonly patch: string }>
           expect(shown.map((file) => sides(file.patch).before)).toEqual([...row.before])
+          if (result.status !== "completed") return
+          // What a completed patch is drawn from: each hunk's entry shows the text that hunk left.
+          const drawn = (result.metadata?.files ?? []) as ReadonlyArray<{ readonly patch: string }>
+          expect(drawn.map((file) => sides(file.patch).after)).toEqual([...(row.after ?? [])])
         }),
       ),
     )
