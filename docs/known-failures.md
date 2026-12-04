@@ -405,6 +405,22 @@ it:
   now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
   `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
   ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+- core `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the real path' (Windows core 2/3
+  of run 47350782541, 10 s, where every other row of its group took 0.25 to 1.6 s): the same cause as the row above.
+  The row read the plugin folder's short path from a `powershell -NoProfile` child with a COM object, and that child
+  was still running when the row's 10 s ran out ("killed 1 dangling process"). It now takes the folder's short name
+  from `packages/core/test/fixture/short-name.ts`, and so does 'the 8.3 short name of the file' row of
+  `config/config-trust.test.ts`, which read it the same way inside its 5 s default. Here, ten runs each: PowerShell
+  322 to 495 ms, cmd.exe 14 to 47 ms; both rows passed 20 runs of `--rerun-each 20` with 2 workers. The supervisor
+  row still spells a real short path (`LONGPL~1`) and fails when its block is dropped.
+- vscode `diff-review.test.ts` 'answers from a review tab > saving the file as it was read is a reject and the tab
+  closes' (Windows vscode of run 47365804018, 59.6 s against its 60 s, after 1.8 s in run 47360586216 on the same
+  source): no question reached the chat within the 30 s `question()` waits, and 29.6 s went before that wait. The rows
+  'saving the proposal ...' (12.0 s, 2.8 s before) and 'tabs the extension closes ...' (28.5 s, 2.4 s before) were slow in
+  the same run and passed. The runner trace shows no load: the processor at 6 to 24 % and no paging from 15:55:40 to
+  15:56:23, while the other worker ran its files at their usual speed. No cause found: the file passed `--rerun-each 4` here (4 runs,
+  356 rows). `asked` now fails with every update the chat saw, so a recurrence says whether the
+  prompt was sent, admitted, failed or still busy.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late

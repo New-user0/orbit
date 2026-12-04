@@ -9,6 +9,7 @@ import {
 } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
+import { trustCommand } from "@orbit/util/trust-advice"
 import path from "node:path"
 import type { FileChange, FormRequest, Item, Mode, Model, Todo, TrustView, WorkflowAgent } from "./protocol.js"
 import type { Folders, Outcome } from "./review.js"
@@ -209,14 +210,17 @@ export class Controller {
         tone: "error",
       })
     // Nothing starts in a folder that is not trusted: no session, and no request to the model (trust-first, class 12).
-    // The server would refuse it too, with the same words.
-    if (this.status?.trusted !== true)
+    // The server would refuse it too. The chat's folder is the editor's, which need not be the one a person's terminal
+    // is in, so the advice names it (`trustCommand`, class 3).
+    if (this.status?.trusted !== true) {
+      const directory = this.status?.directory ?? this.directory
       return this.update({
         type: "note",
         id: `trust:${crypto.randomUUID()}`,
-        text: `${plain(this.status?.directory ?? this.directory)} is not trusted, so the message was not sent: nothing a folder holds is read, and no work starts there, until it is trusted. Trust it from the banner above or with \`orb trust\`, then send it again.`,
+        text: `${plain(directory)} is not trusted, so the message was not sent: nothing a folder holds is read, and no work starts there, until it is trusted. Trust it from the banner above or ${trustCommand(directory)}, then send it again.`,
         tone: "error",
       })
+    }
     const sessionID = this.session ?? (await this.create())
     // The editor context goes first, with no description so no client draws it, and without resuming so the prompt
     // below starts the work. One that cannot be admitted, or not soon enough, costs only itself.
@@ -367,7 +371,7 @@ export class Controller {
     if (status?.trusted === true) return true
     this.note(
       status
-        ? `${plain(status.directory)} is not trusted, so nothing in it is read or changed. Trust it from the banner above or with \`orb trust\`.`
+        ? `${plain(status.directory)} is not trusted, so nothing in it is read or changed. Trust it from the banner above or ${trustCommand(status.directory)}.`
         : "The server's trust could not be reached, so nothing was read or changed. Try again in a moment.",
       "error",
     )
