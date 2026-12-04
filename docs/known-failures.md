@@ -403,6 +403,14 @@ it:
   now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
   `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
   ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+- core `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the real path' (Windows core 2/3
+  of run 47350782541, 10 s, where every other row of its group took 0.25 to 1.6 s): the same cause as the row above.
+  The row read the plugin folder's short path from a `powershell -NoProfile` child with a COM object, and that child
+  was still running when the row's 10 s ran out ("killed 1 dangling process"). It now takes the folder's short name
+  from `packages/core/test/fixture/short-name.ts`, and so does 'the 8.3 short name of the file' row of
+  `config/config-trust.test.ts`, which read it the same way inside its 5 s default. Here, ten runs each: PowerShell
+  322 to 495 ms, cmd.exe 14 to 47 ms; both rows passed 20 runs of `--rerun-each 20` with 2 workers. The supervisor
+  row still spells a real short path (`LONGPL~1`) and fails when its block is dropped.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late
