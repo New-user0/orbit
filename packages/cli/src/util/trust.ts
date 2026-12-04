@@ -1,6 +1,7 @@
 import { ClientError, type OrbitClient, type TrustStatus } from "@orbit/client/promise"
 import { plain } from "@orbit/flow/plain"
 import { shellArgument } from "@orbit/util/shell-argument"
+import { trustCommand } from "@orbit/util/trust-advice"
 import { Effect } from "effect"
 import { EOL } from "node:os"
 import path from "node:path"
@@ -259,15 +260,6 @@ export function heldLines(directory: string, items: ReadonlyArray<Withheld>) {
   const width = Math.max(...named.map((item) => item.name.length))
   return named.map((item) => `  ${item.name.padEnd(width)}  ${item.kinds}`)
 }
-
-/**
- * How to trust a folder other than the one the command started in: the command that names it, or, when no quoting makes
- * its name safe to paste, the words to type, because a shell could act on the name (class 9).
- */
-const trustCommand = (folder: string) =>
-  quoted(folder) === undefined
-    ? "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
-    : `with \`orb trust ${quoted(folder)}\``
 
 /** A folder as a shell takes it as one argument, or undefined when it cannot be quoted so that no shell expands it. */
 export const quoted = (folder: string) => shellArgument(folder)
