@@ -2233,14 +2233,25 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   drive-relative cwd only from the session's folder, never the server's own on that drive" (Windows: the session is on a
   `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
 - The advice of a refusal names the folder it refuses unless that folder is the one a bare `orb trust` trusts: the
-  folder the command started in, resolved (`directory()` in `packages/cli/src/util/trust.ts`). A refused folder that is
+  folder the command started in (`directory()` in `packages/cli/src/util/trust.ts`), with its `.` and `..` segments
+  resolved. A start folder reached through a link or spelled in another letter case is not resolved further, so its
+  refusal may name the folder instead, which is still advice that trusts the refused folder. A refused folder that is
   another one, such as the folder of a session that lives elsewhere or the folder `orb session import --directory`
   names, gets `orb trust` with that folder, quoted by `shellArgument`; a name no quoting makes safe gets no command to
   paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts` 'every door names the refused folder in its advice
   only when it is not the start folder' (`run --session`, `loop -s` and `session import --directory`, each from another
-  folder and from the start folder as PWD spells it), 'the refusal for a session elsewhere names that folder in its
-  advice', 'a folder no quoting makes safe gets no command' and the control 'the refusal in the start folder keeps orb
-  trust'.
+  folder and from the start folder spelled with a trailing `/./`), 'the refusal for a session elsewhere names that
+  folder in its advice', 'a folder no quoting makes safe gets no command' and the control 'the refusal in the start
+  folder keeps orb trust'.
+- Every other refusal that can name a folder a person's shell need not be in says how to trust that folder with the same
+  words (`trustCommand` and `untrustedMessage` in `packages/util/src/trust-advice.ts`): the server's
+  `UntrustedFolderError` for work refused in a folder, such as a session created in or moved to another one, ACP's for
+  the folder an editor opens, and the session move tool's for its destination. Proof:
+  `packages/util/test/trust-advice.test.ts` (a plain name, a name with a space and a name with a terminal escape),
+  `packages/server/test/trust-error.test.ts`, `packages/cli/test/acp/trust-first.test.ts` 'the refusal of an editor's
+  folder with a plain name / with a name with a terminal escape names it in its advice only when it is safe to paste'
+  and `packages/core/test/plugin/move-spellings.test.ts` (the destination's name, quoted off Windows and not quotable on
+  Windows).
 - Orbit's temporary folder is named for one user: the system's temporary folder is shared off Windows, so Orbit's folder
   there is `orbit-<uid>`, made with mode 0700 when Orbit creates it, and only the shared base is resolved through links,
   so the path Orbit reports is the per-user name (`packages/util/src/global.ts`; proof:
@@ -2250,6 +2261,17 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   removal (`SessionScratchpad.foreignFolder`, proof: `packages/core/test/session-scratchpad.test.ts` 'a scratchpad
   remove does not follow a link at the sessions folder or at a session folder' and, off Windows, 'a folder on the way
   that is another user's is refused').
+- No layer below `Global` resolves that folder through a link again (class 4). `Agent` writes Orbit's own allows for the
+  temporary folder and the scratchpads for the folder as named, and `Permission` does not respell a place a link at it
+  leads to as a place in it, for the person's rules either, so a link planted at `<tmp>/orbit-<uid>` makes no file where
+  it leads a place of Orbit's. Proof: `packages/core/test/permission-scratchpad.test.ts` 'a link at the temporary folder
+  makes no file where it leads a place of Orbit's' and 'a link at the temporary folder does not carry the person's allow
+  for it to where it leads', with 'a plain temporary folder, the control, allows its own scratchpad and nothing outside
+  it' (a symlink off Windows, a junction on Windows). `fs.write` stages a file in the temporary folder without a grant
+  only while `Global.ownFolder` finds it a folder that is not a link and, off Windows, the user's own; proof:
+  `packages/server/test/fs.test.ts` 'a write into a temporary folder that is a link is decided by the folder it lands
+  in', with 'a write into a temporary folder that is a plain folder needs no grant'. The ownership half cannot be tested
+  without a second user.
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**

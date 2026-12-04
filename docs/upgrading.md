@@ -980,6 +980,12 @@ are real folders, not links, and on Linux and macOS the first two are yours; oth
 server logs one warning that names the folder. The idle-session cleanup checks the temporary folder and its `sessions`
 folder the same way before it removes any scratchpad. Windows keeps `orbit` under your own temporary folder.
 
+Orbit's own allows for that folder, which let an agent reach it and edit in a session's scratchpad without a question,
+are written for the folder as it is named and no longer for wherever a link at that name leads, and a rule you write for
+the folder no longer reaches where such a link leads either. A file a client stages there with `fs.write` needs no grant
+only while the folder is a real folder and, on Linux and macOS, yours; otherwise the write is decided by the folder it
+lands in, as any other write is.
+
 **Affects:** Linux and macOS users, and scripts that look for scratchpads under `<tmp>/orbit`.
 
 **What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
@@ -2591,10 +2597,19 @@ When a headless command stops because a folder that is not the one it started in
 `orb loop -s` names, or the one that `orb session import --directory` names. Before, the advice said a bare
 `orb trust`, which trusts the folder the command started in, not the one that was refused. When no quoting makes the
 folder's name safe to paste, the advice says to type `orb trust` and the folder, and prints the name only with its
-control characters written out. A refusal for the folder the command started in, however the shell spells it, still
-says a bare `orb trust`.
+control characters written out. A refusal for the folder the command started in, even when the shell spells it with
+`.` or `..` segments, still says a bare `orb trust`. The start folder is compared as the shell spells it, with only those
+segments resolved, so a start folder reached through a link, or spelled in another letter case, may get the command that
+names the folder instead, which trusts the same folder.
 
-**Affects:** people who run a session from a folder other than its own, or import one into another folder.
+The refusals that every client shows for a folder the server checks now name the folder in the same way: work refused
+in a folder that is not trusted, such as a session created in or moved to another folder, a folder an editor opens
+through ACP, and the session move tool's refusal of its destination. Before, each said a bare `orb trust`, which trusts
+the folder your shell is in. A home directory or a filesystem root that an editor opens through ACP now gets the
+refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of `orb trust`.
+
+**Affects:** people who run a session from a folder other than its own, or import one into another folder, editors
+that open a folder through ACP, and clients that show the server's refusal text.
 
 **What to do:** Nothing.
 

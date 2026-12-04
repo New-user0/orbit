@@ -450,8 +450,9 @@ describe("system prompt keys", () => {
   )
 
   // FU-M4-154 (class 7): only a source that is gone makes a fork a fresh main conversation. A lookup of the source that
-  // fails for another reason says nothing about it, so the answer is "not known", as it is for the fork itself, and each
-  // caller keeps the baseline it has.
+  // fails for another reason says nothing about it, so the answer is "not known", as it is for the fork itself. Each
+  // caller reads "not known" its own way: prompt-config leaves the system_prompt keys off for that request, and
+  // subagent-prompt takes the session for one that is not a subagent. Neither remembers an earlier answer (FU-M6-010).
   const forkLookup = (host: Effect.Success<ReturnType<typeof setup>>["host"], fork: Session.Info, failing?: Session.ID) => ({
     session: {
       ...host.session,
