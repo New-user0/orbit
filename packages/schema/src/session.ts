@@ -53,7 +53,10 @@ export const Info = Schema.Struct({
   location: Location.Ref,
   subpath: RelativePath.pipe(optional),
   metadata: Metadata.pipe(optional),
-  /** Evaluated after the agent's rules; the last matching rule wins. */
+  /**
+   * The session's own rules, decided as one list in which the last matching rule wins. A deny or an ask that the
+   * agent's rules or a config document wrote holds over them, and an allow here lifts only a question no rule wrote.
+   */
   permissions: Permission.Ruleset.pipe(optional),
   /**
    * The permission mode kept for the session. Plan is never kept here: it is the plan agent. A subagent session follows

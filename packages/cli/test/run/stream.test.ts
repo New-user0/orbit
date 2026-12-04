@@ -172,11 +172,19 @@ test("a notebook edit through a link carries the link on the permission request"
 }, 240_000)
 
 test("always saves the rule, so the same write asks nothing the second time", async () => {
-  const name = "always.txt"
-  await scripted([write(name), "first done", write(name), "second done"], async (own, home) => {
-    const run = controller(home, own)
+  // An "always" lifts only the question nobody wrote, so the write goes to a folder outside a project of its own, which has
+  // none of the shared workspace's written `edit` ask: the default question for that folder is the one asked.
+  const project = path.join(root, "always-project")
+  const file = path.join(root, "always-outside", "always.txt")
+  await fs.mkdir(project, { recursive: true })
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const outside = { tool: { name: "Write", input: { file_path: file, content: "written" } } }
+  await scripted([outside, "first done", outside, "second done"], async (own, home) => {
+    const run = controller(home, own, [], project)
     run.send({ type: "user", text: "write it" })
     const ask = await run.until((line) => line.type === "permission_request")
+    expect(ask.line.request.action).toBe("external_directory")
+    expect(ask.line.request.save?.length).toBeGreaterThan(0)
     run.send({ type: "permission_reply", requestID: ask.line.request.id, decision: "always" })
     const first = await run.until((line) => line.type === "result", ask.next)
     run.send({ type: "user", text: "write it again" })
@@ -186,6 +194,7 @@ test("always saves the rule, so the same write asks nothing the second time", as
 
     expect(run.lines.filter((line) => line.type === "permission_request")).toHaveLength(1)
     expect(results(run.lines).map((line) => line.result)).toEqual(["first done", "second done"])
+    expect(await Bun.file(file).text()).toBe("written")
   })
 }, 240_000)
 

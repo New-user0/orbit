@@ -103,8 +103,8 @@ at all, when the workflow or suite brings code, commands, approvals or agents th
   `permissions`.
 - **A YAML workflow, or a YAML or JSON suite, that names an agent:** the `agent` of an agent or verify node, of a
   verify node's `judge` or of a member of a team, or the `agent` of a suite task's `judge`. It runs that node as one of
-  your agents, and an agent's own rules are added after your global rules, so the file could pick an agent whose rules
-  allow what yours ask about; see [Permissions](#permissions). The refusal lists each one with the agent as written, a
+  your agents, and an agent's own rules decide over Orbit's built-in ones and over the question no rule wrote, so the
+  file could pick an agent whose rules allow what your other agents are asked about; see [Permissions](#permissions). The refusal lists each one with the agent as written, a
   `judge` as `node/judge` and a team member as `team/member`. A value that is a template, such as `{{plan.text}}`,
   counts as well, because it is filled in when the node starts. A file that names none runs as before, and `orb flow replay`
   is not stopped, because a replay answers every node from the recording and opens no session.
@@ -259,8 +259,11 @@ The commands of `check` nodes and of `checks` are not agent actions, so no permi
 that is not trusted is stopped from running them instead; see the same note.
 
 Which agent runs a node decides which rules apply to it, and a file can choose. The `agent` of a node, of a team member
-and of a `judge`, in a workflow or in a suite task, names one of your agents. An agent's own rules are added after your
-global rules, and the last rule that matches wins. So if you gave an agent rules that allow what your global rules ask
+and of a `judge`, in a workflow or in a suite task, names one of your agents. An agent's own rules (its
+`agents.<id>.permissions` entries) come after Orbit's built-in rules for that agent, and the last of them that matches
+wins, so they can allow what a built-in rule asks about, such as reading a `.env` file. An allow among them also lifts
+the question no rule wrote, such as the one for a folder outside the project. A deny or an ask in your top-level
+`permissions` holds whichever agent runs. So if you gave an agent rules that allow what your other agents are asked
 about, a workflow or suite that names it gets those actions done without asking, and the run's rejection of what is
 asked never comes into play. With Orbit's default rules every agent allows the same, so nothing changes unless you gave
 one agent wider rules than the rest.

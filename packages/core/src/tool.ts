@@ -75,7 +75,12 @@ type Data = {
 
 export interface Interface extends State.Transformable<Editor> {
   readonly list: () => Effect.Effect<ReadonlyArray<Tool.Info & { readonly id: string }>>
-  readonly snapshot: (permissions?: Permission.Ruleset) => Effect.Effect<Snapshot>
+  /**
+   * The tools offered to one session for one step: those its rules leave enabled and, of those that say when they are
+   * available (`Tool.Options.available`), the ones available to `sessionID`. A snapshot made for no session offers no tool
+   * that says when it is available.
+   */
+  readonly snapshot: (permissions?: Permission.Ruleset, sessionID?: SessionSchema.ID) => Effect.Effect<Snapshot>
   /**
    * Checks where a web request to `host` may go, with the settings of `fetch` in Code Mode, and answers with the addresses
    * it must connect to instead of the host (none for a host that is an address). Resolving a name is a request to the
@@ -422,13 +427,20 @@ const layer = Layer.effect(
       reload: state.reload,
       resolveWeb: resolve,
       list: () => Effect.sync(() => Array.from(state.get().tools.values())),
-      snapshot: Effect.fn("Tool.snapshot")((permissions) =>
-        Effect.sync(() => {
+      snapshot: Effect.fn("Tool.snapshot")((permissions, sessionID) =>
+        Effect.gen(function* () {
           const data = state.get()
           const active = new Map<string, Tool.Info>()
           const rules = permissions ?? []
           for (const [name, tool] of data.tools) {
             if (whollyDisabled(tool.options?.permission ?? name, rules)) continue
+            const offered = availableTo(tool, sessionID)
+            if (Result.isFailure(offered))
+              yield* Effect.logError("Hiding a tool whose availability could not be read", {
+                name,
+                error: offered.failure,
+              })
+            if (!Result.getOrElse(offered, () => false)) continue
             active.set(name, tool)
           }
           const exposed = Map.groupBy(active, ([, tool]) => ToolTraits.exposure(tool))
@@ -538,6 +550,16 @@ const layer = Layer.effect(
   }),
 )
 
+// Whether a tool is offered to the session: one that does not say when it is available always is, and one that does is
+// offered only when its predicate answers exactly `true` for that session. A predicate that throws is a failure, which
+// hides the tool too.
+function availableTo(tool: Tool.Info, sessionID: SessionSchema.ID | undefined) {
+  const available = tool.options?.available
+  if (available === undefined) return Result.succeed(true)
+  if (sessionID === undefined) return Result.succeed(false)
+  return Result.try({ try: () => available(sessionID) === true, catch: (cause) => String(cause) })
+}
+
 const whollyDisabled = (action: string, rules: Permission.Ruleset) => {
   const rule = rules.findLast((rule) => Permission.actionMatches(action, rule.action))
   return rule?.resource === "*" && rule.effect === "deny"
@@ -627,6 +649,8 @@ function registrationError(tool: Tool.Info) {
   // tool is refused here, with one log line, like any other invalid registration.
   if (tool.validate !== undefined && typeof tool.validate !== "function")
     return new RegistrationError({ name: id, message: `Invalid tool validate ${id}: validate must be a function` })
+  if (tool.options?.available !== undefined && typeof tool.options.available !== "function")
+    return new RegistrationError({ name: id, message: `Invalid tool available ${id}: available must be a function` })
   return undefined
 }
 

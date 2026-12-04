@@ -289,7 +289,8 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("merges session rules after agent rules and before saved approvals", () =>
+  // The session's rules are a list of their own, and a saved approval lifts neither its deny nor its ask (permissions-3).
+  it.effect("holds a session's deny and ask over the agent's allow and a saved approval", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
       const { db } = yield* Database.Service
@@ -313,7 +314,7 @@ describe("Permission", () => {
       yield* setSession([{ action: "bash", resource: "*", effect: "deny" }])
       expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "deny" })
       yield* setSession([{ action: "bash", resource: "*", effect: "ask" }])
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "allow" })
+      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "ask" })
     }),
   )
 
@@ -874,7 +875,8 @@ describe("Permission for a place a link leads out to", () => {
     return {
       rules: [
         { action: "*", resource: "*", effect: "allow" },
-        { action: "external_directory", resource: "*", effect: "ask" },
+        // Every agent's default question for a place outside the project, as `Agent.Info.default` gives it.
+        Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" }),
         ...Agent.folders(global),
       ] satisfies Permission.Ruleset,
       places: [
@@ -992,6 +994,32 @@ describe("Permission for a place a link leads out to", () => {
           }),
         ),
       ).toMatchObject({ effect: "allow" })
+    }),
+  )
+
+  // A resource that leads to two places, one under only the default question and one under a person's ask, is asked as
+  // the person's ask, whichever place comes first, so the question is theirs and offers no "always" (permissions-3).
+  // Mutation: let the first place's ask decide (the stage then reads default).
+  it.effect("asks a resource whose places meet the default question and a person's ask as the person's", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" }),
+        { action: "external_directory", resource: "/secret/*", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const result = yield* service.check(
+        assertion({
+          action: "external_directory",
+          resources: ["/link/*"],
+          leads: { "/link/*": ["/plain/x", "/secret/x"] },
+        }),
+      )
+      expect({ effect: result.effect, stage: result.stage, resource: result.rule?.resource }).toEqual({
+        effect: "ask",
+        stage: "explicit-ask",
+        resource: "/secret/*",
+      })
     }),
   )
 })
@@ -2093,11 +2121,11 @@ describe("Permission.denied", () => {
       const service = yield* Permission.Service
       expect(yield* service.denied(edit())).toBe(true)
       expect(yield* service.denied(edit({ probe: true }))).toBe(false)
-      // The same rule written by the person, or a copy of the mode's, still denies the probe.
+      // The same rule written by the person still denies the probe, while a copy of the mode's keeps its mark (FU-M1-027).
       yield* setRules([{ action: "Edit", resource: "*", effect: "deny" }])
       expect(yield* service.denied(edit({ probe: true }))).toBe(true)
       yield* setRules([{ ...Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }) }])
-      expect(yield* service.denied(edit({ probe: true }))).toBe(true)
+      expect(yield* service.denied(edit({ probe: true }))).toBe(false)
       // The mode's rule beside the person's deny of one file: the file stays denied.
       yield* setRules([
         Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }),

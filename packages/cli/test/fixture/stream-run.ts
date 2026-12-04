@@ -20,8 +20,10 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-export const controller = (home: string, own: Parameters<typeof start>[1], args: string[] = []) =>
-  start(home, own, { args, workspace })
+// `at` is the folder the run starts in: the shared workspace, whose config asks about every write, unless a row needs
+// another.
+export const controller = (home: string, own: Parameters<typeof start>[1], args: string[] = [], at = workspace) =>
+  start(home, own, { args, workspace: at })
 
 export const write = (name: string, extra: Record<string, unknown> = {}) => ({
   tool: { name: "Write", input: { file_path: path.join(workspace, name), content: "written", ...extra } },

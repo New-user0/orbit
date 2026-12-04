@@ -383,6 +383,22 @@ jobs:
           if ($trace) { $trace | Stop-Process -ErrorAction SilentlyContinue }
           if (-not $trace) { "::warning::The runner trace ended before the tests did." }
           "Runner trace: $(@(Get-Content "$env:RUNNER_TEMP\trace.csv" -ErrorAction SilentlyContinue).Count) lines"
+          # The samples name a stall but not who caused it: in cli 5/6 of run 47346128474, C: stayed busy with requests
+          # queued for four minutes while the processor idled, and every program the tests started then was late. The
+          # processes still running, with what each has read and written (all I/O) since it started, and Defender's
+          # state, are kept beside the samples, so a stall that lasts names the service behind it. Neither can fail the job.
+          & {
+            "Processes still running, by bytes read since they started:"
+            try {
+              Get-CimInstance Win32_Process -ErrorAction Stop | Sort-Object ReadTransferCount -Descending |
+                Select-Object -First 25 Name, ProcessId, ParentProcessId, CreationDate, ReadTransferCount,
+                WriteTransferCount, PageFaults | Format-Table -AutoSize | Out-String -Width 300
+            } catch { "Process list: $($_.Exception.Message)" }
+            try {
+              Get-MpComputerStatus -ErrorAction Stop | Format-List RealTimeProtectionEnabled, OnAccessProtectionEnabled,
+                AntivirusSignatureLastUpdated, QuickScanStartTime, FullScanStartTime | Out-String -Width 300
+            } catch { "Defender status: $($_.Exception.Message)" }
+          } | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.txt"
       - name: Upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -407,7 +423,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: trace-windows-${{ matrix.package }}${{ matrix.part }}
-          path: ${{ runner.temp }}/trace.csv
+          path: |
+            ${{ runner.temp }}/trace.csv
+            ${{ runner.temp }}/trace-processes.txt
           if-no-files-found: warn
           retention-days: 7
       - name: Check timings
