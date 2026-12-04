@@ -18,6 +18,7 @@ import { Hash } from "@orbit/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject } from "./project/sql.js"
 import { WorkspaceTrust } from "./workspace-trust.js"
+import { WorktreeFollow } from "./worktree/follow.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -154,13 +155,12 @@ const layer = Layer.effect(
         if (announcing.has(key)) continue
         announcing.add(key)
         yield* Effect.gen(function* () {
-          const stored = yield* db
+          const fresh = !(yield* db
             .select({ directory: WorktreeTable.directory })
             .from(WorktreeTable)
             .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
             .get()
-            .pipe(Effect.orDie)
-          if (stored) return
+            .pipe(Effect.orDie))
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
@@ -185,30 +185,49 @@ const layer = Layer.effect(
               return (yield* fs.resolve(path.dirname(found[0]))) === directory
             }),
           )
-          // One event for each ID the folder had before, in one transaction, so the sessions under every one of them follow.
+          // One move for each ID the folder had before. The row says once that this folder is this project, but the
+          // moves do not wait for it: whatever brought the folder back to a name it had a row under (a remote removed
+          // again, trust taken back and given again, a repository made again), the sessions made under another of its
+          // names in between follow it. A move is published, in one transaction with the others, only when it moves a
+          // session, which `WorktreeFollow.sessions` answers as the projector does; the first goes with a new row as well.
+          const first = {
+            projectID: item.projectID,
+            directory: item.directory,
+            previous: project.previous ?? ID.global,
+            ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
+          }
+          const [head, ...rest] = yield* Effect.filter(
+            [
+              first,
+              ...(project.earlier ?? []).map((previous) => ({
+                projectID: item.projectID,
+                directory: item.directory,
+                previous,
+              })),
+            ],
+            (move) =>
+              move === first && fresh
+                ? Effect.succeed(true)
+                : WorktreeFollow.sessions(db, move).pipe(Effect.map((sessions) => sessions.length > 0)),
+          )
+          if (!head) return
           yield* bus.publishAll([
             [
               Worktree.Event.Resolved,
-              {
-                projectID: item.projectID,
-                directory: item.directory,
-                previous: project.previous ?? ID.global,
-                ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
-              },
-              {
-                commit: () =>
-                  db
-                    .insert(WorktreeTable)
-                    .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                    .onConflictDoNothing()
-                    .run()
-                    .pipe(Effect.orDie, Effect.asVoid),
-              },
+              head,
+              head === first && fresh
+                ? {
+                    commit: () =>
+                      db
+                        .insert(WorktreeTable)
+                        .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                        .onConflictDoNothing()
+                        .run()
+                        .pipe(Effect.orDie, Effect.asVoid),
+                  }
+                : undefined,
             ],
-            ...(project.earlier ?? []).map(
-              (previous) =>
-                [Worktree.Event.Resolved, { projectID: item.projectID, directory: item.directory, previous }] as const,
-            ),
+            ...rest.map((move) => [Worktree.Event.Resolved, move] as const),
           ])
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
@@ -359,7 +378,9 @@ const layer = Layer.effect(
             Effect.map((items) => [canonical, ...items.map((item) => item.directory)]),
           ),
       )
-      const made = git.filter((row, index) => !listed[index].some((directory) => Hash.fast(`directory:${directory}`) === row.id))
+      const made = git.filter(
+        (row, index) => !listed[index].some((directory) => Hash.fast(`directory:${directory}`) === row.id),
+      )
       // `pretrust` is the oldest row Orbit made before trust: the sessions from before trust sit under it, whichever row wins.
       const pretrust = git.find((row) => !made.includes(row))
       return { preferred: (made[0] ?? git[0])?.id, pretrust: pretrust?.id }
@@ -376,7 +397,12 @@ const layer = Layer.effect(
     })
 
     const known = Effect.fnUntraced(function* (id: ID) {
-      const row = yield* db.select({ id: ProjectTable.id }).from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
+      const row = yield* db
+        .select({ id: ProjectTable.id })
+        .from(ProjectTable)
+        .where(eq(ProjectTable.id, id))
+        .get()
+        .pipe(Effect.orDie)
       return row !== undefined
     })
 
@@ -467,7 +493,10 @@ const layer = Layer.effect(
       const decision = layout?.canonical ?? holder
       const access: GitAccess.Answer =
         holder && decision
-          ? yield* GitAccess.check({ fs, trust }, { decision, folders: [holder, decision], used: git.repo.used(holder, holder) })
+          ? yield* GitAccess.check(
+              { fs, trust },
+              { decision, folders: [holder, decision], used: git.repo.used(holder, holder) },
+            )
           : {}
       if (holder && access.refused) yield* GitAccess.log(holder, access.refused)
       const repo = access.repository

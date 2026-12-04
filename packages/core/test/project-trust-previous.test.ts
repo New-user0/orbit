@@ -9,6 +9,8 @@ import { Database } from "@orbit/core/database/database"
 import { Project } from "@orbit/core/project"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionTable } from "@orbit/core/session/sql"
+import { EventTable } from "@orbit/core/event/sql"
+import { ProjectTable } from "@orbit/core/project/sql"
 import { SessionID } from "@orbit/schema/session-id"
 import { eq } from "drizzle-orm"
 import { AbsolutePath } from "@orbit/core/schema"
@@ -27,10 +29,10 @@ import { testEffect } from "./lib/effect"
 // A folder that Mercurial or git cannot name keeps its ID across the grant (project-git-trust.test.ts).
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]), [
-    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
-    Global.node.replace(tempGlobalLayer),
-  ]),
+  AppNodeBuilder.build(
+    LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]),
+    [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })), Global.node.replace(tempGlobalLayer)],
+  ),
 )
 const abs = AbsolutePath.make
 const SLOW = 90_000
@@ -69,7 +71,13 @@ describe("sessions made before trust, by the way the trusted ID is chosen", () =
           const id = SessionID.make("ses_before_trust_previous")
           yield* database.db
             .insert(SessionTable)
-            .values({ id, project_id: before.id, directory: abs(realpathSync.native(root)), slug: "before", version: "test" })
+            .values({
+              id,
+              project_id: before.id,
+              directory: abs(realpathSync.native(root)),
+              slug: "before",
+              version: "test",
+            })
             .run()
           yield* trust.grant(root, { persist: false, via: "test" })
           const after = yield* project.resolve(abs(root))
@@ -551,6 +559,269 @@ describe("sessions under every earlier row follow the grant", () => {
           expect(sessions.map((session) => [session.id, session.project_id])).toEqual(
             before.map((session) => [session.id, after.id]),
           )
+        }),
+      SLOW,
+    )
+})
+
+// Class 3 (re-plan round 5 of foundations-14 part 1): a folder's sessions follow it from every ID it had before on every
+// resolve, not only on the one that first names the folder by its current ID. The worktree row that announces "this
+// folder is this project" is written once, and the moves used to be published only with it, so any route that brings a
+// folder back to a name it already had a row under left behind the sessions made under another name in between: the
+// stored row trust made (`earlier`), a remote that git rewrites and a Mercurial path hash (`previous`), the folder's own
+// path project from before it had a repository (`adopted`), `global`, and the same in a linked worktree. Each moving row
+// writes exactly one move. The controls pin that a resolve that moves no session writes no event, also when a sibling
+// folder whose path starts with this one's holds sessions under an earlier ID. Mutations: publishing the moves only when
+// the worktree row is new fails every moving row; publishing every move on every resolve fails both controls and the
+// three stored-row rows; dropping `earlier` from the moves fails the three stored-row rows; computing `adopted` only for a
+// new row fails the repository row; taking every session in the folder's path range without the containment check fails
+// the sibling control; never writing the worktree row fails every moving row.
+describe("sessions follow a folder from its earlier names on every resolve", () => {
+  const url = "https://example.test/owner/cycled.git"
+  const addRemote = (root: string, remote = url) => Effect.promise(() => git(root, "remote", "add", "origin", remote))
+  const removeRemote = (root: string) => Effect.promise(() => git(root, "remote", "remove", "origin"))
+  const resolved = (root: string) =>
+    Effect.gen(function* () {
+      const project = yield* Project.Service
+      return (yield* project.resolve(abs(root))).id
+    })
+  const granted = (root: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      yield* trust.grant(root, { persist: false, via: "test" })
+    })
+  const revoked = (root: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      yield* trust.revoke(root)
+    })
+  const rewritten = (root: string) =>
+    Effect.promise(async () => {
+      await git(root, "remote", "add", "origin", "https://alias.test/owner/cycled.git")
+      await git(root, "config", "url.https://example.test/.insteadOf", "https://alias.test/")
+    })
+
+  type Services = Project.Service | Database.Service | WorkspaceTrust.Service
+
+  // Each row brings the folder to the moment before a session is made in it, under the ID a resolve names it by then (or
+  // `global`), and returns the folder that is resolved, with the project a sibling's session must keep. `change` then
+  // brings the folder back to a name it already had a worktree row under. `moves` says whether the session follows.
+  const rows: ReadonlyArray<{
+    name: string
+    make: (
+      folder: string,
+      sibling: string,
+    ) => Effect.Effect<{ target: string; bystander?: Project.ID }, unknown, Services>
+    global?: boolean
+    change: (folder: string) => Effect.Effect<void, unknown, Services>
+    moves: boolean
+  }> = [
+    {
+      name: "stays trusted, second cycle: the remote was removed, added back and removed again",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          return { target: folder }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "granted again, second cycle: the remote was removed after a grant, and trust taken back",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* revoked(folder)
+          return { target: folder }
+        }),
+      change: granted,
+      moves: true,
+    },
+    {
+      name: "granted again, second cycle: a remote that git rewrites",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder)
+          yield* rewritten(folder)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* revoked(folder)
+          return { target: folder }
+        }),
+      change: granted,
+      moves: true,
+    },
+    {
+      name: "granted again, second cycle: a Mercurial folder that ships .hg/orbit",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(folder, ".hg"), { recursive: true })
+            await Bun.write(path.join(folder, ".hg", "orbit"), "e".repeat(40) + "\n")
+          })
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* revoked(folder)
+          return { target: folder }
+        }),
+      change: granted,
+      moves: true,
+    },
+    {
+      name: "stays trusted, second cycle: the repository was removed and made again with the same remote",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* repository(folder, url)
+          yield* resolved(folder)
+          yield* Effect.promise(() => removeTree(path.join(folder, ".git")))
+          return { target: folder }
+        }),
+      change: (folder) => repository(folder, url),
+      moves: true,
+    },
+    {
+      name: "a folder already announced: a session under global inside it",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* database.db
+            .insert(ProjectTable)
+            .values({ id: Project.ID.global, worktree: abs(path.parse(folder).root), sandboxes: [] })
+            .onConflictDoNothing()
+            .run()
+          return { target: folder }
+        }),
+      global: true,
+      change: () => Effect.void,
+      moves: true,
+    },
+    {
+      name: "a linked worktree stays trusted, second cycle: the remote was removed, added back and removed again",
+      make: (folder, sibling) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* Effect.promise(() => git(folder, "worktree", "add", "--detach", sibling))
+          yield* granted(folder)
+          yield* resolved(sibling)
+          yield* removeRemote(folder)
+          yield* resolved(sibling)
+          yield* addRemote(folder)
+          return { target: sibling }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "control: resolved again with nothing changed",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          return { target: folder }
+        }),
+      change: () => Effect.void,
+      moves: false,
+    },
+    {
+      name: "control: a sibling folder whose path starts with the folder's keeps its session under the shared remote",
+      make: (folder, sibling) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          yield* repository(folder, url)
+          yield* repository(sibling, url)
+          yield* granted(folder)
+          yield* granted(sibling)
+          const shared = yield* resolved(folder)
+          expect(yield* resolved(sibling)).toBe(shared)
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: SessionID.make("ses_cycle_sibling"),
+              project_id: shared,
+              directory: abs(realpathSync.native(sibling)),
+              slug: "sibling",
+              version: "test",
+            })
+            .run()
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          return { target: folder, bystander: shared }
+        }),
+      change: () => Effect.void,
+      moves: false,
+    },
+  ]
+
+  // The events are kept, so a row can count the moves a resolve publishes.
+  const kept = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]),
+      [
+        WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+        Global.node.replace(tempGlobalLayer),
+        Bus.node.replace(Bus.configured({ persist: true })),
+      ],
+    ),
+  )
+  const moves = Effect.gen(function* () {
+    const database = yield* Database.Service
+    return (yield* database.db.select().from(EventTable).where(eq(EventTable.type, "worktree.resolved.1")).all()).length
+  })
+
+  for (const row of rows)
+    kept.live(
+      `${row.name}: the session ${row.moves ? "follows the folder" : "stays, and no event is written"}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const folder = path.join(root, "clone")
+          const made = yield* row.make(folder, folder + "-b")
+          const target = made.target
+          const database = yield* Database.Service
+
+          const before = yield* resolved(target)
+          const id = SessionID.make("ses_cycle")
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id,
+              project_id: row.global ? Project.ID.global : before,
+              directory: abs(realpathSync.native(target)),
+              slug: "cycle",
+              version: "test",
+            })
+            .run()
+          yield* row.change(folder)
+          const published = yield* moves
+          const after = yield* resolved(target)
+          const written = (yield* moves) - published
+          const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+          const bystander = yield* database.db
+            .select()
+            .from(SessionTable)
+            .where(eq(SessionTable.id, SessionID.make("ses_cycle_sibling")))
+            .get()
+
+          if (row.moves && !row.global) expect(after).not.toBe(before)
+          expect(session?.project_id).toBe(row.moves ? after : before)
+          expect(bystander?.project_id).toBe(made.bystander)
+          expect(written).toBe(row.moves ? 1 : 0)
         }),
       SLOW,
     )
