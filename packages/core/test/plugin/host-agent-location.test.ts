@@ -45,5 +45,7 @@ it.live("a plugin's agent.get refuses a Location that is not absolute, and its d
     expect((yield* context.agent.list({ location: {} })).location.directory).toBe(own.directory)
     expect(yield* Effect.flip(context.agent.get({ agentID }))).toMatchObject({ message: `Agent not found: ${agentID}` })
     expect((yield* context.mcp.list({})).location.directory).toBe(own.directory)
+    // MCP servers of another absolute folder are listed from that folder's Location.
+    expect((yield* context.mcp.list({ location: { directory: repo } })).location).toMatchObject({ directory: repo })
   }),
 )

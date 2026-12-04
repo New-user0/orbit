@@ -251,6 +251,24 @@ describe("WorkspaceTrust", () => {
     }),
   )
 
+  // `orb trust` takes the Git Bash spelling of a folder (`/c/x`) as the drive folder it names, never as a folder
+  // `\c\x` on the drive this process runs from.
+  windows("answers for a folder spelled as Git Bash spells it as for its drive spelling", () =>
+    Effect.gen(function* () {
+      const folders = yield* fixture
+      const bash = (directory: string) => `/${directory[0]!.toLowerCase()}${directory.slice(2).replaceAll("\\", "/")}`
+      yield* Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        yield* trust.grant(folders.repo, { persist: true, via: "test" })
+        expect(yield* trust.status(bash(folders.repo))).toMatchObject({
+          directory: folders.repo,
+          trusted: true,
+          source: "saved",
+        })
+      }).pipe(Effect.provide(build(folders)))
+    }),
+  )
+
   // A name the disk refuses outright (longer than any file system takes) is untrusted, as the reference answers for a
   // name its saved folders do not hold: the decision never stops with a defect, and nothing is granted to such a name
   // (class 7, FU-M4-371).
@@ -278,6 +296,14 @@ describe("WorkspaceTrust", () => {
           "status after the grants": trust.status(long),
           // Another spelling of the same name is answered with the folder's normalised path.
           "status by another spelling": trust.status([folders.root, "x", "..", "a".repeat(40_000)].join(path.sep)),
+          // On Windows the Git Bash spelling (`/c/…`) names the same drive folder.
+          ...(process.platform === "win32"
+            ? {
+                "status by the Git Bash spelling": trust.status(
+                  `/${long[0]!.toLowerCase()}${long.slice(2).replaceAll("\\", "/")}`,
+                ),
+              }
+            : {}),
         }
         for (const [call, effect] of Object.entries(calls)) {
           const before = lines.length
