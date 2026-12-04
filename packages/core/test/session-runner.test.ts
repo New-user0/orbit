@@ -6711,6 +6711,31 @@ describe("SessionRunnerLLM", () => {
       }),
     )
 
+    // A cut-off whose tool ran ends the turn at the limit it spent right there, as a text-only one does: no step
+    // boundary follows it, so a steer sent while the tool ran is not delivered into the spent turn.
+    scenario("fails at an output-limit stop whose tool ran, before a waiting steer is delivered", function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Write", turn: { maxSteps: 1 }, resume: false })
+      s.echoProbe = s.session
+        .prompt({ sessionID, text: "Steer while the tool runs", resume: false })
+        .pipe(Effect.asVoid, Effect.orDie)
+      yield* s.llm.push(
+        TestLLM.complete(
+          { reason: { normalized: "length", raw: "max_tokens" } },
+          LLMEvent.toolCall({ id: "ran-cut", name: "echo", input: { text: "ran" } }),
+        ),
+        TestLLM.stop(),
+      )
+
+      expect(yield* limited(s)).toMatchObject({ type: "limit.steps" })
+
+      expect(s.executions).toEqual(["ran"])
+      expect(s.requests).toHaveLength(1)
+      expect((yield* s.inbox).map((item) => item.delivery)).toEqual(["steer"])
+      expect(
+        (yield* s.context).filter((message) => message.type === "synthetic" && !SessionReminders.isReminder(message)),
+      ).toHaveLength(0)
+    })
+
     scenario("runs a queued prompt without options unlimited in the same busy period", function* (s) {
       yield* s.session.prompt({ sessionID, text: "A", turn: { maxSteps: 1 }, resume: false })
       yield* s.session.prompt({ sessionID, text: "B", delivery: "queue", resume: false })
@@ -10701,6 +10726,25 @@ describe("SessionRunnerLLM", () => {
       if (row.kept) expect(JSON.stringify(s.requests[1]?.messages)).toContain(row.kept)
     })
 
+  // The escalation comes before any resume: once a cut-off that ran a tool was resumed, a text-only cut-off that
+  // follows it in the same logical step is resumed too, still under the configured cap.
+  scenario("resumes a text-only cut-off that follows a resume, without escalating it", function* (s) {
+    yield* s.configControl!.setEntries([new Document({ type: "document", info: new Info({ output_token_cap: 8_000 }) })])
+    s.currentModel = fittedOutputModel
+    yield* s.llm.push(
+      TestLLM.complete(capped, LLMEvent.toolCall({ id: "resumed-tool", name: "echo", input: { text: "ran" } })),
+      lengthStop("resumed-cut", "Part"),
+      TestLLM.text(" rest", "resumed-done"),
+    )
+    yield* s.runPrompt("Question")
+
+    expect(s.executions).toEqual(["ran"])
+    const context = yield* s.context
+    expect(notices(context, "output-escalation")).toHaveLength(0)
+    expect(notices(context, "output-limit")).toHaveLength(2)
+    expect(s.requests.map((request) => request.generation?.maxTokens)).toEqual([8_000, 8_000, 8_000])
+  })
+
   scenario("does not escalate at a spent turn limit", function* (s) {
     yield* s.configControl!.setEntries([new Document({ type: "document", info: new Info({ output_token_cap: 8_000 }) })])
     s.currentModel = fittedOutputModel
@@ -11384,6 +11428,30 @@ describe("context accounting", () => {
       { status: "completed", reason: "auto" },
     ])
     expect(s.requests).toHaveLength(4)
+  })
+
+  // An escalation repeats the request it cut off, so the first check of that request is its only one, as for a retry:
+  // the summary is still above the threshold, and the escalated request follows with no second compaction.
+  scenario("does not compact again when an escalation repeats the request", function* (s) {
+    yield* s.configControl!.setEntries([new Document({ type: "document", info: new Info({ output_token_cap: 1_000 }) })])
+    s.currentModel = fortyModel
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "escalate-first", 30_000))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    yield* s.llm.push(
+      summary("word ".repeat(24_000)),
+      lengthStop("escalate-cut", "Part"),
+      TestLLM.text("Done", "escalate-done"),
+      summary("small"),
+      TestLLM.text("Done again", "escalate-again"),
+    )
+    const exit = yield* s.runPrompt("Next question").pipe(Effect.exit)
+
+    expect(Exit.isSuccess(exit)).toBe(true)
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "auto" }])
+    expect(s.requests).toHaveLength(3)
+    const escalated = s.requests[2]?.generation?.maxTokens
+    expect([s.requests[1]?.generation?.maxTokens, (escalated ?? 0) > 1_000]).toEqual([1_000, true])
   })
 
   scenario("does not compact again when the same request is retried", function* (s) {

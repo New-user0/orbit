@@ -414,22 +414,23 @@ const layer = Layer.effect(
      * does a restart's settle of a response whose stream ended there, so the two count the response alike. The turn's
      * limit is checked first, also at the cap, since a notice left behind would reach the next prompt's request. A
      * text-only cut-off that the escalation or a resume continues is one logical step with what follows, so it is not a
-     * step yet; one that holds a tool part (the step rule counts it whatever is passed), one that `held` tools that ran,
-     * and one at the cap are. Below the cap, the escalation repeats the request at the model's maximum when `escalate`
-     * allows it, and otherwise the resume notice continues the reply.
+     * step yet; one that holds a tool part (the step rule counts it whatever is passed, so also one whose tools ran) and
+     * one at the cap are. Below the cap and before any resume, the escalation repeats the request at the model's maximum
+     * when `escalate` allows it (a request already at the maximum has no escalation), and otherwise the resume notice
+     * continues the reply.
      */
     const afterOutputLimit = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       turn: SessionTurn.Current["options"],
       assistantMessageID: SessionMessage.ID,
-      options: { readonly held: boolean; readonly escalate: boolean },
+      escalate: boolean,
     ) {
       const recovery = yield* outputRecovery(db, sessionID)
       const capped = recovery.streak >= MAX_OUTPUT_RECOVERIES
-      const limit = yield* turnLimit(sessionID, turn, options.held || capped ? undefined : assistantMessageID)
+      const limit = yield* turnLimit(sessionID, turn, capped ? undefined : assistantMessageID)
       if (limit) return { _tag: "Limit" as const, limit }
       if (capped) return { _tag: "Capped" as const }
-      if (options.escalate && recovery.streak === 0 && !recovery.escalated) {
+      if (escalate && recovery.streak === 0) {
         yield* bus.publish(SessionEvent.Synthetic, {
           sessionID,
           text: ESCALATE_OUTPUT_LIMIT,
@@ -677,10 +678,12 @@ const layer = Layer.effect(
             // The first cut-off of a reply that ran no tool, under the runner's own lowered cap, retries the same
             // request at the model's maximum before any resume. A hosted tool call counts: repeating it reruns and
             // rebills it. The notice replaces the cut-off attempt, which later requests leave out.
-            const next = yield* afterOutputLimit(sessionID, current.options, assistantMessageID, {
-              held: outcome.needsContinuation,
-              escalate: !outcome.toolCalled && prepared.escalation,
-            })
+            const next = yield* afterOutputLimit(
+              sessionID,
+              current.options,
+              assistantMessageID,
+              !outcome.toolCalled && prepared.escalation,
+            )
             if (next._tag === "Limit") return yield* new StepFailedError({ error: next.limit })
             // At the cap no path starts another request (a tool that ran, a swept input or a text-only stop).
             if (next._tag === "Capped") return "limited" as const
@@ -983,7 +986,7 @@ const layer = Layer.effect(
           // Whether the request ran under the runner's lowered cap is not stored, so the reply is resumed, never
           // escalated: both continue it in the same logical step.
           const turn = (yield* SessionTurn.current(db, sessionID)).options
-          const next = yield* afterOutputLimit(sessionID, turn, message.id, { held: false, escalate: false })
+          const next = yield* afterOutputLimit(sessionID, turn, message.id, false)
           if (next._tag === "Limit") limit = next.limit
           continue
         }
