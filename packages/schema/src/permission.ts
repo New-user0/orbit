@@ -104,12 +104,54 @@ export const Event = { Asked, Replied, Definitions: inventory(Asked, Replied) }
 export const Effect = Schema.Literals(["allow", "deny", "ask"]).annotate({ identifier: "Permission.Effect" })
 export type Effect = typeof Effect.Type
 
+/**
+ * Where a rule came from, as the server's own loaders set it. It lives in memory only: a stored session or a saved
+ * approval keeps none, and every door that reads rules from outside the server drops the one a rule brings and sets its
+ * own, so no document, file or client can give a rule one of Orbit's marks.
+ */
+export const Origin = Schema.Struct({
+  /** Orbit's own built-in rule, an agent's entry, a config document's top-level list, a managed file, a session, or a saved approval. */
+  source: Schema.Literals(["builtin", "agent", "config", "managed", "session", "saved"]),
+  /** The config scope of the document the rule was read from. */
+  scope: Schema.String.pipe(optional),
+  /** The absolute path of the document the rule was read from, when there is one. */
+  document: Schema.String.pipe(optional),
+  /** How the rule is written. Absent means the legacy wildcard syntax. */
+  syntax: Schema.Literals(["legacy", "native"]).pipe(optional),
+  /** A rule that Orbit makes for its own purposes, which changes what the rule may decide. */
+  mark: Schema.Literals([
+    "own-folder",
+    "mode",
+    "default-ask",
+    "scratchpad",
+    "tool-output",
+    "memory",
+    "plan-folder",
+    "posture",
+    "working",
+  ]).pipe(optional),
+  /**
+   * The folders a marked allow is held to: those a scratchpad or tool-output allow may be cut to, and those that a cut
+   * allow or a memory allow names, each as spelled and as the disk has it.
+   */
+  folders: Schema.Array(Schema.String).pipe(optional),
+}).annotate({ identifier: "Permission.Origin" })
+export interface Origin extends Schema.Schema.Type<typeof Origin> {}
+
 export interface Rule extends Schema.Schema.Type<typeof Rule> {}
 export const Rule = Schema.Struct({
   action: Schema.String,
   resource: Schema.String,
   effect: Effect,
+  origin: Origin.pipe(optional),
 }).annotate({ identifier: "Permission.Rule" })
 
 export const Ruleset = Schema.Array(Rule).annotate({ identifier: "Permission.Ruleset" })
 export type Ruleset = typeof Ruleset.Type
+
+/** `rules` with only their action, resource and effect: what a session keeps of the rules it is given. */
+export const written = (rules: Ruleset): Rule[] =>
+  rules.map((rule) => ({ action: rule.action, resource: rule.resource, effect: rule.effect }))
+
+/** `rules` as one loader read them: each keeps its action, resource and effect, and takes `origin` in place of any it had. */
+export const stamp = (rules: Ruleset, origin: Origin): Rule[] => written(rules).map((rule) => ({ ...rule, origin }))

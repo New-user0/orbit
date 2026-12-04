@@ -2015,8 +2015,9 @@ runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
 `permissions: auto` approves everything its agents ask, and the `agent` of a node picks whichever of the user's agents
-has the widest rules, because an agent's own rules come after the global ones and the last match wins. A fresh clone
-that holds only `workflow.yaml` could therefore act as the user.
+has the widest rules, because an agent's own rules decide over Orbit's built-in ones and over the question no rule
+wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
+`workflow.yaml` could therefore act as the user.
 
 **In M1:** modules, commands, approvals and agent choice were closed one at a time, in four commits over six hours, for
 what is one question: what does this file carry? The round-2 fix agent had declined to gate YAML commands because
@@ -2312,15 +2313,18 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
 - Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
   outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
-  is made: `Agent.held` records the folders, the allows of Orbit's own are marked only through `own`, which holds them,
-  and `decide.contained` lets one decide a place only when the place, or every place it leads to, is in one of them. The
+  is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every
+  allow of Orbit's own for a folder is written with them), `Agent.heldFolders` reads them, and `decide.contained` lets
+  one decide a place only when the place, or every place it leads to, is in one of them. The
   class is Orbit's temporary, config and shell-output folders, the saved tool results, the scratchpad, the memory
   folders, the working directories and the Plan agent's folder: a folder beside any of them, named as it is and a `\`,
   is asked about (each writer in "every allow Orbit writes for a folder" in `test/agent.test.ts`, the held allows of
   `test/plugin/plan.test.ts`, `test/permission-own-folder-sibling.test.ts`, and the backslash rows of
   `test/permission-scratchpad.test.ts`, `test/permission-tool-output.test.ts`, `test/permission-memory.test.ts` and
-  `test/permission-working-directories.test.ts`). The person's own rules and approvals, and a copy of one of Orbit's
-  allows, are not held: `Wildcard` reads them with portable separators by design.
+  `test/permission-working-directories.test.ts`). A copy of one of Orbit's allows keeps its folders with its origin.
+  The person's own rules and approvals are not held, nor is a rule of the same value that nobody marked ("a copy of one
+  keeps its folders, and a rule of the same value is the person's and is held to nothing" in `test/agent.test.ts`):
+  `Wildcard` reads them with portable separators by design.
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that
@@ -2669,9 +2673,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
 approvals, scope order, aliases and wildcard host patterns. Classify it in the `ConfigTrust` table, give untrusted
 sources deny-only authority, and show approvers what they are approving.
 
-**Why:** An agent's own rules are appended after the user's global rules and the last match wins. Naming the user's most
-permissive agent, hiding built-in agents, widening a subagent set or approving `auto` therefore gets actions done with
-no question, while the user's `ask` rules look intact.
+**Why:** An agent's own rules come after Orbit's built-in rules for that agent and the last of them that matches wins,
+and an allow from any list lifts the question no rule wrote; only a deny or an ask that the user's top-level rules wrote
+holds whichever agent runs. Naming the user's most permissive agent, hiding built-in agents, widening a subagent set or
+approving `auto` therefore gets actions done with no question that another agent, a built-in rule or the default
+question would have asked.
 
 **In M1:** Plan mode let a session spawn any agent, and a `* * allow` rule after Plan's rules let a general child edit
 and run shell (#2). `default_agent`, `agents.*.disabled` and `warming` were classified inert (#14), and then a command's
@@ -4317,18 +4323,16 @@ The program-wide register of every follow-up, these gaps included, with each one
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
-- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23`).** A place a link
-  leads to is decided without Orbit's own allows (`Agent.folders`). They are now marked where they are made (the rule
-  objects are kept in a `WeakSet`, so the mark is not a field that a config file, stored rule or decoded value can
-  carry), and `Permission` leaves out the marked rules instead of comparing values, so a rule of the person's with the
-  same action, folder and effect decides that place, as an allow, an ask or a deny (`permission.test.ts`, "lets the
-  person's rule with the value of one of Orbit's own allows decide a folder a link leads to"; `agent.test.ts` pins the
-  mark on a new agent). What remains: the mark follows the object, so a copy of a rule (a spread, a structured clone, a
-  JSON round trip or a schema decode) counts as the person's, which is the looser reading. The production plugin host
-  hands the agent editor over without copying, so Explore's rules keep the mark by reference; `agent.test.ts` ("keeps
-  the mark of Orbit's own folder allows in every built-in agent, Explore among them") builds the agents through the
-  real `orbit.agent` plugin with an editor that does not copy and fails when Explore copies its rules. The copying
-  `agentHost` of the test fixtures does not keep the mark.
+- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
+  `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
+  where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the
+  person's with the same action, folder and effect decides that place, as an allow, an ask or a deny
+  (`permission.test.ts`, "lets the person's rule with the value of one of Orbit's own allows decide a folder a link
+  leads to"; `agent.test.ts` pins the mark on a new agent). The mark is the rule's `origin` (class 8), so a copy of the
+  rule (a spread or a structured clone) keeps it (`agent.test.ts`, "each mark reads the same on a clone as on the rule it
+  was made on"). No rule from outside the server can carry one: every door that reads rules (a config document, an
+  agent file, a managed file, a session's create and update, a session file's import) drops the `origin` a rule brings
+  and sets its own, and a session stores none (`permission/origin.test.ts`, O1 to O36 and the update row).
 - **An ACP tool call's diff still comes from its input's text.** The approval and the updates after it name the places
   the server put on the request or that the tool reported in its progress, and the settled record keeps those places
   (`places` in the metadata of a completed or failed call), so a replay on `session/load` names them too and names none

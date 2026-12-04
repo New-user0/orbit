@@ -129,7 +129,8 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
         message: `Subagent depth limit reached (${limit}). Increase "experimental.subagent_depth" to allow nested subagents.`,
       })
     // A Plan-mode session may only spawn what Plan mode allows. The caller's identity decides this, not a permission
-    // rule: rules are last-match, so a `* * allow` that config appends after the Plan agent's rules would reopen it.
+    // rule: an `agents.plan.permissions` allow comes after the Plan agent's built-in rules in its list, where the last
+    // match wins, and an allow from any list lifts the question no rule wrote, so config could reopen it.
     // Checking before resolution refuses every other agent, including unknown and primary ones.
     if (context.agent === PlanMode.agent && !PlanMode.allowedSubagents.has(agentID)) {
       // Name only agents that can run: `plan` is a primary agent unless config changes its mode.

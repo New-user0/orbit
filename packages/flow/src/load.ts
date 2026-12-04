@@ -89,11 +89,12 @@ export async function workflowApprovals(file: string) {
 /**
  * The agents that a run of the YAML workflow in `file` runs its nodes as, which are whichever of the user's agents the file
  * names: the `agent` of an agent or verify node, the `agent` of a verify node's `judge`, named `node/judge`, and the `agent`
- * of each member of a team, named `team/member`, each with the value as written. An agent's own rules are added after the
- * user's global rules, and the last match wins, so naming one chooses the rules a node runs under. A file can name an agent
- * whose rules allow what the user's own would ask about, and then the action is done without asking, where the run
- * rejects it for a node that names none: the choice takes the answer to the user's own `ask` rules out of the user's hands,
- * as `permissions: auto` does, so a file that brings it needs the same care. A value that is a template counts as well:
+ * of each member of a team, named `team/member`, each with the value as written. An agent's own rules decide over Orbit's
+ * built-in rules and over the question no rule wrote, though never over a deny or an ask in the user's top-level rules, so
+ * naming one chooses the rules a node runs under. A file can name an agent whose rules allow what the user's other agents
+ * are asked about, such as reading a `.env` file, and then the action is done without asking, where the run rejects it for
+ * a node that names none: the choice takes the answer to those questions out of the user's hands, as `permissions: auto`
+ * does, so a file that brings it needs the same care. A value that is a template counts as well:
  * `{{node.text}}` is filled in when the node starts, and the reply of an agent can name one. These are the only places
  * where the runner reads an `agent` from what `execute` in `yaml.ts` hands it, and it sends any value that is not falsy to
  * the server as the agent of the session (see `attempt` in `agent.ts`). Asked before `loadWorkflow` like

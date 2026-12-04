@@ -39,8 +39,9 @@ export function list(session: Pick<SessionInfo, "metadata">) {
  * Replaces the rules granted for the previously activated directories with grants for these directories.
  * Grants persist on the server session, so they also apply when it is used from other clients, and child
  * sessions copy them when they are created; a child created earlier keeps roots its parent later dropped.
- * Session rules are evaluated after agent and config rules, so a grant overrides config `external_directory`
- * rules inside the root, while read, edit, and shell rules still apply.
+ * Session rules are decided as their own list, so inside the root a grant lifts the default question for a folder
+ * outside the project, while a deny or an ask that agent or config rules wrote for it, and read, edit, and shell rules,
+ * still apply.
  */
 export const activate = Effect.fnUntraced(function* (
   client: OrbitClient,

@@ -380,3 +380,145 @@ describe("a managed allow for a link's folder and its real place", () => {
       60_000,
     )
 })
+
+// An allow that one list holds for a link's folder does not lift the question another list puts to the real place the
+// link leads to (classes 4, 8). Each list gives its last rule for the spelling and for each place it leads to, and the
+// lists decide the place together, as one list did before the rules were split by where they came from. So an "Always"
+// answered for a folder such as /tmp does not let a link placed in it lead anywhere without a question. The table is the
+// list that holds the allow for the link's folder × the ask the real place gets (the built-in default question, or an ask
+// the person wrote) × the link (to a folder, or to one that is gone). Every cell asks. The controls write the allow for
+// the real place in the same list, which lifts the default question. Mutation: decide each list's leads on their own and
+// combine the lists' verdicts afterwards (the saved, session and document rows of the default question then allow).
+describe("an allow in one list for a link's folder does not lift another list's question for the real place", () => {
+  const provideWith = (project: string) =>
+    Effect.provide(
+      AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          SessionStore.node,
+          PermissionSaved.node,
+          Agent.node,
+          PluginHooks.node,
+          ManagedPolicy.node,
+          Permission.node,
+          Global.node,
+          FileAccess.node,
+          ProjectTrust.node,
+        ]),
+        [
+          Location.node.replace(
+            Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(project) }))),
+          ),
+        ],
+      ),
+    )
+
+  const lists = ["agent", "user document", "project document", "session", "saved"] as const
+  const asks = ["the default question", "an ask the person wrote"] as const
+  const kinds = ["a link to a folder", "a link whose target is gone"] as const
+  const cells = [
+    ...lists.flatMap((list) =>
+      asks.flatMap((ask) => kinds.map((kind) => ({ list, ask, kind, real: false, label: "", effect: "ask" as const }))),
+    ),
+    ...lists.flatMap((list) =>
+      kinds.map((kind) => ({
+        list,
+        ask: asks[0],
+        kind,
+        real: true,
+        label: "control, the real place allowed too: ",
+        effect: "allow" as const,
+      })),
+    ),
+    // The person's ask for the real place sits in the agent's list. An allow for that place in a later list does not
+    // lift it, since the lists decide the place together; in the agent's own list the allow comes after the ask, and
+    // the last match of one list speaks. Mutation: let the last list that speaks to a place decide it (the later lists
+    // then allow).
+    ...lists.flatMap((list) =>
+      kinds.map((kind) => ({
+        list,
+        ask: asks[1],
+        kind,
+        real: true,
+        label: "the real place allowed too: ",
+        effect: list === "agent" ? ("allow" as const) : ("ask" as const),
+      })),
+    ),
+  ]
+
+  for (const cell of cells)
+    it.live(
+      `${cell.label}${cell.list} allow, ${cell.ask}, ${cell.kind}`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = (yield* tmpdirScoped()).path
+          const project = path.join(tmp, "project")
+          const target = path.join(tmp, cell.kind === "a link to a folder" ? "shared" : "gone")
+          const links = path.join(tmp, "links")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(project, { recursive: true })
+            await fs.mkdir(target, { recursive: true })
+            await fs.mkdir(links, { recursive: true })
+            await fs.symlink(target, path.join(links, "lnk"), "junction")
+            if (cell.kind === "a link whose target is gone") await fs.rmdir(target)
+          })
+          const allows = [`${slash(links)}/*`, ...(cell.real ? [`${slash(target)}/*`] : [])].map(
+            (resource): Permission.Rule => ({ action: "external_directory", resource, effect: "allow" }),
+          )
+          const written: Permission.Rule[] =
+            cell.ask === "an ask the person wrote"
+              ? [{ action: "external_directory", resource: `${slash(target)}/*`, effect: "ask" }]
+              : []
+          // A config document's rules sit in the agent's list with an origin that names the document, as the config
+          // plugin puts them there, and each document is a list of its own.
+          const documented = (scope: string) =>
+            allows.map((rule) => ({
+              ...rule,
+              origin: { source: "config" as const, scope, document: path.join(tmp, scope, "orbit.json") },
+            }))
+          const effect = yield* Effect.gen(function* () {
+            yield* prepare(project, [])
+            const database = yield* Database.Service
+            yield* database.db
+              .update(SessionTable)
+              .set({ permission: cell.list === "session" ? allows : [] })
+              .run()
+              .pipe(Effect.orDie)
+            const agents = yield* Agent.Service
+            // A fresh agent has the built-in rules with the default question marked; the person's come after them.
+            yield* agents.transform((editor) => {
+              editor.remove(Agent.ID.make("test"))
+              editor.update(Agent.ID.make("test"), (agent) => {
+                agent.permissions = [
+                  ...agent.permissions,
+                  ...written,
+                  ...(cell.list === "agent" ? allows : []),
+                  ...(cell.list === "user document" ? documented("user") : []),
+                  ...(cell.list === "project document" ? documented("project") : []),
+                ]
+              })
+            })
+            const saved = yield* PermissionSaved.Service
+            if (cell.list === "saved")
+              yield* saved.add({
+                projectID: Project.ID.global,
+                action: "external_directory",
+                resources: allows.map((rule) => rule.resource),
+              })
+            const access = yield* FileAccess.Service
+            const permission = yield* Permission.Service
+            const request = access.externalRequest([yield* access.resolve({ path: path.join(links, "lnk", "x.txt") })], {
+              sessionID,
+              agent: Agent.ID.make("test"),
+            })
+            if (request === undefined) throw new Error("expected a question for the folder outside the project")
+            // The question names the link's folder and leads to the real place, which the allow must not decide.
+            expect(Object.values(request.leads ?? {}).flat()).toEqual([`${slash(target)}/*`])
+            return (yield* permission.check(request)).effect
+          }).pipe(provideWith(project))
+          expect(effect).toBe(cell.effect)
+        }),
+      60_000,
+    )
+})
