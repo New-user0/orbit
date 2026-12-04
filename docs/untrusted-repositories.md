@@ -2143,17 +2143,32 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not absolute",
   `packages/server/test/debug-location.test.ts` "evicting a Location refuses a folder that is not absolute, and evicts
   an absolute one" and `packages/core/test/location-directory.test.ts` "Location.directory takes an absolute folder that
-  is not there yet, spelled as it was given". The explicit config file, the config folder and the models file follow the
-  same rule: the CLI makes a relative `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR` and `ORBIT_MODELS_PATH` absolute against the
-  folder it started in before a command's handler runs (`Env.resolveConfigFile`, called by `Runtime.run` for every
-  command but `serve`, which is the server), and `ConfigDiscovery.discover` uses only an absolute `ORBIT_CONFIG`, with
-  one log line for any other (`packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb
-  started in, and a server never reads one from its own folder", `packages/cli/test/env.test.ts` "a relative
-  ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder orb started in, except by the
-  server itself" and "orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH absolute before a
-  command runs, and leaves them as they are for orb serve", `packages/core/test/config/config-file-base.test.ts` "the
-  core config sources take only an absolute explicit file"). `orb serve` leaves an inherited relative `ORBIT_CONFIG_DIR`
-  or `ORBIT_MODELS_PATH` as it is, and the CLI's own `Global` keeps a relative `ORBIT_CONFIG_DIR`: FU-M6-007.
+  is not there yet, spelled as it was given". Every variable that names a file, a folder or a program follows the same
+  rule, at one place: `Env.located` (`packages/cli/src/env.ts`) names `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`,
+  `ORBIT_MODELS_PATH`, `ORBIT_CA_CERTS` (each entry on its own), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`,
+  `TACHYON_CERT_PATH`, `ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` as files or folders and `ORBIT_GIT_BASH_PATH` and
+  `ORBIT_PTY_BIN` as programs, and `Runtime.run` calls `Env.locate` before any command's handler, then
+  `Network.install`, which `index.ts` no longer calls before it. A relative file or folder is made absolute against the
+  folder `orb` started in; a relative program, which a session would start from its own folder (class 10), is not used
+  by any command; `orb serve` uses no relative name it inherits; each name left out is logged once. The CLI's own
+  `Global`, built before any command, keeps a relative `ORBIT_CONFIG_DIR`: FU-M6-007. A test lists every variable whose
+  name says it names a path and requires it to be located or to have a reason not to be. Past `orb`,
+  `ConfigDiscovery.discover` uses only an absolute `ORBIT_CONFIG` or `config.file`, and `ShellSelect` uses only an
+  absolute `windows.gitbash` (one log line for the server) and starts only an absolute program or a bare name it finds
+  on the absolute `PATH` entries, so a relative `SHELL` or configured `shell` is not started from a session's folder
+  either. Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a folder or a
+  program, with its kind", "a relative name of a file or a folder is made absolute against the folder orb started in,
+  and a relative program, or anything relative given to orb serve, is not used", "each file of ORBIT_CA_CERTS is made
+  absolute on its own, and orb serve leaves out only the relative ones", "orb locates every variable before a command
+  runs, and logs each name it leaves out, for orb serve too" and "every variable whose name says it names a path is
+  located or has a reason not to be", `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder
+  orb started in, and a server never reads one from its own folder" and "orb serve uses no relative name it inherits, of
+  any variable that names a file, a folder or a program", `packages/core/test/config/config-file-base.test.ts` "the core
+  config sources take only an absolute explicit file", and `packages/core/test/shell-relative.test.ts` "a relative
+  shell, configured shell or Git Bash path is never looked up in the server's folder or started from the session's"
+  (decoy `bash.exe` and `bash.bat` in the server's and the session's folder), "a Git Bash path that is not absolute is
+  not used, and Git Bash is found from git instead" and "a Git Bash path that is not absolute is refused with one log
+  line".
 - Two server doors name a folder without naming a Location, and meet the same rule. `trust.revoke` matches a stored
   grant by name, so it refuses a `directory` that `FSUtil.fullyAbsolute` does not call absolute with a 400 before any
   grant is matched (`packages/server/src/handlers/location.ts`). `persistentPty.create` for a session the server does

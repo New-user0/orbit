@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { Env } from "../src/env"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
 import { takeStartSlot } from "./fixture/start-gate"
@@ -95,12 +96,43 @@ describe("ORBIT_CONFIG is read from the folder orb started in, and a server neve
   )
 })
 
+// Every variable that names a file, a folder or a program follows the same rule (Env.located). `server-dir` holds a config
+// folder whose file says FROM-SERVER-CWD, and none of the files the others name: a server that read any of them from its
+// own folder would load that config, or stop for a CA bundle or client certificate that is not there.
+test("orb serve uses no relative name it inherits, of any variable that names a file, a folder or a program", async () => {
+  await Bun.write(path.join(server, "cfgdir", "orbit.json"), JSON.stringify({ username: "FROM-SERVER-CWD" }))
+  const relative = {
+    ORBIT_CONFIG: "cfg.json",
+    ORBIT_CONFIG_DIR: "cfgdir",
+    ORBIT_MODELS_PATH: "models.json",
+    ORBIT_CA_CERTS: ["ca.pem", "other.pem"].join(path.delimiter),
+    ORBIT_CLIENT_CERT: "client.pem",
+    ORBIT_CLIENT_KEY: "client.key",
+    TACHYON_CERT_PATH: "tachyon.pem",
+    ORBIT_ZED_DB: "zed.sqlite",
+    ORBIT_PTY_RUNTIME_DIR: "pty",
+    ORBIT_GIT_BASH_PATH: "tools/bash.exe",
+    ORBIT_PTY_BIN: "bin/orbit-pty",
+  }
+  expect(Object.keys(relative).sort()).toEqual(Object.keys(Env.located).sort())
+  const served = await serve("cfg.json", relative)
+  expect(marker(served.config)).toBe("none")
+  const lines = [...served.stderr.matchAll(/ignoring (\w+): not an absolute path/g)].map((match) => match[1])
+  expect(lines.sort()).toEqual(Object.keys(Env.located).sort())
+}, 120_000)
+
 // `orb serve` in `server-dir` with ORBIT_CONFIG set to `value`, asked for the config of its default Location.
-async function serve(value: string) {
+async function serve(value: string, others: Record<string, string> = {}) {
   const release = await takeStartSlot()
   const child = Bun.spawn([process.execPath, "run", "--preload", preload, index, "serve", "--stdio", "--port", "0"], {
     cwd: server,
-    env: isolatedEnv(home, { ...env(value), PWD: server, ORBIT_PASSWORD: "secret", ORBIT_PRINT_LOGS: "1" }),
+    env: isolatedEnv(home, {
+      ...env(value),
+      ...others,
+      PWD: server,
+      ORBIT_PASSWORD: "secret",
+      ORBIT_PRINT_LOGS: "1",
+    }),
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",

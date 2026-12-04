@@ -833,31 +833,56 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
-### A relative `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR` or `ORBIT_MODELS_PATH` is read from the folder you start `orb` in
+### A relative name in a path variable is read from the folder you start `orb` in, or not used
 
-`ORBIT_CONFIG` and `ORBIT_MODELS_PATH` name a file, and `ORBIT_CONFIG_DIR` a folder. A relative name, such as `cfg.json`
-or `./cfg.json`, is now made absolute by `orb` against the folder you start it in, once, before the command runs, so
-every server it starts inherits an absolute name of the file or folder you meant, whatever folder that server runs in,
-such as the private server of `orb api --standalone` or a shared service, which runs in your home folder. No shell
-expanded a `~` in the value, so `~/cfg.json` names a folder called `~` there. Before, a relative name reached the server
-as you typed it and was read from the folder the server process ran in, which need not be yours. A server no longer
-reads a relative `ORBIT_CONFIG` from its own working folder: `orb serve` started with a relative value, a server started
-by something other than `orb`, and an SDK host given a relative `config.file` leave it unloaded, log the one line
-`ignoring ORBIT_CONFIG: not an absolute path` and load the rest of the config. `orb serve` leaves an inherited relative
-`ORBIT_CONFIG_DIR` or `ORBIT_MODELS_PATH` as it is and reads it from its own working folder, and the `orb` process
-itself keeps the relative `ORBIT_CONFIG_DIR` it was started with for its own config folder; both are open in the
-follow-up register as FU-M6-007 (`packages/cli/test/env.test.ts` "a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR or
-ORBIT_MODELS_PATH is made absolute against the folder orb started in, except by the server itself" and "orb makes a
-relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH absolute before a command runs, and leaves them as they
-are for orb serve", `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb started in,
-and a server never reads one from its own folder", `packages/core/test/config/config-file-base.test.ts` "the core config
-sources take only an absolute explicit file").
+Eleven variables name a file, a folder or a program: `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`, `ORBIT_MODELS_PATH`,
+`ORBIT_CA_CERTS` (a list separated like `PATH`), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`, `TACHYON_CERT_PATH`,
+`ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` name a file or a folder, and `ORBIT_GIT_BASH_PATH` and `ORBIT_PTY_BIN` a
+program. Every `orb` command now reads all eleven before it runs, connects or starts a server.
 
-**Affects:** people who set one of the three to a relative name that they meant to be read from the folder a server runs
-in, people who give `orb serve`, or a server they start without `orb`, a relative `ORBIT_CONFIG`, and SDK callers that
-pass a relative `config.file`.
+A relative file or folder name, such as `cfg.json` or `./cfg.json`, is made absolute against the folder you start `orb`
+in, once, each entry of `ORBIT_CA_CERTS` on its own. So the command, also after it moves to another folder as
+`orb <dir>` does, and every server it starts, such as the private server of `orb api --standalone` or a shared service,
+which runs in your home folder, read the file or folder you meant. No shell expanded a `~` in the value, so `~/cfg.json`
+names a folder called `~` there. Before, only the first three were made absolute: the CA bundles and the client
+certificate were read from whatever folder each process started in, and the others reached a server as you typed them.
+The `orb` process's own config folder, which it sets up before any command runs, still keeps a relative
+`ORBIT_CONFIG_DIR` as you typed it; that is open in the follow-up register as FU-M6-007.
 
-**What to do:** Give those an absolute path.
+A relative program name is not used by any command. `ORBIT_GIT_BASH_PATH` names the shell a session starts in its own
+folder, so a relative one would run a program from that folder; Git Bash is found from git on `PATH` instead.
+`orb serve`, started with a relative value of any of the eleven, as from a unit file or a launcher that did not make it
+absolute, does not use it either: a relative entry of `ORBIT_CA_CERTS` is left out and the others are kept. Before, it
+read each from its own working folder.
+
+Each variable a name is left out of is logged once, as `ignoring <NAME>: not an absolute path`, and the rest goes on
+without it. A server started by something other than `orb`, and an SDK host, also leave out a relative `config.file`
+(with the line `ignoring ORBIT_CONFIG: not an absolute path`) and a relative `windows.gitbash` (with the line
+`ignoring windows.gitbash: not an absolute path`, once for the server). The shell a session starts is an absolute
+program or a bare name looked up on `PATH`: a relative `SHELL` or configured `shell` with a folder part, such as
+`tools/bash`, or on Windows one read from the root of a drive (a name that starts with one backslash) or from a drive's
+folder (`C:tools\bash.exe`), is not used, and the default shell starts instead.
+
+Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a folder or a program, with
+its kind", "a relative name of a file or a folder is made absolute against the folder orb started in, and a relative
+program, or anything relative given to orb serve, is not used", "each file of ORBIT_CA_CERTS is made absolute on its
+own, and orb serve leaves out only the relative ones", "orb locates every variable before a command runs, and logs each
+name it leaves out, for orb serve too" and "every variable whose name says it names a path is located or has a reason
+not to be"; `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb started in, and a
+server never reads one from its own folder" and "orb serve uses no relative name it inherits, of any variable that names
+a file, a folder or a program"; `packages/core/test/config/config-file-base.test.ts` "the core config sources take only
+an absolute explicit file"; `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash
+path is never looked up in the server's folder or started from the session's", "a Git Bash path that is not absolute is
+not used, and Git Bash is found from git instead" and "a Git Bash path that is not absolute is refused with one log
+line".
+
+**Affects:** people who set one of these variables to a relative name that they meant to be read from the folder a
+server or a session runs in, people who give `orb serve`, or a server they start without `orb`, a relative one, people
+whose `SHELL` or configured `shell` is a relative path with a folder part, and SDK callers that pass a relative
+`config.file` or `windows.gitbash`.
+
+**What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
+
 
 ### The Windows managed settings folder is always `C:\Program Files\Orbit`
 

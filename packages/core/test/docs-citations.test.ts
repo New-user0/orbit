@@ -32,7 +32,7 @@ const tables = [
 const locationNotes = [
   {
     doc: "docs/upgrading.md",
-    start: "### A relative `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR` or `ORBIT_MODELS_PATH` is read",
+    start: "### A relative name in a path variable is read from the folder you start `orb` in",
   },
   { doc: "docs/upgrading.md", start: "### A Location must name an absolute folder" },
   { doc: "docs/upgrading.md", start: "### Revoking a grant by name, and a terminal for an unknown session" },

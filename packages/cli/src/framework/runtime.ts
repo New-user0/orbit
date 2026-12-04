@@ -4,6 +4,7 @@ import { Commands, PrintLogs } from "../commands/commands"
 import { Env } from "../env"
 import { Spec } from "./spec"
 import { Global } from "@orbit/util/global"
+import { Network } from "@orbit/util/network"
 import { Config } from "../config"
 import { Npm } from "@orbit/util/npm"
 
@@ -104,8 +105,16 @@ function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): Provided
         Command.withHandler((input) =>
           Effect.gen(function* () {
             if (yield* PrintLogs) process.env.ORBIT_PRINT_LOGS = "1"
-            // Before the command reads ORBIT_CONFIG or starts a server that inherits it (class 3).
-            Env.resolveConfigFile(process.env, process.cwd(), node.spec === Commands.commands.serve.spec)
+            // Before the command reads a variable that names a file, a folder or a program, connects, or starts a
+            // process that inherits one (class 3, class 10). See Env.located.
+            const unlocated = Env.locate(process.env, process.cwd(), node.spec === Commands.commands.serve.spec)
+            yield* Effect.forEach(
+              unlocated,
+              (item) => Effect.logWarning(`ignoring ${item.name}: not an absolute path`, { value: item.value }),
+              { discard: true },
+            )
+            // Custom CA bundles and client certificates apply to every request the command makes.
+            Network.install()
             const module = yield* Effect.promise(handler.load)
             return yield* module.default(input)
           }),

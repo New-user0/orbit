@@ -1,7 +1,7 @@
 import path from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Logger } from "effect"
 import { Commands } from "../src/commands/commands"
 import { Env } from "../src/env"
 import { Runtime } from "../src/framework/runtime"
@@ -61,54 +61,154 @@ test("session environment omits the editor bridge variables, and keeps other ORB
   expect(environment.ORBIT_EDITORIAL).toBe("kept")
 })
 
-// A relative ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder `orb` started in,
-// once, so a server started in another folder reads what the person meant; `orb serve` leaves each as it is (class 3,
-// FU-M4-376). The processes behind the ORBIT_CONFIG rows are in config-file-base.test.ts.
-test("a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder orb started in, except by the server itself", () => {
-  const start = path.resolve("start-dir")
-  const rows = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"].flatMap((name) => {
-    const absolute = path.join(start, "cfg")
-    return [
-      { name, value: "cfg", serves: false, expected: absolute },
-      { name, value: "./cfg", serves: false, expected: absolute },
-      { name, value: "../cfg", serves: false, expected: path.resolve(start, "..", "cfg") },
-      { name, value: "~/cfg", serves: false, expected: path.join(start, "~", "cfg") },
-      { name, value: absolute, serves: false, expected: absolute },
-      { name, value: "cfg", serves: true, expected: "cfg" },
-      { name, value: "", serves: false, expected: "" },
-      { name, value: undefined, serves: false, expected: undefined },
-    ]
+// Every variable that names a file, a folder or a program is in Env.located, with the kind that decides what a relative
+// name in it means. A kind changed here changes what a cloned repository can supply, so the table is pinned as it is.
+test("Env.located names every variable that names a file, a folder or a program, with its kind", () => {
+  expect(Env.located).toEqual({
+    ORBIT_CONFIG: "file",
+    ORBIT_CONFIG_DIR: "file",
+    ORBIT_MODELS_PATH: "file",
+    ORBIT_CA_CERTS: "files",
+    ORBIT_CLIENT_CERT: "file",
+    ORBIT_CLIENT_KEY: "file",
+    TACHYON_CERT_PATH: "file",
+    ORBIT_ZED_DB: "file",
+    ORBIT_PTY_RUNTIME_DIR: "file",
+    ORBIT_GIT_BASH_PATH: "program",
+    ORBIT_PTY_BIN: "program",
   })
-  const answers = rows.map((row) => {
-    // The other two hold a relative value in every row, so a row also fails when one name's value moves another's.
-    const env: NodeJS.ProcessEnv = { ORBIT_CONFIG: "other", ORBIT_CONFIG_DIR: "other", ORBIT_MODELS_PATH: "other" }
-    if (row.value === undefined) delete env[row.name]
-    else env[row.name] = row.value
-    Env.resolveConfigFile(env, start, row.serves)
-    return { name: row.name, value: row.value, answer: env[row.name] }
-  })
-  expect(answers).toEqual(rows.map((row) => ({ name: row.name, value: row.value, answer: row.expected })))
 })
 
-// Runtime.run makes the three absolute before the handler of any command but `serve` runs, so what a command reads, and
-// every server it starts inherits, names what is in the folder `orb` started in (FU-M4-376). The handlers are stand-ins
-// that record the values they see; the processes behind the ORBIT_CONFIG rows are in config-file-base.test.ts.
-test("orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH absolute before a command runs, and leaves them as they are for orb serve", async () => {
-  const names = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"]
+// A variable that names a file or a folder is made absolute against the folder `orb` started in, once, so a server
+// started in another folder, and the `orb` process once a command moves it, read what the person meant; `orb serve`, the
+// server itself, does not use a relative one it inherits. A program's relative name is used by no command, as a session
+// would start it from its own folder. Each variable a name is taken out of is returned once, to be logged (class 3,
+// class 7, class 10; FU-M4-376). The processes behind these rows are in config-file-base.test.ts and below.
+test("a relative name of a file or a folder is made absolute against the folder orb started in, and a relative program, or anything relative given to orb serve, is not used", () => {
+  const start = path.resolve("start-dir")
+  const absolute = path.join(start, "cfg")
+  const windows = process.platform === "win32"
+  const drive = start.slice(0, 2)
+  // `absolute` marks a name kept as it was given, by every command: on POSIX `//host` stays a network name, which a
+  // resolve would make the local `/host`, and on Windows the separators stay as they were written.
+  const spellings = [
+    { value: absolute, file: absolute, absolute: true },
+    { value: "//host/cfg", file: "//host/cfg", absolute: true, runs: !windows },
+    { value: `${drive}/cfg`, file: `${drive}/cfg`, absolute: true, runs: windows },
+    { value: "\\\\host\\share\\cfg", file: "\\\\host\\share\\cfg", absolute: true, runs: windows },
+    { value: "cfg", file: absolute },
+    { value: "./cfg", file: absolute },
+    { value: "../cfg", file: path.resolve(start, "..", "cfg") },
+    { value: "~/cfg", file: path.join(start, "~", "cfg") },
+    // Read against the drive of the folder `orb` started in, and against that folder.
+    { value: "\\cfg", file: `${drive}\\cfg`, runs: windows },
+    { value: `${drive}cfg`, file: absolute, runs: windows },
+    // Neither a device form nor the Git Bash form is one Orbit calls absolute.
+    { value: "\\\\?\\C:\\cfg", file: "\\\\?\\C:\\cfg", runs: windows },
+    { value: "/c/cfg", file: `${drive}\\c\\cfg`, runs: windows },
+  ].filter((row) => row.runs !== false)
+  const programs = ["ORBIT_GIT_BASH_PATH", "ORBIT_PTY_BIN"]
+  const rows = Object.keys(Env.located).flatMap((name) =>
+    [false, true].flatMap((serves) => [
+      ...spellings.map((row) => {
+        const kept = row.absolute === true || (!serves && !programs.includes(name))
+        return {
+          name,
+          serves,
+          value: row.value,
+          answer: kept ? row.file : undefined,
+          refused: kept ? [] : [{ name, value: row.value }],
+        }
+      }),
+      // An empty value names nothing, as an unset one does.
+      { name, serves, value: "", answer: "", refused: [] },
+      { name, serves, value: undefined, answer: undefined, refused: [] },
+    ]),
+  )
+  const answers = rows.map((row) => {
+    // Every other variable holds an absolute value, which stays as it is, so a row fails when one name moves another.
+    const other = (name: string) => path.join(start, `other-${name}`)
+    const env: NodeJS.ProcessEnv = Object.fromEntries(Object.keys(Env.located).map((name) => [name, other(name)]))
+    if (row.value === undefined) delete env[row.name]
+    else env[row.name] = row.value
+    const refused = Env.locate(env, start, row.serves)
+    return {
+      name: row.name,
+      serves: row.serves,
+      value: row.value,
+      answer: env[row.name],
+      refused,
+      moved: Object.keys(Env.located).filter((name) => name !== row.name && env[name] !== other(name)),
+    }
+  })
+  expect(answers).toEqual(rows.map((row) => ({ ...row, moved: [] })))
+})
+
+// ORBIT_CA_CERTS is a list separated like PATH: each entry is judged on its own, and an empty one is dropped.
+test("each file of ORBIT_CA_CERTS is made absolute on its own, and orb serve leaves out only the relative ones", () => {
+  const start = path.resolve("start-dir")
+  const ca = path.join(start, "ca.pem")
+  const list = (...files: string[]) => files.join(path.delimiter)
+  const refused = [{ name: "ORBIT_CA_CERTS", value: list("b.pem", "c.pem") }]
+  const rows = [
+    {
+      value: list(ca, "b.pem", "", " c.pem "),
+      serves: false,
+      answer: list(ca, path.join(start, "b.pem"), path.join(start, "c.pem")),
+      refused: [],
+    },
+    { value: list(ca, "b.pem", "", " c.pem "), serves: true, answer: ca, refused },
+    { value: list("b.pem", "c.pem"), serves: true, answer: undefined, refused },
+    { value: list("", " "), serves: false, answer: undefined, refused: [] },
+  ]
+  const answers = rows.map((row) => {
+    const env: NodeJS.ProcessEnv = { ORBIT_CA_CERTS: row.value }
+    return { ...row, refused: Env.locate(env, start, row.serves), answer: env.ORBIT_CA_CERTS }
+  })
+  expect(answers).toEqual(rows)
+})
+
+// Runtime.run locates the variables before the handler of any command runs, connects or starts a process, and logs one
+// line for each variable it leaves a name out of. The handlers are stand-ins that record what they see; the CA bundles
+// and certificates stay unset here, as Network.install, which follows, would read them. The processes behind these rows,
+// with the CA bundles, are in config-file-base.test.ts.
+test("orb locates every variable before a command runs, and logs each name it leaves out, for orb serve too", async () => {
+  const relative = {
+    ORBIT_CONFIG: "cfg.json",
+    ORBIT_CONFIG_DIR: "cfgdir",
+    ORBIT_MODELS_PATH: "models.json",
+    ORBIT_ZED_DB: "zed.sqlite",
+    ORBIT_PTY_RUNTIME_DIR: "pty",
+    ORBIT_GIT_BASH_PATH: "tools/bash.exe",
+    ORBIT_PTY_BIN: "bin/orbit-pty",
+  }
+  const names = Object.keys(relative)
   const seen = async (args: ReadonlyArray<string>) => {
     const before = names.map((name) => process.env[name])
-    const read: Array<Array<string | undefined>> = []
+    const read: Array<Record<string, string | undefined>> = []
+    const said: string[] = []
     const load = async () => ({
-      default: () => Effect.sync(() => void read.push(names.map((name) => process.env[name]))),
+      default: () =>
+        Effect.sync(() => void read.push(Object.fromEntries(names.map((name) => [name, process.env[name]])))),
     })
-    names.forEach((name) => (process.env[name] = "cfg"))
+    Object.assign(process.env, relative)
     await Effect.runPromise(
       Runtime.run(
         Commands,
         [...Runtime.handlers(Commands.commands.serve, load), ...Runtime.handlers(Commands.commands.doctor, load)],
         { version: "0.0.0" },
         args,
-      ).pipe(Effect.provide(NodeServices.layer)),
+      ).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => {
+              const message = String(Array.isArray(entry.message) ? entry.message[0] : entry.message)
+              if (message.startsWith("ignoring ")) said.push(message)
+            }),
+          ]),
+        ),
+        Effect.provide(NodeServices.layer),
+      ),
     ).finally(() =>
       names.forEach((name, index) => {
         const value = before[index]
@@ -116,20 +216,79 @@ test("orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH 
         else process.env[name] = value
       }),
     )
-    return read
+    return { read, said }
   }
-  const absolute = path.resolve(process.cwd(), "cfg")
-  expect(await seen(["doctor"])).toEqual([[absolute, absolute, absolute]])
-  expect(await seen(["serve"])).toEqual([["cfg", "cfg", "cfg"]])
+  const absolute = (name: keyof typeof relative) => path.resolve(process.cwd(), relative[name])
+  const ignored = (...list: string[]) => list.map((name) => `ignoring ${name}: not an absolute path`)
+  expect(await seen(["doctor"])).toEqual({
+    read: [
+      {
+        ORBIT_CONFIG: absolute("ORBIT_CONFIG"),
+        ORBIT_CONFIG_DIR: absolute("ORBIT_CONFIG_DIR"),
+        ORBIT_MODELS_PATH: absolute("ORBIT_MODELS_PATH"),
+        ORBIT_ZED_DB: absolute("ORBIT_ZED_DB"),
+        ORBIT_PTY_RUNTIME_DIR: absolute("ORBIT_PTY_RUNTIME_DIR"),
+        ORBIT_GIT_BASH_PATH: undefined,
+        ORBIT_PTY_BIN: undefined,
+      },
+    ],
+    said: ignored("ORBIT_GIT_BASH_PATH", "ORBIT_PTY_BIN"),
+  })
+  expect(await seen(["serve"])).toEqual({
+    read: [Object.fromEntries(names.map((name) => [name, undefined]))],
+    said: ignored(...names),
+  })
+})
+
+// Class 3 and class 10: each variable read anywhere in Orbit whose name says it names a path, a file, a folder or a
+// program is either located or listed here with the reason it needs no locating, so a new one joins the class only with
+// a decision.
+const unlocated: Record<string, string> = {
+  ORBIT_CONFIG_CONTENT_FILE: "the CLI writes it, absolute, for the one server it starts, which reads it once",
+  ORBIT_DB: "resolved against Orbit's data folder (database-path.ts); `:memory:` is no file",
+  ORBIT_DISABLE_CHANNEL_DB: "a switch",
+  ORBIT_MANAGED_DIR: "ManagedPath.directory uses only an absolute value, and a released build drops the variable",
+  ORBIT_NODE_PTY_PATH: "a module name that `require` resolves from Orbit's own files",
+  ORBIT_PARCEL_WATCHER_PATH: "a module name that `require` resolves from Orbit's own files",
+  ORBIT_PHOTON_WASM_PATH: "a relative name is read against Orbit's own module (photon.ts)",
+  ORBIT_PROJECT_DIR: "Orbit sets it for a program it starts, and never reads it",
+  ORBIT_TEST_HOME: "tests only",
+  ORBIT_TREE_SITTER_BASH_WASM_PATH: "read only by the Node build, in a host that is the person's own program",
+  ORBIT_TREE_SITTER_POWERSHELL_WASM_PATH: "read only by the Node build, in a host that is the person's own program",
+  ORBIT_TREE_SITTER_WASM_PATH: "read only by the Node build, in a host that is the person's own program",
+  ORBIT_WORKTREE_PATH: "Orbit sets it for a program it starts, and never reads it",
+  TACHYON_API_KEY: "a secret, not a path",
+  TACHYON_CONSUMER_KEY: "a secret, not a path",
+}
+
+test("every variable whose name says it names a path is located or has a reason not to be", async () => {
+  const packages = path.join(import.meta.dir, "..", "..")
+  const files = await Array.fromAsync(new Bun.Glob("*/{src,script}/**/*.{ts,tsx}").scan({ cwd: packages }))
+  const texts = await Promise.all(files.map((file) => Bun.file(path.join(packages, file)).text()))
+  const names = new Set(
+    texts.flatMap((text) =>
+      [...text.matchAll(/\b(?:ORBIT|TACHYON)_[A-Z0-9_]*(?:PATH|DIR|FILE|DB|BIN|CERTS?|KEY|HOME)\b/g)].map(
+        (match) => match[0],
+      ),
+    ),
+  )
+  expect(
+    [...names].filter((name) => !Object.hasOwn(Env.located, name) && !Object.hasOwn(unlocated, name)).sort(),
+  ).toEqual([])
+  // The control: the scan finds the located names whose spelling it looks for.
+  expect(Object.keys(Env.located).filter((name) => name !== "ORBIT_CONFIG" && !names.has(name))).toEqual([])
 })
 
 // Class 15: the upgrade note, the untrusted-repositories bullet and the register row of this rewrite name each variable
-// it makes absolute, and the row that keeps what `orb serve` does with them open, so a name added to the rewrite without
-// its note fails here.
-test("the upgrade note, the trust doc and the register row name every variable orb makes absolute", async () => {
+// it locates, so a name added to Env.located without its note fails here.
+test("the upgrade note, the trust doc and the register row name every variable orb locates", async () => {
   const docs = path.join(import.meta.dir, "..", "..", "..", "docs")
   const spans = [
-    { doc: "upgrading.md", start: "### A relative `ORBIT_CONFIG`", end: (line: string) => line.startsWith("#") },
+    {
+      doc: "upgrading.md",
+      start: "### A relative name in a path variable",
+      end: (line: string) => line.startsWith("#"),
+    },
     {
       doc: "untrusted-repositories.md",
       start: "- A Location's folder is never read",
@@ -143,7 +302,8 @@ test("the upgrade note, the trust doc and the register row name every variable o
       const at = lines.findIndex((line) => line.startsWith(span.start))
       const end = lines.findIndex((line, index) => index > at && span.end(line))
       const text = at === -1 ? "" : lines.slice(at, end === -1 ? undefined : end).join(" ")
-      return [...Env.located.map((name) => `\`${name}\``), "FU-M6-007"]
+      return Object.keys(Env.located)
+        .map((name) => `\`${name}\``)
         .filter((term) => !text.includes(term))
         .map((term) => `${span.doc} ${span.start} does not name ${term}`)
     }),
