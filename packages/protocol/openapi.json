@@ -22156,6 +22156,9 @@
             "type": "string",
             "enum": ["stop", "length", "tool-calls", "content-filter", "error", "unknown"]
           },
+          "streamFinish": {
+            "$ref": "#/components/schemas/Session.Message.Assistant.StreamFinish"
+          },
           "rawFinish": {
             "type": "string"
           },
@@ -22224,6 +22227,10 @@
         },
         "required": ["attempt", "at", "error"],
         "additionalProperties": false
+      },
+      "Session.Message.Assistant.StreamFinish": {
+        "type": "string",
+        "enum": ["stop", "length", "tool-calls", "content-filter"]
       },
       "Session.Message.Assistant.Text": {
         "type": "object",

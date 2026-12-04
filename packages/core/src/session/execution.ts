@@ -23,10 +23,24 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
-  /** Starts execution while idle or joins the active execution. */
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
-  /** Registers newly recorded work. Repeated wakeups may coalesce. */
+  /**
+   * Starts execution while idle or joins the active execution. `recover` is startup recovery's: the drain it starts
+   * enters where the stopped drain stood (`SessionRunner` `recover`) instead of forcing a step.
+   */
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly recover?: boolean },
+  ) => Effect.Effect<void, SessionRunner.RunError>
+  /** Registers newly recorded work. Repeated wakeups may coalesce. A held Session keeps the wake for its recovery. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /**
+   * Holds idle Sessions for startup recovery (`SessionRestart.revertRuns`): no wake or plain `resume` starts a busy
+   * period for one until `resume` with `recover` takes it, so a prompt admitted before recovery reaches a Session never
+   * runs ahead of the turn a stopped process left; `release` frees one that recovery does not resume.
+   */
+  readonly hold: (sessionIDs: ReadonlyArray<SessionSchema.ID>) => Effect.Effect<void>
+  /** Frees a held Session and rings the wake it kept. */
+  readonly release: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -134,6 +148,7 @@ export const layer = Layer.effect(
       force: boolean,
       continuation?: SessionRunner.Continuation,
       promotable: SessionInbox.Promotable = "input",
+      recover = false,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
@@ -143,7 +158,7 @@ export const layer = Layer.effect(
         // check runs in the Location the runner uses, so a wake-up waits for nothing more than it did.
         if (!(yield* permitted(session))) return yield* Effect.interrupt
         const runner = yield* SessionRunner.Service
-        return yield* runner.drain({ sessionID, force, continuation, promotable })
+        return yield* runner.drain({ sessionID, force, continuation, promotable, recover })
       }).pipe(
         instances.provide(session),
         Effect.tapCause((cause) =>
@@ -175,7 +190,7 @@ export const layer = Layer.effect(
             ),
           ),
         ),
-      drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
+      drain: (sessionID, force, promotable, recover) => drain(sessionID, force, undefined, promotable, recover),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -237,6 +252,8 @@ export const layer = Layer.effect(
         }),
       resume: coordinator.run,
       wake: coordinator.wake,
+      hold: coordinator.hold,
+      release: coordinator.release,
       awaitIdle: coordinator.awaitIdle,
     })
   }),
@@ -266,6 +283,8 @@ export const noopLayer = Layer.succeed(
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     wake: () => Effect.void,
+    hold: () => Effect.void,
+    release: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
   }),
