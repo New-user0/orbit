@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
+import { dlopen, FFIType } from "bun:ffi"
 import { Schema, Context, Deferred, Duration, Effect, Layer, LayerMap, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { define } from "@orbit/plugin/effect/plugin"
@@ -23,7 +24,6 @@ import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
-import { runProgram } from "../fixture/run-program"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
@@ -334,13 +334,18 @@ describe("PluginSupervisor", () => {
         )
         return root
       })
-    // The 8.3 short name of an existing folder, or undefined when this machine cannot report one.
-    const shortName = async (folder: string) => {
-      const result = await runProgram(
-        ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:P).ShortPath"],
-        { env: { ...process.env, P: folder } },
-      )
-      return result.stdout.toString().trim() || undefined
+    // The 8.3 short name of an existing folder (every part of it short, as Scripting.FileSystemObject's ShortPath gives
+    // it), or undefined when this machine cannot report one. It asks kernel32 in this process and starts no PowerShell:
+    // on a Windows runner a PowerShell start reads its .NET libraries from the runner's C: disk. With a PowerShell the row
+    // took a median of 3.2 s there (the row above, which builds one plugin list to this row's two, 0.3 s), and once 10 s.
+    const shortName = (folder: string) => {
+      const kernel32 = dlopen("kernel32.dll", {
+        GetShortPathNameW: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.u32 },
+      })
+      const buffer = Buffer.alloc(32_768 * 2)
+      const length = kernel32.symbols.GetShortPathNameW(Buffer.from(`${folder}\0`, "utf16le"), buffer, 32_768)
+      kernel32.close()
+      return buffer.toString("utf16le", 0, length * 2) || undefined
     }
     const exists = (file: string) => Effect.promise(() => Bun.file(file).exists())
     const inventory = (restrictions: ConfigManaged.Restrictions, operations: ConfigPluginSource.Operation[]) =>
@@ -533,7 +538,7 @@ describe("PluginSupervisor", () => {
         if (process.platform !== "win32") return
         const tmp = (yield* tmpdirScoped()).path
         const long = yield* plugin(tmp, "longpluginname", "corp.long")
-        const short = yield* Effect.promise(() => shortName(long))
+        const short = shortName(long)
         // The volume may not create short names; the row then has nothing to spell.
         if (short === undefined || short.toLowerCase() === long.toLowerCase()) return
         const add = { type: "add" as const, target: short, options: {} }
