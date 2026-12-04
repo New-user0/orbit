@@ -13950,6 +13950,64 @@ describe("clients-ux-26 part 1 restart settle", () => {
       expect(JSON.stringify(s.requests[0]?.messages)).not.toContain("Resume exactly where it stopped")
     })
 
+  // The subagents' cut-offs are decided before the Session's own limit ends the turn, as their drains decided them
+  // before the parent's step ended. A parent's turn limits its subagents by cost and tokens only, so when the parent's
+  // own cut-off (its Agent call makes it a step) spends its step limit, the subagent's text-only cut-off below the cap
+  // still gets the resume notice its drain would have left, and the parent's turn then fails with its step limit before
+  // any request.
+  scenario(
+    "a subagent's output-limit cut-off before a restart is decided when its parent's spends the step limit",
+    function* (s) {
+      s.modelCost = [cheap]
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const parent = yield* started(s, sessionID, sessionModel)
+      yield* agentCall(s, parent)
+      yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID: parent, finish: "length" })
+      yield* insertSession(otherSessionID)
+      yield* s.db
+        .update(SessionTable)
+        .set({ parent_id: sessionID })
+        .where(eq(SessionTable.id, otherSessionID))
+        .run()
+        .pipe(Effect.orDie)
+      yield* s.session.prompt({ sessionID: otherSessionID, text: "Subtask", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+      const child = yield* started(s, otherSessionID, sessionModel)
+      yield* s.bus.publish(SessionEvent.Step.Streamed, {
+        sessionID: otherSessionID,
+        assistantMessageID: child,
+        finish: "length",
+      })
+      // The process died here; the next drain starts from the durable rows alone.
+      yield* s.llm.push(TestLLM.text("Answered", "after-decide-children-first"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBe("limit.steps")
+      expect(s.requests).toHaveLength(0)
+      const notices = (target: Session.ID) =>
+        s.session
+          .context(target)
+          .pipe(
+            Effect.map(
+              (history) =>
+                history.filter(
+                  (message) => message.type === "synthetic" && message.metadata?.notice === "output-limit",
+                ).length,
+            ),
+          )
+      expect({ parent: yield* notices(sessionID), child: yield* notices(otherSessionID) }).toEqual({
+        parent: 0,
+        child: 1,
+      })
+      const settled = yield* row(s, otherSessionID, child)
+      expect(settled?.type === "assistant" ? [settled.finish, settled.error] : "missing").toEqual([
+        "length",
+        undefined,
+      ])
+    },
+  )
+
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.
   scenario("a subagent cut off by a restart after an earlier idle counts toward its parent's limit", function* (s) {
