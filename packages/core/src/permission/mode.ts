@@ -1,16 +1,25 @@
 export * as PermissionMode from "./mode.js"
 
-import { Context, Effect, Exit, Layer, Schema, type Scope } from "effect"
+import { eq, isNotNull, sql } from "drizzle-orm"
+import { Context, type Duration, Effect, Exit, Layer, Option, Schema, type Scope } from "effect"
+import { Agent } from "@orbit/schema/agent"
 import type { Document, Entry } from "@orbit/schema/config"
-import type { Location } from "@orbit/schema/location"
+import { Location } from "@orbit/schema/location"
 import { Permission } from "@orbit/schema/permission"
+import { AbsolutePath } from "@orbit/schema/schema"
 import { makeGlobalNode, makeLocationNode } from "@orbit/util/effect/app-node"
 import { plain } from "@orbit/util/plain"
+import type { Bus } from "../bus.js"
 import { Config } from "../config.js"
+import type { Database } from "../database/database.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { LocationServiceMap } from "../location-service-map.js"
 import type { ManagedPolicy } from "../managed-policy.js"
+import { PlanMode } from "../plan-mode.js"
 import type { NotFoundError } from "../session/error.js"
+import { SessionEvent } from "../session/event.js"
 import { SessionSchema } from "../session/schema.js"
+import { SessionTable } from "../session/sql.js"
 import { PermissionPolicy } from "./policy.js"
 
 /**
@@ -49,6 +58,22 @@ export const probeNode = makeGlobalNode({
       env: { ORBIT_SANDBOXED: process.env.ORBIT_SANDBOXED },
     }),
   ),
+  deps: [],
+})
+
+/**
+ * This server process, as the run selections it arms record it. A run's selection ends with the process that made it:
+ * a busy period, or a run's selection, of another process undoes it first, and a server that does not recover undoes
+ * its own when it stops.
+ */
+export class Boot extends Context.Service<Boot, { readonly id: string }>()("@orbit/PermissionMode/Boot") {}
+
+// One per process: two servers that share a database are two processes.
+const processID = crypto.randomUUID()
+
+export const bootNode = makeGlobalNode({
+  service: Boot,
+  layer: Layer.succeed(Boot, Boot.of({ id: processID })),
   deps: [],
 })
 
@@ -124,11 +149,15 @@ export interface Resolved {
 }
 
 export interface Interface {
-  /** Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. */
+  /**
+   * Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. With scope
+   * "run" the selection lasts until the end of the session's busy period that follows it, when the server undoes it.
+   */
   readonly select: (input: {
     readonly sessionID: SessionSchema.ID
     readonly mode: Permission.Mode
     readonly source: Permission.ModeSource
+    readonly scope?: "run"
   }) => Effect.Effect<void, NotFoundError | ChildError | UnavailableError>
   /** The mode in force for any session, read now: its top-level session's. */
   readonly resolve: (sessionID: SessionSchema.ID) => Effect.Effect<Resolved, NotFoundError>
@@ -173,6 +202,176 @@ const reported = new Set<string>()
 // outside the Location's services, since a session's start is decided before they run.
 const notices = new Map<SessionSchema.ID, string>()
 
+/**
+ * One lock per session for every change of its mode: a selection from any Location, the undo of a run's selection, and
+ * policy's revocation. It belongs to the process, because the undo runs outside every Location.
+ */
+export const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+
+/**
+ * The sessions whose mode a select or the undo of a run is deciding under their lock. Policy's revocation pass lists the
+ * roots kept in bypass or auto, and one of these may have read policy before a change without having written its mode
+ * yet, so the pass takes these too. It belongs to the process, as `locks` does, because the undo runs outside every
+ * Location.
+ */
+export const selecting = new Set<SessionSchema.ID>()
+
+/** What the undo of a run reads, as starting a session reads it: the server's process, policy and the session's config. */
+export interface Undo {
+  readonly bus: Bus.Interface
+  readonly db: Database.Interface["db"]
+  readonly policy: Context.Service.Shape<typeof ManagedPolicy.Service>
+  readonly host: Process
+  readonly locations: Context.Service.Shape<typeof LocationServiceMap.Service>
+}
+
+/**
+ * How long an undo waits for the config of the session's folder. A recovering server awaits its undos before it serves,
+ * and each holds the session's lock, so a folder that never answers (an unresponsive network share) is read as one that
+ * cannot be read once this passes.
+ */
+export const UndoReadLimit = Context.Reference<Duration.Input>("@orbit/PermissionMode/UndoReadLimit", {
+  defaultValue: () => "10 seconds",
+})
+
+/**
+ * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when the run
+ * armed, then to the mode and bypass availability it had before. A run's selections change the agent only by entering or
+ * leaving plan, so the agent goes back only when the session is now on the other side of plan from it, whichever of the
+ * run's selections crossed. It goes back only while no agent switch came after the run's latest selection, so that
+ * another client's or a plan tool's switch outlives the run; the mode is undone either way. The mode and bypass
+ * availability are put back only while `availability` allows them, decided as starting a session decides them: a
+ * target the server would refuse at that moment, for any reason, is undone to default, and bypass availability to off.
+ */
+export const revert = Effect.fn("PermissionMode.revert")(function* (
+  undo: Undo,
+  sessionID: SessionSchema.ID,
+  whose?: Whose,
+) {
+  yield* locks.withLock(sessionID)(
+    Effect.suspend(() => {
+      selecting.add(sessionID)
+      return undoHeld(undo, sessionID, whose)
+    }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(sessionID)))),
+  )
+})
+
+/**
+ * Which armings an undo applies to, by the server process that armed them (`Boot`): undefined for an arming that
+ * records none or cannot be read.
+ */
+export type Whose = (owner: string | undefined) => boolean
+
+/**
+ * `revert` for a caller that holds the session's lock (`locks`) and has put it in `selecting`: a select that undoes
+ * another process's arming before it arms its own.
+ */
+export const undoHeld = Effect.fn("PermissionMode.undoHeld")(function* (
+  undo: Undo,
+  sessionID: SessionSchema.ID,
+  whose: Whose = () => true,
+) {
+  // Read as written and decoded here, so that an arming this build cannot read costs only its own session.
+  const row = yield* undo.db
+    .select({
+      agent: SessionTable.agent,
+      directory: SessionTable.directory,
+      workspace_id: SessionTable.workspace_id,
+      run: sql<string | null>`${SessionTable.permission_run}`,
+    })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (row?.run === undefined || row.run === null) return
+  const restore = decodeRestore(row.run)
+  if (!whose(Option.isSome(restore) ? restore.value.owner : undefined)) return
+  if (Option.isNone(restore)) {
+    yield* Effect.logWarning("unreadable run-scoped permission mode, undone to default", { sessionID })
+    return yield* undo.bus.publish(SessionEvent.PermissionModeSelected, {
+      sessionID,
+      mode: "default",
+      source: "revert",
+    })
+  }
+  // Decided when the undo runs, since policy, the folder's config or the server's process can turn a mode off after
+  // the run's selection recorded its target. Policy is read after the folder's config, which can take a while to
+  // load, so only the decision comes between that read and the write; a change that still lands in between is the
+  // revocation pass's, which takes this session from `selecting`.
+  const entries = yield* read(
+    undo.locations,
+    Location.Ref.make({
+      directory: AbsolutePath.make(row.directory),
+      workspaceID: row.workspace_id ?? undefined,
+    }),
+    sessionID,
+    "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+    yield* UndoReadLimit,
+  )
+  const inputs = { process: undo.host, policy: undo.policy.current(), entries, allowBypass: true }
+  const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
+  const refused = availability(target, inputs)
+  if (refused !== undefined)
+    yield* Effect.logWarning("a run's undo target is unavailable, undone to default", {
+      sessionID,
+      mode: target,
+      reason: refused.reason,
+    })
+  const reverted = [
+    SessionEvent.PermissionModeSelected,
+    {
+      sessionID,
+      mode: refused === undefined ? target : "default",
+      allow_bypass: restore.value.allow_bypass && availability("bypass", inputs) === undefined,
+      source: "revert",
+    },
+  ] as const
+  // No agent to go back to when nothing crossed plan, or when the first switch after the arming named none. A session
+  // with one has switched since, so it has an agent of its own; that check only narrows the type.
+  const back = restore.value.back
+  if (
+    restore.value.moved ||
+    back === undefined ||
+    back === null ||
+    row.agent === null ||
+    (row.agent === PlanMode.agent) === (back === PlanMode.agent)
+  )
+    return yield* undo.bus.publishAll([reverted])
+  yield* undo.bus.publishAll([
+    [SessionEvent.AgentSelected, { sessionID, agent: Agent.ID.make(back), previous: Agent.ID.make(row.agent) }],
+    reverted,
+  ])
+})
+
+// What the projector keeps in `permission_run` while a run is armed (`SessionTable.permission_run`).
+const decodeRestore = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      mode: Schema.String,
+      allow_bypass: Schema.Boolean,
+      back: Schema.optional(Schema.NullOr(Schema.String)),
+      moved: Schema.Boolean,
+      owner: Schema.optional(Schema.String),
+    }),
+  ),
+)
+
+/**
+ * Undoes every run's selection still armed, or those `whose` names. A server that recovers undoes them all when it
+ * starts (`SessionRestart.revertRuns`), before it admits any request or resumes any execution: the runs that made them
+ * ended with the server that stopped. A server that does not recover undoes its own when it stops
+ * (`SessionRestart.revertOwnRuns`).
+ */
+export const revertAll = Effect.fn("PermissionMode.revertAll")(function* (undo: Undo, whose?: Whose) {
+  const armed = yield* undo.db
+    .select({ id: SessionTable.id })
+    .from(SessionTable)
+    .where(isNotNull(SessionTable.permission_run))
+    .all()
+    .pipe(Effect.orDie)
+  yield* Effect.forEach(armed, (row) => revert(undo, row.id, whose), { discard: true })
+})
+
 /** Why a top-level session started in default instead of its configured mode, when it did. */
 export const notice = (sessionID: SessionSchema.ID) => notices.get(sessionID)
 
@@ -207,7 +406,16 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
 ) {
   const asks =
     input.requested === undefined || input.allowBypass === true || PermissionPolicy.switchable.includes(input.requested)
-  const entries = asks ? yield* read(locations, location, input.sessionID, input.requested === undefined) : []
+  const entries = asks
+    ? yield* read(
+        locations,
+        location,
+        input.sessionID,
+        input.requested === undefined
+          ? "location config was not read, so the session starts in the default permission mode"
+          : "location config could not be read, so no permission.mode statement of it applies to the requested mode",
+      )
+    : []
   const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
   const inputs = { process: host, policy: policy.current(), entries, allowBypass: true }
@@ -250,23 +458,18 @@ const read = Effect.fn("PermissionMode.read")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
   location: Location.Ref,
   sessionID: SessionSchema.ID,
-  unrequested: boolean,
+  warning: string,
+  limit?: Duration.Input,
 ) {
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      const read = yield* Effect.exit(
-        (
-          locations.config?.(location) ??
-          locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service)))
-        ).pipe(Effect.flatMap((config) => config.entries())),
-      )
+      const entries = (
+        locations.config?.(location) ?? locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service)))
+      ).pipe(Effect.flatMap((config) => config.entries()))
+      // A read past its limit is one that cannot be read.
+      const read = yield* Effect.exit(limit === undefined ? entries : entries.pipe(Effect.timeout(limit)))
       if (Exit.isSuccess(read)) return read.value
-      yield* Effect.logWarning(
-        unrequested
-          ? "location config was not read, so the session starts in the default permission mode"
-          : "location config could not be read, so no permission.mode statement of it applies to the requested mode",
-        { sessionID, directory: location.directory },
-      )
+      yield* Effect.logWarning(warning, { sessionID, directory: location.directory })
       return []
     }),
   )

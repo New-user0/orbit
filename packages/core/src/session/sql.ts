@@ -58,8 +58,18 @@ export const SessionTable = sqliteTable(
     permission_mode: text(),
     /** Whether bypass may be selected; null is false. */
     allow_bypass: integer({ mode: "boolean" }),
-    /** What undoing a run's selection returns to, while one is armed. */
-    permission_run: text({ mode: "json" }).$type<NonNullable<SessionEvent.PermissionModeSelected["data"]["restore"]>>(),
+    /**
+     * What undoing a run's selection returns to, while one is armed: its restore target, `back`, the agent the session
+     * ran as when the run armed (null when no event named it), `moved`, whether the agent switched after the run's
+     * latest selection, and `owner`, the server process that armed it (`PermissionMode.Boot`).
+     */
+    permission_run: text({ mode: "json" }).$type<
+      NonNullable<SessionEvent.PermissionModeSelected["data"]["restore"]> & {
+        readonly back?: string | null
+        readonly moved: boolean
+        readonly owner?: string
+      }
+    >(),
     agent: text(),
     model: text({ mode: "json" }).$type<{
       id: string
