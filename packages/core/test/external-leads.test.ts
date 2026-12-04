@@ -419,14 +419,37 @@ describe("an allow in one list for a link's folder does not lift another list's 
   const kinds = ["a link to a folder", "a link whose target is gone"] as const
   const cells = [
     ...lists.flatMap((list) =>
-      asks.flatMap((ask) => kinds.map((kind) => ({ list, ask, kind, real: false, effect: "ask" as const }))),
+      asks.flatMap((ask) => kinds.map((kind) => ({ list, ask, kind, real: false, label: "", effect: "ask" as const }))),
     ),
-    ...lists.flatMap((list) => kinds.map((kind) => ({ list, ask: asks[0], kind, real: true, effect: "allow" as const }))),
+    ...lists.flatMap((list) =>
+      kinds.map((kind) => ({
+        list,
+        ask: asks[0],
+        kind,
+        real: true,
+        label: "control, the real place allowed too: ",
+        effect: "allow" as const,
+      })),
+    ),
+    // The person's ask for the real place sits in the agent's list. An allow for that place in a later list does not
+    // lift it, since the lists decide the place together; in the agent's own list the allow comes after the ask, and
+    // the last match of one list speaks. Mutation: let the last list that speaks to a place decide it (the later lists
+    // then allow).
+    ...lists.flatMap((list) =>
+      kinds.map((kind) => ({
+        list,
+        ask: asks[1],
+        kind,
+        real: true,
+        label: "the real place allowed too: ",
+        effect: list === "agent" ? ("allow" as const) : ("ask" as const),
+      })),
+    ),
   ]
 
   for (const cell of cells)
     it.live(
-      `${cell.real ? "control, the real place allowed too: " : ""}${cell.list} allow, ${cell.ask}, ${cell.kind}`,
+      `${cell.label}${cell.list} allow, ${cell.ask}, ${cell.kind}`,
       () =>
         Effect.gen(function* () {
           const tmp = (yield* tmpdirScoped()).path
