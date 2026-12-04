@@ -205,6 +205,36 @@ jobs:
           - { package: http-recorder }
           - { package: simulation }
     steps:
+      # The runner's C: disk is throttled for minutes at a time, and every test step that touches it then waits. The
+      # per-process trace of run 47373225092 (cli 5/6) counts each process's I/O on every disk, so only timing ties a
+      # process to C:. From 16:23:42 to 16:24:00 Defender's MpSigStub read 11-18 MB/s while C: was 0-1% idle at 10-16 MB/s
+      # and D: was idle, and at 16:24:17 Defender's engine (MsMpEng) wrote 44 MB/s while C: moved 41-59 MB/s from 16:24:14
+      # to 16:24:18. From 16:26:13 to 16:29:15 C: was then at most 5% idle, mostly with 1-4 requests queued at 2-10 MB/s,
+      # while the traced processes together moved a median of 0.17 MB/s. The trace does not show that the first caused the
+      # second. The tests need no scanning and no new signatures, so each Windows test job first turns off real-time
+      # monitoring and the scheduled signature update, sets that no update starts at startup when no engine is present
+      # (SignatureDisableUpdateOnStartupWithoutEngine), disables and stops Windows Update, through which Defender's
+      # security intelligence updates are delivered (Microsoft Learn, "Manage how and where Microsoft Defender Antivirus
+      # receives updates"), and ends an MpSigStub that is running. No part may fail the job, and continue-on-error would
+      # let CI pass red (ci-green-policy.test.ts): every Defender and Windows Update command sits in the table below, each
+      # entry is caught, the step prints one line saying what it did and what Windows refused, and it ends with 0.
+      - name: Turn off Defender's real-time monitoring and signature updates
+        shell: powershell
+        run: |
+          $parts = [ordered]@{
+            'real-time monitoring off' = { Set-MpPreference -DisableRealtimeMonitoring $true }
+            'no signature update at startup without an engine' = { Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true }
+            'scheduled signature update off' = { Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0 }
+            'Windows Update disabled and stopped' = { Set-Service wuauserv -StartupType Disabled; Stop-Service wuauserv -Force -NoWait }
+            'running MpSigStub ended' = { Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force }
+          }
+          $done = @(); $refused = @()
+          foreach ($part in $parts.GetEnumerator()) {
+            try { $null = & $part.Value; $done += $part.Key } catch { $refused += "$($part.Key) ($($_.Exception.Message))" }
+          }
+          $realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }
+          "Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"
+          exit 0
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - uses: ./.github/actions/setup-bun
       # The tests compare file contents byte for byte, so checkouts keep the line endings agents wrote.

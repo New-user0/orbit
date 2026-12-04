@@ -168,7 +168,7 @@ test("a cli.json entry spelled with its 8.3 short name is blocked by the long pa
   // a loaded runner (Windows tui 2/2 of run 46846988801). That run killed one dangling child; a wait in the app that
   // runs out leaves none, so the time went to the PowerShell and not to either app run.
   const base = path.dirname(path.dirname(real))
-  const name = await shortName(base, "elsewhere")
+  const name = shortName(base, "elsewhere")
   // The volume may not create short names; the row then has nothing to spell.
   if (!name) return
   const short = path.join(base, name, "hello")
