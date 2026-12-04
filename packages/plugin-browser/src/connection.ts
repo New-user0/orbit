@@ -22,11 +22,11 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
   ctx: Pick<Context, "rpc" | "session" | "location" | "event">,
 ) {
   const browsers = new Map<Session.ID, Attachment>()
-  // No rule denies the browser: an agent's deny would hold over every session's allow (the deny floor), so a session
-  // with no attachment is refused by its tools instead (`target`). The allow an attachment adds answers only the question
-  // that no rule wrote about `browser`: a deny that someone wrote still holds, and so does the deny of an agent that
-  // refuses what it does not name (`permission/browser.test.ts` in core). Each attachment adds and removes its own allow,
-  // so a replaced attachment keeps the new one's.
+  // The browser tools are offered only to a session with a browser attached (`attached`, the tools' `available`), so no
+  // rule hides them: an agent's deny would hold over every session's allow (the deny floor). The allow an attachment adds
+  // answers only the question that no rule wrote about `browser`: a deny that someone wrote still holds, and so does the
+  // deny of an agent that refuses what it does not name (`permission/browser.test.ts` in core). Each attachment adds and
+  // removes its own allow, so a replaced attachment keeps the new one's.
   const grant = (sessionID: Session.ID) =>
     Effect.acquireRelease(
       ctx.session.get({ sessionID }).pipe(
@@ -163,6 +163,8 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
   )
 
   return {
+    /** Whether a desktop browser is attached to the session now. */
+    attached: (sessionID: Session.ID) => browsers.has(sessionID),
     target: Effect.fn("BrowserConnection.target")(function* (sessionID: Session.ID, action: Browser.Action) {
       const browser = browsers.get(sessionID)
       if (!browser)
