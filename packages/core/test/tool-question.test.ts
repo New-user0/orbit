@@ -162,7 +162,7 @@ describe("QuestionTool", () => {
             { label: "Dev", description: "Development" },
             { label: "Prod", description: "Production" },
           ],
-          multiple: true,
+          multiSelect: true,
         },
         {
           question: "Anything else?",
@@ -319,8 +319,12 @@ describe("QuestionTool", () => {
       }
       expect(find(schema, "questions")).toMatchObject({ minItems: 1, maxItems: 4, description: "Questions to ask (1-4)" })
       expect(find(schema, "options")).toMatchObject({ minItems: 2, maxItems: 4, description: "Available choices (2-4)" })
-      expect(find(schema, "preview")).toMatchObject({ type: "string", description: expect.stringContaining("markdown") })
-      expect(find(schema, "multiple")).toMatchObject({ description: "Allow selecting multiple choices" })
+      // The preview's description names the field by the name the model is shown.
+      expect(find(schema, "preview")).toMatchObject({
+        type: "string",
+        description: expect.stringMatching(/markdown.*ignored when multiSelect is true/),
+      })
+      expect(find(schema, "multiSelect")).toMatchObject({ description: "Allow selecting multiple choices" })
       expect(JSON.stringify(schema)).not.toMatch(/"required":\[[^\]]*"preview"/)
     }),
   )
@@ -397,7 +401,7 @@ describe("QuestionTool", () => {
         {
           question: "Extras?",
           header: "Extras",
-          multiple: true,
+          multiSelect: true,
           options: [pair("Dev", { preview: "dev preview" }), pair("Prod")],
         },
       ])
@@ -431,7 +435,7 @@ describe("QuestionTool", () => {
       expect(QuestionTool.toModelContent([previewed], [["Narrow"]])).toBe(
         'The user\'s answers: "Layout?"="Narrow". Carry on with the work using them.',
       )
-      expect(QuestionTool.toModelContent([{ ...previewed, multiple: true }], [["Wide"]])).not.toContain("WIDE-SKETCH")
+      expect(QuestionTool.toModelContent([{ ...previewed, multiSelect: true }], [["Wide"]])).not.toContain("WIDE-SKETCH")
       expect(QuestionTool.toModelContent([previewed], [["Wide", "Narrow"]])).not.toContain("WIDE-SKETCH")
     }),
   )
@@ -440,11 +444,97 @@ describe("QuestionTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       expect(yield* toolTraits(registry, "AskUserQuestion")).toMatchObject({ maxResultChars: 100000 })
-      for (const needle of ["one to four", "Two to four", "multiple", "Type your own answer", "ExitPlanMode"])
+      for (const needle of ["one to four", "Two to four", "multiSelect", "Type your own answer", "ExitPlanMode"])
         expect(QuestionTool.description).toContain(needle)
       expect(QuestionTool.description).not.toMatch(/claude|anthropic/i)
       // No Orbit client draws previews yet, so the model must not be told the user sees them.
       expect(QuestionTool.description).not.toContain("preview")
+    }),
+  )
+})
+
+// FU-M3-173: the field is `multiSelect`, as the reference names it, and `multiple` is still read as its old spelling, with
+// `multiSelect` winning. The decoded value alone decides the form that is drawn and how its answer is read, so a key the
+// model adds cannot show a person one question while another runs (classes 7 and 8).
+describe("QuestionTool multiSelect", () => {
+  const asked: Form.CreateInput[] = []
+  // A form answers as the field it drew: a list for a multi-select field, one value otherwise.
+  const answering = Layer.mock(Form.Service, {
+    ask: (input: Form.CreateInput) =>
+      Effect.sync((): Form.TerminalState => {
+        asked.push(input)
+        return {
+          status: "answered",
+          answer: { q0: input.fields[0]!.type === "multiselect" ? ["Dev", "Prod"] : "Dev" },
+        }
+      }),
+  })
+  const own = testEffect(
+    AppNodeBuilder.build(LayerNode.group([Tool.node, questionToolNode]), [
+      Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+      Form.node.replace(answering),
+      Image.node.replace(imagePassthrough),
+    ]),
+  )
+  const options = [
+    { label: "Dev", description: "Development", preview: "DEV-PREVIEW" },
+    { label: "Prod", description: "Production" },
+  ]
+  const rows: ReadonlyArray<readonly [string, Record<string, unknown>, "multiselect" | "string"]> = [
+    ["multiSelect: true, with a preview", { multiSelect: true }, "multiselect"],
+    ["the old multiple: true", { multiple: true }, "multiselect"],
+    ["multiSelect: false beside multiple: true", { multiSelect: false, multiple: true }, "string"],
+    ["neither (control)", {}, "string"],
+    // Only a boolean is the old field: any other value is a key the schema does not name, and is dropped.
+    ["a multiple that is not a boolean", { multiple: "true" }, "string"],
+  ]
+
+  for (const [name, fields, type] of rows)
+    own.effect(
+      `reads multiSelect, and the old multiple, into one decoded value that decides the form and the answer: ${name}`,
+      () =>
+        Effect.gen(function* () {
+          asked.length = 0
+          const registry = yield* Tool.Service
+          const result = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-question-multi",
+              name: QuestionTool.name,
+              input: { questions: [{ question: "Where?", header: "Where", options, ...fields }] },
+            },
+          })
+          expect(asked.map((input) => input.fields[0]!.type)).toEqual([type])
+          // Previews are single-select only: a multi-select form drops them.
+          expect(
+            (asked[0]!.fields[0] as { options: ReadonlyArray<{ preview?: string }> }).options.map(
+              (option) => option.preview,
+            ),
+          ).toEqual(type === "multiselect" ? [undefined, undefined] : ["DEV-PREVIEW", undefined])
+          expect(result.status).toBe("completed")
+          const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
+          if (type === "multiselect") {
+            expect(result.output).toEqual({ answers: [["Dev", "Prod"]] })
+            expect(text).toBe('The user\'s answers: "Where?"="Dev, Prod". Carry on with the work using them.')
+          }
+          if (type === "string") {
+            expect(result.output).toEqual({ answers: [["Dev"]] })
+            // The chosen option's preview goes back with a single answer.
+            expect(text).toContain('"Where?"="Dev" (preview of the chosen option:\nDEV-PREVIEW\n)')
+          }
+        }),
+    )
+
+  own.effect("advertises multiSelect in the input schema", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const schema = (yield* toolDefinitions(registry)).find((tool) => tool.name === QuestionTool.name)?.inputSchema
+      expect(schema).toHaveProperty("properties.questions.items.properties.multiSelect.type", "boolean")
+      expect(schema).not.toHaveProperty("properties.questions.items.properties.multiple")
+      expect(JSON.stringify(schema)).not.toContain('"multiple"')
+      expect(QuestionTool.description).toContain("multiSelect: true")
     }),
   )
 })

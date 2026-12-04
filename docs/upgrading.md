@@ -5194,6 +5194,20 @@ Bash from that copy, so both resolve to Git Bash's `bin\bash.exe`.
 
 **What to do:** Nothing. Set `shell` in your config to choose another shell.
 
+### The question tool's multi-select field is `multiSelect`
+
+A question that lets the person pick more than one option now says so with `multiSelect: true`, the name the tool's
+schema and description give the model. The field was called `multiple`. A call that still sends `multiple` (an older
+session, or a model prompted with the old schema) is read as before, and where a call sends both, `multiSelect`
+decides. A `multiple` that is not `true` or `false` is ignored. Before, a model that wrote `multiSelect` got a
+single-select question, because the field was dropped. The form a client draws and the way its answer is read both
+follow the one decoded value, so previews are still dropped from a multi-select question.
+
+**Affects:** plugins, SDK callers and agents that build AskUserQuestion input, and code built on `@orbit/schema` that
+reads `Question.Prompt.multiple`, which is now `Question.Prompt.multiSelect`.
+
+**What to do:** Send `multiSelect`. Calls that send `multiple` keep working.
+
 ## Files and web tools
 
 Changes to the file tools and the web tools.
@@ -5671,6 +5685,50 @@ of the new server fails, Orbit asks it again after 1 second, then 2, 4 and so on
 starts.
 
 **What to do:** Nothing.
+
+### Read refuses the kernel log and the tracing pipes
+
+The device list that Read, Grep and Glob share now holds `/proc/kmsg` and the kernel tracing pipes (`trace_pipe` and
+`trace_pipe_raw` under `/sys/kernel/tracing` or `/sys/kernel/debug/tracing`, the same two under `per_cpu/cpu<N>/`, and
+all of these again inside a tracing instance, `instances/<name>/`) on Linux and macOS, so they are refused as devices
+before anything is asked or opened. These files look like regular files, but a read waits until the kernel writes, so
+the tool hung. A link to one of them is refused the same way.
+Other files in those folders, such as `trace`, still read.
+
+**Affects:** people who ask the agent to read the kernel log or a trace pipe, usually as root.
+
+**What to do:** Read them with a bounded shell command instead, such as `timeout 5 cat /sys/kernel/tracing/trace_pipe`.
+
+### A Read whose result is dropped does not count for the "unchanged" note
+
+A repeat read of an unchanged range is answered with a short "unchanged since your last read" note. A read now
+remembers what it showed only as its last step, after the instruction files near the file are loaded, and that memory
+is taken back when the read's result never reaches the model. A read stopped while it loads those files, because you
+sent a message, remembers nothing. A read that finished but whose result was dropped while an `execute.after` hook ran
+after it (a configured PostToolUse command, for example), because you sent a message, a call beside it failed and
+cancelled it, or you stopped the turn, has its memory taken back. Either way the read gave the model nothing, and it
+used to leave the note armed, so the next identical read got the note instead of the text. That read now returns the
+text.
+
+**Affects:** people who steer or stop a running turn while it reads files, most often with hooks that run after Read.
+
+**What to do:** Nothing.
+
+### A Patch applies each hunk to what the hunks before it left
+
+When several hunks of one Patch name the same file, each now changes what the earlier hunks of that patch leave, and
+the approval shows each change from that text, which is what is written. A move followed by an update of the
+destination updates the moved text, where it used to read the file the move replaced and lose the moved content. An add
+followed by an update of the new file now works. A hunk that names a file an earlier hunk of the same patch moved away
+or deleted is refused before you are asked, with "was moved or deleted by an earlier hunk of this patch", and nothing is
+written. A delete of the file a move just wrote removes it, and the approval shows the moved text removed. A move out
+of a file an earlier hunk added, updated or moved in completes and leaves only the destination. A file can still be
+added again after it is deleted. Once the patch completes, each change on a file shows the text it wrote, and only the
+last change that writes the file shows it as written to disk, after the formatter.
+
+**Affects:** models and scripts that send multi-file patches which touch one file more than once.
+
+**What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
 
 ## System prompt
 

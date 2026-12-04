@@ -2,7 +2,7 @@ export * as QuestionTool from "./question.js"
 
 import type { Context } from "@orbit/plugin/effect/plugin"
 import { ToolFailure } from "@orbit/ai"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, SchemaGetter } from "effect"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { Question } from "@orbit/schema/question"
@@ -17,13 +17,27 @@ Shape of a call:
 - One to four questions, each with its own text.
 - Two to four options per question, with labels that differ from each other. A label is short; its description says what the option means or costs.
 - A free-form row ("Type your own answer") is added automatically, so do not supply one.
-- \`multiple: true\` lets the user combine options that do not exclude each other.
+- \`multiSelect: true\` lets the user combine options that do not exclude each other.
 - A recommended option goes first, and its label ends with "(Recommended)".
 
 While planning, use it for the requirements and the choice of approach. ExitPlanMode is the only channel for approval, and it is also what first shows the plan to the user, so a question cannot point at a plan they have not seen.`
 
+// A question as a call may send it. `multiple`, the field's old spelling (an older session, or a model shown the old
+// schema), is read as `multiSelect`, and `multiSelect` wins where both are sent. Only the decoded value decides the form
+// that is drawn and how its answer is read. The schema the model is shown names `multiSelect` alone.
+const Prompt = Question.Prompt.annotate({ parseOptions: { onExcessProperty: "preserve" } }).pipe(
+  Schema.decodeTo(Question.Prompt, {
+    decode: SchemaGetter.transform((question: Question.Prompt & { readonly multiple?: unknown }) =>
+      question.multiSelect === undefined && typeof question.multiple === "boolean"
+        ? { ...question, multiSelect: question.multiple }
+        : question,
+    ),
+    encode: SchemaGetter.transform((question: Question.Prompt) => question),
+  }),
+)
+
 export const Input = Schema.Struct({
-  questions: Schema.Array(Question.Prompt)
+  questions: Schema.Array(Prompt)
     .annotate({ description: "Questions to ask (1-4)" })
     .check(
       Schema.isMinLength(1),
@@ -53,7 +67,7 @@ export const toModelContent = (questions: ReadonlyArray<Question.Prompt>, answer
       const answer = answers[index]
       const entry = `"${question.question}"="${answer?.length ? answer.join(", ") : "Unanswered"}"`
       const preview =
-        question.multiple === true || answer?.length !== 1
+        question.multiSelect === true || answer?.length !== 1
           ? undefined
           : question.options.find((option) => option.label === answer[0])?.preview
       return preview ? `${entry} (preview of the chosen option:\n${preview}\n)` : entry
@@ -139,13 +153,13 @@ function toField(question: Question.Prompt, index: number): Form.Field {
     key: `q${index}`,
     title: question.header,
     description: question.question,
-    type: question.multiple === true ? "multiselect" : "string",
+    type: question.multiSelect === true ? "multiselect" : "string",
     options: question.options.map((option) => ({
       value: option.label,
       label: option.label,
       description: option.description,
       // Previews are single-select only; dropping them here keeps every client from special-casing multiselect.
-      ...(question.multiple !== true && option.preview ? { preview: option.preview } : {}),
+      ...(question.multiSelect !== true && option.preview ? { preview: option.preview } : {}),
     })),
     custom: true,
   }
