@@ -407,3 +407,94 @@ describe("Agent.folders", () => {
     }),
   )
 })
+
+describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)", () => {
+  // Orbit's marks move from `WeakSet`s and `WeakMap`s keyed by the rule object into the rule's origin, so a copy of a rule
+  // (a structured clone, as a store round trip or a worker makes) keeps the mark it was made with. On the base the mark
+  // is the object's own, and every row reads unmarked on the clone. Mutation: restore one `WeakSet` or `WeakMap` (its
+  // row then fails).
+  const outputOf = () => Agent.folders(global).find((rule) => rule.resource === path.join("/data", "tool-output", "*"))!
+  const memoryFolder = { folder: "/data/memory/project", real: "/real/memory/project" }
+  // Each mark: how a rule that has it is made, and what the mark changes, read off a rule.
+  const rows: ReadonlyArray<{
+    readonly mark: string
+    readonly make: () => Permission.Rule
+    readonly read: (rule: Permission.Rule) => unknown
+  }> = [
+    { mark: "own-folder", make: () => Agent.folders(global)[0]!, read: (rule) => Agent.isOwnFolder(rule) },
+    {
+      mark: "mode",
+      make: () => Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }),
+      read: (rule) => Agent.isModeRule(rule),
+    },
+    {
+      mark: "default-ask",
+      make: () => Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" as const }),
+      read: (rule) => Agent.isDefaultAsk(rule),
+    },
+    {
+      mark: "posture",
+      make: () => Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" as const }),
+      read: (rule) => Agent.isPostureRule(rule),
+    },
+    // The scratchpad allow as written is cut to one session's folder, and the cut allow names the folders it may decide.
+    {
+      mark: "scratchpad",
+      make: () => Agent.scratchpad(global)[0]!,
+      read: (rule) => Agent.narrowScratchpad([rule], "ses_a").map((item) => item.resource),
+    },
+    {
+      mark: "scratchpad, cut",
+      make: () => Agent.narrowScratchpad(Agent.scratchpad(global), "ses_a")[0]!,
+      read: (rule) => Agent.narrowedFolders(rule),
+    },
+    {
+      mark: "tool-output",
+      make: outputOf,
+      read: (rule) => Agent.narrowToolOutput([rule], "ses_a").map((item) => item.resource),
+    },
+    {
+      mark: "tool-output, cut",
+      make: () => Agent.narrowToolOutput([outputOf()], "ses_a")[0]!,
+      read: (rule) => Agent.narrowedFolders(rule),
+    },
+    // The memory allow as written is put in the place of each memory folder, and the placed allow names its real folder.
+    {
+      mark: "memory",
+      make: () => Agent.memory(global)[0]!,
+      read: (rule) => Agent.placeMemory([rule], [memoryFolder]).map((item) => item.resource),
+    },
+    {
+      mark: "memory, placed",
+      make: () => Agent.placeMemory(Agent.memory(global), [memoryFolder])[0]!,
+      read: (rule) => Agent.memoryFolders(rule),
+    },
+  ]
+
+  test("each mark reads the same on a clone as on the rule it was made on", () => {
+    const made = rows.map((row) => ({ row, rule: row.make() }))
+    const expected = Object.fromEntries(made.map((item) => [item.row.mark, item.row.read(item.rule)]))
+    const actual = Object.fromEntries(made.map((item) => [item.row.mark, item.row.read(structuredClone(item.rule))]))
+    expect(actual).toEqual(expected)
+  })
+
+  test("the control: each mark is there on the rule it was made on, and not on a rule nobody marked", () => {
+    const plain = { action: "Edit", resource: "*", effect: "deny" as const }
+    const unmarked = Object.fromEntries(rows.map((row) => [row.mark, row.read(plain)]))
+    const marked = Object.fromEntries(rows.map((row) => [row.mark, row.read(row.make())]))
+    expect(Object.values(marked).every((value) => value !== false && value !== undefined)).toBe(true)
+    expect(unmarked).toEqual({
+      "own-folder": false,
+      mode: false,
+      "default-ask": false,
+      posture: false,
+      scratchpad: ["*"],
+      "scratchpad, cut": undefined,
+      "tool-output": ["*"],
+      "tool-output, cut": undefined,
+      memory: ["*"],
+      "memory, placed": undefined,
+    })
+    expect(marked).not.toEqual(unmarked)
+  })
+})

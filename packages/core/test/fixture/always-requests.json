@@ -1,0 +1,41 @@
+[
+  {
+    "id": "the built-in .env ask",
+    "request": {
+      "action": "Read",
+      "resources": [
+        ".env"
+      ],
+      "metadata": {
+        "paths": [
+          "{root}/repo/.env"
+        ]
+      }
+    }
+  },
+  {
+    "id": "a configured Bash git push * ask",
+    "request": {
+      "action": "Bash",
+      "resources": [
+        "git push origin main"
+      ],
+      "metadata": {
+        "workdir": "{root}/repo",
+        "findings": []
+      }
+    }
+  },
+  {
+    "id": "the default question for a folder outside (control)",
+    "request": {
+      "action": "external_directory",
+      "resources": [
+        "{root}/elsewhere/*"
+      ],
+      "save": [
+        "{root}/elsewhere/*"
+      ]
+    }
+  }
+]
