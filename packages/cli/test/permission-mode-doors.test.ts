@@ -2,10 +2,22 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Orbit } from "@orbit/client/promise"
+import { Event } from "@orbit/schema/config"
+import { Location } from "@orbit/schema/location"
+import { AbsolutePath } from "@orbit/schema/schema"
 import { Effect } from "effect"
 import { it } from "../../core/test/lib/effect"
-import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { embeddedServer } from "../../server/test/fixture/embedded"
+import {
+  createSession,
+  modeFiles,
+  type ModeHost,
+  modeOf,
+  type ModeServer,
+  selectMode,
+  startModeServer,
+} from "../../server/test/fixture/mode-http"
 import { startServer } from "../../server/test/fixture/server"
 import { BYPASS_REFUSED_NOTICE, bypassDecision } from "../src/util/managed-bypass"
 
@@ -164,12 +176,131 @@ describe("every door that sets a mode refuses an unavailable one", () => {
       }).pipe(Effect.scoped),
     )
 
-  test.todo(
-    "Session.create with a requested mode over HTTP: 403 managed, 400 unsupported or environment (clients-ux-18)",
-  )
-  test.todo("POST …/permission-mode: 403 not_allowed or managed, 400 unsupported or environment (clients-ux-18)")
-  test.todo("a policy change over a running server moves a bypass session to default, read with GET (clients-ux-18)")
-  test.todo("SDK hosts through the generated client (clients-ux-18)")
+  // clients-ux-18 turns on the API and SDK rows. Each refused row is answered with its typed refusal and a reason, and
+  // each control is the same call where nothing refuses. Mutation per row: drop its condition from availability, and
+  // the row answers 200.
+  const api: ReadonlyArray<{
+    readonly name: string
+    readonly files?: Parameters<typeof modeFiles>[1]
+    readonly host?: ModeHost
+    readonly door: "create" | "set"
+    readonly payload: Record<string, unknown>
+    readonly refusal?: { readonly status: number; readonly tag: string; readonly reason: string }
+  }> = [
+    {
+      name: "a requested bypass under managed disable_bypass_permissions",
+      files: { managed: { disable_bypass_permissions: true } },
+      door: "create",
+      payload: { permission_mode: "bypass" },
+      refusal: { status: 403, tag: "PermissionModeForbiddenError", reason: "managed" },
+    },
+    {
+      name: "a requested auto",
+      door: "create",
+      payload: { permission_mode: "auto" },
+      refusal: { status: 400, tag: "PermissionModeUnavailableError", reason: "unsupported" },
+    },
+    {
+      name: "a requested bypass on a server that runs as root outside a sandbox",
+      host: { platform: "linux", uid: 0, env: {} },
+      door: "create",
+      payload: { permission_mode: "bypass" },
+      refusal: { status: 400, tag: "PermissionModeUnavailableError", reason: "environment" },
+    },
+    {
+      name: "control: a requested bypass on a root server in a sandbox",
+      host: { platform: "linux", uid: 0, env: { ORBIT_SANDBOXED: "1" } },
+      door: "create",
+      payload: { permission_mode: "bypass" },
+    },
+    {
+      name: "bypass on a session that was not given it",
+      door: "set",
+      payload: { mode: "bypass" },
+      refusal: { status: 403, tag: "PermissionModeForbiddenError", reason: "not_allowed" },
+    },
+    {
+      name: "bypass under managed disable_bypass_permissions",
+      files: { managed: { disable_bypass_permissions: true } },
+      door: "set",
+      payload: { mode: "bypass", allow_bypass: true },
+      refusal: { status: 403, tag: "PermissionModeForbiddenError", reason: "managed" },
+    },
+    {
+      name: "auto",
+      door: "set",
+      payload: { mode: "auto" },
+      refusal: { status: 400, tag: "PermissionModeUnavailableError", reason: "unsupported" },
+    },
+    {
+      name: "bypass on a server that runs as root outside a sandbox",
+      host: { platform: "linux", uid: 0, env: {} },
+      door: "set",
+      payload: { mode: "bypass", allow_bypass: true },
+      refusal: { status: 400, tag: "PermissionModeUnavailableError", reason: "environment" },
+    },
+    {
+      name: "control: bypass made available with no policy",
+      door: "set",
+      payload: { mode: "bypass", allow_bypass: true },
+    },
+  ]
+  for (const row of api)
+    test(`${row.door === "create" ? "Session.create" : "POST …/permission-mode"} over HTTP: ${row.name}`, async () => {
+      await withModeServer(row.files ?? {}, row.host, async (server) => {
+        const answer =
+          row.door === "create"
+            ? await server.request("POST", "/api/session", { location: { directory: server.repo }, ...row.payload })
+            : await selectMode(server, await createSession(server), row.payload)
+        if (row.refusal === undefined) {
+          expect(answer.status).toBe(200)
+          const sessionID = row.door === "create" ? String(answer.body.data?.id) : String(answer.body.data?.root)
+          expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+          return
+        }
+        expect(answer.status).toBe(row.refusal.status)
+        expect(answer.body).toMatchObject({ _tag: row.refusal.tag, reason: row.refusal.reason })
+      })
+    })
+
+  test("a policy change over a running server moves a bypass session to default, read with GET", async () => {
+    await withModeServer({}, undefined, async (server) => {
+      const feed = await server.feed()
+      const sessionID = await createSession(server, { permission_mode: "bypass" })
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass" })
+      // Managed settings turn bypass off, and the change reaches the session's Location as a reload's `config.updated`.
+      await Effect.runPromise(
+        server.policy().set("file", { statements: [], restrictions: { disable_bypass_permissions: true } }),
+      )
+      await Effect.runPromise(
+        server
+          .bus()
+          .publish(Event.Updated, {}, { location: Location.Ref.make({ directory: AbsolutePath.make(server.repo) }) }),
+      )
+      await feed.until(() => feed.modes(sessionID).some((event) => event.data.source === "policy"), "the move")
+      const state = (await modeOf(server, sessionID)).body.data
+      expect(state).toMatchObject({ mode: "default" })
+      expect(state?.unavailable).toContainEqual(expect.objectContaining({ mode: "bypass", reason: "managed" }))
+    })
+  })
+
+  // An SDK host reaches the server through the generated client (`packages/sdk` composes it over the embedded routes;
+  // packages/sdk/test/permission-mode.test.ts drives the hosts themselves), so the refusal reaches it typed.
+  test("SDK hosts through the generated client", async () => {
+    await withModeServer({}, { platform: "linux", uid: 0, env: {} }, async (server) => {
+      const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
+      const refused = await client.session
+        .create({ location: { directory: server.repo }, permission_mode: "bypass" })
+        .then(
+          () => undefined,
+          (cause: unknown) => cause,
+        )
+      expect(refused).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "bypass", reason: "environment" })
+      const session = await client.session.create({ location: { directory: server.repo } })
+      const set = await client.session.permissionMode.set({ sessionID: session.id, mode: "accept-edits" })
+      expect(set).toMatchObject({ mode: "accept-edits", root: session.id })
+    })
+  })
   test.todo("orb, orb -p, orb run and orb loop with --auto, --yolo or --dangerously-skip-permissions (clients-ux-19)")
   test.todo("ACP session/set_mode (clients-ux-19)")
   test.todo("the TUI mode ring (clients-ux-20)")
@@ -205,4 +336,20 @@ function asRoot(env: Record<string, string>) {
       handler(new Request(url, init))) as typeof globalThis.fetch
     return { client: Orbit.make({ baseUrl: "http://orbit.local", fetch }), repo }
   })
+}
+
+/** The real server over a new folder with `files` (clients-ux-18's), its own process read as `host`, closed after `body`. */
+async function withModeServer(
+  files: Parameters<typeof modeFiles>[1],
+  host: ModeHost | undefined,
+  body: (server: ModeServer) => Promise<void>,
+) {
+  await using tmp = await tmpdir("orbit-mode-doors-api-")
+  await modeFiles(tmp.path, files)
+  const server = await startModeServer(tmp.path, { host })
+  try {
+    await body(server)
+  } finally {
+    await server.close()
+  }
 }

@@ -1,0 +1,549 @@
+// clients-ux-18, the permission-mode API: `GET` and `POST /api/session/:sessionID/permission-mode`. The server checks
+// everything before it changes anything and commits at most one selection under the root's selection lock; the answer is
+// the state read after that commit (spec §2a.1). A child follows its root and cannot set its own mode (class 8). An
+// unavailable mode is a typed 403 or 400 with the core's reason (classes 7 and 13). Every row drives the real routes of
+// the real server (`ServerFetch.make`) and, where a prompt runs, the real session runner with a scripted model.
+import { Database } from "bun:sqlite"
+import { expect, setDefaultTimeout, test } from "bun:test"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { PermissionMode } from "@orbit/core/permission/mode"
+import { PermissionModeNode } from "@orbit/core/permission/mode-node"
+import { Event } from "@orbit/schema/config"
+import { Location } from "@orbit/schema/location"
+import { AbsolutePath } from "@orbit/schema/schema"
+import type { LayerNode } from "@orbit/util/effect/layer-node"
+import { Deferred, Effect, Layer, Stream } from "effect"
+import type { LLMEvent } from "../../ai/src"
+import { TestLLM } from "../../ai/src/testing"
+import { tmpdir } from "../../core/test/fixture/tmpdir"
+import {
+  createSession,
+  type Feed,
+  modeFiles,
+  type ModeHost,
+  modeOf,
+  type ModeServer,
+  noModeEvent,
+  scriptedModel,
+  selectMode,
+  startModeServer,
+} from "./fixture/mode-http"
+
+setDefaultTimeout(60_000)
+
+/** A server over a new folder with `files`, closed and removed when `body` ends. */
+async function withServer(
+  files: Parameters<typeof modeFiles>[1],
+  options: Parameters<typeof startModeServer>[1],
+  body: (server: ModeServer) => Promise<void>,
+) {
+  await using tmp = await tmpdir("orbit-mode-api-")
+  await modeFiles(tmp.path, files)
+  const server = await startModeServer(tmp.path, options)
+  try {
+    await body(server)
+  } finally {
+    await server.close()
+  }
+}
+
+/** Waits until the session's busy period is over, through the server's own wait route. */
+const idle = async (server: ModeServer, sessionID: string) => {
+  const waited = await server.request("POST", `/api/experimental/session/${sessionID}/wait`)
+  expect(waited.status).toBe(204)
+}
+
+const prompt = async (server: ModeServer, sessionID: string, text: string) => {
+  const admitted = await server.request("POST", `/api/session/${sessionID}/prompt`, { text })
+  expect(admitted.status).toBe(200)
+}
+
+/** A model answer that is held until `release` is opened, then gives `events`. */
+const held = (release: Deferred.Deferred<void>, events: ReadonlyArray<LLMEvent>) =>
+  Stream.fromEffect(Deferred.await(release)).pipe(Stream.flatMap(() => Stream.fromIterable(events)))
+
+/**
+ * The person's config with the reference's default posture: the build agent asks before an edit, and a mode may lift
+ * that ask (`fixture/posture-plugin`). Orbit's own build agent allows edits in default mode.
+ */
+const posture = { user: { plugins: [{ package: path.join(import.meta.dir, "fixture/posture-plugin") }] } }
+
+const deferred = () => Effect.runSync(Deferred.make<void>())
+const open = (gate: Deferred.Deferred<void>) => Effect.runSync(Deferred.succeed(gate, undefined))
+
+const asked = (feed: Feed, sessionID: string) =>
+  feed.events.filter((event) => event.type === "permission.asked" && event.data.sessionID === sessionID)
+const replies = (feed: Feed, requestID: unknown) =>
+  feed.events
+    .filter((event) => event.type === "permission.replied" && event.data.requestID === requestID)
+    .map((event) => event.data.reply)
+
+test("get and set return the root's state", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const first = await createSession(server)
+    const second = await createSession(server)
+
+    const before = await modeOf(server, first)
+    expect(before.status).toBe(200)
+    expect(before.body.data).toMatchObject({ mode: "default", root: first, allow_bypass: false })
+
+    // Mutation: answer with the state read before the commit, and the answer says default.
+    const set = await selectMode(server, first, { mode: "accept-edits" })
+    expect(set.status).toBe(200)
+    expect(set.body.data).toMatchObject({ mode: "accept-edits", root: first, allow_bypass: false })
+    await feed.until(() => feed.modes(first).length > 0, "the selection")
+    expect(feed.modes(first)).toHaveLength(1)
+    expect(feed.modes(first)[0]?.data).toMatchObject({ sessionID: first, mode: "accept-edits", source: "api" })
+    expect((await modeOf(server, first)).body.data).toMatchObject({ mode: "accept-edits", root: first })
+
+    // Control (class 14): another session's state is its own.
+    expect((await modeOf(server, second)).body.data).toMatchObject({ mode: "default", root: second })
+
+    // Row 4: the current mode again succeeds and publishes nothing (reference: a transition to the same mode returns
+    // early).
+    const again = await selectMode(server, first, { mode: "accept-edits" })
+    expect(again.status).toBe(200)
+    expect(again.body.data).toMatchObject({ mode: "accept-edits" })
+    expect(await noModeEvent(server, feed, first, second)).toHaveLength(1)
+  })
+})
+
+// Row 26: `available` lists the modes a set would accept now, in ring order, and `unavailable` every other mode with the
+// core's reason, computed on each read.
+test("get lists the modes a set would accept now and why the others are refused", async () => {
+  const ring = ["default", "accept-edits", "plan", "bypass", "auto", "dont-ask"]
+  const refusal = (mode: string, reason: string) => ({ mode, reason, message: expect.any(String) })
+  await withServer({}, {}, async (server) => {
+    const plain = await createSession(server)
+    const allowed = await createSession(server, { allow_bypass: true })
+    const without = (await modeOf(server, plain)).body.data
+    expect(without?.available).toEqual(ring.filter((mode) => mode !== "bypass" && mode !== "auto"))
+    expect(without?.unavailable).toEqual([refusal("bypass", "not_allowed"), refusal("auto", "unsupported")])
+    const given = (await modeOf(server, allowed)).body.data
+    expect(given).toMatchObject({ allow_bypass: true })
+    expect(given?.available).toEqual(ring.filter((mode) => mode !== "auto"))
+    expect(given?.unavailable).toEqual([refusal("auto", "unsupported")])
+  })
+  // Managed settings turn bypass off: the creation's `allow_bypass` cannot make it available, and the reason is policy's.
+  await withServer({ managed: { disable_bypass_permissions: true } }, {}, async (server) => {
+    const asked = await createSession(server, { allow_bypass: true })
+    const state = (await modeOf(server, asked)).body.data
+    expect(state?.available).toEqual(ring.filter((mode) => mode !== "bypass" && mode !== "auto"))
+    expect(state?.unavailable).toEqual([refusal("bypass", "managed"), refusal("auto", "unsupported")])
+  })
+})
+
+test("an unknown mode is a 400 and changes nothing", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const sessionID = await createSession(server)
+    const barrier = await createSession(server)
+    // Mutation: decode the mode as a plain string, and the request reaches the service.
+    const refused = await selectMode(server, sessionID, { mode: "yolo" })
+    expect(refused.status).toBe(400)
+    expect(await noModeEvent(server, feed, sessionID, barrier)).toEqual([])
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default" })
+  })
+})
+
+test("a child follows its root and cannot set its own", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const root = await createSession(server)
+    const child = await createSession(server, { parentID: root })
+
+    // Mutation: drop the child check, and the child gets a mode of its own.
+    const refused = await selectMode(server, child, { mode: "accept-edits" })
+    expect(refused.status).toBe(400)
+    expect(refused.body).toMatchObject({ _tag: "InvalidRequestError", kind: "child_session" })
+    expect(String(refused.body.message)).toContain(root)
+    expect(await noModeEvent(server, feed, child, root)).toEqual([])
+    // The barrier selected accept-edits on the root: the child reads the root's mode and names it.
+    expect((await modeOf(server, child)).body.data).toMatchObject({ mode: "accept-edits", root })
+
+    // Control (class 14): a selection on the root changes what the child reads.
+    expect((await selectMode(server, root, { mode: "dont-ask" })).status).toBe(200)
+    expect((await modeOf(server, child)).body.data).toMatchObject({ mode: "dont-ask", root })
+
+    // Creating a child with a mode or with bypass made available is refused before anything is written. The control
+    // child created after them is the only new child the stream announces.
+    const created = () =>
+      feed.events.filter((event) => event.type === "session.created" && event.data.parentID === root).length
+    const children = created()
+    for (const fields of [{ permission_mode: "accept-edits" }, { allow_bypass: true }]) {
+      const answer = await server.request("POST", "/api/session", { parentID: root, ...fields })
+      expect(answer.status).toBe(400)
+      expect(answer.body).toMatchObject({ _tag: "InvalidRequestError", kind: "child_session" })
+    }
+    const control = await createSession(server, { parentID: root })
+    await feed.until(
+      (events) => events.some((event) => event.type === "session.created" && event.data.sessionID === control),
+      "the control child",
+    )
+    expect(created()).toBe(children + 1)
+  })
+})
+
+// A core refusal whose reason this build does not know: a newer core's. The service is the real one but for that.
+const unknownReason: LayerNode.Replacements = [
+  PermissionModeNode.node.replace(
+    PermissionModeNode.node.mapLayer((layer) =>
+      Layer.effect(
+        PermissionMode.Service,
+        Effect.gen(function* () {
+          const modes = yield* PermissionMode.Service
+          return PermissionMode.Service.of({
+            ...modes,
+            select: (input) =>
+              input.mode === "dont-ask"
+                ? Effect.fail(
+                    new PermissionMode.UnavailableError({
+                      mode: input.mode,
+                      reason: "quota",
+                      message: "The dont-ask permission mode is over its quota",
+                    }),
+                  )
+                : modes.select(input),
+          })
+        }),
+      ).pipe(Layer.provide(layer)),
+    ),
+  ),
+]
+
+const rootHost: ModeHost = { platform: "linux", uid: 0, env: {} }
+
+// T4: each reason the core gives maps to its status by settle item 6: policy forbids it (403), or it cannot run here
+// (400). Mutation: map every refusal to 403, and the environment and auto rows fail.
+const refusals: ReadonlyArray<{
+  readonly name: string
+  readonly files?: Parameters<typeof modeFiles>[1]
+  readonly host?: ModeHost
+  readonly replace?: LayerNode.Replacements
+  readonly payload: Record<string, unknown>
+  readonly status: number
+  readonly tag: string
+  readonly reason: string
+}> = [
+  {
+    name: "bypass under managed disable_bypass_permissions is 403 managed",
+    files: { managed: { disable_bypass_permissions: true } },
+    payload: { mode: "bypass", allow_bypass: true },
+    status: 403,
+    tag: "PermissionModeForbiddenError",
+    reason: "managed",
+  },
+  {
+    name: "bypass on a session that was not given it is 403 not_allowed",
+    payload: { mode: "bypass" },
+    status: 403,
+    tag: "PermissionModeForbiddenError",
+    reason: "not_allowed",
+  },
+  {
+    name: "bypass while the server runs as root outside a sandbox is 400 environment",
+    host: rootHost,
+    payload: { mode: "bypass", allow_bypass: true },
+    status: 400,
+    tag: "PermissionModeUnavailableError",
+    reason: "environment",
+  },
+  {
+    name: "auto, which nothing here can decide, is 400 unsupported",
+    payload: { mode: "auto" },
+    status: 400,
+    tag: "PermissionModeUnavailableError",
+    reason: "unsupported",
+  },
+  {
+    name: "a reason this build does not know is 403",
+    replace: unknownReason,
+    payload: { mode: "dont-ask" },
+    status: 403,
+    tag: "PermissionModeForbiddenError",
+    reason: "quota",
+  },
+]
+
+for (const row of refusals)
+  test(`each unavailable mode gets its status and reason: ${row.name}`, async () => {
+    await withServer(row.files ?? {}, { host: row.host, replace: row.replace }, async (server) => {
+      const feed = await server.feed()
+      const sessionID = await createSession(server)
+      const barrier = await createSession(server)
+      const refused = await selectMode(server, sessionID, row.payload)
+      expect(refused.status).toBe(row.status)
+      expect(refused.body).toMatchObject({ _tag: row.tag, mode: row.payload.mode, reason: row.reason })
+      expect(typeof refused.body.message).toBe("string")
+      expect(await noModeEvent(server, feed, sessionID, barrier)).toEqual([])
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default", allow_bypass: false })
+    })
+  })
+
+test("each unavailable mode gets its status and reason: control, bypass made available with no policy succeeds", async () => {
+  await withServer({}, {}, async (server) => {
+    const sessionID = await createSession(server)
+    const set = await selectMode(server, sessionID, { mode: "bypass", allow_bypass: true })
+    expect(set.status).toBe(200)
+    expect(set.body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+  })
+})
+
+// T6, forced timing: managed settings turn bypass off at the very moment a bypass set reads the policy, so the set's
+// check saw it on and anything after the check sees it off. Mutation: read availability outside the selection step (the
+// route checks, then selects without checking), and the session is left in bypass while the switch is on.
+test("a managed flip during a bypass set never leaves the session in bypass", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const sessionID = await createSession(server, { allow_bypass: true })
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default", allow_bypass: true })
+
+    server.flipAfterNextRead({ statements: [], restrictions: { disable_bypass_permissions: true } })
+    const set = await selectMode(server, sessionID, { mode: "bypass" })
+    expect(server.flipped()).toBe(true)
+    // The switch is on from here: nothing reads bypass, the set's own answer included.
+    expect((await modeOf(server, sessionID)).body.data?.mode).not.toBe("bypass")
+    if (set.status === 403) {
+      expect(set.body).toMatchObject({ _tag: "PermissionModeForbiddenError", reason: "managed" })
+      return
+    }
+    expect(set.status).toBe(200)
+    expect(set.body.data?.mode).not.toBe("bypass")
+    // The change reaches the session's Location as the `config.updated` a reload publishes, and moves it to default.
+    await Effect.runPromise(
+      server
+        .bus()
+        .publish(Event.Updated, {}, { location: Location.Ref.make({ directory: AbsolutePath.make(server.repo) }) }),
+    )
+    await feed.until(
+      () => feed.modes(sessionID).some((event) => event.data.source === "policy" && event.data.mode === "default"),
+      "the move to default",
+    )
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default" })
+  })
+})
+
+// T9, forced timing: the subscriber connects only once the set has answered, so it never sees the selection's event; a
+// read on connect still gives the new mode, and no client depends on having seen the event.
+test("a subscriber that connects after a set still reads the new mode", async () => {
+  await withServer({}, {}, async (server) => {
+    const sessionID = await createSession(server)
+    expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
+    const feed = await server.feed()
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "accept-edits", root: sessionID })
+    expect(feed.modes(sessionID)).toEqual([])
+  })
+})
+
+// T10, forced timing (C3): a selection made while an Edit question is pending decides it again through the HTTP door
+// (permissions-7-p1 owns the re-check). Two sessions in one folder share the Location's one re-check, which takes the
+// selections in order, so a question settled for a later selection proves the earlier one was decided first.
+test("a set during a pending ask re-checks it once", async () => {
+  await withServer(posture, {}, async (server) => {
+    const feed = await server.feed()
+    const first = await createSession(server)
+    const second = await createSession(server)
+    await Effect.runPromise(
+      server.llm.push(
+        TestLLM.tool("call-first", "Write", { file_path: path.join(server.repo, "first.txt"), content: "first\n" }),
+        TestLLM.tool("call-second", "Write", { file_path: path.join(server.repo, "second.txt"), content: "second\n" }),
+      ),
+    )
+    await prompt(server, first, "write first.txt")
+    await feed.until(() => asked(feed, first).length > 0, "the first question")
+    await prompt(server, second, "write second.txt")
+    await feed.until(() => asked(feed, second).length > 0, "the second question")
+    const firstAsk = asked(feed, first)[0]?.data.id
+    const secondAsk = asked(feed, second)[0]?.data.id
+
+    // Control (class 14): plan does not allow the edit, so its question stays.
+    expect((await selectMode(server, second, { mode: "plan" })).status).toBe(200)
+    // The question is pending while the set is sent: nothing else answers it.
+    expect((await selectMode(server, first, { mode: "accept-edits" })).status).toBe(200)
+    await feed.until(() => replies(feed, firstAsk).length > 0, "the first question's reply")
+    expect(replies(feed, firstAsk)).toEqual(["once"])
+    expect(replies(feed, secondAsk)).toEqual([])
+    const pending = await server.request("GET", `/api/session/${second}/permission`)
+    expect((pending.body.data as unknown as ReadonlyArray<{ id: unknown }>).map((item) => item.id)).toEqual([secondAsk])
+    await idle(server, first)
+    expect(await fs.readFile(path.join(server.repo, "first.txt"), "utf8")).toBe("first\n")
+
+    // A repeated set does not reply again. Leaving plan for accept-edits settles the second question after it.
+    expect((await selectMode(server, first, { mode: "accept-edits" })).status).toBe(200)
+    expect((await selectMode(server, second, { mode: "accept-edits" })).status).toBe(200)
+    await feed.until(() => replies(feed, secondAsk).length > 0, "the second question's reply")
+    expect(replies(feed, secondAsk)).toEqual(["once"])
+    expect(replies(feed, firstAsk)).toEqual(["once"])
+  })
+})
+
+test("two sets in flight end in one order", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const sessionID = await createSession(server)
+    // Both are sent in the same tick, so they reach the selection lock together.
+    const answers = await Promise.all([
+      selectMode(server, sessionID, { mode: "accept-edits" }),
+      selectMode(server, sessionID, { mode: "dont-ask" }),
+    ])
+    expect(answers.map((answer) => answer.status)).toEqual([200, 200])
+    await feed.until(() => feed.modes(sessionID).length >= 2, "both selections")
+    const order = feed.modes(sessionID).map((event) => event.data.mode)
+    expect(order.toSorted()).toEqual(["accept-edits", "dont-ask"])
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: order.at(-1) })
+  })
+})
+
+test("expected guards a restore", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const sessionID = await createSession(server)
+    const barrier = await createSession(server)
+    expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
+    await feed.until(() => feed.modes(sessionID).length === 1, "the first selection")
+
+    // Mutation: ignore `expected`, and the restore overwrites accept-edits.
+    const stale = await selectMode(server, sessionID, { mode: "default", expected: "plan" })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ _tag: "ConflictError" })
+    expect(await noModeEvent(server, feed, sessionID, barrier)).toHaveLength(1)
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "accept-edits" })
+    const current = await selectMode(server, sessionID, { mode: "default", expected: "accept-edits" })
+    expect(current.status).toBe(200)
+    expect(current.body.data).toMatchObject({ mode: "default" })
+
+    // `allow_bypass: true` makes bypass available, as a launch with the allow flag does.
+    const given = await selectMode(server, sessionID, { mode: "bypass", allow_bypass: true })
+    expect(given.status).toBe(200)
+    expect(given.body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+    // A request that would leave the session in bypass without it is refused and changes nothing.
+    const events = feed.modes(sessionID).length
+    const inUse = await selectMode(server, sessionID, { mode: "bypass", allow_bypass: false })
+    expect(inUse.status).toBe(400)
+    expect(inUse.body).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use" })
+    expect(await noModeEvent(server, feed, sessionID, barrier)).toHaveLength(events)
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+    // Leaving bypass while taking it away is fine.
+    const leave = await selectMode(server, sessionID, { mode: "default", allow_bypass: false })
+    expect(leave.status).toBe(200)
+    expect(leave.body.data).toMatchObject({ mode: "default", allow_bypass: false })
+  })
+})
+
+// T13, forced timing: the server undoes a run's selection itself when the busy period after it ends; the model holds the
+// step until the test releases it, and nothing but reads is sent after the prompt. permissions-5b-p3 owns the undo; this
+// pins that the HTTP field reaches it.
+for (const scoped of [true, false])
+  test(`a run-scoped selection is reverted by the server: ${scoped ? "scope run" : "control, without scope it stays"}`, async () => {
+    await withServer({}, {}, async (server) => {
+      const sessionID = await createSession(server)
+      expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
+      const set = await selectMode(server, sessionID, {
+        mode: "bypass",
+        allow_bypass: true,
+        ...(scoped ? { scope: "run" } : {}),
+      })
+      expect(set.status).toBe(200)
+      const release = deferred()
+      await Effect.runPromise(server.llm.push(held(release, TestLLM.text("Done.", "text-held"))))
+      await prompt(server, sessionID, "work")
+      await Effect.runPromise(server.llm.wait(1))
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+      open(release)
+      await idle(server, sessionID)
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject(
+        scoped ? { mode: "accept-edits", allow_bypass: false } : { mode: "bypass", allow_bypass: true },
+      )
+    })
+  })
+
+// T13's restart row (spec §2a.3): the server stops in the middle of the busy period that a run's selection began, with a
+// second prompt queued. The next server undoes the selection at startup recovery, before it resumes the execution, so
+// every model request it makes runs in the restored mode, and no prompt gets a notice.
+test("a run-scoped selection is reverted by the server: a restart mid busy period reverts it at startup recovery", async () => {
+  await using tmp = await tmpdir("orbit-mode-api-restart-")
+  await modeFiles(tmp.path)
+  const first = await scriptedModel()
+  const stuck = deferred()
+  await Effect.runPromise(first.push(held(stuck, TestLLM.text("Never.", "text-never"))))
+  const before = await startModeServer(tmp.path, { llm: first })
+  const sessionID = await createSession(before)
+  try {
+    expect((await selectMode(before, sessionID, { mode: "accept-edits" })).status).toBe(200)
+    expect((await selectMode(before, sessionID, { mode: "bypass", allow_bypass: true, scope: "run" })).status).toBe(200)
+    await prompt(before, sessionID, "first")
+    await Effect.runPromise(first.wait(1))
+    await prompt(before, sessionID, "queued")
+  } finally {
+    await before.close()
+  }
+  // Nothing undid it on the way down: the stopped server left the session in bypass.
+  const stored = new Database(path.join(tmp.path, "orbit.sqlite"), { readonly: true })
+  const row = stored.query("select permission_mode, allow_bypass from session_v2 where id = ?").get(sessionID)
+  stored.close()
+  expect(row).toEqual({ permission_mode: "bypass", allow_bypass: 1 })
+
+  const second = await scriptedModel()
+  const ready = Promise.withResolvers<ModeServer>()
+  const observed: unknown[] = []
+  await Effect.runPromise(
+    second.serve(() =>
+      Stream.fromEffect(
+        Effect.promise(async () => {
+          const after = await ready.promise
+          observed.push((await modeOf(after, sessionID)).body.data?.mode)
+        }),
+      ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+    ),
+  )
+  const after = await startModeServer(tmp.path, { llm: second })
+  ready.resolve(after)
+  try {
+    await idle(after, sessionID)
+    const state = (await modeOf(after, sessionID)).body.data
+    expect(state).toMatchObject({ mode: "accept-edits", allow_bypass: false })
+    expect(state?.notice).toBeUndefined()
+    expect(observed.length).toBeGreaterThan(0)
+    expect(observed.every((mode) => mode === "accept-edits")).toBe(true)
+  } finally {
+    await after.close()
+  }
+})
+
+// T14 and its control (rows 1 and 2): a prompt sent after earlier work finished, whose first step the model holds, runs
+// its edit in the mode selected while it waited. The control is the same history with no selection, the oracle: the edit
+// asks. Mutation: read the mode once per busy period instead of at each check, and the edit asks.
+for (const selected of [true, false])
+  test(`a prompt waiting behind finished work runs in the newly selected mode: ${selected ? "accept-edits selected" : "control, no selection"}`, async () => {
+    await withServer(posture, {}, async (server) => {
+      const feed = await server.feed()
+      const sessionID = await createSession(server)
+      const file = path.join(server.repo, "notes.txt")
+      await prompt(server, sessionID, "first")
+      await idle(server, sessionID)
+
+      const release = deferred()
+      await Effect.runPromise(
+        server.llm.push(held(release, TestLLM.tool("call-write", "Write", { file_path: file, content: "written\n" }))),
+      )
+      await prompt(server, sessionID, "second")
+      await Effect.runPromise(server.llm.wait(2))
+      if (selected) expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
+      open(release)
+
+      if (!selected) {
+        await feed.until(() => asked(feed, sessionID).length > 0, "the edit's question")
+        expect(asked(feed, sessionID)[0]?.data).toMatchObject({ action: "Edit", mode: "default" })
+        expect(await Bun.file(file).exists()).toBe(false)
+        return
+      }
+      await idle(server, sessionID)
+      expect(asked(feed, sessionID)).toEqual([])
+      expect(await fs.readFile(file, "utf8")).toBe("written\n")
+      // One model request per step: the first prompt's, then the edit's step and the step after its result.
+      expect(await Effect.runPromise(server.llm.requests())).toHaveLength(3)
+    })
+  })
