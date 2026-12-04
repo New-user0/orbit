@@ -53,7 +53,10 @@ import { LinkShare } from "@orbit/util/link-share"
 // that finds the project. `GitLayout` (`Project.resolve`, `LocationWatcher`) reads a folder's `.git`, the `commondir` and
 // `gitdir` files of its worktree entry, and the shared `config` for one URL. It opens only what git itself wrote for the
 // folder, never reads through a `.git` that is a link or opens a share, bounds every read, and starts git for a folder only
-// once `WorkspaceTrust` trusts it.
+// once `WorkspaceTrust` trusts it. The same resolve reads the project ID that a repository may keep in `.git/orbit` (in
+// the common directory, shared by a main checkout and its linked worktrees) or `.hg/orbit`: only once `WorkspaceTrust`
+// trusts the canonical folder, the one `ProjectTrust` decides on, and only an ID of 40 or 64 lowercase hex characters,
+// because the ID is later joined into data-folder paths.
 //
 // The readers of the memory folder (`MemoryStore.scan` and the index of `MemoryInstructions`) read no file of the
 // project's: the folder is Orbit's own, or the one `memory.directory` names in the person's own, local, command-line or

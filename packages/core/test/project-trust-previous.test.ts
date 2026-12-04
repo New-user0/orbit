@@ -166,4 +166,59 @@ describe("sessions under a reused stored row follow the grant", () => {
         }),
       SLOW,
     )
+
+  // The stored row is a candidate only when the untrusted resolve used it. A folder whose remote changed is named by the
+  // new remote while untrusted and after the grant, so the row of the old remote is not its previous ID. Mutation: making
+  // the stored row a candidate whatever the remote fails this row.
+  it.live(
+    "the remote was changed: the row of the old remote is not taken as the previous ID (control)",
+    () =>
+      Effect.gen(function* () {
+        const root = path.join((yield* tmpdirScoped()).path, "clone")
+        yield* repository(root, "https://example.test/owner/old.git")
+        const old = yield* trustedOnce(root)
+        yield* Effect.promise(() => git(root, "remote", "set-url", "origin", "https://example.test/owner/new.git"))
+        const project = yield* Project.Service
+        const trust = yield* WorkspaceTrust.Service
+
+        const before = yield* project.resolve(abs(root))
+        yield* trust.grant(root, { persist: false, via: "test" })
+        const after = yield* project.resolve(abs(root))
+
+        expect(before.id).not.toBe(old)
+        expect(after.id).toBe(before.id)
+        expect(after.previous).toBeUndefined()
+      }),
+    SLOW,
+  )
+
+  // With a path-hash row from before trust, the folder was named by that row while untrusted, not by the row trust made, so
+  // the latter is not its previous ID either. Here the trusted folder keeps the path-hash row's name (no remote and no
+  // commit), so nothing else would be chosen ahead of it. Mutation: making the stored row a candidate when a row from
+  // before trust is there fails this row.
+  it.live(
+    "a row from before trust is there: the row trust made is not taken as the previous ID (control)",
+    () =>
+      Effect.gen(function* () {
+        const root = path.join((yield* tmpdirScoped()).path, "clone")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(root, { recursive: true })
+          await git(root, "init", "-b", "main")
+        })
+        const project = yield* Project.Service
+        const trust = yield* WorkspaceTrust.Service
+        const hashed = Project.ID.make(Hash.fast(`directory:${abs(realpathSync.native(root))}`))
+
+        expect((yield* project.resolve(abs(root))).id).toBe(hashed)
+        yield* Effect.promise(() => git(root, "remote", "add", "origin", "https://example.test/owner/empty.git"))
+        yield* trust.grant(root, { persist: false, via: "test" })
+        expect((yield* project.resolve(abs(root))).id).not.toBe(hashed)
+        yield* Effect.promise(() => git(root, "remote", "remove", "origin"))
+        const after = yield* project.resolve(abs(root))
+
+        expect(after.id).toBe(hashed)
+        expect(after.previous).toBeUndefined()
+      }),
+    SLOW,
+  )
 })

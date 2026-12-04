@@ -969,6 +969,27 @@ until a working directory is configured. `Agent.narrowedFolders` and `Agent.memo
 **What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
 your own config.
 
+### A linked worktree reads `.git/orbit` by its main checkout's trust, and more sessions follow a folder into its trusted project
+
+Two changes to the project ID of a git repository:
+
+- `.git/orbit` sits in the git directory that a main checkout shares with its linked worktrees. It used to be read only
+  when the linked worktree's own folder was trusted, which a grant never is (a grant covers the main checkout), so a
+  linked worktree of a trusted repository ignored the file and got another project ID than its main checkout. Both now
+  read it once the main checkout is trusted, and get the same ID (`project-git-trust.test.ts`, "a linked worktree reads
+  .git/orbit by its main checkout's trust").
+- A repository that Orbit had named while it was trusted, and that has since lost its remote or been replaced at the
+  same path by another repository, keeps that earlier project while it is untrusted. The sessions made then used to stay
+  with that project after you trusted the folder again; they now move to the project the folder gets with the grant, as
+  the sessions of a folder that was named by its path already did (`project-trust-previous.test.ts`, "sessions under a
+  reused stored row follow the grant").
+
+**Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
+worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
+another one.
+
+**What to do:** Nothing.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
