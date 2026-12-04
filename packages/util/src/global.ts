@@ -45,7 +45,7 @@ export interface Interface {
 }
 
 export function make(input: Partial<Interface> = {}): Interface {
-  // The acquired service canonicalizes default tmp; use it instead of Path.tmp for path comparisons.
+  // The acquired service canonicalizes the base of default tmp; use it instead of Path.tmp for path comparisons.
   return {
     home: Path.home,
     data: Path.data,
@@ -64,14 +64,19 @@ const acquire = (input: Partial<Interface>) =>
   Effect.gen(function* () {
     const service = Service.of(make(input))
     yield* Effect.promise(() =>
-      Promise.all(
-        [service.data, service.config, service.state, service.log, service.bin, service.repos, service.tmp].map(
-          (directory) => fs.promises.mkdir(directory, { recursive: true }),
+      Promise.all([
+        ...[service.data, service.config, service.state, service.log, service.bin, service.repos].map((directory) =>
+          fs.promises.mkdir(directory, { recursive: true }),
         ),
-      ),
+        // Closed to other users, because the sessions' scratchpads live under it.
+        fs.promises.mkdir(service.tmp, { recursive: true, mode: 0o700 }),
+      ]),
     )
-    const canonicalTmp = yield* Effect.promise(() => fs.promises.realpath(service.tmp))
-    return Service.of({ ...service, tmp: input.tmp ?? canonicalTmp })
+    if (input.tmp !== undefined) return service
+    // Only the shared base is resolved through links, as macOS reaches /tmp through one. Orbit's own folder under it is
+    // taken by its name, so a link that another user put at that name is not adopted as the folder (class 4).
+    const base = yield* Effect.promise(() => fs.promises.realpath(path.dirname(service.tmp)))
+    return Service.of({ ...service, tmp: path.join(base, path.basename(service.tmp)) })
   })
 
 const layer = Layer.effect(

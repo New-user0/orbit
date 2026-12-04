@@ -918,13 +918,20 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   fork names its source), so it names a folder only when it is `ses_` and letters, digits and underscores (class 5): any
   other ID gives no folder, no section of the baseline, no allow and no removal, and making the folder says so once, with
   the characters of the ID that act on a terminal written out (class 9). A link where the folder should be is logged and
-  left alone, and a deletion removes a link as a link. The allow that lets an agent edit there without a question
+  left alone. A deletion first `lstat`s the temporary folder and its `sessions` folder (each a folder and not a link, and
+  off Windows the user's own, by `SessionScratchpad.foreignFolder`) and then the session's folder (a folder and not a
+  link); otherwise nothing is removed and one warning names the folder (classes 3 and 4: the system's temporary folder
+  is shared off Windows, so Orbit's folder there is `orbit-<uid>`, made with mode 0700, and only the shared base is
+  resolved through links, `packages/util/src/global.ts`). The allow that lets an agent edit there without a question
   (`Agent.scratchpad`) is Orbit's own (class 4: it never decides a place that a link of an untrusted project leads out
   to), is cut to the folder of the session that asks (`Agent.narrowScratchpad`), sits before the person's rules so that
   their deny wins, and decides a call only where the real place of the call is in that folder too (`decide` in
   `Permission`), so a link inside the folder that points out is decided by the rules for the place it points to. Proof:
   `test/session-scratchpad.test.ts` (the hostile IDs as the ID, the parent and the fork source, each with a marker where the
-  ID would name a folder, and a control), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
+  ID would name a folder, and a control; "a scratchpad remove does not follow a link at the sessions folder or at a
+  session folder", with a link at the temporary folder, at `sessions` and at a session's folder, each with a marker
+  behind it), `packages/util/test/global.test.ts` ("the temp root is private to the user" and "a link at the per-user
+  root is not adopted as the root"), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
   the links and the Windows spellings, with the plain file in the folder as the control),
   `test/session-scratchpad-baseline.test.ts` and the `scratchpad` rows of `test/session-runner.test.ts`.
 - The memory folder (`MemoryStore`, `packages/core/src/memory/store.ts`): `<data>/memory/<project ID>`, or the folder
@@ -1205,7 +1212,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   stats cannot be folded (message data that is not JSON) stays with one log line (class 7). It reads nothing a folder
   supplies; the period comes from the config of the server's own folder, where an untrusted project's file is not read
   and the key is withheld (`settings`) from a folder that is not trusted (classes 1 and 8). The door deletes in Orbit's own two folders, worked out once from `Global`: each root is checked with `lstat`
-  and left alone when it is a link, each entry is `lstat`ed and removed at that joined path (a link as a link, dangling
+  and left alone when it is a link, the scratchpad root also when the temporary folder above it is a link, is not a
+  folder or, off Windows, is another user's (`SessionScratchpad.foreignFolder`; proof: "removes nothing under a
+  temporary folder that is a link"), each entry is `lstat`ed and removed at that joined path (a link as a link, dangling
   or not), and nothing is `stat`ed or resolved before the decision, so a junction to a share is never opened (class 4).
   A link inside a removed session's folder, at any depth, goes with the folder without being entered, and a link named
   like a flat `tool_*` file stays. Only a name of the session-folder shape is touched, compared without letter case, and
@@ -1978,6 +1987,15 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
   project's folder, and does once both hold').
+- The advice of a refusal names the folder it refuses. A session that lives in another folder than the one the command
+  started in gets `orb trust` with that folder, quoted by `shellArgument`, because a bare `orb trust` trusts the start
+  folder; a name no quoting makes safe gets no command to paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts`
+  'the refusal for a session elsewhere names that folder in its advice', 'a folder no quoting makes safe gets no
+  command' and the control 'the refusal in the start folder keeps orb trust'.
+- Orbit's temporary folder is one user's: the system's temporary folder is shared off Windows, so Orbit's folder there is
+  `orbit-<uid>`, made with mode 0700, and only the shared base is resolved through links, so a link that another user
+  put at that name is never adopted as the folder (`packages/util/src/global.ts`; proof: `packages/util/test/global.test.ts`
+  'the temp root is private to the user' and 'a link at the per-user root is not adopted as the root').
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**
@@ -2100,6 +2118,12 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 - A name that becomes a file name is one plain name (the output style rule in
   `packages/core/src/plugin/output-style.ts`). Where the model names the file itself, as it does in the memory folder,
   the real place of the file decides, not its name (`inMemory` in `Permission`).
+- A recursive remove under the shared temporary folder follows no link: the scratchpad removal and the retention sweep
+  `lstat` the temporary folder and its `sessions` folder, each a folder of the user's own and not a link
+  (`SessionScratchpad.foreignFolder`), and the scratchpad removal `lstat`s the session's folder too, before `fs.rm`.
+  Proof: `packages/core/test/session-scratchpad.test.ts` 'a scratchpad remove does not follow a link at the sessions
+  folder or at a session folder' (a symlink off Windows, a junction on Windows) and
+  `packages/core/test/session-retention.test.ts` 'removes nothing under a temporary folder that is a link'.
 - Check at the moment of reading, not once when the file is discovered.
 
 **How to test:**

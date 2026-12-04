@@ -833,6 +833,21 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
+### Orbit's temporary folder is your own on Linux and macOS
+
+On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
+system's temporary folder, where `<uid>` is your user ID, and it is created readable by you only. Before, it was
+`orbit`, which every user of the machine shared. Only the system's temporary folder is resolved through links; a link at
+Orbit's own folder is not followed to find it. A session's scratchpad is removed with the session only when the
+temporary folder, its `sessions` folder and the scratchpad itself are real folders, not links, and on Linux and macOS
+the first two are yours; otherwise the scratchpad stays and the server logs one warning that names the folder. The
+idle-session cleanup checks the temporary folder and its `sessions` folder the same way before it removes any
+scratchpad. Windows keeps `orbit` under your own temporary folder.
+
+**Affects:** Linux and macOS users, and scripts that look for scratchpads under `<tmp>/orbit`.
+
+**What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -2364,6 +2379,19 @@ machine a command line with several steps (`a & b`) can still start its next ste
 
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
+
+### A refusal for a session in another folder names that folder
+
+When `orb run --session` or another headless command stops because the session it names lives in a folder that is not
+trusted, and that folder is not the one the command started in, the advice now gives `orb trust` with that folder,
+quoted for a shell. Before, it said a bare `orb trust`, which trusts the folder the command started in, not the one
+that was refused. When no quoting makes the folder's name safe to paste, the advice says to type `orb trust` and the
+folder, and prints the name only with its control characters written out. A refusal for the folder the command started
+in still says a bare `orb trust`.
+
+**Affects:** people who run a session from a folder other than its own.
+
+**What to do:** Nothing.
 
 ## Permissions
 

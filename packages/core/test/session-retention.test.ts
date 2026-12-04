@@ -822,9 +822,9 @@ describe("SessionRetention.prune: the folders that sessions name", () => {
     ),
   )
 
-  // Class 7: a root that cannot be read costs only itself. With a file where the temporary folder was, the scratchpad
-  // root cannot be looked at (POSIX says so, with one line; Windows reports it missing, which is no error), and the
-  // saved-results root is still swept in the same pass.
+  // Class 7: a root that is not swept costs only itself. With a file where the temporary folder was, the folder above
+  // the scratchpads is not a folder, so that root is left alone with one line on every platform, and the saved-results
+  // root is still swept in the same pass.
   it.live("sweeps the other root when one cannot be read", () =>
     scenario((l) =>
       Effect.gen(function* () {
@@ -839,7 +839,7 @@ describe("SessionRetention.prune: the folders that sessions name", () => {
         yield* prune({ days: 30, now: later() }).pipe(logging(logged))
 
         expect(yield* exists(path.join(l.outputs, "ses_ret_unread"))).toBe(false)
-        expect(logged).toEqual(process.platform === "win32" ? [] : ["session retention could not read a folder"])
+        expect(logged).toEqual(["session retention left a folder alone: it is a link, not a folder, or another user's"])
       }),
     ),
   )

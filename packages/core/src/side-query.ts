@@ -209,8 +209,16 @@ export const layer = Layer.effect(
         // The deadline covers everything the caller waits for, not only the provider call.
         Effect.timeoutOrElse({
           duration: timeout,
+          // The caller sees a slow provider and a missed deadline alike, so the deadline is logged here, once; the
+          // `tapError` below leaves TimeoutError out.
           orElse: () =>
             recordSent.pipe(
+              Effect.andThen(
+                Effect.logWarning("side query timed out", {
+                  purpose: input.purpose,
+                  timeout: Duration.format(timeout),
+                }),
+              ),
               Effect.andThen(
                 Effect.fail(
                   new TimeoutError({

@@ -85,7 +85,7 @@ export const trustRefusal = Effect.fn("cli.trust.refusal")(function* (
   )
   if (current === undefined) return unanswered(location.directory, options.imports, defined, options.strict)
   const status = options.grant && blocked(current) ? yield* grant(client, location) : current
-  if (blocked(status)) return refusal(status, options.imports, defined, options.strict)
+  if (blocked(status)) return refusal(status, options.imports, defined, options.strict, directory)
   // The folder that holds the file is the run's own unless the command was given a path elsewhere, and another project
   // can own that folder: the run takes nothing from it but the file, and the file is what its trust is for. Getting here
   // with a file means that the project of the run is trusted, so a folder of the same project is trusted as well.
@@ -135,13 +135,16 @@ export const trustedProject = Effect.fn("cli.trust.project")(function* (client: 
  * What a refusal says: the folder is not trusted, and what that holds up. That is the project config it finds, which
  * holds something back, and, when the command loads a file from the folder, what running that file does: the code
  * it imports (`imports`), or what it defines (`defines`), which is listed: shell commands, nodes that approve what
- * their agents ask permission for, and nodes that run as an agent the file names.
+ * their agents ask permission for, and nodes that run as an agent the file names. `start` is the folder the command
+ * started in: a refused folder that is another one, as a session's that lives elsewhere is, gets the command that names
+ * it, because a bare `orb trust` would trust the folder the command started in (class 3).
  */
 export function refusal(
   status: TrustStatus,
   imports?: string,
   defines?: Defined,
   strict?: boolean | "recorded",
+  start?: string,
 ) {
   const own = status.withheld
   const loads = imports ?? defines?.file
@@ -183,7 +186,9 @@ export function refusal(
       ? []
       : [
           status.persistent
-            ? `Look ${review} over, then trust the folder for good with \`orb trust\`, or for this run only with --trust. Starting \`orb\` there asks the same question.`
+            ? `Look ${review} over, then trust the folder for good ${
+                start === undefined || start === status.directory ? "with `orb trust`" : trustCommand(status.directory)
+              }, or for this run only with --trust. Starting \`orb\` there asks the same question.`
             : "That folder is a home directory or a filesystem root, which Orbit never trusts for good, so `orb trust` refuses it. Pass --trust to trust it for this run only, start `orb` there to trust it until Orbit restarts, or run from inside a project folder.",
         ]),
   ].join(EOL)
@@ -231,11 +236,7 @@ export function holderRefusal(status: TrustStatus, imports?: string, defines?: D
     "",
     `The file is in another project than the one the command runs in, and each project is trusted on its own. ${
       status.persistent
-        ? `Look the file over, then trust its folder for good ${
-            quoted(status.directory) === undefined
-              ? "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
-              : `with \`orb trust ${quoted(status.directory)}\``
-          }, or for this run only with --trust.`
+        ? `Look the file over, then trust its folder for good ${trustCommand(status.directory)}, or for this run only with --trust.`
         : "Its folder is a home directory or a filesystem root, which Orbit never trusts for good, so `orb trust` refuses it. Pass --trust to trust it for this run only, or keep the file in a project folder."
     }`,
   ].join(EOL)
@@ -247,6 +248,15 @@ export function heldLines(directory: string, items: ReadonlyArray<Withheld>) {
   const width = Math.max(...named.map((item) => item.name.length))
   return named.map((item) => `  ${item.name.padEnd(width)}  ${item.kinds}`)
 }
+
+/**
+ * How to trust a folder other than the one the command started in: the command that names it, or, when no quoting makes
+ * its name safe to paste, the words to type, because a shell could act on the name (class 9).
+ */
+const trustCommand = (folder: string) =>
+  quoted(folder) === undefined
+    ? "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
+    : `with \`orb trust ${quoted(folder)}\``
 
 /** A folder as a shell takes it as one argument, or undefined when it cannot be quoted so that no shell expands it. */
 export const quoted = (folder: string) => shellArgument(folder)

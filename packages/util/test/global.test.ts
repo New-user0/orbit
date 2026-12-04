@@ -30,7 +30,11 @@ describe("global", () => {
     )
 
     expect(result.exitCode, result.stderr.toString()).toBe(0)
-    directories.forEach((directory) => expect(fs.existsSync(path.join(directory, "orbit"))).toBe(false))
+    // The temporary folder carries the user's ID off Windows, so both names are checked.
+    const names = ["orbit", ...(process.platform === "win32" ? [] : [`orbit-${process.getuid!()}`])]
+    directories.forEach((directory) =>
+      names.forEach((name) => expect(fs.existsSync(path.join(directory, name))).toBe(false)),
+    )
     fs.rmSync(root, { recursive: true, force: true })
   })
 
@@ -85,7 +89,9 @@ describe("global", () => {
     )
 
     expect(result.exitCode, result.stderr.toString()).toBe(0)
-    expect(result.stdout.toString()).toBe(fs.realpathSync(path.join(directories[4], "orbit")))
+    // Only the base is resolved; the folder under it carries the user's ID off Windows.
+    const tmp = process.platform === "win32" ? "orbit" : `orbit-${process.getuid!()}`
+    expect(result.stdout.toString()).toBe(path.join(fs.realpathSync(directories[4]), tmp))
     const created = [
       path.join(directories[0], "orbit"),
       path.join(directories[1], "orbit", "bin"),
@@ -93,7 +99,7 @@ describe("global", () => {
       path.join(directories[3], "orbit"),
       path.join(directories[0], "orbit", "log"),
       path.join(directories[0], "orbit", "repos"),
-      path.join(directories[4], "orbit"),
+      path.join(directories[4], tmp),
     ]
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
     fs.rmSync(root, { recursive: true, force: true })

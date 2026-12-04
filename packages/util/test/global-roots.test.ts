@@ -5,6 +5,8 @@ import { pathToFileURL } from "url"
 import { runProgram } from "../../core/test/fixture/run-program.js"
 
 const module = pathToFileURL(path.join(import.meta.dir, "../src/global-roots.ts")).href
+// Every user shares the temporary folder off Windows, so the folder there carries the user's ID.
+const tmpName = process.platform === "win32" ? "orbit" : `orbit-${process.getuid!()}`
 
 describe("global roots", () => {
   test("uses XDG overrides", async () => {
@@ -21,7 +23,7 @@ describe("global roots", () => {
       cache: path.join(env.XDG_CACHE_HOME, "orbit"),
       config: path.join(env.XDG_CONFIG_HOME, "orbit"),
       state: path.join(env.XDG_STATE_HOME, "orbit"),
-      tmp: path.join(os.tmpdir(), "orbit"),
+      tmp: path.join(os.tmpdir(), tmpName),
     })
   })
 
@@ -41,7 +43,7 @@ describe("global roots", () => {
       cache: path.join(home, ".cache", "orbit"),
       config: path.join(home, ".config", "orbit"),
       state: path.join(home, ".local", "state", "orbit"),
-      tmp: path.join(os.tmpdir(), "orbit"),
+      tmp: path.join(os.tmpdir(), tmpName),
     })
   })
 })

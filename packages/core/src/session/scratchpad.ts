@@ -30,6 +30,30 @@ export const key = (session: Lineage): string | undefined => {
   return SessionFolder.KEY.test(affinity) ? affinity : undefined
 }
 
+/**
+ * The first folder on the way to the scratchpads that is not this user's own: the temporary folder, then the folder of
+ * sessions under it. Each is `lstat`ed, so a link there counts against it and is not followed, and off Windows it must
+ * belong to this user, because the system's temporary folder is shared and another user can put either there (class
+ * 4). Undefined when both are this user's folders, or when one is not there, which leaves nothing under it to remove.
+ */
+export const foreignFolder = async (tmp: string) => {
+  for (const folder of [tmp, Agent.scratchpadRoot(tmp)]) {
+    const found = await fs.lstat(folder).catch(missing)
+    if (found === undefined) return undefined
+    const own =
+      found.isDirectory() &&
+      !found.isSymbolicLink() &&
+      (process.platform === "win32" || found.uid === process.getuid!())
+    if (!own) return folder
+  }
+  return undefined
+}
+
+const missing = (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return undefined
+  throw error
+}
+
 export interface Interface {
   /** The folder of the session's scratchpad, or undefined when the session has none. It only works the path out. */
   readonly path: (session: Lineage) => string | undefined
@@ -81,9 +105,10 @@ const layer = Layer.effect(
       )
     })
 
-    // A session's folder goes with it. Nothing is read from the folder and nothing is followed: a link is removed as a
-    // link, never what it points to. A fork that is still there keeps using the folder of the session it came from, so
-    // the folder stays until no session is left that uses it.
+    // A session's folder goes with it. Nothing is read from the folder and nothing is followed: a link at the temporary
+    // folder, at the folder of sessions or at the session's own folder is left where it stands, with one warning, and
+    // what it points to stays. A fork that is still there keeps using the folder of the session it came from, so the
+    // folder stays until no session is left that uses it.
     const remove = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       if (!SessionFolder.KEY.test(sessionID)) return
       const used = yield* db
@@ -98,7 +123,20 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (used) return
-      yield* Effect.tryPromise(() => fs.rm(path.join(root, sessionID), { recursive: true, force: true }))
+      const directory = path.join(root, sessionID)
+      const refused = yield* Effect.tryPromise(async () => {
+        const above = await foreignFolder(global.tmp)
+        if (above !== undefined) return above
+        const found = await fs.lstat(directory).catch(missing)
+        if (found === undefined) return undefined
+        if (!found.isDirectory() || found.isSymbolicLink()) return directory
+        await fs.rm(directory, { recursive: true, force: true })
+        return undefined
+      })
+      if (refused !== undefined)
+        yield* Effect.logWarning("session scratchpad not removed: a link or not this user's folder stands on its path", {
+          folder: refused,
+        })
     })
     yield* bus.subscribe(SessionEvent.Deleted).pipe(
       Stream.runForEach((event) =>
