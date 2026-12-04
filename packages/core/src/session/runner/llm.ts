@@ -536,7 +536,8 @@ const layer = Layer.effect(
         const limit = yield* turnLimit(sessionID, current.options)
         if (limit) return yield* new StepFailedError({ error: limit })
         // A restart's notice, once the check lets the recovered turn go on, so that this request carries it.
-        if (yield* continueAfterRestart(sessionID)) before = yield* loadSelected(selection, current.fallback)
+        if (yield* continueAfterRestart(sessionID, current.boundary))
+          before = yield* loadSelected(selection, current.fallback)
         const output = yield* outputFor(before, current)
         // Old tool results go before the automatic check, so the check measures what the request will carry and a
         // clearing that frees enough spares the compaction. Only a main session clears (a subagent's work is short and
@@ -935,18 +936,25 @@ const layer = Layer.effect(
     // first step: once every row is settled, the cut-offs are decided and the step boundary has delivered what was
     // pending (a steer with limits of its own, a compaction, a move), the step's own limit check runs, and only a turn
     // it lets go on gets the notice, so the recovered drain takes the steps a drain without the restart takes. A turn
-    // the check ends fails with that limit and no notice, so none reaches the next prompt's request. One notice per
-    // counted resume: a later step, or a later drain of the same busy period (after a move or a reload), finds the one
-    // it left. Returns whether it published one, so the step reloads its context to carry it.
-    const continueAfterRestart = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-      const attempts =
-        (yield* db
-          .select({ attempts: SessionTable.resume_attempts })
-          .from(SessionTable)
-          .where(eq(SessionTable.id, sessionID))
-          .get()
-          .pipe(Effect.orDie))?.attempts ?? 0
-      if (attempts === 0) return false
+    // the check ends fails with that limit and no notice, so none reaches the next prompt's request. Only the turn the
+    // restart interrupted is told: one whose boundary (`boundary`, from SessionTurn.current) is at or before the newest
+    // message when the start counted the resume. A turn that a later delivery begins, such as a queued prompt promoted
+    // at the recovered boundary, after a compaction or in the drain after a move, begins after it and is never told,
+    // whichever drain of the busy period reaches it. One notice per counted resume: a later step, or a later drain of
+    // the same busy period (after a move or a reload), finds the one it left. Returns whether it published one, so the
+    // step reloads its context to carry it.
+    const continueAfterRestart = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      boundary: number | undefined,
+    ) {
+      const resume = yield* db
+        .select({ attempts: SessionTable.resume_attempts, seq: SessionTable.resume_seq })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      if (!resume || resume.attempts === 0 || (boundary ?? -1) > resume.seq) return false
+      const attempts = resume.attempts
       const told = yield* db
         .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
         .from(SessionMessageTable)

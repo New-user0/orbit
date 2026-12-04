@@ -85,6 +85,12 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
+    /**
+     * The sequence of the Session's newest message when the start counted its latest resume (SessionStore.countResume),
+     * or -1 when it had none. The turn the restart interrupted began at or before it; a turn that a later delivery
+     * begins, such as a queued prompt, begins after it.
+     */
+    resume_seq: integer().notNull().default(-1),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),

@@ -25,6 +25,7 @@ import sessionRemovedMigration from "@orbit/core/database/migration/202610240716
 import sessionCostMigration from "@orbit/core/database/migration/20261101042827_session_cost"
 import permissionModeMigration from "@orbit/core/database/migration/20261129141806_permission_mode"
 import sessionCallMigration from "@orbit/core/database/migration/20261204103924_session_call"
+import sessionResumeSeqMigration from "@orbit/core/database/migration/20261204141834_session_resume_seq"
 import { SessionCallTable, SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
@@ -356,6 +357,24 @@ describe("DatabaseMigration", () => {
           yield* db.all(sql`SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list('session_call')`),
         ).toEqual([{ table: "session_v2", from: "session_id", to: "id", on_delete: "CASCADE" }])
         expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 1 })
+      }),
+    )
+  })
+
+  // clients-ux-26 part 1, round 11: an existing Session row gets the sequence that the restart's counted resume
+  // records, as -1 (before any message). Mutation: drop the default.
+  test("adds the restart's resume sequence to an existing Session", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, resume_attempts integer DEFAULT 0 NOT NULL)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id, resume_attempts) VALUES ('ses_old', 2)`)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionResumeSeqMigration])
+
+        expect(yield* db.all(sql`SELECT id, resume_attempts, resume_seq FROM session_v2`)).toEqual([
+          { id: "ses_old", resume_attempts: 2, resume_seq: -1 },
+        ])
       }),
     )
   })

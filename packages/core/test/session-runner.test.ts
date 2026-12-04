@@ -14540,27 +14540,113 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(yield* notices(s, sessionID)).toEqual([1])
   })
 
-  // The notice is decided at the recovered drain's first step boundary, once that boundary has delivered what was
-  // pending: a steer that brings limits of its own starts a fresh count, and a steered compaction or move is delivered
-  // ahead of the step's limit check, as a live drain delivers them. Each row drains the same history twice: once with
-  // the cut-off step ended (the oracle, no restart) and once with the row a stopped process left, resumed by the real
-  // restart start. Both must send the same requests, deliver the same controls, leave the same inbox and end the same
-  // way; the restart adds its notice only to a step it lets go on.
+  // The notice is decided at the recovered drain's step boundary, once that boundary has delivered what was pending:
+  // a steer that brings limits of its own starts a fresh count, and a steered compaction or move is delivered ahead of
+  // the step's limit check, as a live drain delivers them. Only the turn the restart interrupted is told: a queued
+  // prompt or synthetic message that a boundary promotes, at once, after the interrupted turn ends, after a compaction
+  // or in the drain after a move, begins a new turn that no notice reaches. Each row drains the same history twice: once with the cut-off step
+  // ended (the oracle, no restart) and once with the row a stopped process left, resumed by the real restart start.
+  // Both must send the same requests, deliver the same controls, leave the same inbox and end the same way; the restart
+  // adds its notice only to a step of the interrupted turn that its limits let go on. Mutations: publish the notice on a
+  // new-turn boundary (the queued rows fail), check limits before delivering pending input (the steer rows fail).
   const STEERED = "Steered with more room"
+  const QUEUED = "Queued for the next turn"
+  type Request = "steered" | "queued" | "other"
+  type Expected = {
+    readonly requests: ReadonlyArray<Request>
+    readonly limit?: string
+    readonly inbox?: number
+    // Whether each request carries the notice, in order; the notice is in the history of every request after it.
+    readonly told: ReadonlyArray<boolean>
+  }
   const pendings: ReadonlyArray<{
     readonly name: string
-    readonly items: ReadonlyArray<"fresh" | "steer" | "compaction" | "move">
+    readonly items: ReadonlyArray<"fresh" | "steer" | "compaction" | "move" | "queue" | "queued note">
+    readonly spent: Expected
+    readonly free: Expected
   }> = [
-    { name: "a steer with limits of its own", items: ["fresh"] },
-    { name: "a steer without limits of its own", items: ["steer"] },
-    { name: "a steered compaction", items: ["compaction"] },
-    { name: "a steered compaction, then a steer with limits of its own", items: ["compaction", "fresh"] },
-    { name: "a steered move", items: ["move"] },
-    { name: "a steered move, then a steer with limits of its own", items: ["move", "fresh"] },
+    {
+      name: "nothing",
+      items: [],
+      spent: { requests: [], limit: "limit.steps", told: [] },
+      free: { requests: ["other"], told: [true] },
+    },
+    {
+      name: "a steer with limits of its own",
+      items: ["fresh"],
+      spent: { requests: ["steered"], told: [true] },
+      free: { requests: ["steered"], told: [true] },
+    },
+    {
+      name: "a steer without limits of its own",
+      items: ["steer"],
+      spent: { requests: [], limit: "limit.steps", told: [] },
+      free: { requests: ["steered"], told: [true] },
+    },
+    {
+      name: "a steered compaction",
+      items: ["compaction"],
+      spent: { requests: ["other"], told: [false] },
+      free: { requests: ["other"], told: [false] },
+    },
+    {
+      name: "a steered compaction, then a steer with limits of its own",
+      items: ["compaction", "fresh"],
+      spent: { requests: ["other", "steered"], told: [false, true] },
+      free: { requests: ["other", "steered"], told: [false, true] },
+    },
+    {
+      name: "a steered move",
+      items: ["move"],
+      spent: { requests: [], told: [] },
+      free: { requests: [], told: [] },
+    },
+    {
+      name: "a steered move, then a steer with limits of its own",
+      items: ["move", "fresh"],
+      spent: { requests: ["steered"], told: [true] },
+      free: { requests: ["steered"], told: [true] },
+    },
+    {
+      name: "a queued prompt",
+      items: ["queue"],
+      spent: { requests: ["queued"], told: [false] },
+      free: { requests: ["queued"], told: [false] },
+    },
+    {
+      name: "a queued synthetic message",
+      items: ["queued note"],
+      spent: { requests: ["queued"], told: [false] },
+      free: { requests: ["queued"], told: [false] },
+    },
+    {
+      name: "a steer without limits of its own, then a queued prompt",
+      items: ["steer", "queue"],
+      spent: { requests: [], limit: "limit.steps", inbox: 1, told: [] },
+      free: { requests: ["steered", "queued"], told: [true, true] },
+    },
+    {
+      name: "a steer with limits of its own, then a queued prompt",
+      items: ["fresh", "queue"],
+      spent: { requests: ["steered", "queued"], told: [true, true] },
+      free: { requests: ["steered", "queued"], told: [true, true] },
+    },
+    {
+      name: "a steered compaction, then a queued prompt",
+      items: ["compaction", "queue"],
+      spent: { requests: ["other", "queued"], told: [false, false] },
+      free: { requests: ["other", "queued"], told: [false, false] },
+    },
+    {
+      name: "a steered move, then a queued prompt",
+      items: ["move", "queue"],
+      spent: { requests: ["queued"], told: [false] },
+      free: { requests: ["queued"], told: [false] },
+    },
   ]
   const turns = [
-    { name: "a spent step limit", turn: { maxSteps: 1 } },
-    { name: "no limit", turn: undefined },
+    { name: "a spent step limit", turn: { maxSteps: 1 }, expected: "spent" },
+    { name: "no limit", turn: undefined, expected: "free" },
   ] as const
   const admitPending = (s: Scenario, session: Session.ID, item: (typeof pendings)[number]["items"][number]) =>
     Effect.gen(function* () {
@@ -14583,10 +14669,15 @@ describe("clients-ux-26 part 1 the restart notice", () => {
         })
         return
       }
+      if (item === "queued note") {
+        yield* s.session.synthetic({ sessionID: session, text: QUEUED, delivery: "queue", resume: false })
+        return
+      }
       yield* s.session.prompt({
         sessionID: session,
-        text: STEERED,
+        text: item === "queue" ? QUEUED : STEERED,
         turn: item === "fresh" ? { maxSteps: 5 } : undefined,
+        delivery: item === "queue" ? "queue" : undefined,
         resume: false,
       })
     })
@@ -14616,9 +14707,14 @@ describe("clients-ux-26 part 1 the restart notice", () => {
   const boundaryOutcome = (s: Scenario, session: Session.ID, requests: ReadonlyArray<LLMRequest>) =>
     Effect.gen(function* () {
       const outcome = s.outcomes.get(session)
+      const texts = requests.map((request) => JSON.stringify(request.messages))
       return {
-        requests: requests.map((request) => JSON.stringify(request.messages).includes(STEERED)),
-        restarted: requests.map((request) => JSON.stringify(request.messages).includes(RESTARTED)),
+        requests: texts.map(
+          (text): Request => (text.includes(QUEUED) ? "queued" : text.includes(STEERED) ? "steered" : "other"),
+        ),
+        told: texts.map((text) => text.includes(RESTARTED)),
+        // The notice never follows the queued prompt in a request: it belongs to the turn before it.
+        placed: texts.every((text) => !text.includes(QUEUED) || text.lastIndexOf(RESTARTED) < text.indexOf(QUEUED)),
         controls: (yield* recordedEventTypes(session)).filter(
           (type) => type === "session.moved.1" || type === "session.compaction.ended.1",
         ),
@@ -14633,7 +14729,7 @@ describe("clients-ux-26 part 1 the restart notice", () => {
       scenario(
         `a recovered drain decides the notice after its boundary delivers ${pending.name} (${turn.name})`,
         function* (s) {
-          const goesOn = pending.items.includes("fresh") || (pending.items.includes("steer") && !turn.turn)
+          const expected = pending[turn.expected]
           yield* s.llm.always(TestLLM.text("## Objective\n- Recovered", "after-restart-boundary"))
           yield* insertSession(otherSessionID)
           yield* boundaryHistory(s, otherSessionID, { pending, turn }, true)
@@ -14647,30 +14743,42 @@ describe("clients-ux-26 part 1 the restart notice", () => {
           yield* resumed(s, started.restart.resumeSuspendedSessions)
           const restarted = yield* boundaryOutcome(s, sessionID, s.requests.slice(sentBefore))
 
-          expect(oracle.restarted.every((item) => !item)).toBe(true)
+          // The oracle is the same history with no restart: it carries no notice, and the restart changes nothing else.
+          expect(oracle.told.every((item) => !item)).toBe(true)
           expect(oracle.notices).toEqual([])
-          expect({ ...restarted, restarted: undefined, notices: undefined }).toEqual({
+          expect({ ...restarted, told: undefined, notices: undefined }).toEqual({
             ...oracle,
-            restarted: undefined,
+            told: undefined,
             notices: undefined,
           })
-          expect(oracle.limit).toBe(pending.items.includes("steer") && turn.turn ? "limit.steps" : undefined)
-          expect(oracle.inbox).toBe(0)
+          expect(oracle.requests).toEqual([...expected.requests])
+          expect(oracle.limit).toBe(expected.limit)
+          expect(oracle.inbox).toBe(expected.inbox ?? 0)
           expect(oracle.controls.length).toBe(
-            pending.items.filter((item) => item !== "steer" && item !== "fresh").length,
+            pending.items.filter((item) => item === "compaction" || item === "move").length,
           )
-          // Only the step the restart lets go on carries the notice; a compaction's summary request does not.
-          expect(restarted.restarted).toEqual(
-            restarted.requests.map((_, index, all) => goesOn && index === all.length - 1),
-          )
-          expect(restarted.notices).toEqual(goesOn ? [1] : [])
-          // A compaction's summary request, then the step's when the turn goes on, which carries the delivered steer.
-          expect(oracle.requests).toEqual([
-            ...pending.items.filter((item) => item === "compaction").map(() => false),
-            ...(goesOn ? [true] : []),
-          ])
+          // Only a step of the interrupted turn that its limits let go on gets the notice, once; a compaction's summary
+          // request and a queued prompt's turn get none of their own.
+          expect(restarted.told).toEqual([...expected.told])
+          expect(restarted.notices).toEqual(expected.told.includes(true) ? [1] : [])
+          expect(restarted.placed).toBe(true)
         },
       )
+
+  // The interrupted turn is the one whose boundary is at or before the newest message when the start counted the
+  // resume, so a turn whose queued prompt was the last thing delivered before the process stopped is still told.
+  // Mutation: compare the boundary with `>=` (a turn whose boundary is the newest message is taken for a new one).
+  scenario("a turn begun by a queued prompt just before a restart is told", function* (s) {
+    yield* s.session.prompt({ sessionID, text: QUEUED, delivery: "queue", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "input")
+    yield* claim(s, sessionID)
+    yield* s.llm.push(TestLLM.text("Recovered", "after-queued-restart"))
+    const started = yield* restartOf
+    yield* resumed(s, started.restart.resumeSuspendedSessions)
+    expect(s.requests).toHaveLength(1)
+    expect(JSON.stringify(s.requests[0]?.messages)).toContain(RESTARTED)
+    expect(yield* notices(s, sessionID)).toEqual([1])
+  })
 })
 
 // clients-ux-26 part 1, round 9 (class 7, restart settle): the side query row kind. A title, a side query or a

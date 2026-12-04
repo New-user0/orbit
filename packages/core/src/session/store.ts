@@ -79,7 +79,10 @@ export interface Interface {
   readonly releaseChildClaims: (recoverable: ReadonlyArray<Session.ID>) => Effect.Effect<void>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
-   * total — or undefined when the Session no longer exists.
+   * total — or undefined when the Session no longer exists. It also records
+   * the sequence of the Session's newest message at that moment, so the
+   * resumed drain can tell the turn the restart interrupted (which began at
+   * or before it) from one that a later delivery begins.
    */
   readonly countResume: (sessionID: Session.ID) => Effect.Effect<number | undefined>
 }
@@ -241,6 +244,7 @@ const layer = Layer.effect(
           .update(SessionTable)
           .set({
             resume_attempts: sql`${SessionTable.resume_attempts} + 1`,
+            resume_seq: sql`(SELECT coalesce(max(${SessionMessageTable.seq}), -1) FROM ${SessionMessageTable} WHERE ${SessionMessageTable.session_id} = ${sessionID})`,
             time_updated: sql`${SessionTable.time_updated}`,
           })
           .where(eq(SessionTable.id, sessionID))
