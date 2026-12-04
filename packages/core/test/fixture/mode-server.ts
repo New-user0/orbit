@@ -61,13 +61,17 @@ export const modeServerFiles = Effect.fn("modeServerFiles")(function* (root: str
  * server's application group, its group does not list the managed settings: they are read when a service in it depends
  * on them, or else with the first Location. `host`, when given, is the process the root guard reads, read at each check.
  * `boot` is which process the server's run selections record (`PermissionMode.Boot`): one of its own by default, or,
- * with "process", the process that builds it, as a shipped server records it.
+ * with "process", the process that builds it, as a shipped server records it. `replace` adds replacements, for the
+ * server's services and for each Location's.
  */
 export const modeServer = (
   root: string,
   llm: TestLLM.TestInterface,
-  host?: PermissionMode.Process,
-  boot: "own" | "process" = "own",
+  options: {
+    readonly host?: PermissionMode.Process
+    readonly boot?: "own" | "process"
+    readonly replace?: LayerNode.Replacements
+  } = {},
 ) =>
   AppNodeBuilder.build(
     LayerNode.group([
@@ -107,15 +111,20 @@ export const modeServer = (
         Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) }),
       ),
       // Each server is a process of its own, as a restart or a second server on the same database is.
-      ...(boot === "process"
+      ...(options.boot === "process"
         ? []
         : [
             PermissionMode.bootNode.replace(
               Layer.succeed(PermissionMode.Boot, PermissionMode.Boot.of({ id: crypto.randomUUID() })),
             ),
           ]),
-      ...(host === undefined
+      ...(options.host === undefined
         ? []
-        : [PermissionMode.probeNode.replace(Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(host)))]),
+        : [
+            PermissionMode.probeNode.replace(
+              Layer.succeed(PermissionMode.Probe, PermissionMode.Probe.of(options.host)),
+            ),
+          ]),
+      ...(options.replace ?? []),
     ],
   )

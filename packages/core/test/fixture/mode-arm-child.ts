@@ -13,7 +13,7 @@ const sessionID = Session.ID.make(process.argv[3]!)
 
 await Effect.gen(function* () {
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
-  const server = yield* Layer.build(modeServer(process.argv[2]!, llm, undefined, "process"))
+  const server = yield* Layer.build(modeServer(process.argv[2]!, llm, { boot: "process" }))
   const session = yield* Context.get(server, Session.Service).get(sessionID)
   const modes = yield* Context.get(server, Instance.Service).provide(session)(
     PermissionMode.Service.use(Effect.succeed),

@@ -1,7 +1,7 @@
 export * as PermissionMode from "./mode.js"
 
 import { eq, isNotNull, sql } from "drizzle-orm"
-import { Context, Effect, Exit, Layer, Option, Schema, type Scope } from "effect"
+import { Context, type Duration, Effect, Exit, Layer, Option, Schema, type Scope } from "effect"
 import { Agent } from "@orbit/schema/agent"
 import type { Document, Entry } from "@orbit/schema/config"
 import { Location } from "@orbit/schema/location"
@@ -226,6 +226,15 @@ export interface Undo {
 }
 
 /**
+ * How long an undo waits for the config of the session's folder. A recovering server awaits its undos before it serves,
+ * and each holds the session's lock, so a folder that never answers (an unresponsive network share) is read as one that
+ * cannot be read once this passes.
+ */
+export const UndoReadLimit = Context.Reference<Duration.Input>("@orbit/PermissionMode/UndoReadLimit", {
+  defaultValue: () => "10 seconds",
+})
+
+/**
  * Undoes the run's selection armed on a session, when there is one: first back to the agent it ran as when the run
  * armed, then to the mode and bypass availability it had before. A run's selections change the agent only by entering or
  * leaving plan, so the agent goes back only when the session is now on the other side of plan from it, whichever of the
@@ -297,6 +306,7 @@ export const undoHeld = Effect.fn("PermissionMode.undoHeld")(function* (
     }),
     sessionID,
     "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+    yield* UndoReadLimit,
   )
   const inputs = { process: undo.host, policy: undo.policy.current(), entries, allowBypass: true }
   const target = yield* parse(restore.value.mode, `the run-scoped permission mode of session ${sessionID}`)
@@ -449,15 +459,15 @@ const read = Effect.fn("PermissionMode.read")(function* (
   location: Location.Ref,
   sessionID: SessionSchema.ID,
   warning: string,
+  limit?: Duration.Input,
 ) {
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      const read = yield* Effect.exit(
-        (
-          locations.config?.(location) ??
-          locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service)))
-        ).pipe(Effect.flatMap((config) => config.entries())),
-      )
+      const entries = (
+        locations.config?.(location) ?? locations.contextEffect(location).pipe(Effect.map(Context.get(Config.Service)))
+      ).pipe(Effect.flatMap((config) => config.entries()))
+      // A read past its limit is one that cannot be read.
+      const read = yield* Effect.exit(limit === undefined ? entries : entries.pipe(Effect.timeout(limit)))
       if (Exit.isSuccess(read)) return read.value
       yield* Effect.logWarning(warning, { sessionID, directory: location.directory })
       return []

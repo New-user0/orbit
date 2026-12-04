@@ -2,13 +2,14 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { eq, sql } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Layer, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Logger, Scope, Stream } from "effect"
 import { TestLLM } from "@orbit/ai/testing"
 import { Permission } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
 import { Config } from "@orbit/core/config"
+import { EventTable } from "@orbit/core/event/sql"
 import { Instance } from "@orbit/core/instance"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
@@ -517,7 +518,7 @@ describe("every reason the server refuses the restore target, at startup recover
           const held = yield* Deferred.make<void>()
           yield* first.push(Stream.fromEffect(Deferred.await(held)).pipe(Stream.flatMap(() => Stream.empty)))
           const before = yield* Scope.make()
-          const running = yield* Layer.buildWithScope(modeServer(root, first, process), before)
+          const running = yield* Layer.buildWithScope(modeServer(root, first, { host: process }), before)
           const sessions = Context.get(running, Session.Service)
           const created = yield* sessions.create({
             location,
@@ -539,7 +540,7 @@ describe("every reason the server refuses the restore target, at startup recover
           const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
           const after = yield* Scope.make()
           yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
-          const restarted = yield* Layer.buildWithScope(modeServer(root, second, process), after)
+          const restarted = yield* Layer.buildWithScope(modeServer(root, second, { host: process }), after)
           const again = Context.get(restarted, Session.Service)
           const db = Context.get(restarted, Database.Service).db
           const policy = Context.get(restarted, ManagedPolicy.Service)
@@ -666,6 +667,72 @@ describe("an arming this build cannot read, across a restart", () => {
   )
 })
 
+// Class 7 timeout, side fix 2 after review round 11: a recovering server awaits its undos before it serves, and each
+// reads the armed session's folder config. Here that folder's config never answers, as an unresponsive network share's
+// would not: the Location's config build waits on a Deferred that is never completed. The undo reads it as a folder that
+// cannot be read once its limit (`PermissionMode.UndoReadLimit`) passes, with one log line, so recovery's undo ends and
+// the server starts. Mutation: read the folder's config without the limit, and recovery's undo never ends, so the row's
+// own deadline fails it.
+describe("a folder whose config never answers, at startup recovery", () => {
+  it.live(
+    "the undo reads it as a folder that cannot be read once its limit passes, and the server starts",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const location = yield* modeServerFiles(root, {})
+
+        // The first server: a run selects bypass and the server stops while it is armed.
+        const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const before = yield* Scope.make()
+        const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+        const created = yield* Context.get(running, Session.Service).create({
+          location,
+          title: "run scope",
+          agent: Agent.ID.make("build"),
+          allowBypass: true,
+        })
+        const selecting = yield* Context.get(running, Instance.Service).provide(created)(
+          PermissionMode.Service.use(Effect.succeed),
+        )
+        yield* selecting.select({ sessionID: created.id, mode: "bypass", source: "api", scope: "run" })
+        yield* Scope.close(before, Exit.void)
+
+        // The second server: every Location's config build waits for `never`.
+        const never = yield* Deferred.make<void>()
+        const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        const after = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+        const restarted = yield* Layer.buildWithScope(
+          modeServer(root, second, {
+            replace: [
+              Config.node.replace(Config.node.mapLayer((layer) => layer.pipe(Layer.tap(() => Deferred.await(never))))),
+            ],
+          }),
+          after,
+        )
+        const lines: unknown[] = []
+        yield* Context.get(restarted, SessionRestart.Service).revertRuns.pipe(
+          Effect.provideService(PermissionMode.UndoReadLimit, "100 millis"),
+          Effect.provide(Logger.layer([Logger.make((entry) => lines.push([entry.logLevel, entry.message]))])),
+          Effect.timeout("30 seconds"),
+        )
+
+        expect(lines).toContainEqual([
+          "Warn",
+          [
+            "location config could not be read, so no permission.mode statement of it applies to a run's undo",
+            { sessionID: created.id, directory: location.directory },
+          ],
+        ])
+        expect(yield* armed(Context.get(restarted, Database.Service).db, created.id)).toEqual({
+          run: null,
+          mode: "default",
+        })
+      }),
+    60_000,
+  )
+})
+
 // Class 7 timing, review round 9: work admitted before recovery finishes. A server that recovers awaits
 // `SessionRestart.revertRuns` before it admits any request and forks only `resumeSuspendedSessions` (process.ts,
 // fetch.ts and the SDK host; their rows are in packages/server/test/session-restart-policy.test.ts), so a prompt sent
@@ -767,7 +834,10 @@ describe("work admitted at boot, before startup recovery resumes anything", () =
 // Each row's step on A records the mode in force when it runs. Mutations: drop the undo before a busy period starts
 // (execution.ts `started`), and every B row but "A's run selects after B's" runs in bypass; drop the undo before a
 // run's selection arms, and "A's run selects after B's" runs in default; drop the arming's record of its process, or
-// undo every arming at a busy period's start, and "control: A's own arming" runs in default.
+// undo every arming at a busy period's start, and "control: A's own arming" runs in default. A subagent session runs in
+// its root's mode and has no arming of its own, so a busy period of one undoes its root's (side fix 2 after review
+// round 11). Mutation: undo the arming of the session whose busy period starts rather than its root's, and "B died, A
+// prompts a subagent session" runs in bypass.
 describe("two servers over one database file", () => {
   const twoServerRows: ReadonlyArray<{
     readonly name: string
@@ -783,6 +853,8 @@ describe("two servers over one database file", () => {
     readonly observed: Permission.Mode
     /** Whether A's busy period undoes another process's arming before it starts, rather than its own when it ends. */
     readonly foreign: boolean
+    /** Whether A prompts a subagent session of the armed session, which runs in its root's mode, rather than the root. */
+    readonly child?: boolean
   }> = [
     { name: "B stopped mid-turn", arms: "B", ends: "stopped", midTurn: true, observed: "default", foreign: true },
     { name: "B stopped while idle", arms: "B", ends: "stopped", observed: "default", foreign: true },
@@ -797,6 +869,23 @@ describe("two servers over one database file", () => {
       foreign: false,
     },
     { name: "control: A's own arming", arms: "A", observed: "bypass", foreign: false },
+    // Side fix 2 after review round 11: a subagent session never has an arming of its own.
+    {
+      name: "B died, A prompts a subagent session",
+      arms: "B",
+      ends: "died",
+      observed: "default",
+      foreign: true,
+      child: true,
+    },
+    // A's own run lasts for its root's busy period, so a subagent session's busy period leaves it armed.
+    {
+      name: "control: A's own arming, A prompts a subagent session",
+      arms: "A",
+      observed: "bypass",
+      foreign: false,
+      child: true,
+    },
   ]
   for (const row of twoServerRows)
     it.live(
@@ -856,29 +945,57 @@ describe("two servers over one database file", () => {
             yield* modesA.select({ sessionID: created.id, mode: row.select, source: "api", scope: "run" })
             expect(yield* armedBy(db, created.id)).toBe(Context.get(a, PermissionMode.Boot).id)
           }
-          const before = (yield* eventRows(db, created.id)).at(-1)?.seq ?? -1
+          // A titled subagent session, so that no title request reaches the scripted model.
+          const target = row.child
+            ? (yield* sessionsA.create({ parentID: created.id, title: "subagent" })).id
+            : created.id
+          // Every session's events in the order they were written, since the undo is the root's and the busy period
+          // may be a subagent session's.
+          const written = db
+            .select({
+              order: sql<number>`rowid`,
+              aggregate: EventTable.aggregate_id,
+              type: EventTable.type,
+              data: EventTable.data,
+            })
+            .from(EventTable)
+            .orderBy(sql`rowid`)
+            .all()
+            .pipe(Effect.orDie)
+          const before = (yield* written).at(-1)?.order ?? -1
           const observed: Permission.Mode[] = []
           yield* llmA.push(
             Stream.fromEffect(
-              modesA.resolve(created.id).pipe(
+              modesA.resolve(target).pipe(
                 Effect.orDie,
                 Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
               ),
             ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
           )
           yield* llmA.always(TestLLM.text("Done.", "text-done"))
-          yield* sessionsA.prompt({ sessionID: created.id, text: "Edit notes.txt" })
+          yield* sessionsA.prompt({ sessionID: target, text: "Edit notes.txt" })
           yield* llmA.wait(1).pipe(Effect.timeout("30 seconds"))
-          yield* sessionsA.wait(created.id).pipe(Effect.timeout("30 seconds"))
+          yield* sessionsA.wait(target).pipe(Effect.timeout("30 seconds"))
 
           expect(observed).toEqual([row.observed])
-          const events = (yield* eventRows(db, created.id)).filter((event) => event.seq > before)
-          const reverts = events.filter((event) => event.type === MODE_EVENT && event.data.source === "revert")
-          const started = events.find((event) => event.type === STARTED_EVENT)
-          // Another process's arming is undone before A's busy period starts; A's own is undone when it ends.
+          const events = (yield* written).filter((event) => event.order > before)
+          const reverts = events.filter(
+            (event) => event.aggregate === created.id && event.type === MODE_EVENT && event.data.source === "revert",
+          )
+          const started = events.find((event) => event.aggregate === target && event.type === STARTED_EVENT)
+          // Another process's arming is undone before A's busy period starts; A's own is undone when the root's ends,
+          // and a subagent session's busy period leaves it armed.
+          if (row.child && !row.foreign) {
+            expect(reverts).toEqual([])
+            expect(yield* armed(db, created.id)).toEqual({
+              run: { mode: "default", allow_bypass: true, moved: false },
+              mode: "bypass",
+            })
+            return
+          }
           expect(reverts).toHaveLength(1)
-          if (row.foreign) expect(reverts[0]?.seq).toBeLessThan(started?.seq ?? -1)
-          if (!row.foreign) expect(reverts[0]?.seq).toBeGreaterThan(started?.seq ?? Number.MAX_SAFE_INTEGER)
+          if (row.foreign) expect(reverts[0]?.order).toBeLessThan(started?.order ?? -1)
+          if (!row.foreign) expect(reverts[0]?.order).toBeGreaterThan(started?.order ?? Number.MAX_SAFE_INTEGER)
           expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
         }),
       60_000,
@@ -901,7 +1018,7 @@ describe("a private server in a process of its own", () => {
 
         // Server A, the managed server: it recovered when it started, before B existed.
         const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
-        const a = yield* Layer.build(modeServer(root, llm, undefined, "process"))
+        const a = yield* Layer.build(modeServer(root, llm, { boot: "process" }))
         yield* Context.get(a, SessionRestart.Service).revertRuns
         const sessions = Context.get(a, Session.Service)
         const db = Context.get(a, Database.Service).db

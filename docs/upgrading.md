@@ -3221,8 +3221,9 @@ busy period ends keeps the selection until it next starts, and that start undoes
 admits any request or resumes any work: the managed server, `ServerFetch.make` and the SDK host wait for the undo
 (`SessionRestart.revertRuns`) before they serve, and only resuming the claimed work runs in the background. The
 server also records which server process made the run's selection, since a selection ends with its process. A busy
-period that another server process on the same database starts for the session, such as the managed server after the
-CLI's private server stopped or died, undoes it before that busy period claims the session, and a run's selection made
+period that another server process on the same database starts for the session or one of its subagent sessions, such
+as the managed server after the CLI's private server stopped or died, undoes it before that busy period claims that
+session, and a run's selection made
 on another process undoes it before it is recorded in its place; the process that made it keeps it for its own busy
 period. A server without the managed lifecycle never recovers, so when it stops it undoes the selections its own
 process made (`SessionRestart.revertOwnRuns`) and leaves those of other processes alone. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
@@ -3236,9 +3237,12 @@ that reason later puts back neither. The undo reads policy after the folder's co
 while it reads that config decides it too; one that lands after the undo read policy moves the session to default once
 the undo is written, as policy moves any session kept in a mode it turns off. A target of auto is undone to default.
 When the folder's config cannot be read at
-that moment, none of its statements applies to the undo, and the server logs one line. A run that selects a mode and is
+that moment, or does not answer in time, none of its statements applies to the undo, and the server logs one
+line. A run that selects a mode and is
 stopped before it sends any prompt, while the server it selected on keeps running, leaves the selection in place until
-the session's next busy period on that server ends, or until another server process starts one for the session.
+the session's next busy period on that server ends, or until another server process starts one for the session or one
+of its subagent sessions; until then, every prompt to one of its subagent sessions on that server runs in the
+selected mode too.
 
 **Affects:** code built on `@orbit/core` that selects a mode for a headless run, and code that builds the server's
 application layer itself and calls `SessionRestart.resumeSuspendedSessions`.

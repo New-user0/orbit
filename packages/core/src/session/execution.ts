@@ -92,6 +92,21 @@ export const layer = Layer.effect(
       locations: yield* LocationServiceMap.Service,
     }
     const boot = (yield* PermissionMode.Boot).id
+    // The top-level session that a session runs under, by its parents. A parent that is missing, or a chain that loops,
+    // ends the walk where it is, as the mode's own walk reads such a chain as default.
+    const root = (
+      sessionID: SessionSchema.ID,
+      seen: ReadonlySet<SessionSchema.ID> = new Set(),
+    ): Effect.Effect<SessionSchema.ID> =>
+      store
+        .get(sessionID)
+        .pipe(
+          Effect.flatMap((session) =>
+            session?.parentID === undefined || seen.has(session.parentID)
+              ? Effect.succeed(sessionID)
+              : root(session.parentID, new Set([...seen, sessionID])),
+          ),
+        )
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -146,11 +161,12 @@ export const layer = Layer.effect(
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       // A run's selection that another server process armed ended with that process, so it is undone before this busy
-      // period claims the session and runs any of its work.
+      // period claims the session and runs any of its work. A subagent session runs in its root's mode, so the arming
+      // undone is the root's.
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
-          PermissionMode.revert(undo, sessionID, (owner) => owner !== boot),
+          root(sessionID).pipe(Effect.flatMap((id) => PermissionMode.revert(undo, id, (owner) => owner !== boot))),
         ).pipe(
           Effect.andThen(
             reportLifecycle(
