@@ -65,8 +65,9 @@ const acquire = (input: Partial<Interface>) =>
     const service = Service.of(make(input))
     // The temporary folder is made closed to other users, because the sessions' scratchpads live under it. Off Windows
     // its name is known to every user of the shared temporary folder, so another user can put a file, a link (one that
-    // leads nowhere too) or a folder of their own there first. Whatever stands there, Orbit starts: every use of the
-    // folder asks `ownFolder` first and refuses anything but this user's own folder, so here it only says so, once.
+    // leads nowhere too) or a folder of their own there first. Whatever stands there, Orbit starts and says so here,
+    // once. What Orbit does with the folder asks `ownFolder` first: the agents' allows for it and the scratchpad's
+    // instruction (`Agent.foreignFolder`), making and removing a scratchpad, retention, and a staged write (`fs.write`).
     yield* Effect.promise(() =>
       Promise.all(
         [service.data, service.config, service.state, service.log, service.bin, service.repos].map((directory) =>
@@ -74,15 +75,26 @@ const acquire = (input: Partial<Interface>) =>
         ),
       ),
     )
-    const own = yield* Effect.promise(() =>
-      fs.promises
-        .mkdir(service.tmp, { recursive: true, mode: 0o700 })
-        .then(() => ownFolder(service.tmp))
-        // A folder that cannot be made, or looked at, is not this user's own either.
-        .catch(() => false),
+    const found = yield* Effect.promise(() =>
+      (async () => {
+        await fs.promises.mkdir(service.tmp, { recursive: true, mode: 0o700 })
+        if ((await ownFolder(service.tmp)) !== true) return "foreign" as const
+        // The mode of `mkdir` does nothing to a folder that is already there, so a folder of this user's own that other
+        // users may list or enter is closed to them here (class 4).
+        if (process.platform === "win32" || ((await fs.promises.lstat(service.tmp)).mode & 0o077) === 0)
+          return "own" as const
+        await fs.promises.chmod(service.tmp, 0o700)
+        return "closed" as const
+      })()
+        // A folder that cannot be made, looked at or closed is not this user's own either.
+        .catch(() => "foreign" as const),
     )
-    if (own !== true)
+    if (found === "foreign")
       yield* Effect.logWarning("Orbit's temporary folder is not this user's own folder, so nothing is kept there", {
+        folder: service.tmp,
+      })
+    if (found === "closed")
+      yield* Effect.logWarning("Orbit's temporary folder was open to other users, so it was closed to them", {
         folder: service.tmp,
       })
     if (input.tmp !== undefined) return service
@@ -98,8 +110,8 @@ const acquire = (input: Partial<Interface>) =>
 /**
  * Whether `folder` is this user's own folder. `lstat` shows a link (a junction too) as a link and never as a folder, so a
  * link there is not followed and counts against it. Off Windows the folder must also belong to this user, because every
- * user shares the system's temporary folder and another user can put a folder there first (class 4). Undefined when it
- * is not there.
+ * user shares the system's temporary folder and another user can put a folder there first (class 4). The layer closes
+ * the temporary folder to other users when it starts. Undefined when it is not there.
  */
 export const ownFolder = (folder: string) =>
   fs.promises.lstat(folder).then(

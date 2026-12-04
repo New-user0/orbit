@@ -277,6 +277,34 @@ describe("global", () => {
       },
     )
 
+  // FU-M4-070 (class 4), the mode: making the temporary folder with mode 0700 does nothing to a folder that is already
+  // there, so a folder of this user's own at its name that other users may list, enter or write in would hold the
+  // scratchpads and the staged files where they can reach them. Orbit closes it to them when it starts: the folder is
+  // 0700 after the start, is the user's own (`ownFolder`), and one warning names it. The control is the same folder at
+  // 0700, which is left as it is and logs nothing. Windows has no such mode, so the rows run off Windows. Mutation:
+  // dropping the `chmod` from the layer fails every row but the control.
+  for (const mode of [0o755, 0o750, 0o711, 0o707, 0o770, 0o777, 0o700])
+    test.skipIf(process.platform === "win32")(
+      `a folder of the user's own at mode ${mode.toString(8)} ${mode === 0o700 ? "is left as it is" : "is closed to other users"}`,
+      async () => {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-mode-")))
+        const base = path.join(root, "tmp")
+        fs.mkdirSync(base)
+        const at = path.join(base, name)
+        fs.mkdirSync(at)
+        fs.chmodSync(at, mode)
+        const before = fs.lstatSync(at).ino
+        const result = await started(base)
+        expect(result.tmp).toBe(at)
+        expect(fs.lstatSync(at).mode & 0o777).toBe(0o700)
+        expect(fs.lstatSync(at).ino).toBe(before)
+        expect(await Global.ownFolder(at)).toBe(true)
+        expect(result.warned).toHaveLength(mode === 0o700 ? 0 : 1)
+        if (mode !== 0o700) expect(JSON.stringify(result.warned)).toContain(JSON.stringify(at))
+        fs.rmSync(root, { recursive: true, force: true })
+      },
+    )
+
   test("starts when the temporary folder cannot be made, keeping its spelling", async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-unmade-")))
     fs.writeFileSync(path.join(root, "in-the-way"), "not a folder")

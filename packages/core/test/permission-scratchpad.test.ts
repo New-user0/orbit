@@ -797,3 +797,116 @@ describe("SessionScratchpad.key", () => {
     expect(SessionScratchpad.key(lineage({ id: "ses_Ab_09" }))).toBe("ses_Ab_09")
   })
 })
+
+// FU-M4-070 (class 4), the allows: the agents' allows for the temporary folder and for the scratchpads are written only
+// when the temporary folder and the folder of sessions are this user's own, by the check that making and removing a
+// scratchpad make (`Agent.foreignFolder`). Otherwise a file there is asked about like any other place outside the
+// project, and the model gets no folder to edit in without a question where another user may read what it writes. Each
+// cell plants what another user could, before the agents are built, at the temporary folder or at the folder of sessions:
+// a link to a folder elsewhere or a file (a junction on Windows). The control is the same layout with nothing planted,
+// which keeps both allows. Mutation: writing the allows without the check fails every cell.
+describe("the allows for a temporary folder that is not the user's own", () => {
+  const rulesOf = Effect.gen(function* () {
+    const agents = yield* Agent.Service
+    return (yield* agents.get(probe))!.permissions
+  })
+  const cells = [
+    { at: "tmp", planted: "a link to a folder elsewhere" },
+    { at: "tmp", planted: "a file" },
+    { at: "sessions", planted: "a link to a folder elsewhere" },
+    { at: "sessions", planted: "a file" },
+    { at: "tmp", planted: "nothing" },
+  ] as const
+  for (const cell of cells)
+    it.live(
+      `${cell.planted === "nothing" ? "keeps" : "writes no"} allows with ${cell.planted} at the ${cell.at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+      () =>
+        Effect.gen(function* () {
+          const l = yield* layout
+          const place = cell.at === "tmp" ? l.tmp : path.join(l.tmp, "sessions")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(place), { recursive: true, mode: 0o700 })
+            if (cell.planted === "a link to a folder elsewhere") await fs.symlink(l.elsewhere, place, linkType)
+            if (cell.planted === "a file") await fs.writeFile(place, "not a folder")
+          })
+          const out = yield* Effect.gen(function* () {
+            yield* seed(l)
+            const rules = yield* rulesOf
+            return {
+              tmp: rules.some((rule) => rule.resource === path.join(l.tmp, "*") && rule.effect === "allow"),
+              scratchpad: rules.some((rule) => rule.origin?.mark === "scratchpad"),
+              beside: yield* decide(ids.main, path.join(l.tmp, "other.txt")),
+              scratch: yield* decide(ids.main, path.join(l.scratch(ids.main), "a.txt")),
+            }
+          }).pipe(provide(l.project, { tmp: l.tmp, data: l.data, config: l.config }, true))
+          if (cell.planted === "nothing") {
+            expect(out).toEqual({
+              tmp: true,
+              scratchpad: true,
+              beside: { effect: "ask", stage: "Edit" },
+              scratch: { effect: "allow", stage: "Edit" },
+            })
+            return
+          }
+          expect({ tmp: out.tmp, scratchpad: out.scratchpad }).toEqual({ tmp: false, scratchpad: false })
+          expect(out.beside.effect).not.toBe("allow")
+          expect(out.scratch.effect).not.toBe("allow")
+          // A file in the temporary folder that is a real folder is asked about as a place outside the project.
+          if (cell.at === "sessions") expect(out.beside).toEqual({ effect: "ask", stage: "external_directory" })
+          // What stands there is left as it is.
+          const found = yield* Effect.promise(() => fs.lstat(place))
+          expect(cell.planted === "a file" ? found.isFile() : found.isSymbolicLink()).toBe(true)
+        }),
+      timeout,
+    )
+
+  // Off Windows another user's folder at the temporary folder's name is refused like a link. A user who is not root meets
+  // one at `/`, which root owns: no allow names it, and a file below it is asked about as a place outside the project.
+  // The control is the cell with nothing planted above.
+  const otherUsers = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  otherUsers(
+    "writes no allows for a temporary folder that is another user's",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const tmp = path.parse(l.root).root
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l)
+          const rules = yield* rulesOf
+          return {
+            tmp: rules.some((rule) => rule.resource === path.join(tmp, "*") && rule.effect === "allow"),
+            scratchpad: rules.some((rule) => rule.origin?.mark === "scratchpad"),
+            scratch: yield* decide(ids.main, path.join(tmp, "sessions", ids.main, "a.txt")),
+          }
+        }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
+        expect(out).toEqual({
+          tmp: false,
+          scratchpad: false,
+          scratch: { effect: "ask", stage: "external_directory" },
+        })
+      }),
+    timeout,
+  )
+
+  // Class 7: a temporary folder that cannot be looked at is not the user's own either. With a file where a folder on the
+  // way to it should be, POSIX answers ENOTDIR (Windows reports the path missing, which leaves nothing there to use).
+  // Mutation: taking a failed look for the user's own folder fails the row.
+  const posix = process.platform === "win32" ? it.live.skip : it.live
+  posix(
+    "writes no allows for a temporary folder that cannot be looked at",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const file = path.join(l.root, "in-the-way")
+        yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+        const tmp = path.join(file, "tmp")
+        const rules = yield* Effect.gen(function* () {
+          yield* seed(l)
+          return yield* rulesOf
+        }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
+        expect(rules.some((rule) => rule.resource === path.join(tmp, "*"))).toBe(false)
+        expect(rules.some((rule) => rule.origin?.mark === "scratchpad")).toBe(false)
+      }),
+    timeout,
+  )
+})

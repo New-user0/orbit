@@ -30,19 +30,8 @@ export const key = (session: Lineage): string | undefined => {
   return SessionFolder.KEY.test(affinity) ? affinity : undefined
 }
 
-/**
- * The first folder on the way to the scratchpads that is not this user's own (`Global.ownFolder`): the temporary folder,
- * then the folder of sessions under it. A link at either counts against it and is not followed (class 4). Undefined
- * when both are this user's folders, or when one is not there, which leaves nothing under it to remove.
- */
-export const foreignFolder = async (tmp: string) => {
-  for (const folder of [tmp, Agent.scratchpadRoot(tmp)]) {
-    const own = await Global.ownFolder(folder)
-    if (own === undefined) return undefined
-    if (!own) return folder
-  }
-  return undefined
-}
+/** The first folder on the way to the scratchpads that is not this user's own (`Agent.foreignFolder`). */
+export const foreignFolder = Agent.foreignFolder
 
 const missing = (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT") return undefined
@@ -53,8 +42,9 @@ export interface Interface {
   /** The folder of the session's scratchpad, or undefined when the session has none. It only works the path out. */
   readonly path: (session: Lineage) => string | undefined
   /**
-   * The baseline section that names the folder. Reading it only works the path out, so a preview and a generation read
-   * it without creating anything.
+   * The baseline section that names the folder. Reading it works the path out and looks at the folders on the way
+   * (`foreignFolder`), so a preview and a generation read it without creating anything. It names no folder when one on
+   * the way is not this user's own.
    */
   readonly source: (session: Lineage) => Instructions.List
   /**
@@ -165,7 +155,11 @@ const layer = Layer.effect(
         Instructions.make({
           key: Instructions.Key.make("core/scratchpad"),
           codec: Schema.toCodecJson(Schema.String),
-          read: Effect.sync(() => folder(session) ?? Instructions.removed),
+          // The model is pointed only at a folder below this user's own folders, by the check `ensure` makes, so it is
+          // never told to keep its files where `ensure` made nothing and another user may read them (class 4).
+          read: Effect.promise(() => foreignFolder(global.tmp).catch(() => global.tmp)).pipe(
+            Effect.map((refused) => (refused === undefined ? folder(session) : undefined) ?? Instructions.removed),
+          ),
           render: {
             initial: section,
             changed: (_previous, directory) =>

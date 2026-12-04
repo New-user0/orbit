@@ -230,6 +230,86 @@ describe("the baseline section", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4), the instruction: the model is pointed at a folder only below this user's own folders, by the
+  // check `ensure` makes (`foreignFolder`), so it is never told to keep its files where `ensure` made nothing and another
+  // user may read them. Each cell plants what another user could at the temporary folder or at the folder of sessions (a
+  // link to a folder elsewhere, a link that leads nowhere, a file; a junction on Windows), lets `ensure` refuse, and reads
+  // the baseline: it names no folder. The control, with nothing planted, names the folder. Mutation: naming the folder
+  // without the check fails every cell but the control.
+  for (const at of ["tmp", "sessions"] as const)
+    for (const planted of ["a link to a folder elsewhere", "a link that leads nowhere", "a file", "nothing"] as const)
+      it.live(
+        `${planted === "nothing" ? "names" : "names no"} folder with ${planted} at the ${at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+        () =>
+          scenario((l) =>
+            Effect.gen(function* () {
+              const scratchpad = yield* SessionScratchpad.Service
+              const place = at === "tmp" ? l.tmp : l.sessions
+              yield* Effect.promise(async () => {
+                await fs.mkdir(l.elsewhere, { recursive: true })
+                await fs.rm(place, { recursive: true, force: true })
+                await fs.mkdir(path.dirname(place), { recursive: true })
+                if (planted === "a link to a folder elsewhere") return fs.symlink(l.elsewhere, place, linkType)
+                if (planted === "a link that leads nowhere")
+                  return fs.symlink(path.join(l.root, "missing"), place, linkType)
+                if (planted === "a file") return fs.writeFile(place, "not a folder")
+              })
+              const logged: unknown[] = []
+              yield* scratchpad.ensure(lineage({ id: "ses_x" })).pipe(logging(logged))
+              expect(warnings(logged)).toHaveLength(planted === "nothing" ? 0 : 1)
+              const initial = yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+              if (planted === "nothing") {
+                expect(initial.values).toEqual({ "core/scratchpad": l.folder("ses_x") })
+                expect(initial.text).toContain(l.folder("ses_x"))
+                return
+              }
+              expect(initial.values).toEqual({})
+              expect(initial.text).not.toContain("scratch folder")
+              expect(initial.text).not.toContain(l.tmp)
+            }),
+          ),
+        timeout,
+      )
+
+  // Off Windows another user's folder at the temporary folder's name is refused like a link. A user who is not root meets
+  // one at `/`, which root owns. The control is the cell with nothing planted above.
+  const otherUsers = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  otherUsers(
+    "names no folder when the temporary folder is another user's",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const tmp = path.parse(l.root).root
+        const initial = yield* Effect.gen(function* () {
+          const scratchpad = yield* SessionScratchpad.Service
+          return yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+        }).pipe(provide({ ...l, tmp }))
+        expect(initial.values).toEqual({})
+        expect(initial.text).not.toContain("scratch folder")
+      }),
+    timeout,
+  )
+
+  // Class 7: a temporary folder that cannot be looked at is not the user's own either. With a file where a folder on the
+  // way to it should be, POSIX answers ENOTDIR (Windows reports the path missing). Mutation: taking a failed look for the
+  // user's own folder fails the row.
+  const posix = process.platform === "win32" ? it.live.skip : it.live
+  posix(
+    "names no folder when the temporary folder cannot be looked at",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const file = path.join(l.root, "in-the-way")
+        yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+        const initial = yield* Effect.gen(function* () {
+          const scratchpad = yield* SessionScratchpad.Service
+          return yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+        }).pipe(provide({ ...l, tmp: path.join(file, "tmp") }))
+        expect(initial.values).toEqual({})
+      }),
+    timeout,
+  )
+
   it.live(
     "renders the same section for a root, a subagent, a fork and a subagent of a fork, with the folder of its own key",
     () =>
