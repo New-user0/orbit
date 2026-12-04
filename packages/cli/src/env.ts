@@ -33,16 +33,21 @@ export function session() {
 }
 
 /**
- * ORBIT_CONFIG names a file, and a relative name means one in the folder the person started `orb` in (`cwd`). It is
- * made absolute here, once, so every server this process starts reads the file the person meant, whichever folder that
- * server runs in. `orb serve` is the server itself (`serves`): a relative value it is handed was inherited from a
- * process that did not resolve it, so it is left as it is, and the server does not use it (class 3). No shell expanded
- * a `~` in it, so `~` is a folder name like any other.
+ * ORBIT_CONFIG and ORBIT_MODELS_PATH name a file and ORBIT_CONFIG_DIR a folder, and a relative name means one in the
+ * folder the person started `orb` in (`cwd`). Each is made absolute here, once, so what a command reads after it moves to
+ * another folder, and what every server it starts inherits, names what the person meant (class 3). `orb serve` is the server
+ * itself (`serves`): a relative value it is handed was inherited from a process that did not resolve it, so it is left
+ * as it is, and the server does not use a relative ORBIT_CONFIG. No shell expanded a `~` in them, so `~` is a folder
+ * name like any other.
  */
 export function resolveConfigFile(env: NodeJS.ProcessEnv, cwd: string, serves: boolean) {
-  const value = env.ORBIT_CONFIG
-  if (!value || serves) return
-  env.ORBIT_CONFIG = path.resolve(cwd, value)
+  if (serves) return
+  located.forEach((name) => {
+    const value = env[name]
+    if (value) env[name] = path.resolve(cwd, value)
+  })
 }
+
+const located = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"]
 
 export * as Env from "./env"

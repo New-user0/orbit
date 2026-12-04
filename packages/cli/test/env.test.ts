@@ -61,38 +61,47 @@ test("session environment omits the editor bridge variables, and keeps other ORB
   expect(environment.ORBIT_EDITORIAL).toBe("kept")
 })
 
-// A relative ORBIT_CONFIG is made absolute against the folder `orb` started in, once, so a server started in another
-// folder reads the file the person meant; `orb serve` leaves it for the server to refuse (class 3, FU-M4-376). The
-// processes behind these rows are in config-file-base.test.ts.
-test("a relative ORBIT_CONFIG is made absolute against the folder orb started in, except by the server itself", () => {
+// A relative ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder `orb` started in,
+// once, so a server started in another folder reads what the person meant; `orb serve` leaves each as it is (class 3,
+// FU-M4-376). The processes behind the ORBIT_CONFIG rows are in config-file-base.test.ts.
+test("a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder orb started in, except by the server itself", () => {
   const start = path.resolve("start-dir")
-  const absolute = path.join(start, "cfg.json")
-  const rows = [
-    { value: "cfg.json", serves: false, expected: absolute },
-    { value: "./cfg.json", serves: false, expected: absolute },
-    { value: "~/cfg.json", serves: false, expected: path.join(start, "~", "cfg.json") },
-    { value: absolute, serves: false, expected: absolute },
-    { value: "cfg.json", serves: true, expected: "cfg.json" },
-    { value: "", serves: false, expected: "" },
-    { value: undefined, serves: false, expected: undefined },
-  ]
-  const answers = rows.map((row) => {
-    const env: NodeJS.ProcessEnv = row.value === undefined ? {} : { ORBIT_CONFIG: row.value }
-    Env.resolveConfigFile(env, start, row.serves)
-    return env.ORBIT_CONFIG
+  const rows = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"].flatMap((name) => {
+    const absolute = path.join(start, "cfg")
+    return [
+      { name, value: "cfg", serves: false, expected: absolute },
+      { name, value: "./cfg", serves: false, expected: absolute },
+      { name, value: "../cfg", serves: false, expected: path.resolve(start, "..", "cfg") },
+      { name, value: "~/cfg", serves: false, expected: path.join(start, "~", "cfg") },
+      { name, value: absolute, serves: false, expected: absolute },
+      { name, value: "cfg", serves: true, expected: "cfg" },
+      { name, value: "", serves: false, expected: "" },
+      { name, value: undefined, serves: false, expected: undefined },
+    ]
   })
-  expect(answers).toEqual(rows.map((row) => row.expected))
+  const answers = rows.map((row) => {
+    // The other two hold a relative value in every row, so a row also fails when one name's value moves another's.
+    const env: NodeJS.ProcessEnv = { ORBIT_CONFIG: "other", ORBIT_CONFIG_DIR: "other", ORBIT_MODELS_PATH: "other" }
+    if (row.value === undefined) delete env[row.name]
+    else env[row.name] = row.value
+    Env.resolveConfigFile(env, start, row.serves)
+    return { name: row.name, value: row.value, answer: env[row.name] }
+  })
+  expect(answers).toEqual(rows.map((row) => ({ name: row.name, value: row.value, answer: row.expected })))
 })
 
-// Runtime.run makes ORBIT_CONFIG absolute before the handler of any command but `serve` runs, so what a command reads,
-// and every server it starts inherits, names the file in the folder `orb` started in (FU-M4-376). The handlers are
-// stand-ins that record the value they see; the processes behind them are in config-file-base.test.ts.
-test("orb makes a relative ORBIT_CONFIG absolute before a command runs, and leaves it as it is for orb serve", async () => {
+// Runtime.run makes the three absolute before the handler of any command but `serve` runs, so what a command reads, and
+// every server it starts inherits, names what is in the folder `orb` started in (FU-M4-376). The handlers are stand-ins
+// that record the values they see; the processes behind the ORBIT_CONFIG rows are in config-file-base.test.ts.
+test("orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH absolute before a command runs, and leaves them as they are for orb serve", async () => {
+  const names = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"]
   const seen = async (args: ReadonlyArray<string>) => {
-    const before = process.env.ORBIT_CONFIG
-    const read: Array<string | undefined> = []
-    const load = async () => ({ default: () => Effect.sync(() => void read.push(process.env.ORBIT_CONFIG)) })
-    process.env.ORBIT_CONFIG = "cfg.json"
+    const before = names.map((name) => process.env[name])
+    const read: Array<Array<string | undefined>> = []
+    const load = async () => ({
+      default: () => Effect.sync(() => void read.push(names.map((name) => process.env[name]))),
+    })
+    names.forEach((name) => (process.env[name] = "cfg"))
     await Effect.runPromise(
       Runtime.run(
         Commands,
@@ -100,12 +109,16 @@ test("orb makes a relative ORBIT_CONFIG absolute before a command runs, and leav
         { version: "0.0.0" },
         args,
       ).pipe(Effect.provide(NodeServices.layer)),
-    ).finally(() => {
-      if (before === undefined) delete process.env.ORBIT_CONFIG
-      else process.env.ORBIT_CONFIG = before
-    })
+    ).finally(() =>
+      names.forEach((name, index) => {
+        const value = before[index]
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }),
+    )
     return read
   }
-  expect(await seen(["doctor"])).toEqual([path.resolve(process.cwd(), "cfg.json")])
-  expect(await seen(["serve"])).toEqual(["cfg.json"])
+  const absolute = path.resolve(process.cwd(), "cfg")
+  expect(await seen(["doctor"])).toEqual([[absolute, absolute, absolute]])
+  expect(await seen(["serve"])).toEqual([["cfg", "cfg", "cfg"]])
 })
