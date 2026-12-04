@@ -492,17 +492,18 @@ const usageRows = (sessionID: SessionSchema.ID) =>
   })
 
 for (const endpoint of [false, true])
-  // D3 (clients-ux-26): a call that completed without reporting usage records the estimate for its request.
+  // D3 (clients-ux-26): a call that completed without reporting usage records the estimate for its request, which
+  // holds the 40,000-character prompt (about 10,000 tokens) beside the base prompt.
   it.live(`records an estimated usage row for a ${endpoint ? "endpoint" : "trigger"} compaction that reports no usage`, () =>
     Effect.gen(function* () {
       const fixture = yield* setup({ endpoint })
-      yield* fixture.prompt("Original user")
+      yield* fixture.prompt("x".repeat(40_000))
       fixture.state.noUsage = true
       expect(yield* fixture.compact).toEqual({ status: "completed" })
       const rows = yield* usageRows(fixture.sessionID)
       expect(rows).toMatchObject([{ source: "compaction", tokens_output: 0 }])
-      expect(rows[0]!.tokens_input).toBeGreaterThan(0)
-      expect(rows[0]!.tokens_input).toBeLessThan(2_500)
+      expect(rows[0]!.tokens_input).toBeGreaterThan(9_500)
+      expect(rows[0]!.tokens_input).toBeLessThan(12_500)
     }),
   )
 

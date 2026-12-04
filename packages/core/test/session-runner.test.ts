@@ -13155,7 +13155,8 @@ describe("clients-ux-26 part 1 restart settle", () => {
   })
 
   // A subagent's cut-off request is sized from its stored history: what its latest measured response counted
-  // (10,001), plus what was sent after it, which is that response's own tool result (about 10,000). The prompt before the
+  // (10,001, across its input, cache, output and reasoning tokens), plus what was sent after it, which is that
+  // response's own tool result (about 10,000). The prompt before the
   // measured response and that response's own text are inside its count, so neither is counted again; each mistake moves
   // the size by about 10,000 tokens.
   scenario("a subagent's cut-off request is sized from its latest measured response and what followed it", function* (s) {
@@ -13195,7 +13196,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
       assistantMessageID: measured,
       finish: "tool-calls",
       cost: Money.USD.make(0.01),
-      tokens: { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      tokens: { input: 2_000, output: 1, reasoning: 2_000, cache: { read: 4_000, write: 2_000 } },
     })
     yield* s.bus.publish(SessionEvent.Tool.Success, {
       sessionID: otherSessionID,
@@ -13368,6 +13369,33 @@ describe("clients-ux-26 part 1 restart settle", () => {
       )
     })
 
+  // A compaction cut off by a restart is sized on the history it covered: the 4,000-character prompt before it (about
+  // 1,000 tokens). The 40,000-character prompt delivered after it started was not part of its request, so it adds
+  // nothing to the estimate (about 10,000 tokens if it did).
+  scenario("a compaction cut off by a restart is sized on the history before it", function* (s) {
+    s.modelCost = [price]
+    yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    const inputID = SessionMessage.ID.create()
+    yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto", inputID, recent: "" })
+    yield* s.session.prompt({ sessionID, text: "y".repeat(40_000), resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* s.llm.push(TestLLM.text("Answered", "after-sized-compaction-restart"))
+    yield* s.resume.pipe(Effect.exit)
+
+    const usage = yield* s.db
+      .select()
+      .from(SessionUsageTable)
+      .where(eq(SessionUsageTable.session_id, sessionID))
+      .all()
+      .pipe(Effect.orDie)
+    const settled = (yield* s.session.context(sessionID)).find((message) => message.id === inputID)
+    expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+    expect(usage).toHaveLength(1)
+    expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+    expect(usage[0]?.tokens_input).toBeLessThan(2_000)
+  })
+
   // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
   // estimate and no error, and the next request still carries its reasoning's provider state. Control: a row cut off
   // mid-stream fails, and its reasoning goes as plain text.
@@ -13475,6 +13503,12 @@ describe("clients-ux-26 part 1 restart settle", () => {
         finish,
         error: finish === "error" ? "aborted" : finish === "content-filter" ? "provider.content-filter" : undefined,
       })
+      // The settle ends the row with one event: a blocked or cut-off row fails, a clean one ends.
+      expect(
+        (yield* recordedStepSettlementTypes(sessionID, assistantMessageID)).filter(
+          (type) => type === "session.step.ended.1" || type === "session.step.failed.1",
+        ),
+      ).toEqual([finish === "error" || finish === "content-filter" ? "session.step.failed.1" : "session.step.ended.1"])
       expect(limitOf(exit)).toBe(finish === "error" ? undefined : "limit.steps")
       expect(s.requests).toHaveLength(finish === "error" ? 1 : 0)
     })
