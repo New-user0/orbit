@@ -14492,6 +14492,7 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     s.modelCost = [cheap]
     yield* s.session.prompt({ sessionID, text: "Work", resume: false })
     yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* cutOff(s, sessionID)
     yield* claim(s, sessionID)
     const started = yield* restartOf
     yield* s.llm.push(TestLLM.text("First", "after-first-restart"))
@@ -14505,6 +14506,8 @@ describe("clients-ux-26 part 1 the restart notice", () => {
 
     yield* failed(s, sessionID, "aborted")
     yield* s.session.prompt({ sessionID, text: "Later work", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* cutOff(s, sessionID)
     yield* claim(s, sessionID)
     yield* s.llm.push(TestLLM.text("Third", "after-later-restart"))
     yield* resumed(s, started.restart.resumeSuspendedSessions)
@@ -14765,12 +14768,13 @@ describe("clients-ux-26 part 1 the restart notice", () => {
         },
       )
 
-  // The interrupted turn is the one whose boundary is at or before the newest message when the start counted the
-  // resume, so a turn whose queued prompt was the last thing delivered before the process stopped is still told.
-  // Mutation: compare the boundary with `>=` (a turn whose boundary is the newest message is taken for a new one).
-  scenario("a turn begun by a queued prompt just before a restart is told", function* (s) {
+  // The interrupted turn is one that holds a step at or before the newest message when the start counted the resume,
+  // so a turn whose queued prompt was answered, and whose response was the last thing recorded before the process
+  // stopped, is told. Mutation: compare the step with `<` (a step that is the newest message is not counted).
+  scenario("a turn begun by a queued prompt and cut off just before a restart is told", function* (s) {
     yield* s.session.prompt({ sessionID, text: QUEUED, delivery: "queue", resume: false })
     yield* SessionInbox.promote(s.db, s.bus, sessionID, "input")
+    yield* cutOff(s, sessionID)
     yield* claim(s, sessionID)
     yield* s.llm.push(TestLLM.text("Recovered", "after-queued-restart"))
     const started = yield* restartOf
@@ -14779,6 +14783,104 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(JSON.stringify(s.requests[0]?.messages)).toContain(RESTARTED)
     expect(yield* notices(s, sessionID)).toEqual([1])
   })
+
+  // A restart tells only a turn that had started work. A turn whose input had not been answered when the process
+  // stopped, whether the input was delivered or still waited in the inbox, after an ended turn or in a Session with no
+  // messages, runs as the same history runs without a restart: no notice reaches any of its steps, including those
+  // after its first. Each row drains the history twice, once without a claim (the oracle) and once with the claim a
+  // stopped process left, resumed by the real restart start. Each drain's first response calls a tool, so the turn
+  // takes a second step unless a limit ends it. Mutations: tell every turn with a counted resume (every row fails),
+  // drop the bound to the newest message at the resume (the second step is told), drop the turn's boundary (the rows
+  // after an ended turn are told for the earlier turn's step).
+  const unanswered: ReadonlyArray<{
+    readonly name: string
+    readonly before: "ended turn" | "no messages" | "delivered steer" | "delivered queued prompt"
+    readonly items: ReadonlyArray<"fresh" | "steer" | "queue">
+  }> = [
+    { name: "an ended turn, then a pending steer", before: "ended turn", items: ["steer"] },
+    { name: "an ended turn, then a pending steer with limits of its own", before: "ended turn", items: ["fresh"] },
+    { name: "an ended turn, then a pending queued prompt", before: "ended turn", items: ["queue"] },
+    {
+      name: "an ended turn, then a pending steer and a queued prompt",
+      before: "ended turn",
+      items: ["steer", "queue"],
+    },
+    { name: "no messages, then a pending steer", before: "no messages", items: ["steer"] },
+    { name: "no messages, then a pending steer with limits of its own", before: "no messages", items: ["fresh"] },
+    { name: "no messages, then a pending queued prompt", before: "no messages", items: ["queue"] },
+    { name: "a delivered steer not yet answered", before: "delivered steer", items: [] },
+    { name: "a delivered queued prompt not yet answered", before: "delivered queued prompt", items: [] },
+  ]
+  const unansweredHistory = (
+    s: Scenario,
+    session: Session.ID,
+    row: (typeof unanswered)[number],
+    turn: (typeof turns)[number]["turn"],
+  ) =>
+    Effect.gen(function* () {
+      if (row.before === "ended turn") {
+        yield* s.session.prompt({ sessionID: session, text: "Work", turn, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, session, "steer")
+        yield* cutOff(s, session)
+        const assistant = (yield* s.session.context(session)).findLast((message) => message.type === "assistant")
+        if (assistant?.type !== "assistant") throw new Error("Expected the earlier turn's response")
+        yield* s.bus.publish(SessionEvent.Step.Ended, {
+          sessionID: session,
+          assistantMessageID: assistant.id,
+          finish: "stop",
+          cost: Money.USD.make(0.01),
+          tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+        const store = yield* SessionStore.Service
+        // What a drain that succeeds records: the idle marker that ends the turn, and the claim's release.
+        yield* s.bus.publish(
+          SessionEvent.Execution.Succeeded,
+          { sessionID: session },
+          { commit: () => store.release(session) },
+        )
+      }
+      if (row.before === "delivered steer" || row.before === "delivered queued prompt") {
+        const queued = row.before === "delivered queued prompt"
+        yield* s.session.prompt({
+          sessionID: session,
+          text: queued ? QUEUED : STEERED,
+          turn,
+          delivery: queued ? "queue" : undefined,
+          resume: false,
+        })
+        yield* SessionInbox.promote(s.db, s.bus, session, queued ? "input" : "steer")
+      }
+      yield* Effect.forEach(row.items, (item) => admitPending(s, session, item), { discard: true })
+    })
+
+  // A Session with no messages has no earlier prompt for the turn's limits to ride on.
+  for (const row of unanswered)
+    for (const turn of row.before === "no messages" ? turns.filter((item) => !item.turn) : turns)
+      scenario(
+        `a restart runs a turn that had not started work without the notice: ${row.name} (${turn.name})`,
+        function* (s) {
+          yield* s.llm.always(TestLLM.text("Answered", "after-restart-unanswered"))
+          yield* insertSession(otherSessionID)
+          yield* unansweredHistory(s, otherSessionID, row, turn.turn)
+          yield* s.llm.push(TestLLM.tool("call-unanswered-oracle", "echo", { text: "again" }))
+          yield* s.session.resume(otherSessionID).pipe(Effect.exit)
+          const oracle = yield* boundaryOutcome(s, otherSessionID, s.requests)
+          const sentBefore = s.requests.length
+
+          yield* unansweredHistory(s, sessionID, row, turn.turn)
+          yield* claim(s, sessionID)
+          yield* s.llm.push(TestLLM.tool("call-unanswered-restart", "echo", { text: "again" }))
+          const started = yield* restartOf
+          yield* resumed(s, started.restart.resumeSuspendedSessions)
+          const restarted = yield* boundaryOutcome(s, sessionID, s.requests.slice(sentBefore))
+
+          // The drain ran the turn: a row that sent no request would pass whatever the notice did.
+          expect(oracle.requests.length).toBeGreaterThan(0)
+          expect(oracle.told.every((item) => !item)).toBe(true)
+          expect(oracle.notices).toEqual([])
+          expect(restarted).toEqual(oracle)
+        },
+      )
 })
 
 // clients-ux-26 part 1, round 9 (class 7, restart settle): the side query row kind. A title, a side query or a

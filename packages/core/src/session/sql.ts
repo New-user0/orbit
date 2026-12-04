@@ -87,8 +87,8 @@ export const SessionTable = sqliteTable(
     resume_attempts: integer().notNull().default(0),
     /**
      * The sequence of the Session's newest message when the start counted its latest resume (SessionStore.countResume),
-     * or -1 when it had none. The turn the restart interrupted began at or before it; a turn that a later delivery
-     * begins, such as a queued prompt, begins after it.
+     * or -1 when it had none. A turn the restart interrupted mid-work holds a step at or before it; a turn whose input
+     * had not been answered yet, or that a later delivery begins, such as a queued prompt, holds none.
      */
     resume_seq: integer().notNull().default(-1),
   },

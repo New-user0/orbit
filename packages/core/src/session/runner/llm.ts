@@ -936,24 +936,29 @@ const layer = Layer.effect(
     // first step: once every row is settled, the cut-offs are decided and the step boundary has delivered what was
     // pending (a steer with limits of its own, a compaction, a move), the step's own limit check runs, and only a turn
     // it lets go on gets the notice, so the recovered drain takes the steps a drain without the restart takes. A turn
-    // the check ends fails with that limit and no notice, so none reaches the next prompt's request. Only the turn the
-    // restart interrupted is told: one whose boundary (`boundary`, from SessionTurn.current) is at or before the newest
-    // message when the start counted the resume. A turn that a later delivery begins, such as a queued prompt promoted
-    // at the recovered boundary, after a compaction or in the drain after a move, begins after it and is never told,
-    // whichever drain of the busy period reaches it. One notice per counted resume: a later step, or a later drain of
-    // the same busy period (after a move or a reload), finds the one it left. Returns whether it published one, so the
-    // step reloads its context to carry it.
+    // the check ends fails with that limit and no notice, so none reaches the next prompt's request. Only a turn the
+    // restart interrupted mid-work is told: one that holds a step (an assistant row) after its boundary (`boundary`,
+    // from SessionTurn.current) and at or before the newest message when the start counted the resume. A turn whose
+    // input was delivered but not yet answered, or still waited in the inbox, had started no work and is run as if
+    // there had been no restart; so is a turn that a later delivery begins, such as a queued prompt promoted at the
+    // recovered boundary, after a compaction or in the drain after a move, whichever drain of the busy period reaches
+    // it. The bound keeps the recovered turn's own new steps from counting. One notice per counted resume: a later
+    // step, or a later drain of the same busy period (after a move or a reload), finds the one it left. Returns whether
+    // it published one, so the step reloads its context to carry it.
     const continueAfterRestart = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       boundary: number | undefined,
     ) {
       const resume = yield* db
-        .select({ attempts: SessionTable.resume_attempts, seq: SessionTable.resume_seq })
+        .select({
+          attempts: SessionTable.resume_attempts,
+          worked: sql<number>`EXISTS (SELECT 1 FROM session_message AS a WHERE a.session_id = ${sessionID} AND a.type = 'assistant' AND a.seq > ${boundary ?? -1} AND a.seq <= ${SessionTable.resume_seq})`,
+        })
         .from(SessionTable)
         .where(eq(SessionTable.id, sessionID))
         .get()
         .pipe(Effect.orDie)
-      if (!resume || resume.attempts === 0 || (boundary ?? -1) > resume.seq) return false
+      if (!resume || resume.attempts === 0 || !resume.worked) return false
       const attempts = resume.attempts
       const told = yield* db
         .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
