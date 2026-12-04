@@ -1,6 +1,6 @@
 export * as PermissionModeNode from "./mode-node.js"
 
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm"
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
 import { Event } from "@orbit/schema/config"
 import type { Permission } from "@orbit/schema/permission"
@@ -12,7 +12,6 @@ import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
-import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -70,11 +69,9 @@ const layer = Layer.effect(
     const here = LocationServiceMap.canonical(
       Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
     )
-    const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
-    // The sessions whose select holds their lock: one that passed its check before a policy change may not have written
-    // its mode yet when the revocation pass lists the roots kept in bypass or auto, so the pass takes these too.
-    const selecting = new Set<SessionSchema.ID>()
     const host = yield* PermissionMode.Probe
+    const boot = (yield* PermissionMode.Boot).id
+    const undo = { bus, db, policy, host, locations }
 
     // Read at the moment of each check, so a select made after policy changed is decided by the new policy even before
     // the change is delivered here.
@@ -96,6 +93,7 @@ const layer = Layer.effect(
           agent: SessionTable.agent,
           permission_mode: SessionTable.permission_mode,
           allow_bypass: SessionTable.allow_bypass,
+          permission_run: SessionTable.permission_run,
         })
         .from(SessionTable)
         .where(eq(SessionTable.id, sessionID))
@@ -193,11 +191,13 @@ const layer = Layer.effect(
     // orders its selections, so a select that passed its check just before the change is moved after it. The same pass
     // runs when the services start, for a policy that changed while the server was down, and when a session moves into
     // or out of this Location, since a folder's own statements apply only to the roots in it. Lifting the policy
-    // restores nothing. Only the roots kept in bypass or auto, and those a select holds, are listed and read again.
+    // restores nothing. Only the roots kept in bypass or auto, and those a select or a run's undo holds, are listed and
+    // read again.
     const revoke = Effect.gen(function* () {
-      // Copied before the rows are read: a select leaves the set only once its mode is written, so it is in this copy
-      // or its mode is in the rows.
-      const held = [...selecting]
+      // Copied before the rows are read: a select or a run's undo leaves the set only once its mode is written, so it is
+      // in this copy or its mode is in the rows. The set holds the sessions of every Location; the filters below keep
+      // this Location's.
+      const held = [...PermissionMode.selecting]
       const roots = yield* db
         .select({ id: SessionTable.id, directory: SessionTable.directory })
         .from(SessionTable)
@@ -221,7 +221,7 @@ const layer = Layer.effect(
               .directory === here.directory,
         ),
         (root) =>
-          locks.withLock(root.id)(
+          PermissionMode.locks.withLock(root.id)(
             Effect.gen(function* () {
               const row = yield* find(root.id)
               if (row === undefined) return
@@ -251,52 +251,98 @@ const layer = Layer.effect(
 
     const service = PermissionMode.Service.of({
       select: Effect.fn("PermissionMode.select")((input) =>
-        locks.withLock(input.sessionID)(
+        PermissionMode.locks.withLock(input.sessionID)(
           Effect.gen(function* () {
-            selecting.add(input.sessionID)
-            const row = yield* require(input.sessionID)
-            if (row.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
+            PermissionMode.selecting.add(input.sessionID)
+            const found = yield* require(input.sessionID)
+            if (found.parent_id !== null) return yield* new PermissionMode.ChildError({ sessionID: input.sessionID })
+            // A run's selection over one that another server process armed undoes that one first: it ended with its
+            // process, and this run arms its own. Any other selection disarms it below anyway. The lock is held, so the
+            // arming the undo reads is still another process's: only this process writes its own.
+            const row =
+              input.scope === "run" && found.permission_run !== null && found.permission_run.owner !== boot
+                ? yield* PermissionMode.undoHeld(undo, input.sessionID).pipe(
+                    Effect.andThen(require(input.sessionID)),
+                  )
+                : found
             const refused = yield* unavailable(input.mode, row)
             if (refused !== undefined) return yield* refused
             // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
             // while the root's folder cannot start still writes default.
             const inPlan = (yield* inForce(row)).plan
-            if ((inPlan ? "plan" : yield* stored(row)) === input.mode) return
-            const previous = row.agent === null ? undefined : Agent.ID.make(row.agent)
-            if (input.mode === "plan") {
-              yield* bus.publish(SessionEvent.AgentSelected, {
-                sessionID: input.sessionID,
-                agent: PlanMode.agent,
-                previous,
-              })
-              return
-            }
+            const kept = yield* stored(row)
+            const armed = row.permission_run !== null
+            // A run's selection is always written, to arm its undo or to keep it armed. Any other selection made while a
+            // run's is armed is written too, so that it disarms the undo and the run's end does not overwrite it.
+            const write = input.scope === "run" || armed
+            if ((inPlan ? "plan" : kept) === input.mode && !write) return
+            const enter = input.mode === "plan" && !inPlan
+            const leave = inPlan && input.mode !== "plan"
+            // The agent a switch comes from, named even when the session has none of its own, so that the undo of a run
+            // whose selection crosses plan can go back to it.
+            const previous =
+              enter || leave ? (row.agent === null ? (yield* agents.select()).id : Agent.ID.make(row.agent)) : undefined
             // Leaving plan goes back to the agent the session planned from, as approving a plan does, and the kept mode
             // changes in the same commit.
-            const leave: Bus.PublishInput[] = inPlan
-              ? [
-                  [
-                    SessionEvent.AgentSelected,
-                    {
-                      sessionID: input.sessionID,
-                      agent: yield* PlanMode.exitAgent(store, agents, input.sessionID).pipe(Effect.orDie),
-                      previous,
-                    },
-                  ],
-                ]
-              : []
+            const switches: Bus.PublishInput[] = enter
+              ? [[SessionEvent.AgentSelected, { sessionID: input.sessionID, agent: PlanMode.agent, previous }]]
+              : leave
+                ? [
+                    [
+                      SessionEvent.AgentSelected,
+                      {
+                        sessionID: input.sessionID,
+                        agent: yield* PlanMode.exitAgent(store, agents, input.sessionID).pipe(Effect.orDie),
+                        previous,
+                      },
+                    ],
+                  ]
+                : []
+            // Plan is never kept as a mode: selecting it keeps the mode that leaving it returns to.
+            const mode = input.mode === "plan" ? kept : input.mode
+            // The first selection of a run records what undoing it returns to, with the agent the session runs as when
+            // the selection enters or leaves plan. A re-send while armed keeps the first target.
+            const restore =
+              input.scope === "run" && !armed
+                ? {
+                    mode: kept,
+                    allow_bypass: row.allow_bypass === true,
+                    ...(enter ? { agent: previous } : {}),
+                    ...(leave ? { agent: PlanMode.agent } : {}),
+                  }
+                : undefined
             const change: Bus.PublishInput[] =
-              (yield* stored(row)) === input.mode
+              mode === kept && !write
                 ? []
                 : [
                     [
                       SessionEvent.PermissionModeSelected,
-                      { sessionID: input.sessionID, mode: input.mode, source: input.source },
+                      {
+                        sessionID: input.sessionID,
+                        mode,
+                        source: input.source,
+                        ...(input.scope === undefined ? {} : { scope: input.scope }),
+                        ...(restore === undefined ? {} : { restore }),
+                      },
+                      // The arming records this server process with it, as local state the event does not carry.
+                      {
+                        commit: () =>
+                          restore === undefined
+                            ? Effect.void
+                            : db
+                                .update(SessionTable)
+                                .set({
+                                  permission_run: sql`json_set(${SessionTable.permission_run}, '$.owner', ${boot})`,
+                                })
+                                .where(eq(SessionTable.id, input.sessionID))
+                                .run()
+                                .pipe(Effect.orDie, Effect.asVoid),
+                      },
                     ],
                   ]
-            const [first, ...rest] = [...leave, ...change]
+            const [first, ...rest] = [...switches, ...change]
             if (first !== undefined) yield* bus.publishAll([first, ...rest])
-          }).pipe(Effect.ensuring(Effect.sync(() => selecting.delete(input.sessionID)))),
+          }).pipe(Effect.ensuring(Effect.sync(() => PermissionMode.selecting.delete(input.sessionID)))),
         ),
       ),
       resolve: Effect.fn("PermissionMode.resolve")(function* (sessionID) {
@@ -331,6 +377,7 @@ export const node: LayerNode.Provider<
   layer,
   deps: [
     PermissionMode.probeNode,
+    PermissionMode.bootNode,
     PermissionMode.readerNode,
     Bus.node,
     Database.node,

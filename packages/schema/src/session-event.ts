@@ -142,7 +142,10 @@ export const PermissionModeSelected = Event.durable({
      */
     mode: Schema.String,
     source: Permission.ModeSource,
-    /** Whether bypass may be selected from now on. Present only when the selection sets or changes it. */
+    /**
+     * Whether bypass may be selected from now on. The server's undo of a run (`source: "revert"`) always carries it;
+     * any other selection carries it only when it sets or changes it.
+     */
     allow_bypass: Schema.Boolean.pipe(optional),
     /** "run": the selection lasts for the run that made it, and the server undoes it when that run ends. */
     scope: Schema.Literal("run").pipe(optional),

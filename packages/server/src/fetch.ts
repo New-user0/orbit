@@ -42,9 +42,12 @@ export const make = Effect.fn("ServerFetch.make")(function* (options: ServerOpti
   const context = yield* Layer.build(
     createRoutes(options, () => [], boot.overrides ?? []).pipe(Layer.provide(HttpServer.layerServices)),
   )
-  // Forked so the returned handler is never delayed; resumed drains are already
-  // logged and durably recorded by the execution layer.
-  yield* Effect.forkDetach(Context.get(context, SessionRestart.Service).resumeSuspendedSessions)
+  const restart = Context.get(context, SessionRestart.Service)
+  // The undo of the runs the stopped runtime left armed comes before the handler, so no prompt runs in their mode. The
+  // resume is forked so the returned handler is never delayed by it; resumed drains are already logged and durably
+  // recorded by the execution layer.
+  yield* restart.revertRuns
+  yield* Effect.forkDetach(restart.resumeSuspendedSessions)
   return Context.get(context, HttpRouter.HttpRouter)
     .asHttpEffect()
     .pipe(
