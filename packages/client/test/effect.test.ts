@@ -267,7 +267,7 @@ test("location.memory and the memory toggle use the public HTTP contract and dec
       target: { type: "agent", agent: "review" },
     })
     // The Effect client puts every key of the patch in the body, and one left undefined does not encode, so each is named.
-    yield* client.config.update({ shell: null, output_style: null, language: null, memory: { enabled: false } })
+    yield* client.config.update({ shell: null, output_style: null, language: null, permission_mode: null, memory: { enabled: false } })
     return { listed, made }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
@@ -279,7 +279,7 @@ test("location.memory and the memory toggle use the public HTTP contract and dec
     ["PATCH", "/api/experimental/config"],
   ])
   expect(requests[1]!.body).toEqual({ target: { type: "agent", agent: "review" } })
-  expect(requests[2]!.body).toEqual({ shell: null, output_style: null, language: null, memory: { enabled: false } })
+  expect(requests[2]!.body).toEqual({ shell: null, output_style: null, language: null, permission_mode: null, memory: { enabled: false } })
 })
 
 // clients-ux-23: `/context` reads the session's context usage from `GET /api/session/:sessionID/context/usage`.

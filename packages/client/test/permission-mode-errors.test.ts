@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Orbit } from "../src/promise/index"
+import { isPermissionModeForbiddenError, isPermissionModeUnavailableError, Orbit } from "../src/promise/index"
 import { forbidden, promiseModes, sessionID, state, unavailable } from "./fixture/permission-mode"
 
 // clients-ux-18 T7 (class 13), the promise client: the server refuses an unavailable permission mode with one of two
@@ -25,7 +25,13 @@ test.each([
   "the promise client hands a refusal of a set to the caller under its tag (row %#)",
   async (refusal, status) => {
     const client = Orbit.make({ baseUrl: "http://localhost:3000", fetch: answering(refusal, status) })
-    expect(await rejection(promiseModes(client.session).set({ sessionID, mode: refusal.mode }))).toMatchObject(refusal)
+    const error = await rejection(promiseModes(client.session).set({ sessionID, mode: refusal.mode }))
+    expect(error).toMatchObject(refusal)
+    // The generated guards tell the two refusals apart by tag alone.
+    expect([isPermissionModeForbiddenError(error), isPermissionModeUnavailableError(error)]).toEqual([
+      refusal === forbidden,
+      refusal === unavailable,
+    ])
   },
 )
 
