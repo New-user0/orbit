@@ -104,10 +104,18 @@ describe("CI is green on every run", () => {
     expect(stop.if).toContain("always()")
     // A PID that ended can be reused, so the stop ends only a typeperf.
     expect(stop.run).toContain("Where-Object ProcessName -eq 'typeperf'")
+    // The processes still running and Defender's state go beside the samples, each read inside a try so that neither
+    // can fail the job (run 47346128474: C: stayed busy for four minutes and the samples could not say who kept it so).
+    expect(stop.run).toMatch(/try \{\s*Get-CimInstance Win32_Process -ErrorAction Stop[^}]*ReadTransferCount/)
+    expect(stop.run).toMatch(/try \{\s*Get-MpComputerStatus -ErrorAction Stop[^}]*RealTimeProtectionEnabled/)
+    expect(stop.run).toContain('Set-Content -Encoding utf8 "$env:RUNNER_TEMP\\trace-processes.txt"')
     const upload = steps[index("Upload the runner trace")]!
     expect(upload.uses).toStartWith("actions/upload-artifact")
     expect(upload.if).toBe("${{ failure() || cancelled() }}")
-    expect(upload.with?.path).toBe("${{ runner.temp }}/trace.csv")
+    expect(String(upload.with?.path).trim().split("\n")).toEqual([
+      "${{ runner.temp }}/trace.csv",
+      "${{ runner.temp }}/trace-processes.txt",
+    ])
     expect(upload.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
     expect(upload.with?.["retention-days"]).toBe(7)
   })

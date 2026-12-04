@@ -6,6 +6,7 @@ import { parse, type ParseError } from "jsonc-parser"
 import { Context, Effect, Layer, Option, PubSub, Schema, SchemaAST, Stream } from "effect"
 import { Document, Info } from "@orbit/schema/config"
 import { ConfigManaged } from "@orbit/schema/config/managed"
+import { Permission } from "@orbit/schema/permission"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
@@ -446,6 +447,8 @@ export const bootEnvironment = Effect.fn("ManagedSettings.bootEnvironment")(func
   return ConfigEnv.resolve([new Document({ type: "document", info: snapshot.info })])
 })
 
+const MANAGED: Permission.Origin = { source: "managed" }
+
 export const layer = (options?: Options) =>
   Layer.effect(
     Service,
@@ -462,12 +465,24 @@ export const layer = (options?: Options) =>
       const apply = (snapshot: Snapshot) =>
         policy.set("file", {
           statements: snapshot.info.experimental?.policies ?? [],
-          rules: ConfigPermissionExpand.expandPermissions(snapshot.info.permissions ?? [], global.home),
+          // The managed files' rules are the managed layer's whatever origin they claim (class 8).
+          rules: Permission.stamp(
+            ConfigPermissionExpand.expandPermissions(snapshot.info.permissions ?? [], global.home),
+            MANAGED,
+          ),
           agentRules: Object.fromEntries(
             Object.entries(snapshot.info.agents ?? {}).flatMap(([id, agent]) =>
               agent.permissions === undefined
                 ? []
-                : [[id, ConfigPermissionExpand.expandPermissions(agent.permissions, global.home)]],
+                : [
+                    [
+                      id,
+                      Permission.stamp(
+                        ConfigPermissionExpand.expandPermissions(agent.permissions, global.home),
+                        MANAGED,
+                      ),
+                    ],
+                  ],
             ),
           ),
           restrictions: snapshot.restrictions,

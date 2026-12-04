@@ -145,8 +145,16 @@ describe("Agent", () => {
       yield* agent.transform((editor) => editor.update(id, () => {}))
       const info = yield* agent.get(id)
       expect(info?.mode).toBe("primary")
+      // Orbit's built-in rules, each with the origin that says so; the default question for a place outside the project
+      // is marked as the one nobody wrote.
       expect(info?.permissions.slice(0, Agent.Info.default(id).permissions.length)).toEqual(
-        Agent.Info.default(id).permissions,
+        Agent.Info.default(id).permissions.map((rule) => ({
+          ...rule,
+          origin:
+            rule.action === "external_directory" && rule.effect === "ask"
+              ? { source: "builtin", mark: "default-ask" }
+              : { source: "builtin" },
+        })),
       )
       expect(
         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), info?.permissions ?? [])
@@ -164,13 +172,17 @@ describe("Agent", () => {
       ).toBe("allow")
 
       // Orbit's own folder allows keep their mark in the agent, so that `Permission` leaves them out for a place a link
-      // leads to; a rule of the person's with the same value has none (permissions-23).
+      // leads to (permissions-23). The mark is in the rule's origin, so a copy keeps it (FU-M1-027), while a rule of the
+      // person's with the same value has none.
       const folders = (info?.permissions ?? []).filter(
         (rule) => rule.action === "external_directory" && rule.effect === "allow",
       )
       expect(folders).toHaveLength(6)
       expect(folders.map(Agent.isOwnFolder)).toEqual([true, true, true, true, true, true])
-      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([false, false, false, false, false, false])
+      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([true, true, true, true, true, true])
+      expect(
+        folders.map((rule) => Agent.isOwnFolder({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+      ).toEqual([false, false, false, false, false, false])
 
       yield* agent.transform((editor) => editor.remove(id))
       expect(yield* agent.get(id)).toBeUndefined()
@@ -327,12 +339,16 @@ describe("Agent.scratchpad", () => {
     expect(Agent.narrowScratchpad([person, first!, second!], undefined)).toEqual([person])
   })
 
-  test("is not made by copying a rule: a copy is the person's", () => {
+  // A copy keeps the mark (FU-M1-027): the mark is in the rule's origin, not in the object. A rule of the same value that
+  // nobody marked is the person's.
+  test("is cut from a copy of the rule as from the rule, and never from a rule of the same value", () => {
     const [first] = Agent.scratchpad(spelled)
     const copy = { ...first! }
-    expect(Agent.narrowScratchpad([copy], "ses_a")).toEqual([copy])
-    expect(Agent.narrowScratchpad([copy], "ses_a")[0]).toBe(copy)
-    expect(Agent.isOwnFolder(copy)).toBe(false)
+    expect(Agent.narrowScratchpad([copy], "ses_a")).toEqual(Agent.narrowScratchpad([first!], "ses_a"))
+    expect(Agent.isOwnFolder(copy)).toBe(true)
+    const person = { action: first!.action, resource: first!.resource, effect: first!.effect }
+    expect(Agent.narrowScratchpad([person], "ses_a")[0]).toBe(person)
+    expect(Agent.isOwnFolder(person)).toBe(false)
   })
 
   it.effect("is in every agent, before the rules that a mode or a plugin adds", () =>
@@ -361,8 +377,8 @@ describe("Agent.scratchpad", () => {
 // Added by re-plan round 3 of permissions-6-p1 (class 4, the place side). Every allow Orbit writes for a folder is a
 // wildcard, which reads a `\` as a separator, so it is held to its folder (`Agent.heldFolders`) and `Permission` lets it
 // decide only a place in that folder. Each row is one writer, with the folders each of its rules must be held to: the
-// folder its resource names, in each spelling, or the real folder for a placed one. Mutation: make `own` mark a rule
-// without `held` (every row but Plan's fails; Plan's is in `plugin/plan.test.ts`).
+// folder its resource names, in each spelling, or the real folder for a placed one. Mutation: write Orbit's own allows
+// with no folders in their origin (every row but Plan's fails; Plan's is in `plugin/plan.test.ts`).
 describe("every allow Orbit writes for a folder", () => {
   const spelled = Global.make({ data: "/data", config: "/config", tmp: "/tmp/orbit" })
   const real = Global.make({ data: "/real/data", config: "/real/config", tmp: "/real/tmp" })
@@ -418,8 +434,14 @@ describe("every allow Orbit writes for a folder", () => {
       )
     })
 
-  test("a copy of one is the person's and is held to nothing", () => {
-    expect(Agent.folders(spelled, real).map((rule) => Agent.heldFolders({ ...rule }))).toEqual(Array(8).fill(undefined))
+  // The folders are in the rule's origin with its mark, so a copy keeps them (FU-M1-027), while a rule of the same value
+  // that nobody marked is the person's and is held to nothing.
+  test("a copy of one keeps its folders, and a rule of the same value is the person's and is held to nothing", () => {
+    const rules = Agent.folders(spelled, real)
+    expect(rules.map((rule) => Agent.heldFolders({ ...rule }))).toEqual(rules.map((rule) => Agent.heldFolders(rule)))
+    expect(
+      rules.map((rule) => Agent.heldFolders({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+    ).toEqual(Array(8).fill(undefined))
   })
 })
 
@@ -474,4 +496,113 @@ describe("Agent.folders", () => {
       expect(allowed).toContain(path.join(target, "*"))
     }),
   )
+})
+
+describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)", () => {
+  // Orbit's marks move from `WeakSet`s and `WeakMap`s keyed by the rule object into the rule's origin, so a copy of a rule
+  // (a structured clone, as a store round trip or a worker makes) keeps the mark it was made with. On the base the mark
+  // is the object's own, and every row reads unmarked on the clone. Mutation: restore one `WeakSet` or `WeakMap` (its
+  // row then fails).
+  const outputOf = () => Agent.folders(global).find((rule) => rule.resource === path.join("/data", "tool-output", "*"))!
+  const memoryFolder = { folder: "/data/memory/project", real: "/real/memory/project" }
+  // Each mark: how a rule that has it is made, and what the mark changes, read off a rule.
+  const rows: ReadonlyArray<{
+    readonly mark: string
+    readonly make: () => Permission.Rule
+    readonly read: (rule: Permission.Rule) => unknown
+  }> = [
+    { mark: "own-folder", make: () => Agent.folders(global)[0]!, read: (rule) => Agent.isOwnFolder(rule) },
+    {
+      mark: "mode",
+      make: () => Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }),
+      read: (rule) => Agent.isModeRule(rule),
+    },
+    {
+      mark: "default-ask",
+      make: () => Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" as const }),
+      read: (rule) => Agent.isDefaultAsk(rule),
+    },
+    {
+      mark: "posture",
+      make: () => Agent.postureRule({ action: "Edit", resource: "*", effect: "ask" as const }),
+      read: (rule) => Agent.isPostureRule(rule),
+    },
+    // The scratchpad allow as written is cut to one session's folder, and the cut allow names the folders it may decide.
+    {
+      mark: "scratchpad",
+      make: () => Agent.scratchpad(global)[0]!,
+      read: (rule) => Agent.narrowScratchpad([rule], "ses_a").map((item) => item.resource),
+    },
+    {
+      mark: "scratchpad, cut",
+      make: () => Agent.narrowScratchpad(Agent.scratchpad(global), "ses_a")[0]!,
+      read: (rule) => Agent.heldFolders(rule),
+    },
+    {
+      mark: "tool-output",
+      make: outputOf,
+      read: (rule) => Agent.narrowToolOutput([rule], "ses_a").map((item) => item.resource),
+    },
+    {
+      mark: "tool-output, cut",
+      make: () => Agent.narrowToolOutput([outputOf()], "ses_a")[0]!,
+      read: (rule) => Agent.heldFolders(rule),
+    },
+    // The memory allow as written is put in the place of each memory folder, and the placed allow names its real folder.
+    {
+      mark: "memory",
+      make: () => Agent.memory(global)[0]!,
+      read: (rule) => Agent.placeMemory([rule], [memoryFolder]).map((item) => item.resource),
+    },
+    {
+      mark: "memory, placed",
+      make: () => Agent.placeMemory(Agent.memory(global), [memoryFolder])[0]!,
+      read: (rule) => Agent.heldFolders(rule),
+    },
+  ]
+
+  test("each mark reads the same on a clone as on the rule it was made on", () => {
+    const made = rows.map((row) => ({ row, rule: row.make() }))
+    const expected = Object.fromEntries(made.map((item) => [item.row.mark, item.row.read(item.rule)]))
+    const actual = Object.fromEntries(made.map((item) => [item.row.mark, item.row.read(structuredClone(item.rule))]))
+    expect(actual).toEqual(expected)
+  })
+
+  test("the control: each mark is there on the rule it was made on, and not on a rule nobody marked", () => {
+    const plain = { action: "Edit", resource: "*", effect: "deny" as const }
+    const unmarked = Object.fromEntries(rows.map((row) => [row.mark, row.read(plain)]))
+    const marked = Object.fromEntries(rows.map((row) => [row.mark, row.read(row.make())]))
+    expect(Object.values(marked).every((value) => value !== false && value !== undefined)).toBe(true)
+    expect(unmarked).toEqual({
+      "own-folder": false,
+      mode: false,
+      "default-ask": false,
+      posture: false,
+      scratchpad: ["*"],
+      "scratchpad, cut": undefined,
+      "tool-output": ["*"],
+      "tool-output, cut": undefined,
+      memory: ["*"],
+      "memory, placed": undefined,
+    })
+    expect(marked).not.toEqual(unmarked)
+  })
+
+  // An allow that `placeMemory` already placed is kept as it is when the rules are placed again, and a mark keeps the
+  // source of the rule it is put on. Mutations: place a placed allow again (it then names the other folder); mark every
+  // rule as Orbit's built-in one.
+  test("placing twice changes nothing, and a mark keeps the source of its rule", () => {
+    const placed = Agent.placeMemory(Agent.memory(global), [memoryFolder])
+    const other = { folder: "/data/memory/other", real: "/data/memory/other" }
+    const written = {
+      action: "Bash",
+      resource: "*",
+      effect: "ask" as const,
+      origin: { source: "config" as const, scope: "user", document: "/config/orbit.json" },
+    }
+    expect({ placed: Agent.placeMemory(placed, [other]), source: Agent.modeRule(written).origin?.source }).toEqual({
+      placed,
+      source: "config",
+    })
+  })
 })

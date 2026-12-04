@@ -233,9 +233,11 @@ describe("authorizesItself", () => {
 })
 
 describe("the registry gate", () => {
+  // No rule speaks to the tool, so the question is the one nobody wrote, which offers "always" (an ask that a rule
+  // wrote offers none, permissions-3).
   gate.live("asks on the tool's name, runs it after once, and hands the question the call", () =>
     Effect.gen(function* () {
-      yield* seed([rule("plugin", "ask")])
+      yield* seed([])
       yield* register(make("plugin", { codemode: false }))
       const result = yield* settle(call("plugin", { text: "hello" }))
       expect(Exit.isSuccess(result.exit)).toBe(true)
@@ -366,7 +368,7 @@ describe("the registry gate", () => {
 
   gate.live("saves '*' for the action on always, so the next call is not asked", () =>
     Effect.gen(function* () {
-      yield* seed([rule("plugin", "ask")])
+      yield* seed([])
       yield* register(make("plugin", { codemode: false }))
       const first = yield* settle(call("plugin"), { reply: "always" })
       expect(actions(first)).toEqual(["plugin"])

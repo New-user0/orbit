@@ -345,7 +345,7 @@ function lead(
       ? []
       : [
           {
-            says: `lets the file choose which of your agents run its nodes: ${file} names an \`agent\` for each entry below, and an agent's own rules are added after your global rules, where the last match wins, so the file can pick an agent whose rules allow actions that yours ask about, which a run then does without asking:`,
+            says: `lets the file choose which of your agents run its nodes: ${file} names an \`agent\` for each entry below, and an agent's own rules decide over Orbit's built-in ones and over the question no rule wrote, though never over a deny or an ask in your top-level rules, so the file can pick an agent whose rules allow actions that your other agents are asked about, such as reading a \`.env\` file, which a run then does without asking:`,
             rows: defines.agents.map((item) => [item.id, `agent: ${item.agent}`] as const),
           },
         ]),

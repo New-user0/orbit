@@ -748,8 +748,12 @@ test("the refusal for a command that runs a file's agents lists each node with t
   // The file is named from the folder, as the files that are held back are.
   expect(text).toContain(`${path.join("flows", "feature.yaml")} names an \`agent\``)
   expect(text).not.toContain(file)
-  // It says why that matters: the agent's own rules come after the user's and win.
-  expect(text).toContain("an agent's own rules are added after your global rules, where the last match wins")
+  // It says why that matters, and what the agent's own rules cannot lift: they decide over Orbit's built-in rules and
+  // the question no rule wrote, never over the user's top-level deny or ask (`permission/agent-list.test.ts`).
+  expect(text).toContain(
+    "an agent's own rules decide over Orbit's built-in ones and over the question no rule wrote, though never over a deny or an ask in your top-level rules",
+  )
+  expect(text).not.toContain("last match wins")
   // Each node is listed with the agent it names, as written, in two columns.
   expect(text).toMatch(/^ {2}api {9}agent: autopilot$/m)
   expect(text).toMatch(/^ {2}api\/judge {3}agent: reviewer$/m)

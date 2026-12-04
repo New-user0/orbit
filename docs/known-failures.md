@@ -312,7 +312,9 @@ it:
   server and flow, 50 runs of each row on a real runner), now has a measured limit: twice that worst time, rounded up
   to a whole 5 s. A row that timed out at 5 s in those 50 runs has twice its p95 plus the longest stall the run showed
   in any row (7.2 s), rounded up. No limit was lowered and no assertion changed. The config-trust rows (FU-M3-387) took
-  at most 1.6 s, so they keep 5 s.
+  at most 1.6 s, so they keep 5 s. `git.test.ts` 'clones a remote and reads checkout metadata' had stayed at 5 s (0.76
+  to 1.16 s in the Windows core shards of runs 47308607712 to 47317101240) and timed out at 5 s in run 47323726818;
+  by the same rule it has 10 s, as 'fetches, checks out, and resets remote changes' beside it does.
 - core `falls back to local logging when OTLP initialization fails` (`effect/observability.test.ts`): its child had a
   cache folder of its own and transpiled Effect from nothing on every run (0.4 s alone, over 5 s on a loaded runner). It
   shares the run's transpiler cache now, as every `bun` child of a core worker does (`packages/core/test/preload.ts`
@@ -464,3 +466,32 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
+
+## runner-c-busy
+
+- Windows cli 5/6 of run 47346128474 (branch perm3-part1, head 62b147ac; its parent was green, and the head changes no
+  code these rows run): `settings-flag.test.ts` failed at load, as its 8.3 probe, a `powershell.exe` asking a COM object
+  for the root's short path, did not end within the 60 s of `run-program.ts`; two `standalone.test.ts` 'exits before it
+  is ready' rows met their 30 s limit, because the `bun -e` child that only exits with a code had not ended; and the
+  `server-process.test.ts` retention-switch row timed out at 96.6 s against its 60 s, so that worker's event loop had
+  stopped for about 36 s. The three files take 94, 5.3 and 5.0 s in `packages/cli/test/timings.windows.json`. All of it
+  happened in one spell of the runner's system disk: from 13:47:45 to 13:51:41 C: was at most 5 % idle in every sample,
+  with up to 13 requests queued and 1.4 GB moved, while the processor ran at 3 to 9 % for most of the last two minutes;
+  from 13:49:35 C: moved about 7 MB a second at 27 hard page reads a second, and D:, which holds the test folders and
+  Bun, stayed idle. It is the longest such spell in the eight Windows traces kept so far (the next lasted 23 s). The
+  samples do not say which process kept C: busy, so the trace now also keeps the processes still running at the end of
+  the job, with what each read and wrote, and Defender's state (`trace-processes.txt` in the same artifact, `check.yml`,
+  "Stop the runner trace"). The settings-flag probe now reads the root's short name from `cmd.exe`'s `dir /x` listing
+  (`packages/core/test/fixture/short-name.ts`), as the TUI plugin-door row does since a PowerShell probe outlasted its
+  30 s there; the 8.3 row still runs, with a real short spelling (`ORE346~1` here, which resolves to the root). The
+  standalone and server-process rows keep their limits.
+- Windows cli 3/6 of run 47352319948 (head 8fdd008f): config.test.ts 'serializes migration and updates across
+  processes' timed out at 30 s. It took 3.7, 4.3, 12.1 and 23.4 s on Windows in the four runs before (47330404087,
+  47340437090, 47338942983, 47346128474). Its two `bun` children load the config module from source with the test's own
+  environment, so each wrote Bun's transpiler cache (about 9 MB from cold) and Orbit's cache folder into the home, which
+  on a Windows runner is on C:. They now keep both caches in the row's folder and share the run's transpiler cache
+  (`sharedTranspilerCache()`); the row asserts that Orbit's cache folder is there (dropping the child's
+  `XDG_CACHE_HOME` fails it). Here it took 1.7 to 2.4 s in 20 runs with 2 workers; the 30 s limit stays.
+- The CI-green policy test (`packages/core/test/ci-green-policy.test.ts`) pins the trace's process list and Defender
+  state: each is read inside a `try` with `-ErrorAction Stop`, written to `trace-processes.txt` and uploaded beside
+  `trace.csv`.

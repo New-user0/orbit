@@ -19,7 +19,7 @@ import { SessionMessageTable } from "./session/sql.js"
 import { SessionSchema } from "./session/schema.js"
 import { RelativePath } from "./schema.js"
 import { Agent } from "@orbit/schema/agent"
-import type { Permission } from "@orbit/schema/permission"
+import { Permission } from "@orbit/schema/permission"
 import { App } from "./app.js"
 import { Slug } from "./util/slug.js"
 import path from "path"
@@ -351,7 +351,9 @@ const layer = Layer.effect(
                 // Children inherit metadata and permissions the way they inherit
                 // location, so host policies that read them treat the family uniformly.
                 metadata: input.metadata ?? parent?.metadata,
-                permissions: input.permissions ?? parent?.permissions,
+                // A rule the creator gives keeps no origin: the session's rules are its own whatever they claim (class 8).
+                permissions:
+                  input.permissions === undefined ? parent?.permissions : Permission.written(input.permissions),
                 model: input.model
                   ? {
                       id: Model.ID.make(input.model.id),

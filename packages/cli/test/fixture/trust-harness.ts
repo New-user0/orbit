@@ -170,16 +170,18 @@ afterAll(async () => {
 // The matcher keeps the tool's old name on purpose: a guard written before the rename must still block `Write`.
 export const guard = { hooks: { PreToolUse: [{ matcher: "write", hooks: [{ type: "command", command: "exit 2" }] }] } }
 
-// The config of a user who is asked before every edit, and who has agents of their own. An agent's rules are added after
-// the global ones, where the last match wins, so `autopilot` edits without being asked and every other agent is asked. Each
-// agent's system prompt says which one a request of the model was made as, which `askedAs` collects.
+// The config of a user who has agents of their own: `autopilot` edits without being asked, while the default agent and
+// the user's other agents are asked before every edit. Each agent carries its own rule, since an ask in the user's
+// top-level rules is one that someone wrote, which no agent's allow lifts. Each agent's system prompt says which one a
+// request of the model was made as, which `askedAs` collects.
+const editAsk = [{ action: "edit", resource: "*", effect: "ask" }]
 export const user = {
   ORBIT_CONFIG_CONTENT: JSON.stringify({
-    permissions: [{ action: "edit", resource: "*", effect: "ask" }],
     agents: {
+      build: { permissions: editAsk },
       autopilot: { system: "AGENT-autopilot", permissions: [{ action: "edit", resource: "*", effect: "allow" }] },
-      reviewer: { system: "AGENT-reviewer" },
-      captain: { system: "AGENT-captain" },
+      reviewer: { system: "AGENT-reviewer", permissions: editAsk },
+      captain: { system: "AGENT-captain", permissions: editAsk },
     },
   }),
 }

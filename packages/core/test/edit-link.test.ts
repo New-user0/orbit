@@ -223,7 +223,9 @@ const seed = (directory: string, effect: "ask" | "allow", rules: Permission.Rule
     const agents = yield* Agent.Service
     yield* agents.transform((editor) =>
       editor.update(identity.agent, (agent) => {
-        agent.permissions = [{ action: "*", resource: "*", effect }, ...rules]
+        // To ask, the agent has no rule of its own, so each change is the question nobody wrote, which offers "always"
+        // (an ask that a rule wrote offers none).
+        agent.permissions = effect === "ask" ? [...rules] : [{ action: "*", resource: "*", effect }, ...rules]
       }),
     )
   })
