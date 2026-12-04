@@ -84,13 +84,21 @@ describe("sessions made before trust, by the way the trusted ID is chosen", () =
   )
 })
 
-// Class 3 and 5 (register FU-M4-066): a git folder that is not trusted and names no remote reuses the project row Orbit
-// already holds for its path (`preferred`), which trust made earlier for a repository that has since lost its remote or
-// been replaced at that path. It does so whether or not a path-hash row from before trust is there too, which is the
-// default flow: the trust prompt resolves a folder before its first grant. Its sessions are made under that row, and after
-// the grant they follow the folder to the ID trust gives it, as the sessions under a path-hash row do (the control).
-// Mutations: leaving `preferred` out of the ID the folder had while untrusted fails the first four rows; putting the row
-// from before trust ahead of it fails the two rows "after a resolve before the first grant".
+// Class 3 and 5 (register FU-M4-066), and class 15 (re-plan round 3 of foundations-14 part 1): a git folder that is not
+// trusted and names no remote reuses the project row Orbit already holds for its path (`preferred`), which trust made for
+// a repository that has since lost its remote or been replaced at that path. A trusted resolve moves the folder's sessions
+// from that name, the one the untrusted resolve gives it now, whenever git names the folder otherwise, and from the
+// path-hash row from before trust. The rule looks at the names, not at how the folder got there, so the rows run each
+// case both ways: granted again after a revoke, and a folder that stays trusted while its remote goes or its repository
+// is replaced. A path-hash row from before trust is there in the default flow (the trust prompt resolves a folder before
+// its first grant), and the "after a resolve before the first grant" rows hold one. Controls: a path-hash row moves at the
+// grant; a remote that changed names the folder while untrusted and once trusted, so the old remote's row keeps its
+// sessions; a folder whose names did not change moves nothing (the oracle); another clone of the same remote keeps its
+// sessions when one clone loses the remote, because each move takes only the sessions inside the resolved folder.
+// Mutations: leaving `preferred` out of `untrusted` fails the eight "remote was removed" and "another repository" rows and
+// the two-clone row; putting the row from before trust ahead of `untrusted`'s ID fails the four "after a resolve before
+// the first grant" rows; putting `preferred` ahead of the remote the files name fails both "the remote was changed" rows;
+// naming the untrusted folder by its path hash instead of `untrusted` fails the four "granted again" rows of a reused row.
 describe("sessions under a reused stored row follow the grant", () => {
   // Resolves `root` once while it is trusted, so Orbit holds a git project row for its path, and takes the grant back.
   const trustedOnce = (root: string) =>
@@ -124,111 +132,247 @@ describe("sessions under a reused stored row follow the grant", () => {
       await git(root, "commit", "--allow-empty", "-m", "another repository")
     })
 
-  // Each row makes the folder and returns the ID its untrusted resolve reuses, or nothing when it is the path hash.
-  const rows = [
+  type Services = Project.Service | Database.Service | WorkspaceTrust.Service
+
+  const granted = (root: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      yield* trust.grant(root, { persist: false, via: "test" })
+    })
+
+  const removeRemote = (root: string) => Effect.promise(() => git(root, "remote", "remove", "origin"))
+
+  // Each row makes the folder, says what the first resolve names it by (the row trust made, which `make` returns, its
+  // path hash, another ID than that row, or whatever trust gives it) and what happens before the second resolve. A row
+  // that makes a second clone returns the project its session must keep.
+  const rows: ReadonlyArray<{
+    name: string
+    make: (
+      root: string,
+      sibling: string,
+    ) => Effect.Effect<{ stored?: Project.ID; bystander?: Project.ID }, unknown, Services>
+    before: "stored" | "path" | "not stored" | "trusted"
+    change: (root: string) => Effect.Effect<void, unknown, Services>
+    moves: boolean
+  }> = [
     {
-      name: "the remote was removed",
-      make: (root: string) =>
+      name: "granted again: the remote was removed",
+      make: (root) =>
         Effect.gen(function* () {
           yield* repository(root, "https://example.test/owner/gone.git")
-          const earlier = yield* trustedOnce(root)
-          yield* Effect.promise(() => git(root, "remote", "remove", "origin"))
-          return earlier
+          const stored = yield* trustedOnce(root)
+          yield* removeRemote(root)
+          return { stored }
         }),
+      before: "stored",
+      change: granted,
+      moves: true,
     },
     {
-      name: "the remote was removed, after a resolve before the first grant",
-      make: (root: string) =>
+      name: "granted again: the remote was removed, after a resolve before the first grant",
+      make: (root) =>
         Effect.gen(function* () {
           yield* repository(root)
           yield* resolvedBeforeTrust(root)
           yield* Effect.promise(() => git(root, "remote", "add", "origin", "https://example.test/owner/gone.git"))
-          const earlier = yield* trustedOnce(root)
-          yield* Effect.promise(() => git(root, "remote", "remove", "origin"))
-          return earlier
+          const stored = yield* trustedOnce(root)
+          yield* removeRemote(root)
+          return { stored }
         }),
+      before: "stored",
+      change: granted,
+      moves: true,
     },
     {
-      name: "another repository was cloned at the same path",
-      make: (root: string) =>
+      name: "granted again: another repository was cloned at the same path",
+      make: (root) =>
         Effect.gen(function* () {
           yield* repository(root)
-          const earlier = yield* trustedOnce(root)
+          const stored = yield* trustedOnce(root)
           yield* recloned(root)
-          return earlier
+          return { stored }
         }),
+      before: "stored",
+      change: granted,
+      moves: true,
     },
     {
-      name: "another repository was cloned at the same path, after a resolve before the first grant",
-      make: (root: string) =>
+      name: "granted again: another repository was cloned at the same path, after a resolve before the first grant",
+      make: (root) =>
         Effect.gen(function* () {
           yield* repository(root)
           yield* resolvedBeforeTrust(root)
-          const earlier = yield* trustedOnce(root)
+          const stored = yield* trustedOnce(root)
           yield* recloned(root)
-          return earlier
+          return { stored }
         }),
+      before: "stored",
+      change: granted,
+      moves: true,
     },
     {
-      name: "a path-hash row from before trust (control)",
-      make: (root: string) => repository(root).pipe(Effect.as(undefined)),
+      name: "granted: a path-hash row from before trust (control)",
+      make: (root) => repository(root).pipe(Effect.as({})),
+      before: "path",
+      change: granted,
+      moves: true,
+    },
+    {
+      name: "granted again: the remote was changed, so the old remote's row keeps its sessions (control)",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root, "https://example.test/owner/old.git")
+          const stored = yield* trustedOnce(root)
+          yield* Effect.promise(() => git(root, "remote", "set-url", "origin", "https://example.test/owner/new.git"))
+          return { stored }
+        }),
+      before: "not stored",
+      change: granted,
+      moves: false,
+    },
+    {
+      name: "stays trusted: the remote was removed",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root, "https://example.test/owner/gone.git")
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "stays trusted: the remote was removed, after a resolve before the first grant",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root)
+          yield* resolvedBeforeTrust(root)
+          yield* Effect.promise(() => git(root, "remote", "add", "origin", "https://example.test/owner/gone.git"))
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "stays trusted: another repository was cloned at the same path",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root)
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: recloned,
+      moves: true,
+    },
+    {
+      name: "stays trusted: another repository was cloned at the same path, after a resolve before the first grant",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root)
+          yield* resolvedBeforeTrust(root)
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: recloned,
+      moves: true,
+    },
+    {
+      name: "stays trusted: one of two clones of one remote loses it, and the other clone keeps its sessions",
+      make: (root, sibling) =>
+        Effect.gen(function* () {
+          const project = yield* Project.Service
+          const database = yield* Database.Service
+          yield* repository(root, "https://example.test/owner/shared.git")
+          yield* repository(sibling, "https://example.test/owner/shared.git")
+          yield* granted(root)
+          yield* granted(sibling)
+          const shared = (yield* project.resolve(abs(root))).id
+          expect((yield* project.resolve(abs(sibling))).id).toBe(shared)
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: SessionID.make("ses_sibling_clone"),
+              project_id: shared,
+              directory: abs(realpathSync.native(sibling)),
+              slug: "sibling",
+              version: "test",
+            })
+            .run()
+          return { bystander: shared }
+        }),
+      before: "trusted",
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "stays trusted: the remote was changed, so the old remote's row keeps its sessions (control)",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root, "https://example.test/owner/old.git")
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: (root) =>
+        Effect.promise(() => git(root, "remote", "set-url", "origin", "https://example.test/owner/new.git")),
+      moves: false,
+    },
+    {
+      name: "stays trusted: nothing changed (oracle)",
+      make: (root) =>
+        Effect.gen(function* () {
+          yield* repository(root, "https://example.test/owner/same.git")
+          yield* granted(root)
+          return {}
+        }),
+      before: "trusted",
+      change: () => Effect.void,
+      moves: false,
     },
   ]
 
   for (const row of rows)
     it.live(
-      `${row.name}: the sessions made before the grant move to the trusted ID`,
+      `${row.name}: the sessions under the earlier name ${row.moves ? "move to the new ID" : "stay"}`,
       () =>
         Effect.gen(function* () {
-          const root = path.join((yield* tmpdirScoped()).path, "clone")
-          const reused = yield* row.make(root)
+          const root = (yield* tmpdirScoped()).path
+          const folder = path.join(root, "clone")
+          const made = yield* row.make(folder, path.join(root, "sibling"))
           const project = yield* Project.Service
-          const trust = yield* WorkspaceTrust.Service
           const database = yield* Database.Service
-          const directory = abs(realpathSync.native(root))
+          const directory = abs(realpathSync.native(folder))
 
-          const before = yield* project.resolve(abs(root))
-          expect(before.id).toBe(reused ?? Project.ID.make(Hash.fast(`directory:${directory}`)))
-          const id = SessionID.make("ses_before_trust_reused")
+          const before = yield* project.resolve(abs(folder))
+          if (row.before === "stored") expect<Project.ID | undefined>(before.id).toBe(made.stored)
+          if (row.before === "not stored") expect<Project.ID | undefined>(before.id).not.toBe(made.stored)
+          if (row.before === "path") expect(before.id).toBe(Project.ID.make(Hash.fast(`directory:${directory}`)))
+          const id = SessionID.make("ses_before_change")
           yield* database.db
             .insert(SessionTable)
             .values({ id, project_id: before.id, directory, slug: "before", version: "test" })
             .run()
-          yield* trust.grant(root, { persist: false, via: "test" })
-          const after = yield* project.resolve(abs(root))
+          yield* row.change(folder)
+          const after = yield* project.resolve(abs(folder))
           const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+          const bystander = yield* database.db
+            .select()
+            .from(SessionTable)
+            .where(eq(SessionTable.id, SessionID.make("ses_sibling_clone")))
+            .get()
 
-          expect(after.id).not.toBe(before.id)
-          expect(after.previous).toBe(before.id)
-          expect(session?.project_id).toBe(after.id)
+          if (row.moves) expect(after.id).not.toBe(before.id)
+          expect(after.previous).toBe(row.moves ? before.id : undefined)
+          expect(session?.project_id).toBe(row.moves ? after.id : before.id)
+          expect(bystander?.project_id).toBe(made.bystander)
         }),
       SLOW,
     )
-
-  // The stored row is a candidate only when the untrusted resolve used it. A folder whose remote changed is named by the
-  // new remote while untrusted and after the grant, so the row of the old remote is not its previous ID. Mutation: making
-  // the stored row a candidate whatever the remote fails this row.
-  it.live(
-    "the remote was changed: the row of the old remote is not taken as the previous ID (control)",
-    () =>
-      Effect.gen(function* () {
-        const root = path.join((yield* tmpdirScoped()).path, "clone")
-        yield* repository(root, "https://example.test/owner/old.git")
-        const old = yield* trustedOnce(root)
-        yield* Effect.promise(() => git(root, "remote", "set-url", "origin", "https://example.test/owner/new.git"))
-        const project = yield* Project.Service
-        const trust = yield* WorkspaceTrust.Service
-
-        const before = yield* project.resolve(abs(root))
-        yield* trust.grant(root, { persist: false, via: "test" })
-        const after = yield* project.resolve(abs(root))
-
-        expect(before.id).not.toBe(old)
-        expect(after.id).toBe(before.id)
-        expect(after.previous).toBeUndefined()
-      }),
-    SLOW,
-  )
 
   // An untrusted folder is named by the remote URL its `.git/config` holds, as written; trusted git applies
   // `url.<base>.insteadOf` and names it by the rewritten URL. The sessions made under the written remote's ID follow the
