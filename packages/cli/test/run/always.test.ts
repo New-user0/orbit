@@ -4,7 +4,8 @@
 // the built-in `.env` ask and a configured `Bash git push *` ask carry no `save`, so a controller has nothing an
 // "always" reply could save; the default question for a folder outside the project does (the control). Every row ends
 // its input, which rejects the question, so nothing is read and nothing is pushed. Mutation: keep `save` on an explicit
-// ask (both rows then carry it).
+// ask (both rows then carry it). The Bash row names the session shell, so it runs the same from any terminal;
+// mutation: drop its `shell` (run with no SHELL set, as from PowerShell on Windows, the row then sees no question).
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -14,7 +15,7 @@ import { removeTree } from "../../../core/test/fixture/remove-tree"
 
 /** Runs one tool call through `orb run` with the person's rules, and returns the request a controller is asked. */
 async function requestOf(
-  tool: { name: string; input: (root: string) => unknown },
+  tool: { name: string; input: (root: string) => unknown; shell?: string },
   permissions: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }>,
 ) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-run-always-")))
@@ -25,9 +26,16 @@ async function requestOf(
   await Bun.write(path.join(root, "elsewhere", "notes.txt"), "notes\n")
   try {
     return await scripted([{ tool: { name: tool.name, input: tool.input(root) } }, "done"], async (own, home) => {
-      // The person's own rules beside the provider that `configure` wrote.
+      // The person's own rules, and the session shell a shell row names, beside the provider that `configure` wrote.
       const config = path.join(home, "config", "orbit.json")
-      await Bun.write(config, JSON.stringify({ ...(await Bun.file(config).json()), permissions }))
+      await Bun.write(
+        config,
+        JSON.stringify({
+          ...(await Bun.file(config).json()),
+          ...(tool.shell === undefined ? {} : { shell: tool.shell }),
+          permissions,
+        }),
+      )
       const run = controller(home, own, { workspace, print: false })
       run.send({ type: "user", text: "go" })
       const asked = await run.until((line) => line.type === "permission_request")
@@ -49,7 +57,13 @@ test("a Read of .env, which every agent asks about by a built-in rule, carries n
 
 test("a git push under the person's Bash git push * ask carries nothing to save (A10)", async () => {
   const request = await requestOf(
-    { name: "Bash", input: () => ({ command: "git push origin main", description: "Push the branch" }) },
+    // Left to the host, the session offers the shell tool as PowerShell wherever no SHELL is set, and the call would be
+    // refused as an unknown tool before any question is asked.
+    {
+      name: "Bash",
+      shell: "bash",
+      input: () => ({ command: "git push origin main", description: "Push the branch" }),
+    },
     [{ action: "Bash", resource: "git push *", effect: "ask" }],
   )
   expect(request.action).toBe("Bash")

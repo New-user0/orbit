@@ -3,7 +3,8 @@
 // and reads the options the editor is offered. The built-in `.env` ask and a configured `Bash git push *` ask carry no
 // `save`, so ACP offers no "always"; the default question for a folder outside the project does (the control). Every
 // row rejects, so nothing is read and nothing is pushed. Mutation: keep `save` on an explicit ask (both rows then offer
-// "always").
+// "always"). The Bash row names the session shell, so it runs the same from any terminal; mutation: drop its `shell`
+// (run with no SHELL set, as from PowerShell on Windows, the row then sees no question).
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -40,6 +41,9 @@ test.concurrent(
     approval(
       {
         tool: "Bash",
+        // Left to the host, the session offers the shell tool as PowerShell wherever no SHELL is set, and the call
+        // would be refused as an unknown tool before any question is asked.
+        shell: "bash",
         trusted: true,
         permissions: [{ action: "Bash", resource: "git push *", effect: "ask" }],
         reply: "reject",
