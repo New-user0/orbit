@@ -783,7 +783,7 @@ describe("Config explicit file", () => {
   // refused before any disk access, with one warning, and the load goes on without it. Mutation: dropping the prefix
   // check loads the file at flag scope (and, for the project's own file, outside its folder's trust).
   describe("refuses an explicit file named by a share or device path", () => {
-    // The entries a load gives, and the refusal warnings it logged.
+    // The entries a load gives, and the refusal warnings it logged: a share or device path, or a name not absolute.
     const refusals = <E>(load: Effect.Effect<readonly Entry[], E>) =>
       Effect.gen(function* () {
         const warnings: string[] = []
@@ -792,7 +792,8 @@ describe("Config explicit file", () => {
             Logger.layer([
               Logger.make((entry) => {
                 const text = JSON.stringify(entry.message)
-                if (text.includes("explicit config file not read")) warnings.push(text)
+                if (text.includes("explicit config file not read") || text.includes("ignoring ORBIT_CONFIG"))
+                  warnings.push(text)
               }),
             ]),
           ),
@@ -909,9 +910,12 @@ describe("Config explicit file", () => {
       ),
     )
 
-    // A relative name is resolved from the working folder, which can be a share: the name as typed is local, the path
-    // it gives is not. The control is the same name from the local folder. Mutation: judging only the typed name (no
-    // `blocked` and no real-path check) reads the file through the share.
+    // A relative name would be read from the working folder, which can be a share, and which for a server is not the
+    // person's folder in any case, so it is not used from a share or from a local folder (class 3, sweep-m6-b-trust-1);
+    // the CLI makes a person's ORBIT_CONFIG absolute first, and one typed in a folder on a share then meets the share
+    // rows above. The control is the same file by its absolute path. Mutation: resolving the name from the working
+    // folder again (`path.resolve` with no absolute check) loads it from the local folder, and with neither `blocked`
+    // nor the real-path check, through the share.
     describe.skipIf(!hasAdminShare)("a relative name in a working folder on a share", () =>
       it.live("is refused before any disk access", () =>
         Effect.gen(function* () {
@@ -936,12 +940,18 @@ describe("Config explicit file", () => {
           const shared = yield* from(adminShare("localhost", folders.work))
           expect(JSON.stringify(shared.entries)).not.toContain("team/model")
           expect(shared.warnings).toHaveLength(1)
-          expect(shared.warnings[0]).toContain("a network or device path")
+          expect(shared.warnings[0]).toContain("not an absolute path")
           expect(shared.touched.filter((touched) => touched.includes("team.json"))).toEqual([])
 
           const local = yield* from(folders.work)
-          expect(named(local.entries, other)).toMatchObject({ scope: "flag" })
-          expect(local.warnings).toEqual([])
+          expect(JSON.stringify(local.entries)).not.toContain("team/model")
+          expect(local.warnings).toHaveLength(1)
+          expect(local.warnings[0]).toContain("not an absolute path")
+          expect(local.touched.filter((touched) => touched.includes("team.json"))).toEqual([])
+
+          const loaded = yield* refusals(entriesOf(folders, { file: other }))
+          expect(named(loaded.entries, other)).toMatchObject({ scope: "flag" })
+          expect(loaded.warnings).toEqual([])
         }),
       ),
     )

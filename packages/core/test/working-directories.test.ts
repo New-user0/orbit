@@ -396,20 +396,26 @@ describe("WorkingDirectories entries and contains", () => {
     })
 
   // A place in the session folder or the project is never asked about, so an entry there adds nothing and says nothing;
-  // a name with a null byte names no folder and says so once. Mutations: drop the check of the project's folders (the
-  // project and its sub folder are listed); drop the null byte check (the set fails).
+  // a name with a null byte names no folder and says so once, as does, on Windows, a name relative to a drive the
+  // session folder is not on, which Windows would read from the server process's folder on that drive (class 3).
+  // Mutations: drop the check of the project's folders (the project and its sub folder are listed); drop the null byte
+  // check (the set fails); drop the drive check (the drive-relative entry is read from the process's folder).
   it.live("leaves out an entry in the project and one with a null byte", () =>
     Effect.gen(function* () {
       const l = yield* layout
       const sub = path.join(l.project, "sub")
       yield* Effect.promise(() => fs.mkdir(sub))
-      const result = yield* current(l, [directoriesDocument("user", [l.project, sub, "bad\0name", l.working])])
+      // A drive that is not the session folder's: its folder on that drive is the process's to choose.
+      const other = `${l.project[0]!.toUpperCase() === "Q" ? "R" : "Q"}:working`
+      const result = yield* current(l, [
+        directoriesDocument("user", [l.project, sub, "bad\0name", ...(win ? [other] : []), l.working]),
+      ])
       expect(result.directories.map((item): string[] => [item.folder, item.source])).toEqual([[l.working, "config"]])
       expect({
         project: naming(result.lines, l.project).length,
         sub: naming(result.lines, sub),
         nul: result.lines.filter((line) => line.text.includes("null byte")).map((line) => line.level),
-      }).toEqual({ project: 0, sub: [], nul: ["Warn"] })
+      }).toEqual({ project: 0, sub: [], nul: win ? ["Warn", "Warn"] : ["Warn"] })
     }),
   )
 

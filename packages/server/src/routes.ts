@@ -25,6 +25,7 @@ import { ShellSelect } from "@orbit/core/shell/select"
 import { Job } from "@orbit/core/job"
 import { Mcp } from "@orbit/core/mcp/index"
 import { Global } from "@orbit/util/global"
+import { FSUtil } from "@orbit/util/fs-util"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { LocationActivity } from "@orbit/core/location-activity"
@@ -91,6 +92,8 @@ const applicationServiceNodes = [
   Workspace.node,
   // Listing grants needs no location, so the handler reads the store the locations share.
   WorkspaceTrust.node,
+  // Every door that names a Location asks the disk whether it takes the name before a Location is built for it.
+  FSUtil.node,
 ] as const
 const applicationServices = LayerNode.group(applicationServiceNodes)
 

@@ -6,6 +6,7 @@ import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { Glob } from "./glob.js"
 import { LinkShare } from "./link-share.js"
+import { fullyAbsolutePath } from "./path.js"
 import { serviceUse } from "./effect/service-use.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
@@ -282,6 +283,11 @@ export namespace FSUtil {
     )
   }
 
+  /** Whether a path names the same place whichever process reads it (`fullyAbsolutePath` in `path.ts`). */
+  export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
+    return fullyAbsolutePath(input, platform)
+  }
+
   /**
    * An absolute path as Windows opens it: a part that ends in one period loses it, and the last part loses every trailing
    * period and space. Bun's own file calls keep them, but a shell, ripgrep and `Bun.write` do not, so `cfg.` is `cfg` and
@@ -334,10 +340,15 @@ export namespace FSUtil {
    * no file system takes, gives undefined. Otherwise it is `resolveFrom`'s answer (an empty name is `base`, `~` and `~/`
    * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
    * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
-   * or a Location's, never the server process's own.
+   * or a Location's, never the server process's own. So on Windows a name relative to a drive (`D:x`, `D:`), which Windows
+   * reads from the reading process's own folder on that drive, is read from `base` only when `base` is on that drive, and
+   * gives undefined on any other.
    */
   export function resolveNamed(base: string, input: string, home: string) {
-    return input.includes("\0") ? undefined : resolveFrom(base, input, home).normalize("NFC")
+    const drive = process.platform === "win32" ? /^[a-zA-Z]:(?![\\/])/.exec(windowsPath(input))?.[0] : undefined
+    if (input.includes("\0") || (drive !== undefined && drive.toUpperCase() !== base.slice(0, 2).toUpperCase()))
+      return undefined
+    return resolveFrom(base, input, home).normalize("NFC")
   }
 
   export function overlaps(a: string, b: string) {

@@ -469,6 +469,10 @@
     "test/workspace-trust.test.ts": 1269,
     "test/workspace.test.ts": 1330,
     "test/worktree-untrusted-git.test.ts": 2393,
-    "test/worktree.test.ts": 21114
+    "test/worktree.test.ts": 21114,
+    "test/config/config-file-base.test.ts": 2361,
+    "test/location-directory.test.ts": 981,
+    "test/plugin/host-agent-location.test.ts": 991,
+    "test/plugin/host-location.test.ts": 1177
   }
 }

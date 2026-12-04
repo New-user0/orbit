@@ -5,6 +5,7 @@ import { PtyTicket } from "@orbit/core/pty/ticket"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { ForbiddenError, InvalidRequestError, PtyNotFoundError, ServiceUnavailableError } from "@orbit/protocol/errors"
 import {
@@ -18,6 +19,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
 import { Socket } from "effect/unstable/socket"
 import { Api } from "../api"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
+import { locationDirectory } from "../location"
 import { runPtySocket } from "./pty-socket"
 import { requireTrustedAt, resolveNamed } from "./trust-error"
 
@@ -29,6 +31,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const sessions = yield* Session.Service
     const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
     const global = yield* Global.Service
+    const fs = yield* FSUtil.Service
 
     return handlers
       .handle(
@@ -49,11 +52,13 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           // A terminal belongs to a session and starts a program for it in the folder the caller picks, so the session's
           // folder and that one both have to be trusted (class 3 and 12). The folder is read from the session's folder, and
           // the daemon is given the folder that was checked. A terminal for a session Orbit does not know has no folder to
-          // read a relative name from, so only an absolute one is taken; without one it starts at the filesystem root.
+          // read a relative name from, so only a fully absolute one is taken, never one Windows reads from the server's
+          // own drive or folder (`\x`, `C:x`); without one it starts at the filesystem root. A folder no file system
+          // takes is refused, as for a Location (class 3, class 7).
           const owner = yield* sessions.get(ctx.params.sessionID).pipe(Effect.option)
           if (Option.isSome(owner)) yield* requireTrustedAt(folders, owner.value.location.directory)
           const base = Option.isSome(owner) ? owner.value.location.directory : undefined
-          if (base === undefined && ctx.payload.cwd !== undefined && !path.isAbsolute(ctx.payload.cwd))
+          if (base === undefined && ctx.payload.cwd !== undefined && !FSUtil.fullyAbsolute(ctx.payload.cwd))
             return yield* new InvalidRequestError({
               message: "A terminal for a session that is not known needs an absolute cwd",
               field: "cwd",
@@ -61,7 +66,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           const cwd =
             ctx.payload.cwd === undefined
               ? AbsolutePath.make(path.resolve("/"))
-              : yield* resolveNamed(base ?? "/", ctx.payload.cwd, global.home, "cwd")
+              : yield* locationDirectory(
+                  fs,
+                  yield* resolveNamed(base ?? "/", ctx.payload.cwd, global.home, "cwd"),
+                  "cwd",
+                )
           yield* requireTrustedAt(folders, cwd)
           return {
             data: yield* pty

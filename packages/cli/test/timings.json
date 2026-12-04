@@ -140,6 +140,7 @@
     "test/acp/content.test.ts": 46,
     "test/acp/share-links-3.subprocess.test.ts": 44,
     "test/acp/share-links-1.subprocess.test.ts": 43,
-    "test/vite-refresh.test.ts": 39
+    "test/vite-refresh.test.ts": 39,
+    "test/config-file-base.test.ts": 17915
   }
 }

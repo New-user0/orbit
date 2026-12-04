@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -638,4 +638,35 @@ describe("working directories", () => {
       expect(decided).toEqual({ alias: "none", sibling: "ask" })
     }),
   )
+})
+
+// A name relative to a drive (`D:x`, `D:`) is read by Windows from the reading process's own folder on that drive, so it
+// is read from the folder a door names only when that folder is on the same drive, and on any other it is no name at all
+// (class 3). Elsewhere it is a relative name like any other.
+describe("FileAccess.resolveNamed", () => {
+  test.skipIf(process.platform !== "win32")("reads a drive-relative name only from a folder on that drive", () => {
+    const base = "C:\\Users\\proj"
+    const rows: [string, string, string | undefined][] = [
+      [base, "D:repo", undefined],
+      [base, "D:", undefined],
+      [base, "d:.", undefined],
+      [base, "\\\\?\\D:repo", undefined],
+      [base, "\\\\.\\D:repo", undefined],
+      ["\\\\server\\share\\proj", "C:repo", undefined],
+      [base, "C:repo", "C:\\Users\\proj\\repo"],
+      [base, "c:.", "c:\\Users\\proj"],
+      ["c:\\Users\\proj", "C:repo", "C:\\Users\\proj\\repo"],
+      [base, "D:\\repo", "D:\\repo"],
+      [base, "/d/repo", "D:\\repo"],
+      [base, "repo", "C:\\Users\\proj\\repo"],
+      [base, "\\repo", "C:\\repo"],
+    ]
+    expect(rows.map(([from, input]) => [from, input, FileAccess.resolveNamed(from, input, "C:\\Users\\u")])).toEqual(
+      rows,
+    )
+  })
+
+  test.skipIf(process.platform === "win32")("reads a drive-like name from the folder, as any relative one", () => {
+    expect(FileAccess.resolveNamed("/home/u/proj", "D:repo", "/home/u")).toBe(AbsolutePath.make("/home/u/proj/D:repo"))
+  })
 })
