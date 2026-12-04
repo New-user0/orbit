@@ -3,13 +3,14 @@ import fs from "fs/promises"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Logger, Scope, Stream } from "effect"
+import { Effect, Fiber, Layer, Logger, Schema, Scope, Stream } from "effect"
 import { CompatNames } from "@orbit/compat/names"
-import { Document, Event, type Entry } from "@orbit/schema/config"
+import { Document, Event, Info, type Entry } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { ConfigEnv } from "@orbit/core/config/env"
 import { ConfigPluginSource } from "@orbit/core/config/plugin/source"
+import { ConfigTrust } from "@orbit/core/config/trust"
 import { Credential } from "@orbit/core/credential"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Watcher } from "@orbit/core/filesystem/watcher"
@@ -32,6 +33,7 @@ import { runProgram } from "../fixture/run-program"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { additional } from "../lib/working-directories"
 
 const it = testEffect(Layer.empty)
 
@@ -1101,4 +1103,61 @@ describe("attribution and the system prompt keys under workspace trust", () => {
       }),
       30_000,
     )
+})
+
+// permissions-6-p1 (T1, class 8): a working directory is a folder the file tools and the shell reach without a question,
+// so a clone that could name one could add the home folder. An untrusted folder supplies none: trust-first reads none of
+// its documents, and `ConfigTrust` classifies the key as a permission for every document it does sanitize. Once the
+// folder is trusted, each of its files names its own. Mutation: classify `additional_directories` as `inert` (the
+// sanitized document keeps the key and reports nothing withheld).
+describe("additional_directories under workspace trust", () => {
+  it.live("withholds additional_directories from an untrusted project, local and .orbit file", () =>
+    Effect.gen(function* () {
+      const folders = yield* bare
+      const files = {
+        project: path.join(folders.repo, "orbit.json"),
+        local: path.join(folders.repo, "orbit.local.jsonc"),
+        dot: path.join(folders.repo, ".orbit", "orbit.json"),
+      }
+      yield* Effect.promise(() =>
+        Promise.all([
+          write(files.project, { additional_directories: ["~"] }),
+          write(files.local, { additional_directories: ["~/local"] }),
+          write(files.dot, { additional_directories: ["~/dot"] }),
+        ]),
+      )
+      const listed = (entries: readonly Entry[]) => ({
+        project: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.project))?.info),
+        local: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.local))?.info),
+        dot: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.dot))?.info),
+      })
+      yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        const before = yield* config.entries()
+        expect(listed(before)).toEqual({ project: undefined, local: undefined, dot: undefined })
+        expect(documents(before).flatMap((entry) => additional(entry.info) ?? [])).toEqual([])
+
+        // Control: the same files of a trusted folder each name their own.
+        const granted = yield* nextUpdate
+        yield* grantFolder(folders.repo, { persist: true, via: "test" })
+        yield* Fiber.join(granted)
+        expect(listed(yield* config.entries())).toEqual({ project: ["~"], local: ["~/local"], dot: ["~/dot"] })
+      }).pipe(Effect.provide(loader(folders)))
+    }),
+    30_000,
+  )
+
+  it.live("classifies additional_directories as a permission for a document it sanitizes", () =>
+    Effect.gen(function* () {
+      const repo = path.resolve("/trust-fixture/repo")
+      const result = ConfigTrust.sanitize(Schema.decodeUnknownSync(Info)({ additional_directories: ["~"] }), {
+        roots: [repo],
+        directory: repo,
+      })
+      expect({ kept: additional(result.info), withheld: result.withheld }).toEqual({
+        kept: undefined,
+        withheld: ["permissions"],
+      })
+    }),
+  )
 })

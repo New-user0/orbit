@@ -309,6 +309,43 @@ describe("CompatSettings.read", () => {
       expect(result.documents.map((document) => document.info.hooks?.disabled)).toEqual([true])
     }),
   )
+
+  // permissions-6-p1 (T3): the working directories a settings file names in its permissions block reach the config as
+  // `additional_directories`, in that file's document and so with its scope, which is what trust and the merge read. One
+  // entry that is not a string costs only itself. Mutation: ignore `additionalDirectories` (no document carries the key).
+  live("maps additionalDirectories to additional_directories with the file's scope", () =>
+    Effect.gen(function* () {
+      const fixture = yield* tmpdirScoped()
+      const home = path.join(fixture, "home", CompatNames.vendor.directory)
+      const repo = path.join(fixture, "repo", CompatNames.vendor.directory)
+      const directories = (list: unknown[]) => JSON.stringify({ permissions: { additionalDirectories: list } })
+      yield* write([
+        // Control: the user's own file.
+        [path.join(home, shared), directories(["~/user-dir"])],
+        [path.join(repo, shared), directories(["../shared-dir", 7])],
+        [path.join(repo, local), directories(["~/local-dir"])],
+      ])
+
+      const result = yield* read(fixture, [root(home, "user"), root(repo, "project")])
+
+      // Until `Config.Info` declares the key (permissions-6-p1), it is read through this view.
+      const additional = (info: Info) =>
+        (info as Info & { readonly additional_directories?: ReadonlyArray<string> }).additional_directories
+      expect(result.documents.map((document) => [document.scope, additional(document.info)])).toEqual([
+        ["user", ["~/user-dir"]],
+        ["project", ["../shared-dir"]],
+        ["local", ["~/local-dir"]],
+      ])
+      expect(result.diagnostics).toEqual([
+        {
+          source: path.join(repo, shared),
+          kind: "invalid",
+          path: ["permissions", "additionalDirectories", "1"],
+          message: "skipped malformed recognized value",
+        },
+      ])
+    }),
+  )
 })
 
 describe("CompatSettings.isForeign", () => {
