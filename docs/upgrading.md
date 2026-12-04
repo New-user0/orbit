@@ -3614,16 +3614,22 @@ and the `x-orbit-directory` header that Location routes read, the `location` of 
 `experimental.session.import`, a plugin's `location` (as `session.create`, `agent.list` and `mcp.list` take it) and the
 Effect SDK's `sessions.create`. The folder must be absolute on the server's platform and a name the file system takes;
 one that is not there yet is still a valid name. Refused are a relative name (`repo`, `./repo`, `../repo`), a `~` name,
-an empty name, a name with a NUL character and a name too long for the file system, and on Windows a name read against
-the server's own drive (`\repo`, `/repo`), a drive-relative name (`C:repo`), the `\\?\` and `\\.\` device forms and the
-Git Bash form `/c/repo`. Over HTTP the refusal is a 400 `InvalidRequestError` with `field: "location.directory"`; a
-plugin and the Effect SDK get `Location.InvalidDirectoryError`. Before, such a name was read from the server process's
-own working folder. A request that names no Location still gets the server's default one, the folder it was started in
-(`packages/server/test/location-directory.test.ts` "refuses a Location that is not an absolute folder at every door, and
-never reads one from the server's own folder", `packages/core/test/plugin/host-location.test.ts` "a plugin's location
-and an SDK host's location are refused when not absolute", `packages/sdk/test/host-location.test.ts` "a plugin's
-location and an SDK host's location are refused when not absolute" and "a Promise SDK host gets the route's typed
-refusal for a Location that is not absolute").
+an empty name, a name with a NUL character, and on Windows a name read against the server's own drive (`\repo`,
+`/repo`), a drive-relative name (`C:repo`), the `\\?\` and `\\.\` device forms and the Git Bash form `/c/repo`. A name
+the file system refuses for a reason other than its not being there is refused too. On Linux and macOS that includes a
+part longer than 255 bytes and a whole name longer than the system takes. Windows reads a name only up to its first part
+that is not there, so it refuses only a name that is longer than 32,767 characters by the end of that part, and takes a
+longer name whose first missing part ends before that as a folder that is not there. Over HTTP the refusal is a 400
+`InvalidRequestError` with `field: "location.directory"`, except that a query or header longer than the HTTP server
+takes is answered 431 before any check. A plugin and the Effect SDK get `Location.InvalidDirectoryError`. Before, such a
+name was read from the server process's own working folder. A request that names no Location still gets the server's
+default one, the folder it was started in (`packages/server/test/location-directory.test.ts` "refuses a Location that is
+not an absolute folder at every door, and never reads one from the server's own folder",
+`packages/core/test/location-directory.test.ts` "Location.directory refuses a long name only where this platform's file
+system does", `packages/core/test/plugin/host-location.test.ts` "a plugin's location and an SDK host's location are
+refused when not absolute", `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location
+are refused when not absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not
+absolute").
 
 **Affects:** HTTP clients, plugins and SDK callers that name a folder by a relative, `~` or drive-relative path.
 

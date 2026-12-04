@@ -21,7 +21,7 @@ export function locationSpellings(root: string) {
     { name: "device namespace", directory: `\\\\?\\${repo}`, runs: windows },
     { name: "device", directory: `\\\\.\\${repo}`, runs: windows },
     // Linux and macOS refuse a part longer than 255 bytes. Windows takes such a part as a name that is not there, and
-    // refuses only a whole name longer than about 32,767 characters.
+    // refuses a name only when it is longer than 32,767 characters by the end of its first part that is not there.
     { name: "a part no file system takes", directory: path.join(root, "a".repeat(300)), runs: !windows },
     { name: "40,000 characters", directory: path.join(root, "a".repeat(40_000)) },
     { name: "NUL", directory: `${repo}\u0000x` },

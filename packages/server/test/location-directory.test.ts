@@ -65,8 +65,9 @@ afterAll(async () => {
 
 // Each spelling of a folder that a server must not read from its own folder, or that no file system takes, with the
 // device forms naming the trusted `repo`. A 40,000-character name fits no request line or header the HTTP server takes,
-// so at the query and the header it is refused before any handler reads it (431); on Windows no shorter name is one the
-// disk refuses, so the payload doors carry that row there.
+// so at the query and the header it is refused before any handler reads it (431); on Windows the disk refuses a name only
+// when it is longer than 32,767 characters by the end of its first part that is not there, so the payload doors carry
+// that row there.
 const rows = locationSpellings(trap)
 
 const request = (pathname: string, init: { readonly body?: unknown; readonly header?: string } = {}) =>

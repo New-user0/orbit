@@ -26,3 +26,34 @@ it.live("Location.directory takes an absolute folder that is not there yet, spel
     })
   }),
 )
+
+// How long a name the disk takes depends on the platform, and a name it takes that is not there passes (class 7). Linux
+// and macOS refuse a part longer than 255 bytes and a whole name longer than a few thousand. Windows reads a name only up
+// to its first part that is not there, and refuses it only when it is longer than 32,767 characters by the end of that
+// part.
+it.live("Location.directory refuses a long name only where this platform's file system does", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("orbit-location-length-")).path
+    const windows = process.platform === "win32"
+    // A name of exactly `length` characters in parts no file system refuses, none of which is there.
+    const parts = (length: number) =>
+      path.join(root, ...Array.from({ length: Math.ceil(length / 200) }, () => "a".repeat(199))).slice(0, length)
+    const rows = [
+      { name: "a part of 300 characters", directory: path.join(root, "a".repeat(300)), taken: windows },
+      { name: "5,000 characters in short parts", directory: parts(5_000), taken: windows },
+      { name: "40,000 characters in short parts", directory: parts(40_000), taken: windows },
+      { name: "a part that ends past 32,767 characters", directory: path.join(root, "a".repeat(40_000)), taken: false },
+      { name: "a short part below it", directory: path.join(root, "a".repeat(40_000), "b"), taken: false },
+    ]
+    const answers = yield* Effect.forEach(rows, (row) =>
+      Location.directory(row.directory).pipe(
+        Effect.as("taken"),
+        Effect.catchTag("Location.InvalidDirectoryError", (error) => Effect.succeed(error.reason)),
+        Effect.map((answer) => ({ name: row.name, answer })),
+      ),
+    )
+    expect(answers).toEqual(
+      rows.map((row) => ({ name: row.name, answer: row.taken ? "taken" : "not a name a file system takes" })),
+    )
+  }),
+)
