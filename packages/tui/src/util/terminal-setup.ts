@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import path from "node:path"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { CompatEditors } from "@orbit/compat/editors"
+import { xdgBase } from "@orbit/util/path"
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -89,7 +90,8 @@ export function terminalName(terminal: Terminal, editor?: CompatEditors.Id) {
 
 /**
  * Where the editor keeps its keybindings. Windows prefers %APPDATA% and falls back to the roaming folder under the home
- * folder; macOS uses Application Support; elsewhere the editor follows XDG_CONFIG_HOME before ~/.config.
+ * folder; macOS uses Application Support; elsewhere the editor follows XDG_CONFIG_HOME before ~/.config. An
+ * XDG_CONFIG_HOME that is not absolute is ignored (`xdgBase`), so a relative one never puts the file in the project.
  */
 export function keybindingsFile(input: {
   editor: CompatEditors.Id
@@ -107,7 +109,12 @@ export function keybindingsFile(input: {
     )
   if (input.platform === "darwin")
     return path.posix.join(input.home, "Library", "Application Support", folder, "User", "keybindings.json")
-  return path.posix.join(input.env.XDG_CONFIG_HOME || path.posix.join(input.home, ".config"), folder, "User", "keybindings.json")
+  return path.posix.join(
+    xdgBase(input.env.XDG_CONFIG_HOME, input.platform) ?? path.posix.join(input.home, ".config"),
+    folder,
+    "User",
+    "keybindings.json",
+  )
 }
 
 export type Result =

@@ -1,11 +1,14 @@
 import os from "os"
 import path from "path"
+import { xdgBase } from "./path.js"
 
 const home = os.homedir()
-const data = process.env.XDG_DATA_HOME || (home ? path.join(home, ".local", "share") : undefined)
-const cache = process.env.XDG_CACHE_HOME || (home ? path.join(home, ".cache") : undefined)
-const config = process.env.XDG_CONFIG_HOME || (home ? path.join(home, ".config") : undefined)
-const state = process.env.XDG_STATE_HOME || (home ? path.join(home, ".local", "state") : undefined)
+const base = (value: string | undefined, ...fallback: string[]) =>
+  xdgBase(value) ?? (home ? path.join(home, ...fallback) : undefined)
+const data = base(process.env.XDG_DATA_HOME, ".local", "share")
+const cache = base(process.env.XDG_CACHE_HOME, ".cache")
+const config = base(process.env.XDG_CONFIG_HOME, ".config")
+const state = base(process.env.XDG_STATE_HOME, ".local", "state")
 
 /** The XDG base directories that root orbit's global paths. */
 export function roots(app: string) {

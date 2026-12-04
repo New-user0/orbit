@@ -81,16 +81,15 @@ function compatible(file: string) {
   return meta(file)?.deny !== true
 }
 
-function rooted(file: string) {
-  return path.isAbsolute(FSUtil.windowsPath(file))
-}
-
+// A program is started from the folder of whatever starts it, which for a shell is a session's folder, so a name that is
+// not absolute would be looked up there, in a folder a cloned repository supplies, as a relative PATH entry would be
+// (class 10; `which` skips those). So a program is an absolute path, or a bare name, which `which` looks up on the
+// absolute PATH entries alone. On Windows `\x` and `C:x` are not absolute: they are read from the starting process's
+// drive or folder.
 function executable(file: string, options?: Options, bin?: string) {
   const shell = full(file, options, bin)
-  if (rooted(shell)) {
-    if (stat(shell)?.isFile()) return shell
-    return
-  }
+  if (FSUtil.fullyAbsolute(shell)) return stat(shell)?.isFile() ? shell : undefined
+  if (path.basename(shell) !== shell) return
   return findExecutable(shell, bin) ?? undefined
 }
 
@@ -127,9 +126,11 @@ function select(file: string | undefined, options?: Options, opts?: { compatible
 // Git for Windows has git.exe in its cmd and bin folders, and Git Bash puts its toolchain's copy (ucrt64\bin in recent
 // releases, mingw64\bin before, clangarm64\bin on ARM) first on the PATH it hands to the programs it starts, so that copy
 // is one folder deeper.
+// A Git Bash path that is not absolute is not used (see `executable`): the layer says so once, and Git Bash is found from
+// git as when the path is unset.
 export function gitbash(options?: Options, bin?: string) {
   if (process.platform !== "win32") return
-  if (options?.gitbash) return options.gitbash
+  if (options?.gitbash && FSUtil.fullyAbsolute(options.gitbash)) return options.gitbash
   const git = findExecutable("git", bin)
   if (!git) return
   const folder = path.dirname(git)
@@ -213,11 +214,15 @@ export async function list(options?: Options, bin?: string): Promise<Item[]> {
   return shells.filter((shell) => executable(shell, options, bin)).map((shell) => info(shell, options, bin))
 }
 
-const layer = (options?: Options) =>
+const layer = (options: Options | undefined, refusal: { said: boolean }) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const global = yield* Global.Service
+      if (options?.gitbash && !FSUtil.fullyAbsolute(options.gitbash) && !refusal.said) {
+        refusal.said = true
+        yield* Effect.logWarning("ignoring windows.gitbash: not an absolute path", { file: options.gitbash })
+      }
       const state = State.create<Data, Editor>({
         name: "shell-select",
         initial: () => ({}),
@@ -237,7 +242,8 @@ const layer = (options?: Options) =>
   )
 
 export function configured(options?: Options) {
-  return makeLocationNode({ service: Service, layer: layer(options), deps: [Global.node] })
+  // The refusal is said once for the server, not once for each Location it builds (class 7).
+  return makeLocationNode({ service: Service, layer: layer(options, { said: false }), deps: [Global.node] })
 }
 
 export const node = configured()

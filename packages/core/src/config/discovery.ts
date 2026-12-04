@@ -139,31 +139,10 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   // The project's MCP file is project discovery like the orbit files are: wherever the walk is skipped, it is too, and
   // it stays out of reach of a disabled global config directory the same way.
   const mcp = directories.length === 0 ? [] : yield* probe(location.project.directory, [CompatNames.mcp])
-  // The explicit file (`--settings <file>` or ORBIT_CONFIG) cannot be matched to the local file it may name when it
-  // reaches a share or a device without connecting, so it is refused before any disk access, as permissions-23 refuses
-  // such spellings (class 4), and the load goes on without it. It is judged as typed (on POSIX path.resolve makes
-  // `//host/x` a local `/host/x`), and as resolved from the working folder, which can be a share, with the links on its
-  // way only read (`blocked`): a local link to a share, or a chain of links not followed to its end, is refused too.
-  // Only then is its native real path asked for, the one the identity in config.ts takes, which names the share behind a
-  // mapped network drive (the runtime's own link resolution keeps the drive letter): that is the person's own drive, so
-  // asking connects only where they chose, and the file is refused as the --settings door refuses it. Leaving it unset
-  // also keeps the watch off it.
-  const explicit = options?.file ? path.resolve(options.file) : undefined
-  const shareFile =
-    options?.file !== undefined &&
-    explicit !== undefined &&
-    (LinkShare.isShare(options.file) ||
-      (yield* LinkShare.blocked(fs, explicit)) ||
-      LinkShare.isShare(FSUtil.normalizePath(explicit)))
-  if (shareFile)
-    yield* Effect.logWarning("explicit config file not read", {
-      file: options?.file,
-      reason: "a network or device path",
-    })
   return {
     global: globalEnabled ? globalDirectory : undefined,
     home: homeVisible ? yield* level(homeVisible) : undefined,
-    explicit: explicit && !shareFile ? AbsolutePath.make(explicit) : undefined,
+    explicit: yield* explicit(fs, options?.file),
     ...(yield* level(visible)),
     compat,
     compatSettings: CompatSettings.files(yield* Effect.filter(compat, (root) => fs.isDir(root.path))).map(
@@ -177,6 +156,33 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
 function same(a: string, b: string) {
   return path.relative(a, b) === ""
 }
+
+/**
+ * The explicit config file (`--settings <file>` or ORBIT_CONFIG), or undefined when it is not read. Each refusal is one
+ * log line, and the rest of the config loads without it (class 7).
+ * - A share or device spelling cannot be matched to the local file it may name without connecting, so it is refused
+ *   before any disk access, as permissions-23 refuses such spellings (class 4). It is judged as typed first: on POSIX
+ *   `//host/x` starts with `/` like an absolute path.
+ * - A relative name would be read from this process's working folder, which for a server or a host is not the folder
+ *   the person meant, so it is not used (class 3). The CLI makes a person's value absolute against the folder they
+ *   started `orb` in before any server reads it, so one typed in a folder on a share reaches the next check as a share.
+ * - An absolute name then has the links on its way only read (`blocked`): a local link to a share, or a chain of links
+ *   not followed to its end, is refused too. Only then is its native real path asked for, the one the identity in
+ *   config.ts takes, which names the share behind a mapped network drive (the runtime's own link resolution keeps the
+ *   drive letter): that is the person's own drive, so asking connects only where they chose, and the file is refused as
+ *   the --settings door refuses it. Leaving it unset also keeps the watch off it.
+ */
+const explicit = Effect.fnUntraced(function* (fs: FSUtil.Interface, file: string | undefined) {
+  if (!file) return undefined
+  const share = Effect.logWarning("explicit config file not read", { file, reason: "a network or device path" })
+  if (LinkShare.isShare(file)) return yield* share.pipe(Effect.as(undefined))
+  if (!FSUtil.fullyAbsolute(file))
+    return yield* Effect.logWarning("ignoring ORBIT_CONFIG: not an absolute path", { file }).pipe(Effect.as(undefined))
+  const resolved = path.resolve(file)
+  if ((yield* LinkShare.blocked(fs, resolved)) || LinkShare.isShare(FSUtil.normalizePath(resolved)))
+    return yield* share.pipe(Effect.as(undefined))
+  return AbsolutePath.make(resolved)
+})
 
 /**
  * The folders from `start` up to and including `top`, innermost first, when `top` is `start` or a folder above it, and
