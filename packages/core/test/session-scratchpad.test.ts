@@ -1,8 +1,9 @@
 // The scratchpad of a session lineage: where its folder is, what the baseline says of it, how the folder is made, and
 // how it goes with its session. A client chooses the ID of a session it creates, and the ID becomes the name of a
 // folder here, so the hostile IDs are tried as each of the three places that name one (class 5).
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Context, Effect, Layer, Logger } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -591,6 +592,22 @@ describe("removing the folder with its session", () => {
         }
       }),
     timeout,
+  )
+
+  // FU-M4-070 (class 4): off Windows the temporary folder is shared, so a folder on the way to the scratchpads that is
+  // another user's is refused like a link. A user who is not root meets one at `/`, which root owns; the control is a
+  // folder of the user's own.
+  test.skipIf(process.platform === "win32" || process.getuid!() === 0)(
+    "a folder on the way that is another user's is refused",
+    async () => {
+      expect((await fs.lstat("/")).uid).not.toBe(process.getuid!())
+      expect(await SessionScratchpad.foreignFolder("/")).toBe("/")
+      const own = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-scratchpad-own-"))
+      expect(await SessionScratchpad.foreignFolder(own)).toBeUndefined()
+      await fs.mkdir(path.join(own, "sessions"))
+      expect(await SessionScratchpad.foreignFolder(own)).toBeUndefined()
+      await fs.rm(own, { recursive: true, force: true })
+    },
   )
 
   // A missing folder on the way to the scratchpads leaves nothing under it to remove, so it is no reason to warn; a link

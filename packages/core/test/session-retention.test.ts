@@ -836,10 +836,25 @@ describe("SessionRetention.prune: the folders that sessions name", () => {
           await fs.writeFile(l.tmp, "not a folder")
         })
 
-        yield* prune({ days: 30, now: later() }).pipe(logging(logged))
+        // The line names the folder that was refused, the temporary folder, and not the root under it.
+        const fields: unknown[] = []
+        yield* prune({ days: 30, now: later() }).pipe(
+          Effect.provideService(
+            Logger.CurrentLoggers,
+            new Set([
+              Logger.make((entry) => {
+                const message = [entry.message].flat()
+                if (typeof message[0] !== "string" || !message[0].startsWith("session retention")) return
+                logged.push(message[0])
+                fields.push(message[1])
+              }),
+            ]),
+          ),
+        )
 
         expect(yield* exists(path.join(l.outputs, "ses_ret_unread"))).toBe(false)
         expect(logged).toEqual(["session retention left a folder alone: it is a link, not a folder, or another user's"])
+        expect(fields).toEqual([{ root: l.tmp }])
       }),
     ),
   )

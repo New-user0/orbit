@@ -57,6 +57,26 @@ describe("global", () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
+  // An explicit tmp is the caller's choice and is used as given: not even its base is resolved through a link, which only
+  // the default under the shared temporary folder needs.
+  test("an explicit tmp under a link is taken as given", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-explicit-")))
+    const real = path.join(root, "real")
+    const linked = path.join(root, "linked")
+    fs.mkdirSync(real)
+    fs.symlinkSync(real, linked, process.platform === "win32" ? "junction" : "dir")
+    const tmp = path.join(linked, "tmp")
+    const directories = Object.fromEntries(
+      ["data", "config", "state", "log", "bin", "repos"].map((name) => [name, path.join(root, name)]),
+    )
+
+    const context = await Effect.runPromise(Effect.scoped(Layer.build(Global.layerWith({ ...directories, tmp }))))
+
+    expect(Context.get(context, Global.Service).tmp).toBe(tmp)
+    expect(fs.statSync(path.join(real, "tmp")).isDirectory()).toBe(true)
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
   test("building a layer with default tmp creates and canonicalizes it", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-layer-"))
     const directories = ["data", "cache", "config", "state", "tmp"].map((directory) => path.join(root, directory))
