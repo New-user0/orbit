@@ -14513,6 +14513,8 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     yield* resumed(s, started.restart.resumeSuspendedSessions)
     expect(yield* notices(s, sessionID)).toEqual([1, 1])
 
+    // The third restart's turn answered, so the next stop interrupts a new step of it.
+    yield* cutOff(s, sessionID)
     yield* s.llm.push(TestLLM.text("Fourth", "after-second-restart"))
     yield* resumed(s, started.restart.resumeSuspendedSessions)
     expect(yield* notices(s, sessionID)).toEqual([1, 1, 2])
@@ -14784,103 +14786,379 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(yield* notices(s, sessionID)).toEqual([1])
   })
 
-  // A restart tells only a turn that had started work. A turn whose input had not been answered when the process
-  // stopped, whether the input was delivered or still waited in the inbox, after an ended turn or in a Session with no
-  // messages, runs as the same history runs without a restart: no notice reaches any of its steps, including those
-  // after its first. Each row drains the history twice, once without a claim (the oracle) and once with the claim a
-  // stopped process left, resumed by the real restart start. Each drain's first response calls a tool, so the turn
-  // takes a second step unless a limit ends it. Mutations: tell every turn with a counted resume (every row fails),
-  // drop the bound to the newest message at the resume (the second step is told), drop the turn's boundary (the rows
-  // after an ended turn are told for the earlier turn's step).
-  const unanswered: ReadonlyArray<{
-    readonly name: string
-    readonly before: "ended turn" | "no messages" | "delivered steer" | "delivered queued prompt"
-    readonly items: ReadonlyArray<"fresh" | "steer" | "queue">
-  }> = [
-    { name: "an ended turn, then a pending steer", before: "ended turn", items: ["steer"] },
-    { name: "an ended turn, then a pending steer with limits of its own", before: "ended turn", items: ["fresh"] },
-    { name: "an ended turn, then a pending queued prompt", before: "ended turn", items: ["queue"] },
-    {
-      name: "an ended turn, then a pending steer and a queued prompt",
-      before: "ended turn",
-      items: ["steer", "queue"],
-    },
-    { name: "no messages, then a pending steer", before: "no messages", items: ["steer"] },
-    { name: "no messages, then a pending steer with limits of its own", before: "no messages", items: ["fresh"] },
-    { name: "no messages, then a pending queued prompt", before: "no messages", items: ["queue"] },
-    { name: "a delivered steer not yet answered", before: "delivered steer", items: [] },
-    { name: "a delivered queued prompt not yet answered", before: "delivered queued prompt", items: [] },
-  ]
-  const unansweredHistory = (
+  // A restart tells only a turn its stop left mid-work, read from the turn's newest response or input up to the point
+  // the start counted the resume; the runner's own notices and context, and the rows of a compaction or a move, decide
+  // nothing. A turn whose newest such row is input not yet answered, or a response that finished the turn (it ended
+  // with `stop` and called no tool of Orbit's, the provider blocked it, or it reached the output limit after the
+  // resumes the drain allows), however long before the stop it ended and whether or not an idle marker followed, runs
+  // as the same history runs without a restart: no notice reaches any of its steps. Every other response (cut off,
+  // waiting for a retry, failed, calling a tool of Orbit's, cut off at the output limit below that) is told once, on
+  // every step its limits let go on. Each cell drains the history twice, once without a claim (the oracle) and once
+  // with the claim a stopped process left, resumed by the real restart start, and both must send the same requests,
+  // deliver the same controls, leave the same inbox and end the same way. Mutations, each failing a row named here:
+  // tell every turn with a step (the finished-step rows), drop the resume bound (the told rows with a pending steer),
+  // drop the turn's boundary (a turn the person interrupted), read the newest step instead of the newest row (a
+  // delivered steer after a tool call), skip a client's synthetic input (a delivered synthetic message after a tool
+  // call), count the runner's notices (the resume notice row), count compaction rows (the automatic compaction row),
+  // compare the cap with `<=` (the three-resumes row), read the cap past the response (the two-resumes row), drop the
+  // tool check (a stop that called a tool of Orbit's), count a tool of the provider's (a stop that called one), drop
+  // the content-filter check (the blocked rows), and treat a response with no finish or a failure as finished (the
+  // cut-off, retry and failed rows).
+  const fakeModel = { id: ID.make("fake-model"), providerID: Provider.ID.make("fake") }
+  const spend = {
+    cost: Money.USD.make(0.01),
+    tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+  }
+  type Turn = (typeof turns)[number]["turn"]
+  const work = (s: Scenario, session: Session.ID, turn: Turn) =>
+    s.session
+      .prompt({ sessionID: session, text: "Work", turn, resume: false })
+      .pipe(Effect.andThen(SessionInbox.promote(s.db, s.bus, session, "steer")))
+  const delivered = (s: Scenario, session: Session.ID, text: string, turn: Turn, delivery?: "queue") =>
+    s.session
+      .prompt({ sessionID: session, text, turn, delivery, resume: false })
+      .pipe(Effect.andThen(SessionInbox.promote(s.db, s.bus, session, delivery === "queue" ? "input" : "steer")))
+  // One response of the stopped process, recorded with the events its step records.
+  const response = (
     s: Scenario,
     session: Session.ID,
-    row: (typeof unanswered)[number],
-    turn: (typeof turns)[number]["turn"],
+    row: {
+      readonly tool?: "orbit" | "provider"
+      readonly streamed?: SessionMessage.StreamFinish
+      readonly ended?: "stop" | "tool-calls" | "length"
+      readonly failed?: SessionError.Error
+      readonly blocked?: true
+      readonly retry?: true
+    },
   ) =>
     Effect.gen(function* () {
-      if (row.before === "ended turn") {
-        yield* s.session.prompt({ sessionID: session, text: "Work", turn, resume: false })
-        yield* SessionInbox.promote(s.db, s.bus, session, "steer")
-        yield* cutOff(s, session)
-        const assistant = (yield* s.session.context(session)).findLast((message) => message.type === "assistant")
-        if (assistant?.type !== "assistant") throw new Error("Expected the earlier turn's response")
-        yield* s.bus.publish(SessionEvent.Step.Ended, {
-          sessionID: session,
-          assistantMessageID: assistant.id,
-          finish: "stop",
-          cost: Money.USD.make(0.01),
-          tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      const assistantMessageID = SessionMessage.ID.create()
+      const base = { sessionID: session, assistantMessageID }
+      yield* s.bus.publish(SessionEvent.Step.Started, {
+        ...base,
+        agent: Agent.ID.make("build"),
+        model: fakeModel,
+        started: DateTime.toEpochMillis(yield* DateTime.now),
+      })
+      if (row.tool) {
+        const executed = row.tool === "provider"
+        const id = `call-${assistantMessageID}`
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...base, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...base, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, { ...base, id, input: { text: "x" }, executed })
+        yield* s.bus.publish(SessionEvent.Tool.Success, {
+          ...base,
+          id,
+          content: [{ type: "text", text: "x" }],
+          executed,
         })
-        const store = yield* SessionStore.Service
-        // What a drain that succeeds records: the idle marker that ends the turn, and the claim's release.
-        yield* s.bus.publish(
-          SessionEvent.Execution.Succeeded,
-          { sessionID: session },
-          { commit: () => store.release(session) },
-        )
       }
-      if (row.before === "delivered steer" || row.before === "delivered queued prompt") {
-        const queued = row.before === "delivered queued prompt"
-        yield* s.session.prompt({
-          sessionID: session,
-          text: queued ? QUEUED : STEERED,
-          turn,
-          delivery: queued ? "queue" : undefined,
-          resume: false,
+      if (row.streamed) yield* s.bus.publish(SessionEvent.Step.Streamed, { ...base, finish: row.streamed })
+      if (row.ended) yield* s.bus.publish(SessionEvent.Step.Ended, { ...base, finish: row.ended, ...spend })
+      if (row.failed) yield* s.bus.publish(SessionEvent.Step.Failed, { ...base, error: row.failed, ...spend })
+      if (row.blocked)
+        yield* s.bus.publish(SessionEvent.Step.Failed, {
+          ...base,
+          error: { type: "provider.content-filter", message: "Provider blocked the response" },
+          finish: "content-filter",
+          ...spend,
         })
-        yield* SessionInbox.promote(s.db, s.bus, session, queued ? "input" : "steer")
-      }
-      yield* Effect.forEach(row.items, (item) => admitPending(s, session, item), { discard: true })
+      if (row.retry)
+        yield* s.bus.publish(SessionEvent.RetryScheduled, {
+          ...base,
+          attempt: 1,
+          at: 0,
+          error: { type: "provider.overloaded", message: "Overloaded" },
+        })
     })
+  // A text-only response cut off at the output limit, and the notice that resumes it.
+  const resumedReply = (s: Scenario, session: Session.ID) =>
+    response(s, session, { ended: "length" }).pipe(
+      Effect.andThen(
+        s.bus.publish(SessionEvent.Synthetic, {
+          sessionID: session,
+          text: "Resume where the reply stopped.",
+          metadata: { notice: "output-limit" },
+        }),
+      ),
+    )
+  // A real drain of the turn to a response that ends with `stop`, and what its busy period ran after it. The harness
+  // publishes no terminal, so no idle marker follows, as when the process stops before the busy period settles.
+  const finished = (s: Scenario, session: Session.ID, turn: Turn, after: ReadonlyArray<"compaction" | "move">) =>
+    Effect.gen(function* () {
+      yield* s.session.prompt({ sessionID: session, text: "Work", turn, resume: false })
+      yield* Effect.forEach(after, (item) => admitPending(s, session, item), { discard: true })
+      yield* s.session.resume(session).pipe(Effect.exit)
+    })
+  const states: ReadonlyArray<{
+    readonly name: string
+    readonly told: boolean
+    // A Session with no messages has no earlier prompt for the turn's limits to ride on.
+    readonly unlimited?: true
+    // The finished-step rows run every pending kind; the others nothing, a steer, and a steer with limits of its own.
+    readonly every?: true
+    readonly history: (
+      s: Scenario,
+      session: Session.ID,
+      turn: Turn,
+    ) => Effect.Effect<void, unknown, SessionStore.Service>
+  }> = [
+    { name: "no messages", told: false, unlimited: true, history: () => Effect.void },
+    {
+      name: "an ended turn",
+      told: false,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { ended: "stop" })
+          const store = yield* SessionStore.Service
+          // What a drain that succeeds records: the idle marker that ends the turn, and the claim's release.
+          yield* s.bus.publish(
+            SessionEvent.Execution.Succeeded,
+            { sessionID: session },
+            { commit: () => store.release(session) },
+          )
+        }),
+    },
+    {
+      name: "a turn the person interrupted while a response that called a tool streamed",
+      told: false,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { tool: "orbit" })
+          yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID: session, reason: "user" })
+        }),
+    },
+    {
+      name: "a delivered steer not yet answered",
+      told: false,
+      history: (s, session, turn) => delivered(s, session, STEERED, turn),
+    },
+    {
+      name: "a delivered queued prompt not yet answered",
+      told: false,
+      history: (s, session, turn) => delivered(s, session, QUEUED, turn, "queue"),
+    },
+    {
+      name: "a step that called a tool of Orbit's, then a delivered steer not yet answered",
+      told: false,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { tool: "orbit", ended: "tool-calls" })
+          yield* delivered(s, session, STEERED, undefined)
+        }),
+    },
+    {
+      name: "a step that called a tool of Orbit's, then a delivered synthetic message not yet answered",
+      told: false,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { tool: "orbit", ended: "tool-calls" })
+          yield* s.session.synthetic({ sessionID: session, text: STEERED, resume: false })
+          yield* SessionInbox.promote(s.db, s.bus, session, "steer")
+        }),
+    },
+    {
+      name: "a finished step",
+      told: false,
+      every: true,
+      history: (s, session, turn) => finished(s, session, turn, []),
+    },
+    {
+      name: "a finished step, then a steered compaction its busy period ran",
+      told: false,
+      every: true,
+      history: (s, session, turn) => finished(s, session, turn, ["compaction"]),
+    },
+    {
+      name: "a finished step, then a steered move its busy period ran",
+      told: false,
+      every: true,
+      history: (s, session, turn) => finished(s, session, turn, ["move"]),
+    },
+    {
+      name: "a finished step, then a steered compaction and the files it restored",
+      told: false,
+      every: true,
+      history: (s, session, turn) =>
+        finished(s, session, turn, ["compaction"]).pipe(
+          Effect.andThen(
+            s.bus.publish(SessionEvent.Synthetic, {
+              sessionID: session,
+              text: "Restored files",
+              metadata: { rehydration: { files: [] } },
+            }),
+          ),
+        ),
+    },
+    {
+      name: "a step whose stream ended with stop before the stop",
+      told: false,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { streamed: "stop" }))),
+    },
+    {
+      name: "a step that called a tool of the provider's and ended with stop",
+      told: false,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "provider", ended: "stop" }))),
+    },
+    {
+      name: "a step the provider blocked",
+      told: false,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { blocked: true }))),
+    },
+    {
+      name: "a step whose stream the provider blocked before the stop",
+      told: false,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { streamed: "content-filter" }))),
+    },
+    {
+      name: "a step cut off at the output limit after three resumes",
+      told: false,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* resumedReply(s, session)
+          yield* resumedReply(s, session)
+          yield* resumedReply(s, session)
+          yield* response(s, session, { ended: "length" })
+        }),
+    },
+    {
+      name: "a step cut off mid-stream",
+      told: true,
+      history: (s, session, turn) => work(s, session, turn).pipe(Effect.andThen(response(s, session, {}))),
+    },
+    {
+      name: "a step whose stream ended with tool-calls before the stop",
+      told: true,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", streamed: "tool-calls" }))),
+    },
+    {
+      name: "a step that called a tool of Orbit's",
+      told: true,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", ended: "tool-calls" }))),
+    },
+    {
+      name: "a step that called a tool of Orbit's and ended with stop",
+      told: true,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", ended: "stop" }))),
+    },
+    {
+      name: "a step cut off at the output limit before its resume notice",
+      told: true,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { ended: "length" }))),
+    },
+    {
+      name: "a step cut off at the output limit after two resumes, with its resume notice",
+      told: true,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* resumedReply(s, session)
+          yield* resumedReply(s, session)
+          yield* resumedReply(s, session)
+        }),
+    },
+    {
+      name: "a step waiting for its retry",
+      told: true,
+      history: (s, session, turn) => work(s, session, turn).pipe(Effect.andThen(response(s, session, { retry: true }))),
+    },
+    {
+      name: "a step that failed",
+      told: true,
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(
+          Effect.andThen(response(s, session, { failed: { type: "provider.stream", message: "The stream failed" } })),
+        ),
+    },
+    {
+      name: "a step that called a tool of Orbit's, then an automatic compaction",
+      told: true,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { tool: "orbit", ended: "tool-calls" })
+          yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID: session, reason: "auto", recent: "" })
+          yield* s.bus.publish(SessionEvent.Compaction.Failed, {
+            sessionID: session,
+            reason: "auto",
+            error: { type: "compaction.failed", message: "Compaction failed" },
+          })
+        }),
+    },
+    {
+      name: "a finished step, then a delivered steer and a step cut off",
+      told: true,
+      history: (s, session, turn) =>
+        Effect.gen(function* () {
+          yield* work(s, session, turn)
+          yield* response(s, session, { ended: "stop" })
+          yield* delivered(s, session, STEERED, undefined)
+          yield* response(s, session, {})
+        }),
+    },
+  ]
+  type Pending = ReadonlyArray<(typeof pendings)[number]["items"][number]>
+  const every: ReadonlyArray<Pending> = [
+    [],
+    ["steer"],
+    ["fresh"],
+    ["compaction", "steer"],
+    ["compaction", "fresh"],
+    ["move", "fresh"],
+    ["queue"],
+  ]
+  const some: ReadonlyArray<Pending> = [[], ["steer"], ["fresh"]]
+  const named = (items: Pending) => (items.length === 0 ? "nothing" : items.join(" then "))
 
-  // A Session with no messages has no earlier prompt for the turn's limits to ride on.
-  for (const row of unanswered)
-    for (const turn of row.before === "no messages" ? turns.filter((item) => !item.turn) : turns)
-      scenario(
-        `a restart runs a turn that had not started work without the notice: ${row.name} (${turn.name})`,
-        function* (s) {
-          yield* s.llm.always(TestLLM.text("Answered", "after-restart-unanswered"))
-          yield* insertSession(otherSessionID)
-          yield* unansweredHistory(s, otherSessionID, row, turn.turn)
-          yield* s.llm.push(TestLLM.tool("call-unanswered-oracle", "echo", { text: "again" }))
-          yield* s.session.resume(otherSessionID).pipe(Effect.exit)
-          const oracle = yield* boundaryOutcome(s, otherSessionID, s.requests)
-          const sentBefore = s.requests.length
+  for (const state of states)
+    for (const items of state.every ? every : some)
+      for (const turn of state.unlimited ? turns.filter((item) => !item.turn) : turns)
+        scenario(
+          `a restart tells only a turn its stop left mid-work: ${state.name}, pending ${named(items)} (${turn.name})`,
+          function* (s) {
+            yield* s.llm.always(TestLLM.text("## Objective\n- Answered", "after-restart-state"))
+            yield* insertSession(otherSessionID)
+            yield* state.history(s, otherSessionID, turn.turn)
+            yield* Effect.forEach(items, (item) => admitPending(s, otherSessionID, item), { discard: true })
+            const oracleFrom = s.requests.length
+            yield* s.session.resume(otherSessionID).pipe(Effect.exit)
+            const oracle = yield* boundaryOutcome(s, otherSessionID, s.requests.slice(oracleFrom))
 
-          yield* unansweredHistory(s, sessionID, row, turn.turn)
-          yield* claim(s, sessionID)
-          yield* s.llm.push(TestLLM.tool("call-unanswered-restart", "echo", { text: "again" }))
-          const started = yield* restartOf
-          yield* resumed(s, started.restart.resumeSuspendedSessions)
-          const restarted = yield* boundaryOutcome(s, sessionID, s.requests.slice(sentBefore))
+            yield* state.history(s, sessionID, turn.turn)
+            yield* Effect.forEach(items, (item) => admitPending(s, sessionID, item), { discard: true })
+            yield* claim(s, sessionID)
+            const restartFrom = s.requests.length
+            const started = yield* restartOf
+            yield* resumed(s, started.restart.resumeSuspendedSessions)
+            const restarted = yield* boundaryOutcome(s, sessionID, s.requests.slice(restartFrom))
 
-          // The drain ran the turn: a row that sent no request would pass whatever the notice did.
-          expect(oracle.requests.length).toBeGreaterThan(0)
-          expect(oracle.told.every((item) => !item)).toBe(true)
-          expect(oracle.notices).toEqual([])
-          expect(restarted).toEqual(oracle)
-        },
-      )
+            // The drain ran the turn or ended it at its limit: a row that did neither passes whatever the notice did.
+            expect(oracle.requests.length > 0 || oracle.limit?.startsWith("limit.")).toBe(true)
+            expect(oracle.told.every((item) => !item)).toBe(true)
+            expect(oracle.notices).toEqual([])
+            expect({ ...restarted, told: undefined, notices: undefined }).toEqual({
+              ...oracle,
+              told: undefined,
+              notices: undefined,
+            })
+            // A told turn carries the notice on every request; the others on none.
+            expect(restarted.told).toEqual(restarted.told.map(() => state.told))
+            expect(restarted.notices).toEqual(state.told && restarted.told.length > 0 ? [1] : [])
+          },
+        )
 })
 
 // clients-ux-26 part 1, round 9 (class 7, restart settle): the side query row kind. A title, a side query or a

@@ -5,7 +5,7 @@ import { Model } from "@orbit/schema/model"
 import { TokenUsage } from "@orbit/schema/token-usage"
 import { DEFAULT_OUTPUT_ATTEMPTS } from "@orbit/schema/session-turn"
 import { plain } from "@orbit/util/plain"
-import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
@@ -68,15 +68,22 @@ const ESCALATE_OUTPUT_LIMIT =
  * response that finished with `stop` or `tool-calls`). A failed or interrupted response does not end the stretch, so
  * one logical step cannot resume or escalate without bound. Read from the durable rows rather than the runner's
  * history, which starts at the latest compaction: a compaction between resumes would otherwise reset both counts.
+ * `before` reads the counts as they stood when the row at that sequence ended.
  */
-const outputRecovery = Effect.fnUntraced(function* (db: Database.Interface["db"], sessionID: SessionSchema.ID) {
+const outputRecovery = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  before?: number,
+) {
   const notice = sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice')`
+  const visible = before === undefined ? undefined : lt(SessionMessageTable.seq, before)
   const normalEnd = db
     .select({ seq: sql<number>`coalesce(max(${SessionMessageTable.seq}), -1)` })
     .from(SessionMessageTable)
     .where(
       and(
         eq(SessionMessageTable.session_id, sessionID),
+        visible,
         or(
           inArray(SessionMessageTable.type, ["user", "idle"]),
           and(
@@ -97,6 +104,7 @@ const outputRecovery = Effect.fnUntraced(function* (db: Database.Interface["db"]
         eq(SessionMessageTable.session_id, sessionID),
         eq(SessionMessageTable.type, "synthetic"),
         gt(SessionMessageTable.seq, sql`(${normalEnd})`),
+        visible,
         // Only the runner's own notices count; a client's synthetic message carries a delivery.
         sql`json_extract(${SessionMessageTable.data}, '$.delivery') IS NULL`,
       ),
@@ -937,28 +945,21 @@ const layer = Layer.effect(
     // pending (a steer with limits of its own, a compaction, a move), the step's own limit check runs, and only a turn
     // it lets go on gets the notice, so the recovered drain takes the steps a drain without the restart takes. A turn
     // the check ends fails with that limit and no notice, so none reaches the next prompt's request. Only a turn the
-    // restart interrupted mid-work is told: one that holds a step (an assistant row) after its boundary (`boundary`,
-    // from SessionTurn.current) and at or before the newest message when the start counted the resume. A turn whose
-    // input was delivered but not yet answered, or still waited in the inbox, had started no work and is run as if
-    // there had been no restart; so is a turn that a later delivery begins, such as a queued prompt promoted at the
-    // recovered boundary, after a compaction or in the drain after a move, whichever drain of the busy period reaches
-    // it. The bound keeps the recovered turn's own new steps from counting. One notice per counted resume: a later
-    // step, or a later drain of the same busy period (after a move or a reload), finds the one it left. Returns whether
-    // it published one, so the step reloads its context to carry it.
+    // restart interrupted mid-work is told (interruptedMidWork). One notice per counted resume: a later step, or a
+    // later drain of the same busy period (after a move or a reload), finds the one it left. Returns whether it
+    // published one, so the step reloads its context to carry it.
     const continueAfterRestart = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       boundary: number | undefined,
     ) {
       const resume = yield* db
-        .select({
-          attempts: SessionTable.resume_attempts,
-          worked: sql<number>`EXISTS (SELECT 1 FROM session_message AS a WHERE a.session_id = ${sessionID} AND a.type = 'assistant' AND a.seq > ${boundary ?? -1} AND a.seq <= ${SessionTable.resume_seq})`,
-        })
+        .select({ attempts: SessionTable.resume_attempts, seq: SessionTable.resume_seq })
         .from(SessionTable)
         .where(eq(SessionTable.id, sessionID))
         .get()
         .pipe(Effect.orDie)
-      if (!resume || resume.attempts === 0 || !resume.worked) return false
+      if (!resume || resume.attempts === 0) return false
+      if (!(yield* interruptedMidWork(sessionID, boundary, resume.seq))) return false
       const attempts = resume.attempts
       const told = yield* db
         .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
@@ -986,6 +987,54 @@ const layer = Layer.effect(
         metadata: { notice: "restart", attempt: attempts },
       })
       return true
+    })
+
+    // Whether the turn (the rows after `boundary`, from SessionTurn.current) was mid-work when the start counted the
+    // resume, read from its newest row at or before that point (`until`, session_v2.resume_seq) that the model or a
+    // person wrote: a response, a prompt, or a client's synthetic message. The runner's own notices and context (a
+    // resume or continuation notice, a reminder, loaded instructions, files restored after a compaction) and the rows
+    // of a compaction, a move or a switch only follow one of those, so they decide nothing. A turn whose newest such
+    // row is input had not answered it: the recovered drain answers it as a drain without the restart would, with no
+    // notice, and so for a turn with no such row. A response that finished the turn (its drain went on to no other
+    // step) is not mid-work either, however long before the stop it ended: one that ended with `stop` and called no
+    // tool of Orbit's, one the provider blocked, and one cut off at the output limit after the resumes the drain allows
+    // (outputRecovery, read as it stood when that response ended). Every other response is: one with no end (cut off,
+    // or waiting for a retry), one that failed (its drain retries or continues it), one that called a tool of Orbit's,
+    // and one cut off at the output limit that its drain resumes. The settle has ended every response the stop cut off
+    // by then, as its drain would have. Rows after `until` are the recovered drain's own and are not read.
+    const interruptedMidWork = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      boundary: number | undefined,
+      until: number,
+    ) {
+      const newest = yield* db
+        .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            gt(SessionMessageTable.seq, boundary ?? -1),
+            lte(SessionMessageTable.seq, until),
+            or(
+              inArray(SessionMessageTable.type, ["user", "assistant"]),
+              and(
+                eq(SessionMessageTable.type, "synthetic"),
+                sql`json_extract(${SessionMessageTable.data}, '$.delivery') IS NOT NULL`,
+              ),
+            ),
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (!newest) return false
+      const message = (yield* store.message(newest.id))?.message
+      if (message?.type !== "assistant" || message.finish === "content-filter") return false
+      if (message.finish === "length")
+        return (yield* outputRecovery(db, sessionID, newest.seq)).streak < MAX_OUTPUT_RECOVERIES
+      // A response with no finish had no end or waits for a retry, and one that failed records `error`.
+      return message.finish !== "stop" || message.content.some((part) => part.type === "tool" && part.executed !== true)
     })
 
     // What follows the cut-offs at the output limit that a restart ended, run once every row is settled: what their

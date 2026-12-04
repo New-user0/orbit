@@ -4620,27 +4620,43 @@ own limit check, and only when that check lets the turn go on. A steered prompt 
 from those, as it does in a run without a restart, so the recovered turn takes the steps, delivers the input and ends
 the way the same history does without a restart. A turn that the check ends fails with that limit and gets no note,
 and a run that delivers a compaction or a move and then has nothing more to do adds none. Only a turn that the stop
-interrupted mid-work gets the note: one that had taken a step (a response had started) before the stop. A turn whose
-prompt had not been answered yet, whether the prompt was delivered or still waiting, after an ended turn or in a
-session with no messages, runs as it would have without the restart, with no note on any of its steps. So does a new
+left mid-work gets the note. The run reads the turn as it stood when the start counted the resume, from its newest
+response or input; the runner's own notes and context (a note to resume a reply, a reminder, loaded instructions,
+files restored after a compaction) and a compaction or a move decide nothing. A turn whose newest such row is a prompt
+or a client's synthetic message not yet answered, or a response that finished the turn (one that ended with `stop` and
+called no tool of Orbit's, one the provider blocked, or one cut off at the output limit after three resumes), runs as
+it would have without the restart, with no note on any of its steps. That holds also when the stop came after such a
+response but before the run recorded that the session went idle, while a steered prompt waited or a steered compaction
+or move ran, and for a prompt delivered after a response that called a tool, which the next request answers. A session
+with no messages, and a turn after an idle marker, get no note either. A response cut off, waiting for a retry,
+failed, calling a tool of Orbit's, or cut off at the output limit below three resumes leaves its turn mid-work. A new
 turn that a queued prompt or queued synthetic message begins when the recovered run delivers it, whether at once,
-after the interrupted turn ends, after a compaction or after a move. A request of that new turn carries the note only
-when the interrupted turn went on first, as part of that turn's history, ahead of the queued prompt. This holds for a
-session that restart recovery resumes and for a background subagent it resumes. To tell the turns apart, the start
-that counts a resume also stores the sequence of the session's newest message (a new `resume_seq` column on
-`session_v2`, added by a migration), and only a step recorded at or before it counts. Each resume adds one note, and a
-later step or run of the same busy period adds none (`session-runner.test.ts`, "a claimed Session's restart tells the
-turn only once its limits let it go on" and "a recovered background subagent is told only once its limits let it go
-on", each with cost, token and step limits and a control with no limit, "a restart's notice is published once per
-counted resume", "a recovered turn's later steps carry its one notice", "a turn begun by a queued prompt and cut off
-just before a restart is told", "a recovered drain decides the notice after its boundary delivers ...", with nothing
-pending, a steer with and without limits of its own, a steered compaction and a steered move, alone and before a
-steer, a queued prompt, a queued synthetic message, and a queued prompt after a steer with and without limits, after a
-steered compaction and after a steered move, and "a restart runs a turn that had not started work without the notice
-...", with an ended turn followed by a waiting steer with and without limits of its own, a waiting queued prompt, and
-a steer and a queued prompt, a session with no messages and a waiting steer with and without limits of its own or a
-queued prompt (with no limit only), and a delivered steer or queued prompt not yet answered, each under a spent step
-limit and with no limit, compared with the same history run without a restart; `database-migration.test.ts`, "adds the restart's resume sequence to an existing Session").
+after the interrupted turn ends, after a compaction or after a move, gets no note of its own. A request of that new
+turn carries the note only when the interrupted turn went on first, as part of that turn's history, ahead of the
+queued prompt. This holds for a session that restart recovery resumes and for a background subagent it resumes. To
+tell the turns apart, the start that counts a resume also stores the sequence of the session's newest message (a new
+`resume_seq` column on `session_v2`, added by a migration), and only rows recorded at or before it count. Each resume
+adds one note, and a later step or run of the same busy period adds none (`session-runner.test.ts`, "a claimed
+Session's restart tells the turn only once its limits let it go on" and "a recovered background subagent is told only
+once its limits let it go on", each with cost, token and step limits and a control with no limit, "a restart's notice
+is published once per counted resume", "a recovered turn's later steps carry its one notice", "a turn begun by a
+queued prompt and cut off just before a restart is told", "a recovered drain decides the notice after its boundary
+delivers ...", with nothing pending, a steer with and without limits of its own, a steered compaction and a steered
+move, alone and before a steer, a queued prompt, a queued synthetic message, and a queued prompt after a steer with
+and without limits, after a steered compaction and after a steered move, and "a restart tells only a turn its stop
+left mid-work ...", with each state the stop can leave a turn in: no messages, an ended turn, a turn the person
+interrupted, a delivered steer, queued prompt or synthetic message not yet answered (also after a response that called
+a tool), a finished response with no idle marker after it (alone, or followed by a steered compaction, a steered move,
+or a compaction and the files it restored, each run by the same busy period), a response whose stream ended with
+`stop` before the stop, one that called a tool of the provider's and ended with `stop`, one the provider blocked
+(ended, or cut off after its stream said so), one at the output limit after three resumes, and the mid-work ones: cut
+off mid-stream, cut off after its stream ended with `tool-calls`, ended with `tool-calls`, ended with `stop` after a
+tool of Orbit's, at the output limit before its resume note or after two resumes with its note, waiting for a retry,
+failed, followed by an automatic compaction, and a finished response followed by a delivered steer and a response cut
+off; each with nothing pending and a waiting steer with and without limits of its own, the finished-response states
+also with a steered compaction before a steer with and without limits, a steered move before a steer with limits and a
+queued prompt, each under a spent step limit and with no limit, compared with the same history run without a restart;
+`database-migration.test.ts`, "adds the restart's resume sequence to an existing Session").
 
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
 the session and in its subagents. The note that the server restarted comes after any note to resume a reply that the

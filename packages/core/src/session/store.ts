@@ -81,9 +81,8 @@ export interface Interface {
    * Durably counts one more resume of an orphaned claim, returning the new
    * total — or undefined when the Session no longer exists. It also records
    * the sequence of the Session's newest message at that moment, so the
-   * resumed drain tells only a turn that had a step by then (one the restart
-   * interrupted mid-work), not its own new steps or a turn whose input had
-   * not been answered.
+   * resumed drain reads the turn as the stop left it (whether its newest
+   * response or input left it mid-work) and not its own new rows.
    */
   readonly countResume: (sessionID: Session.ID) => Effect.Effect<number | undefined>
 }
