@@ -971,7 +971,7 @@ your own config.
 
 ### A linked worktree reads `.git/orbit` by its main checkout's trust, and more sessions follow a folder into its trusted project
 
-Two changes to the project ID of a git repository:
+Three changes to the project ID of a folder and the sessions that follow it:
 
 - `.git/orbit` sits in the git directory that a main checkout shares with its linked worktrees. It used to be read only
   when the linked worktree's own folder was trusted, which a grant never is (a grant covers the main checkout), so a
@@ -997,11 +997,22 @@ Two changes to the project ID of a git repository:
   linked worktree opened before the first grant, whose sessions stayed under the project named by its main checkout's
   path while that checkout moved on, and a folder opened before it got a remote that git rewrites ("sessions under every
   earlier row follow the grant").
+- A folder's sessions used to follow it to a project only the first time Orbit named the folder by that project. A
+  folder that came back to a project it had been named by before, such as one whose remote was removed a second time,
+  one whose trust was taken back and given again, or one whose repository was removed and made again with the same
+  remote, left the sessions made in between under its other name. They now follow it each time Orbit opens the folder
+  and finds one: under the project Orbit had named it by while it was trusted, under the remote as written when git
+  rewrites it, under the folder's path for an untrusted Mercurial folder, under the folder's own project from before it
+  had a repository, and under no project for sessions imported from the old database. This holds in a linked worktree
+  too. Orbit records such a move only when it moves a session, and moves only the sessions inside the folder: a sibling
+  folder whose path begins with this one's keeps its own (`project-trust-previous.test.ts`, "sessions follow a folder
+  from its earlier names on every resolve").
 
 **Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
 worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
 another one; people who remove a repository's remote, or clone another repository into its folder, and keep working
-there.
+there; people who take trust back from a folder and give it again; people whose sessions imported from the old database
+sit in a folder Orbit had already named.
 
 **What to do:** Nothing.
 
