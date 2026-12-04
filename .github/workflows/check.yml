@@ -347,7 +347,11 @@ jobs:
       - name: Stop the runner trace
         if: ${{ always() && env.TRACE_PID != '' }}
         shell: pwsh
-        run: Stop-Process -Id $env:TRACE_PID -ErrorAction SilentlyContinue
+        run: |
+          $trace = Get-Process -Id $env:TRACE_PID -ErrorAction SilentlyContinue
+          if ($trace) { Stop-Process -InputObject $trace -ErrorAction SilentlyContinue }
+          if (-not $trace) { "::warning::The runner trace ended before the tests did." }
+          "Runner trace: $(@(Get-Content "$env:RUNNER_TEMP\trace.csv" -ErrorAction SilentlyContinue).Count) lines"
       - name: Upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
