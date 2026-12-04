@@ -1,6 +1,7 @@
 import path from "path"
 import { describe, expect, test } from "bun:test"
 import { FSUtil } from "../src/fs-util.js"
+import { xdgBase } from "../src/path.js"
 
 const windows = process.platform === "win32"
 
@@ -106,5 +107,8 @@ describe("FSUtil.fullyAbsolute", () => {
   for (const [platform, input, expected] of rows)
     test(`${platform} ${JSON.stringify(input)} is ${expected ? "" : "not "}absolute`, () => {
       expect(FSUtil.fullyAbsolute(input, platform)).toBe(expected)
+      // Class 3: an XDG base folder is used only when it is fully absolute, and is otherwise ignored.
+      expect(xdgBase(input, platform)).toBe(expected ? input : undefined)
     })
+  test("an unset XDG base folder names none", () => expect(xdgBase(undefined)).toBeUndefined())
 })

@@ -6,6 +6,7 @@ import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { Glob } from "./glob.js"
 import { LinkShare } from "./link-share.js"
+import { fullyAbsolutePath } from "./path.js"
 import { serviceUse } from "./effect/service-use.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
@@ -282,16 +283,9 @@ export namespace FSUtil {
     )
   }
 
-  /**
-   * Whether a path names the same place whichever process reads it. On Linux and macOS that is a path that starts with
-   * `/`. On Windows it is a drive letter with a separator (`C:\x`, `C:/x`) or a share (`\\server\share`). Windows also
-   * calls a path that starts at the root of the reader's drive (`\x`) or at the reader's folder on a drive (`C:x`)
-   * absolute, and those are not. Neither are the `\\?\` and `\\.\` device forms, nor the Git Bash form `/c/x`, which
-   * the reader cannot tell from a path of another system.
-   */
+  /** Whether a path names the same place whichever process reads it (`fullyAbsolutePath` in `path.ts`). */
   export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
-    if (platform !== "win32") return input.startsWith("/")
-    return /^[a-zA-Z]:[\\/]/.test(input) || /^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]/.test(input)
+    return fullyAbsolutePath(input, platform)
   }
 
   /**

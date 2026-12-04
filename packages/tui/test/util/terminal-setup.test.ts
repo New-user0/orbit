@@ -5,6 +5,7 @@ import path from "node:path"
 import { parse } from "jsonc-parser"
 import { CompatEditors } from "@orbit/compat/editors"
 import { binding, detect, install, keybindingsFile, newlineSequence, snippet } from "../../src/util/terminal-setup"
+import { ignoredXdg } from "../../../util/test/fixture/xdg-spellings"
 
 async function folder() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "orbit-terminal-setup-"))
@@ -156,6 +157,10 @@ test("each editor keeps its keybindings where the platform puts them", () => {
     expect(where("darwin")).toBe(`/Users/me/Library/Application Support/${folder}/User/keybindings.json`)
     expect(where("linux")).toBe(`/home/me/.config/${folder}/User/keybindings.json`)
     expect(where("linux", { XDG_CONFIG_HOME: "/xdg" })).toBe(`/xdg/${folder}/User/keybindings.json`)
+    // Class 3: a relative XDG_CONFIG_HOME is ignored, as the XDG Base Directory spec says, so the file is never put in
+    // the folder the terminal UI started in.
+    for (const spelling of ignoredXdg("linux"))
+      expect(where("linux", { XDG_CONFIG_HOME: spelling })).toBe(`/home/me/.config/${folder}/User/keybindings.json`)
   }
 })
 

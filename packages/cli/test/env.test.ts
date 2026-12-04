@@ -283,6 +283,13 @@ const unlocated: Record<string, string> = {
   ORBIT_WORKTREE_PATH: "Orbit sets it for a program it starts, and never reads it",
   TACHYON_API_KEY: "a secret, not a path",
   TACHYON_CONSUMER_KEY: "a secret, not a path",
+  ...Object.fromEntries(
+    ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"].map((name) => [
+      name,
+      // packages/util/test/global-roots.test.ts, packages/client/test/service-file.test.ts and each reader's own test
+      "an XDG base folder: every reader ignores a value that is not fully absolute (xdgBase), as the XDG spec says",
+    ]),
+  ),
 }
 
 test("every variable whose name says it names a path is located or has a reason not to be", async () => {
@@ -291,7 +298,7 @@ test("every variable whose name says it names a path is located or has a reason 
   const texts = await Promise.all(files.map((file) => Bun.file(path.join(packages, file)).text()))
   const names = new Set(
     texts.flatMap((text) =>
-      [...text.matchAll(/\b(?:ORBIT|TACHYON)_[A-Z0-9_]*(?:PATH|DIR|FILE|DB|BIN|CERTS?|KEY|HOME)\b/g)].map(
+      [...text.matchAll(/\b(?:ORBIT|TACHYON|XDG)_[A-Z0-9_]*(?:PATH|DIR|FILE|DB|BIN|CERTS?|KEY|HOME)\b/g)].map(
         (match) => match[0],
       ),
     ),
@@ -299,8 +306,9 @@ test("every variable whose name says it names a path is located or has a reason 
   expect(
     [...names].filter((name) => !Object.hasOwn(Env.located, name) && !Object.hasOwn(unlocated, name)).sort(),
   ).toEqual([])
-  // The control: the scan finds the located names whose spelling it looks for.
+  // The controls: the scan finds the located names whose spelling it looks for, and the XDG base folders.
   expect(Object.keys(Env.located).filter((name) => name !== "ORBIT_CONFIG" && !names.has(name))).toEqual([])
+  expect(Object.keys(unlocated).filter((name) => name.startsWith("XDG_") && !names.has(name))).toEqual([])
 })
 
 // Class 15: the upgrade note, the untrusted-repositories bullet and the register row of this rewrite name each variable
