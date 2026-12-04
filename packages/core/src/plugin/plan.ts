@@ -32,9 +32,18 @@ export const Plugin = define({
         item.permissions.push(Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }))
         // Shell commands can change files too, so in Plan mode each one needs the user's approval.
         item.permissions.push({ action: "Bash", resource: "*", effect: "ask" })
+        // Each allow is held to the folder (`Agent.held`), so a folder beside it whose name adds a `\` is not the plan
+        // folder outside Windows, and neither is a place a link inside it leads out to.
         folders.forEach((folder) => {
-          item.permissions.push({ action: "Edit", resource: path.join(folder, "*"), effect: "allow" })
-          item.permissions.push({ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" })
+          item.permissions.push(
+            Agent.held({ action: "Edit", resource: path.join(folder, "*"), effect: "allow" as const }, folders),
+          )
+          item.permissions.push(
+            Agent.held(
+              { action: "external_directory", resource: path.join(folder, "*"), effect: "allow" as const },
+              folders,
+            ),
+          )
         })
       })
     })

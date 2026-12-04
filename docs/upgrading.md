@@ -956,12 +956,14 @@ a link inside one that leads elsewhere, including one that leads nowhere, is ask
 share or device path, a name with `*` or `?` (outside Windows also `\`), as written, as it resolves or where its links
 lead, a folder that is not there and a file are left out, each with one log line. Outside Windows a folder beside a
 working directory whose name is the working directory's followed by `\` (such as `wd\x` beside `wd`) is asked about,
-and so is one beside the scratchpad, the saved tool results or the memory folder, which before were reached as if
-inside them; the folder question now names such a place with its `\` instead of a `/`. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
+and so is one beside the scratchpad, the saved tool results, the memory folder, Orbit's temporary, config or
+shell-output folder, or the Plan agent's plan folder (where an edit is then refused, as outside the plan folder), which
+before were reached as if inside them; the folder question now names such a place with its `\` instead of a `/`. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
 
 **Affects:** people who approve the same outside folder in every session, and code built on `@orbit/core` that counts
 the rules of an agent: each agent now has one more `external_directory` allow of Orbit's own, which decides nothing
-until a working directory is configured.
+until a working directory is configured. `Agent.narrowedFolders` and `Agent.memoryFolders` are replaced by
+`Agent.heldFolders`, which gives the folders of every allow Orbit writes for a folder, and `Agent.isMemoryAllow`.
 
 **What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
 your own config.

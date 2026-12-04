@@ -2306,13 +2306,21 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
 - A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
   `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
-  only when every lead of the place is in the real folder (`Agent.workingFolders`, beside `narrowedFolders` and
-  `memoryFolders` in `decide.contained`). So a link inside a working directory that points out of it, a dangling one and
-  a file not yet made under an outward link are asked about where they lead, and the other case or the 8.3 name of the
-  folder is the folder (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`). The same
-  check holds for the scratchpad, saved-results and memory allows: outside Windows a folder beside one, named as it is
-  and a `\`, is asked about (the backslash rows of `test/permission-scratchpad.test.ts`,
-  `test/permission-tool-output.test.ts` and `test/permission-memory.test.ts`).
+  only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside
+  a working directory that points out of it, a dangling one and a file not yet made under an outward link are asked
+  about where they lead, and the other case or the 8.3 name of the folder is the folder
+  (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+- Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
+  outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
+  is made: `Agent.held` records the folders, the allows of Orbit's own are marked only through `own`, which holds them,
+  and `decide.contained` lets one decide a place only when the place, or every place it leads to, is in one of them. The
+  class is Orbit's temporary, config and shell-output folders, the saved tool results, the scratchpad, the memory
+  folders, the working directories and the Plan agent's folder: a folder beside any of them, named as it is and a `\`,
+  is asked about (each writer in "every allow Orbit writes for a folder" in `test/agent.test.ts`, the held allows of
+  `test/plugin/plan.test.ts`, `test/permission-own-folder-sibling.test.ts`, and the backslash rows of
+  `test/permission-scratchpad.test.ts`, `test/permission-tool-output.test.ts`, `test/permission-memory.test.ts` and
+  `test/permission-working-directories.test.ts`). The person's own rules and approvals, and a copy of one of Orbit's
+  allows, are not held: `Wildcard` reads them with portable separators by design.
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that

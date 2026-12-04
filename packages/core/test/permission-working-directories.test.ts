@@ -29,7 +29,7 @@ import { agentHost, host } from "./plugin/host"
 describe("the allow of a working directory", () => {
   // T7. A link inside the working directory that points out of it is asked about where it leads: the request carries the
   // real folder, and the allow of the working directory does not decide it. A dangling link and a file not yet made
-  // below an outward link are asked about too. Mutation: drop the `workingFolders` check in `decide.contained` (the
+  // below an outward link are asked about too. Mutation: drop the `heldFolders` check in `decide.contained` (the
   // three outward rows allow).
   it.live("a link inside a working directory that points out is asked about where it leads", () =>
     Effect.gen(function* () {
@@ -74,7 +74,7 @@ describe("the allow of a working directory", () => {
   // anyway, so the rows above pass with or without the real-folder check of the placed allow. Here the place the link
   // leads to has an allow of the person's: it decides that place named as it is, and, as any allow written for where a
   // link leads (permissions-23), it does not lift the link's spelling inside the working directory, so only the check
-  // keeps the working directory's allow from deciding it. Mutation: drop the `workingFolders` check in `decide.contained`
+  // keeps the working directory's allow from deciding it. Mutation: drop the `heldFolders` check in `decide.contained`
   // (the link row allows).
   it.live("an allow for where a link leads does not carry a working directory's allow out", () =>
     Effect.gen(function* () {
