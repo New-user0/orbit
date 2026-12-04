@@ -332,6 +332,49 @@ jobs:
           $trace = Start-Process typeperf -WindowStyle Hidden -PassThru -ArgumentList '-cf',
             "`"$env:RUNNER_TEMP\trace-counters.txt`"", '-si', '1', '-f', 'CSV', '-o', "`"$env:RUNNER_TEMP\trace.csv`"", '-y'
           "TRACE_PID=$($trace.Id)" >> $env:GITHUB_ENV
+      # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4
+      # minutes while D: stayed idle (docs/known-failures.md, server-load-timeouts). Every 5 s this sampler writes the
+      # eight processes that read and wrote the most bytes over those 5 s, with their PIDs. A process's IO counters count
+      # every read and write it asks for (files, network, devices), not the disk alone, and Windows does not count disk
+      # time per process; reading the kernel's disk events (ETW, wpr) would, but costs far more and needs a viewer. Each
+      # Get-Counter call lists the processes again, so one that starts during the tests is seen. It runs in the
+      # background (Start-Process), like typeperf, and appends each sample, so stopping it loses none.
+      - name: Start the process trace
+        shell: pwsh
+        run: |
+          @'
+          $out = "$env:RUNNER_TEMP\trace-processes.csv"
+          'time,process,pid,read_bytes_per_sec,write_bytes_per_sec,data_operations_per_sec' | Set-Content -Encoding ascii $out
+          $counters = '\Process(*)\ID Process', '\Process(*)\IO Read Bytes/sec', '\Process(*)\IO Write Bytes/sec',
+            '\Process(*)\IO Data Operations/sec'
+          while ($true) {
+            # Reads the counters, waits 5 s and reads them again, so each value is the rate over those 5 s.
+            $sample = Get-Counter $counters -SampleInterval 5 -MaxSamples 1 -ErrorAction SilentlyContinue
+            if (-not $sample) { Start-Sleep 5; continue }
+            # Counter instances are lower-cased names with #n suffixes; the PID gives the process's own name.
+            $names = @{}
+            Get-Process | ForEach-Object { $names[$_.Id] = $_.ProcessName }
+            $time = $sample.Timestamp.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $sample.CounterSamples | Where-Object { $_.Status -eq 0 -and $_.InstanceName -notin '_total', 'idle' } |
+              Group-Object InstanceName | ForEach-Object {
+                $value = @{}
+                foreach ($item in $_.Group) { $value[$item.Path.Split('\')[-1]] = $item.CookedValue }
+                $id = [int]$value['id process']
+                [pscustomobject]@{
+                  Name = if ($names.ContainsKey($id)) { $names[$id] } else { $_.Name }
+                  Id = $id
+                  Read = [long]$value['io read bytes/sec']
+                  Write = [long]$value['io write bytes/sec']
+                  Operations = [long]$value['io data operations/sec']
+                }
+              } | Sort-Object { $_.Read + $_.Write } -Descending | Select-Object -First 8 |
+              ForEach-Object { "$time,`"$($_.Name)`",$($_.Id),$($_.Read),$($_.Write),$($_.Operations)" } |
+              Add-Content -Encoding ascii $out
+          }
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.ps1"
+          $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
+            '-File', "`"$env:RUNNER_TEMP\trace-processes.ps1`""
+          "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV
       # The full suite, as on Linux: Windows semantics (path.win32, .exe heads, UNC paths, junctions, program lookup in
       # the working folder) are only exercised here. Git Bash runs it, as the core tests expect.
       - name: Test
@@ -357,6 +400,23 @@ jobs:
           if ($trace) { $trace | Stop-Process -ErrorAction SilentlyContinue }
           if (-not $trace) { "::warning::The runner trace ended before the tests did." }
           "Runner trace: $(@(Get-Content "$env:RUNNER_TEMP\trace.csv" -ErrorAction SilentlyContinue).Count) lines"
+      - name: Stop the process trace
+        if: ${{ always() && env.PROCESS_TRACE_PID != '' }}
+        shell: pwsh
+        run: |
+          # Only the sampler: a PID that ended can be reused, by another pwsh among others, so its command line must name
+          # the sampler's script. The step reports and never fails, whatever happened to the sampler.
+          $ErrorActionPreference = 'Continue'
+          $sampler = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$env:PROCESS_TRACE_PID)" -ErrorAction SilentlyContinue |
+            Where-Object CommandLine -like '*\trace-processes.ps1*'
+          if ($sampler) {
+            $cpu = (Get-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue).TotalProcessorTime.TotalSeconds
+            Stop-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue
+            "Process trace: $([math]::Round($cpu, 1)) s of processor time"
+          }
+          if (-not $sampler) { "::warning::The process trace ended before the tests did." }
+          "Process trace: $(@(Get-Content "$env:RUNNER_TEMP\trace-processes.csv" -ErrorAction SilentlyContinue).Count) lines"
+          exit 0
       - name: Upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -381,7 +441,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: trace-windows-${{ matrix.package }}${{ matrix.part }}
-          path: ${{ runner.temp }}/trace.csv
+          path: |
+            ${{ runner.temp }}/trace.csv
+            ${{ runner.temp }}/trace-processes.csv
           if-no-files-found: warn
           retention-days: 7
       - name: Check timings

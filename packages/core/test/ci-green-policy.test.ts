@@ -107,8 +107,51 @@ describe("CI is green on every run", () => {
     const upload = steps[index("Upload the runner trace")]!
     expect(upload.uses).toStartWith("actions/upload-artifact")
     expect(upload.if).toBe("${{ failure() || cancelled() }}")
-    expect(upload.with?.path).toBe("${{ runner.temp }}/trace.csv")
+    expect(String(upload.with?.path).split("\n")).toContain("${{ runner.temp }}/trace.csv")
     expect(upload.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
+    expect(upload.with?.["retention-days"]).toBe(7)
+  })
+
+  // Run 47346128474's trace showed C: busy for about 4 minutes and could not say which process loaded it. A second
+  // background sampler records the processes that read and wrote the most every 5 s, and the same failure-or-cancelled
+  // upload keeps its samples. Its stop ends only the sampler (a PID that ended can be reused, by another pwsh among
+  // others) and never fails the job.
+  test("each Windows test job samples the busiest processes around its tests and uploads them when it fails", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<
+        string,
+        { steps: { name?: string; if?: string; run?: string; uses?: string; with?: Record<string, string | number> }[] }
+      >
+    }
+    const steps = workflow.jobs.windows!.steps
+    const index = (name: string) => steps.findIndex((step) => step.name === name)
+    expect(index("Start the process trace")).toBeGreaterThan(-1)
+    expect(index("Start the process trace")).toBeLessThan(index("Test"))
+    expect(index("Stop the process trace")).toBeGreaterThan(index("Test"))
+    const start = steps[index("Start the process trace")]!.run ?? ""
+    expect(start).toMatch(/Start-Process pwsh\b[^\n]*-PassThru/)
+    expect(start).toContain("trace-processes.ps1")
+    expect(start).toContain("PROCESS_TRACE_PID=")
+    for (const counter of [
+      "\\Process(*)\\ID Process",
+      "\\Process(*)\\IO Read Bytes/sec",
+      "\\Process(*)\\IO Write Bytes/sec",
+    ])
+      expect(start).toContain(counter)
+    expect(start).toMatch(/Get-Counter \$counters -SampleInterval 5 -MaxSamples 1\b/)
+    expect(start).toContain("Select-Object -First 8")
+    expect(start).toContain("Add-Content -Encoding ascii $out")
+    const stop = steps[index("Stop the process trace")]!
+    expect(stop.if).toContain("always()")
+    expect(stop.run).toContain("Where-Object CommandLine -like '*\\trace-processes.ps1*'")
+    // Every stop names the checked process, never the saved PID alone.
+    const stops = [...(stop.run ?? "").matchAll(/Stop-Process[^\n]*/g)].map((match) => match[0])
+    expect(stops).toEqual(["Stop-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue"])
+    expect(stop.run).toContain("$ErrorActionPreference = 'Continue'")
+    expect(stop.run?.trimEnd().split("\n").at(-1)).toBe("exit 0")
+    const upload = steps[index("Upload the runner trace")]!
+    expect(upload.if).toBe("${{ failure() || cancelled() }}")
+    expect(String(upload.with?.path).split("\n")).toContain("${{ runner.temp }}/trace-processes.csv")
     expect(upload.with?.["retention-days"]).toBe(7)
   })
 
