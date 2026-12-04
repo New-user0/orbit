@@ -833,6 +833,74 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
+### A relative name in a path variable is read from the folder you start `orb` in, or not used
+
+Eleven of Orbit's variables name a file, a folder or a program: `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`, `ORBIT_MODELS_PATH`,
+`ORBIT_CA_CERTS` (a list separated like `PATH`), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`, `TACHYON_CERT_PATH`,
+`ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` name a file or a folder, and `ORBIT_GIT_BASH_PATH` and `ORBIT_PTY_BIN` a
+program. Every `orb` command now reads all eleven before it runs, connects or starts a server.
+
+A relative file or folder name, such as `cfg.json` or `./cfg.json`, is made absolute against the folder you start `orb`
+in, once, each entry of `ORBIT_CA_CERTS` on its own. So the command, also after it moves to another folder as
+`orb <dir>` does, and every server it starts, such as the private server of `orb api --standalone` or a shared service,
+which runs in your home folder, read the file or folder you meant. No shell expanded a `~` in the value, so `~/cfg.json`
+names a folder called `~` there. Before, only the first three were made absolute: the CA bundles and the client
+certificate were read from whatever folder each process started in, and the others reached a server as you typed them.
+The `orb` process's own config folder, which it sets up before any command runs, still keeps a relative
+`ORBIT_CONFIG_DIR` as you typed it; that is open in the follow-up register as FU-M6-007.
+
+A relative program name is not used by any command. `ORBIT_GIT_BASH_PATH` names the shell a session starts in its own
+folder, so a relative one would run a program from that folder; Git Bash is found from git on `PATH` instead.
+`orb serve`, started with a relative value of any of the eleven, as from a unit file or a launcher that did not make it
+absolute, does not use it either: a relative entry of `ORBIT_CA_CERTS` is left out and the others are kept. Before, it
+read each from its own working folder.
+
+Each variable a name is left out of is logged once, as `ignoring <NAME>: not an absolute path`, and the rest goes on
+without it. A server started by something other than `orb`, and an SDK host, also leave out a relative `config.file`
+(with the line `ignoring ORBIT_CONFIG: not an absolute path`) and a relative `windows.gitbash` (with the line
+`ignoring windows.gitbash: not an absolute path`, once for the server). The shell a session starts is an absolute
+program or a bare name looked up on `PATH`: a relative `SHELL` or configured `shell` with a folder part, such as
+`tools/bash`, or on Windows one read from the root of a drive (a name that starts with one backslash) or from a drive's
+folder (`C:tools\bash.exe`), is not used, and the default shell starts instead.
+
+The XDG base folders, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`, are
+not made absolute. As the XDG Base Directory spec says, one that is not an absolute path is now ignored, without a log
+line, and its default is used: `~/.local/share`, `~/.cache`, `~/.config` and `~/.local/state`, and for the terminal
+daemon a folder in the system's temporary folder. On Windows that includes a name that starts with one backslash or
+slash, a drive-relative name such as `C:state`, and the `\\?\` and `\\.\` forms. This holds for Orbit's own data, cache,
+config and state folders, the `service.json` a client looks for, the terminal daemon's folder, the editor keybindings
+file the terminal UI writes on Linux, and the Drive registry. Before, each process read a relative one from the folder
+it started in, so the service, which runs in your home folder, and `orb` started in a project used different folders and
+did not find each other.
+
+Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a folder or a program, with
+its kind", "a relative name of a file or a folder is made absolute against the folder orb started in, and a relative
+program, or anything relative given to orb serve, is not used", "each file of ORBIT_CA_CERTS is made absolute on its
+own, and orb serve leaves out only the relative ones", "orb locates every variable before a command runs, and logs each
+name it leaves out, for orb serve too" and "every variable whose name says it names a path is located or has a reason
+not to be"; `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb started in, and a
+server never reads one from its own folder" and "orb serve uses no relative name it inherits, of any variable that names
+a file, a folder or a program"; `packages/core/test/config/config-file-base.test.ts` "the core config sources take only
+an absolute explicit file"; `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash
+path is never looked up in the server's folder or started from the session's", "a Git Bash path that is not absolute is
+not used, and Git Bash is found from git instead" and "a Git Bash path that is not absolute is refused with one log
+line"; for the XDG base folders, `packages/util/test/global-roots.test.ts` "an XDG base folder that is not fully
+absolute is ignored", `packages/util/test/fs-util.test.ts` "FSUtil.fullyAbsolute",
+`packages/client/test/service-file.test.ts` "the client looks for service.json in the state folder the service writes it
+to" and "the Effect and Promise clients discover the service in the home folder when XDG_STATE_HOME is relative",
+`packages/core/test/persistent-pty-daemon.test.ts` "the terminal daemon's folder ignores an XDG_RUNTIME_DIR that is not
+fully absolute", `packages/tui/test/util/terminal-setup.test.ts` "each editor keeps its keybindings where the platform
+puts them" and `packages/simulation/test/manifest.test.ts` "the Drive registry ignores an XDG_STATE_HOME that is not
+fully absolute".
+
+**Affects:** people who set one of these variables to a relative name that they meant to be read from the folder a
+server or a session runs in, people who give `orb serve`, or a server they start without `orb`, a relative one, people
+whose `SHELL` or configured `shell` is a relative path with a folder part, SDK callers that pass a relative
+`config.file` or `windows.gitbash`, and people who set an XDG base folder to a relative path.
+
+**What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
+
+
 ### The Windows managed settings folder is always `C:\Program Files\Orbit`
 
 On Windows the managed settings folder is always `C:\Program Files\Orbit`. The `ProgramFiles` variable no longer moves
@@ -3630,6 +3698,84 @@ link named like a tui entry" and "a plugin folder whose package.json main climbs
 outside the folder.
 
 **What to do:** Remove the link, rename it, or point it at a file inside the plugin folder.
+
+### A Location must name an absolute folder
+
+Every door that names a Location now checks its folder before anything is built for it: the `location[directory]` query
+and the `x-orbit-directory` header that Location routes read, the `location` of `session.create` and
+`experimental.session.import`, a plugin's `location` (as `session.create`, `agent.list` and `mcp.list` take it) and the
+Effect SDK's `sessions.create`. The folder must be absolute on the server's platform and a name the file system takes;
+one that is not there yet is still a valid name. Refused are a relative name (`repo`, `./repo`, `../repo`), a `~` name,
+an empty name, a name with a NUL character, and on Windows a name read against the server's own drive (`\repo`,
+`/repo`), a drive-relative name (`C:repo`), the `\\?\` and `\\.\` device forms and the Git Bash form `/c/repo`. A name
+the file system refuses for a reason other than its not being there is refused too. On Linux and macOS that includes a
+part longer than 255 bytes and a whole name longer than the system takes. Windows reads a name only up to its first part
+that is not there, so it refuses only a name that is longer than 32,767 characters by the end of that part, and takes a
+longer name whose first missing part ends before that as a folder that is not there. Over HTTP the refusal is a 400
+`InvalidRequestError` with `field: "location.directory"`, except that a query or header longer than the HTTP server
+takes is answered 431 before any check. A plugin and the Effect SDK get `Location.InvalidDirectoryError`. Before, such a
+name was read from the server process's own working folder. A request that names no Location still gets the server's
+default one, the folder it was started in (`packages/server/test/location-directory.test.ts` "refuses a Location that is
+not an absolute folder at every door, and never reads one from the server's own folder",
+`packages/core/test/location-directory.test.ts` "Location.directory refuses a long name only where this platform's file
+system does", `packages/core/test/plugin/host-location.test.ts` "a plugin's location and an SDK host's location are
+refused when not absolute", `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location
+are refused when not absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not
+absolute").
+
+**Affects:** HTTP clients, plugins and SDK callers that name a folder by a relative, `~` or drive-relative path.
+
+**What to do:** Send an absolute path, resolved in the process that knows which folder it means.
+
+### Revoking a grant by name, and a terminal for an unknown session, take only an absolute folder
+
+`POST /api/trust/revoke` (`trust.revoke`, which `orb trust --revoke` calls to end a grant by name) now refuses a
+`directory` that is not absolute by the rule of a Location's folder above, with a 400 `InvalidRequestError` and
+`field: "directory"`, and ends no grant. Before, a relative name was matched against the grants as if it were read from
+the server process's own folder, so `{"directory": "repo"}` ended the grant of `repo` in the folder the server ran in.
+An absolute name is matched as before, by name and without the disk. `orb trust` sends an absolute folder, so its use is
+unchanged.
+
+`POST /api/experimental/session/{sessionID}/terminal` for a session the server does not know already refused a `cwd`
+that is not absolute. On Windows it now also refuses `\x`, `/x`, `C:x` and the `\\?\` and `\\.\` device forms, which it
+read from the server's own drive, and every terminal refuses a `cwd` the file system does not take (one too long for
+it), with a 400 `InvalidRequestError` and `field: "cwd"` instead of a server error
+(`packages/server/test/location-directory.test.ts` "revokes a stored grant only by a folder named absolutely, never by
+one read from the server's own folder" and "starts a terminal for a session the server does not know only in a folder
+named absolutely").
+
+**Affects:** HTTP clients that revoke a grant or start a terminal by a relative, root-relative or drive-relative name.
+
+**What to do:** Send an absolute path.
+
+### On Windows, a drive-relative folder on another drive is refused where a session's or Location's folder is the base
+
+A folder or file named relative to a session's or a Location's folder (a terminal's, a `pty` or `shell` `cwd`, the `fs`
+route's `path`, an MCP server's `cwd`, a session move's destination and a worktree's `directory` or `from`) was read on
+Windows from the server process's own folder on that drive when it named a drive with no separator after it (`D:repo`,
+`D:.`, `D:`) and the base folder was on another drive. Such a name is now refused wherever a name with a NUL character
+is; a session's terminal answers a 400 `InvalidRequestError` with `field: "cwd"`. A drive-relative name on the base
+folder's own drive is still read from the base folder (`packages/core/test/file-access.test.ts`
+"FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
+drive-relative cwd only from the session's folder, never the server's own on that drive").
+
+**Affects:** Windows HTTP clients, plugins and SDK callers that name such a folder or file as `D:name` from a session or
+Location on another drive.
+
+**What to do:** Send an absolute path (`D:\name`).
+
+### The trust store answers untrusted for a folder name the file system refuses
+
+`WorkspaceTrust.status`, `grant` and `revoke` in `@orbit/core` now answer that a folder is not trusted, log one line,
+and store and publish nothing, when the file system refuses its name for a reason other than its not being there: a name
+longer than it takes, or one below a folder this user may not open. They used to stop with a defect. A folder below one
+this user may not open is not covered by a grant for a folder above it either
+(`packages/core/test/workspace-trust.test.ts` "answers untrusted for a name no file system takes, and stores no grant
+for it" and "a folder below a part this user may not search is untrusted and covered by no grant above it").
+
+**Affects:** code built on `@orbit/core` that asks the trust store about such a name.
+
+**What to do:** Nothing.
 
 ## Agent loop
 

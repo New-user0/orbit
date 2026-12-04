@@ -6,6 +6,7 @@ import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { Glob } from "./glob.js"
 import { LinkShare } from "./link-share.js"
+import { fullyAbsolutePath } from "./path.js"
 import { serviceUse } from "./effect/service-use.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
@@ -280,6 +281,11 @@ export namespace FSUtil {
         .replace(/^\/cygdrive\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
         .replace(/^\/mnt\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
     )
+  }
+
+  /** Whether a path names the same place whichever process reads it (`fullyAbsolutePath` in `path.ts`). */
+  export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
+    return fullyAbsolutePath(input, platform)
   }
 
   /**

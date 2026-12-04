@@ -2,6 +2,7 @@ export * as EmbeddedHost from "./host"
 
 import { SdkPlugins } from "@orbit/core/plugin/sdk"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
+import { Location } from "@orbit/core/location"
 import { Project } from "@orbit/core/project"
 import { Session } from "@orbit/core/session"
 import { Workspace } from "@orbit/core/workspace"
@@ -10,6 +11,7 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { createEmbeddedRoutes } from "@orbit/server/routes"
 import type { ServerOptions } from "@orbit/server/options"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Context, Effect, Layer, ManagedRuntime, Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer, HttpServerRequest } from "effect/unstable/http"
@@ -65,15 +67,18 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
     const sessions = Context.get(services, Session.Service)
     const projects = Context.get(services, Project.Service)
     const trust = Context.get(services, WorkspaceTrust.Service)
-    // The Effect SDK creates a session through core, past the `session.create` route and its check, so it asks what the
-    // route asks: whether the folder the session will work in (the one named, or the parent's) is trusted, decided by its
-    // project's canonical folder (trust-first, class 12). A move is checked in core `SessionMove` itself.
+    const fs = Context.get(services, FSUtil.Service)
+    // The Effect SDK creates a session through core, past the `session.create` route and its checks, so it asks what
+    // the route asks: whether the folder named is absolute and one the disk takes, as this process's own folder is no
+    // base for it (class 3), and whether the folder the session will work in (the one named, or the parent's) is
+    // trusted, decided by its project's canonical folder (trust-first, class 12). A move is checked in core
+    // `SessionMove` itself.
     const create = Effect.fn("EmbeddedHost.sessions.create")(function* (
       input: Parameters<Session.Interface["create"]>[0],
     ) {
       const directory =
         input.parentID === undefined
-          ? input.location.directory
+          ? yield* Location.directory(input.location.directory).pipe(Effect.provideService(FSUtil.Service, fs))
           : (yield* sessions.get(input.parentID)).location.directory
       const state = yield* trust.status((yield* projects.resolve(directory)).canonical)
       if (!state.trusted)

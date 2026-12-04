@@ -27,13 +27,61 @@ const tables = [
   },
 ]
 
-// The spans: a register row's pinning-test cell, or a bullet of a docs list with the lines that continue it. A unit that
-// moves a row to Fixed, or adds a bullet that names its tests, adds its span here.
+// The notes of sweep-m6-b-trust-1 (FU-M4-371 and FU-M4-376): each upgrade note and each untrusted-repositories bullet
+// of a visible change, with the register row that is fixed by it.
+const locationNotes = [
+  {
+    doc: "docs/upgrading.md",
+    start: "### A relative name in a path variable is read from the folder you start `orb` in",
+  },
+  { doc: "docs/upgrading.md", start: "### A Location must name an absolute folder" },
+  { doc: "docs/upgrading.md", start: "### Revoking a grant by name, and a terminal for an unknown session" },
+  { doc: "docs/upgrading.md", start: "### On Windows, a drive-relative folder on another drive is refused" },
+  {
+    doc: "docs/untrusted-repositories.md",
+    start: "- A Location's folder is never read from the server's working folder",
+  },
+  { doc: "docs/untrusted-repositories.md", start: "- Two server doors name a folder without naming a Location" },
+  { doc: "docs/untrusted-repositories.md", start: "- A folder or file that a door names besides its Location is read" },
+]
+const trustNotes = [
+  {
+    doc: "docs/upgrading.md",
+    start: "### The trust store answers untrusted for a folder name the file system refuses",
+  },
+  {
+    doc: "docs/untrusted-repositories.md",
+    start: "- A folder name the disk refuses for a reason other than its not being",
+  },
+]
+
+// A register row moved to Fixed names every test that the notes of its fix cite, so a commit that adds a visible change
+// and its note, and leaves the row as it was, fails here rather than in a review (class 15).
+const covers = [
+  { row: { doc: "docs/follow-ups.md", start: "| FU-M4-376 |" }, notes: locationNotes },
+  { row: { doc: "docs/follow-ups.md", start: "| FU-M4-371 |" }, notes: trustNotes },
+]
+
+// A note that says what a door answers names every HTTP status that the test it cites takes as an answer, so a status
+// the test accepts and the note leaves out fails here rather than in a review (class 15).
+const answered = [
+  {
+    note: { doc: "docs/upgrading.md", start: "### A Location must name an absolute folder" },
+    file: "packages/server/test/location-directory.test.ts",
+    title:
+      "refuses a Location that is not an absolute folder at every door, and never reads one from the server's own folder",
+  },
+]
+
+// The spans: a register row's pinning-test cell, a bullet of a docs list with the lines that continue it, or a section
+// from its heading to the next heading. A unit that moves a row to Fixed, or adds a bullet or a note that names its
+// tests, adds its span here.
 const spans = [
   { doc: "docs/follow-ups.md", start: "| FU-M1-082 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-43 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-113 |" },
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
+  ...covers.flatMap((cover) => [cover.row, ...cover.notes]),
 ]
 
 // The session import's notes, wrapped as the repository wraps prose, at 120 columns: no line is longer, and no line
@@ -42,6 +90,8 @@ const spans = [
 const wrapped = [
   { doc: "docs/upgrading.md", start: "### An imported session runs under your own rules, mode, model and agents" },
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
+  ...locationNotes,
+  ...trustNotes,
 ]
 
 const source = async (file: string) => {
@@ -49,13 +99,16 @@ const source = async (file: string) => {
   return (await found.exists()) ? found.text() : ""
 }
 
-// The text of a span: a register row's last cell, or a bullet and the indented lines that continue it, on one line.
+// The text of a span on one line: a register row's last cell, a bullet and the indented lines that continue it, or a
+// section up to the next heading.
 const spanText = (doc: string, start: string) => {
   const lines = doc.split(/\r?\n/)
   const at = lines.flatMap((line, index) => (line.startsWith(start) ? [index] : []))
   if (at.length !== 1) return undefined
   if (start.startsWith("| ")) return lines[at[0]].split(/(?<!\\)\|/).at(-2) ?? ""
-  const end = lines.findIndex((line, index) => index > at[0] && !line.startsWith("  "))
+  const end = lines.findIndex(
+    (line, index) => index > at[0] && (start.startsWith("#") ? line.startsWith("#") : !line.startsWith("  ")),
+  )
   return lines
     .slice(at[0], end === -1 ? undefined : end)
     .map((line) => line.trim())
@@ -77,11 +130,40 @@ const citations = (text: string) =>
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // A test, describe or row of that name: the whole string, or the words a table's title starts with before its row
-// (`title: ${row}` or `title ${row}`), so a cut that ends in the colon or mid-word names nothing.
-const names = (code: string, name: string) =>
-  new RegExp(
-    `(?:\\b(?:it|test|describe)(?:\\.\\w+)?\\(\\s*|\\bname: )(["'\`])${escape(name)}(?:\\1|(?<=\\w):? \\$\\{)`,
+// (`title: ${row}` or `title ${row}`), so a cut that ends in the colon or mid-word names nothing. A test is called as
+// `it`, `test` or `describe`, with modifiers (`it.live.skip`), with a condition or table first (`test.skipIf(...)(`,
+// `test.each(rows)(`), or by a name the file binds to one of them on its own line (`const posix = ... it.live`).
+const names = (code: string, name: string) => {
+  const callers = [
+    "it",
+    "test",
+    "describe",
+    ...[...code.matchAll(/\bconst (\w+) = [^\n]*\b(?:it|test|describe)(?:\.\w+)*\r?$/gm)].map((match) => match[1]),
+  ].join("|")
+  return new RegExp(
+    `(?:\\b(?:${callers})(?:\\.\\w+)*(?:\\((?:[^()]|\\([^()]*\\))*\\))?\\(\\s*|\\bname: )(["'\`])${escape(name)}(?:\\1|(?<=\\w):? \\$\\{)`,
   ).test(code)
+}
+
+// The citations of the notes that the row does not cite, one line each.
+const uncovered = (row: string, notes: ReadonlyArray<string>) => {
+  const named = new Set(citations(row).map((citation) => `${citation.file} "${citation.name}"`))
+  return [...new Set(notes.flatMap((note) => citations(note).map((citation) => `${citation.file} "${citation.name}"`)))]
+    .filter((citation) => !named.has(citation))
+    .map((citation) => `${citation} is cited by a note and not by the row`)
+}
+
+// The statuses a test takes as an answer, each a quoted string in its body that starts with a status and a space
+// (`"400 InvalidRequestError"`, `startsWith("431 ")`), that the note does not name, one line each.
+const unnamed = (note: string, code: string, title: string) => {
+  const from = code.indexOf(title)
+  if (from === -1) return [`"${title}" is not found`]
+  const next = code.slice(from).search(/\n(?:it|test|describe)\b/)
+  const body = code.slice(from, next === -1 ? undefined : from + next)
+  return [...new Set([...body.matchAll(/["'`]([1-5]\d\d) /g)].map((match) => match[1]))]
+    .filter((status) => !new RegExp(`\\b${status}\\b`).test(note))
+    .map((status) => `the note does not name the ${status} answer of "${title}"`)
+}
 
 const rowsOf = (code: string, table: { readonly from: string; readonly title: string }) => {
   const from = code.indexOf(table.from)
@@ -147,6 +229,19 @@ describe("docs that name the tests pinning them", () => {
       expect(await problems(await source(span.doc), span.start, source)).toEqual([])
     })
 
+  for (const cover of covers)
+    test(`${cover.row.start} names every test that the notes of its fix cite`, async () => {
+      const text = async (span: { readonly doc: string; readonly start: string }) =>
+        spanText(await source(span.doc), span.start) ?? `${span.start} is not found once`
+      expect(uncovered(await text(cover.row), await Promise.all(cover.notes.map(text)))).toEqual([])
+    })
+
+  for (const item of answered)
+    test(`${item.note.doc}: ${item.note.start} names every status its test takes as an answer`, async () => {
+      const note = spanText(await source(item.note.doc), item.note.start) ?? ""
+      expect(unnamed(note, await source(item.file), item.title)).toEqual([])
+    })
+
   test("the checks find what they are meant to find (control)", async () => {
     const code = [
       'it.live("a test", () => {})',
@@ -156,6 +251,44 @@ describe("docs that name the tests pinning them", () => {
     ].join("\n")
     expect(["a test", "a row", "a table", "a table naming"].filter((name) => !names(code, name))).toEqual([])
     expect(["a tes", "row", "a table:", "a table nam", "rows"].filter((name) => names(code, name))).toEqual([])
+    // A test behind a condition, a table or modifiers, and one called by a name bound to a test function.
+    const called = [
+      'test.skipIf(process.platform !== "win32")("on one platform", () => {})',
+      'describe.skipIf(process.platform !== "linux")("a group", () => {})',
+      'test.each(rows)(\n  "a row of $name",\n  () => {},\n)',
+      'const posix = process.platform === "win32" ? it.live.skip : it.live\r',
+      'posix("an alias", () => {})',
+      'expect("not a test")',
+      'const answer = "also not a test"',
+    ].join("\n")
+    expect(["on one platform", "a group", "a row of $name", "an alias"].filter((name) => !names(called, name))).toEqual(
+      [],
+    )
+    expect(["not a test", "also not a test"].filter((name) => names(called, name))).toEqual([])
+    // A note names every status its test takes, and only that test's: a status in a later test is not asked for.
+    const answers = [
+      'test("a door", () => {',
+      '  const refusal = "400 Refused"',
+      '  expect(answer.startsWith("431 ") || answer === `413 big`).toBe(true)',
+      "  expect(response.status).toBe(200)",
+      "})",
+      'it("another door", () => expect(answer).toBe("500 Broken"))',
+    ].join("\n")
+    expect(unnamed("a 400 or a 413, or 431 first", answers, "a door")).toEqual([])
+    expect(unnamed("a 400, never 4310", answers, "a door")).toEqual([
+      'the note does not name the 431 answer of "a door"',
+      'the note does not name the 413 answer of "a door"',
+    ])
+    expect(unnamed("", answers, "no door")).toEqual(['"no door" is not found'])
+    // A section runs from its heading to the next one, and a row covers the notes only when it cites each of their tests.
+    expect(spanText('# a\none "x"\ntwo\n## b\nthree', "# a")).toBe('# a one "x" two')
+    expect(
+      uncovered('`core/test/a.test.ts` "x", "y"', ['`core/test/a.test.ts` "y"', 'packages/core/test/a.test.ts "x"']),
+    ).toEqual([])
+    expect(uncovered('`core/test/a.test.ts` "x"', ['`core/test/b.test.ts` "x"', '`core/test/a.test.ts` "z"'])).toEqual([
+      'packages/core/test/b.test.ts "x" is cited by a note and not by the row',
+      'packages/core/test/a.test.ts "z" is cited by a note and not by the row',
+    ])
     expect(
       citations('`core/test/a.test.ts` "x" (rows "y" and "z"), packages/cli/test/b.test.ts "w", `"in code"`'),
     ).toEqual([

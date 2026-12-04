@@ -1,6 +1,4 @@
 import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import type { DiscoverOptions, Endpoint, EnsureOptions, StopOptions } from "../service.js"
 import {
   contenderFailure,
@@ -11,6 +9,7 @@ import {
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
+import { fallback } from "../service-file.js"
 
 export * from "../service.js"
 /** Contents of the local service registration file. */
@@ -152,11 +151,6 @@ export const stop = Effect.fn("service.stop")(function* (options: StopOptions = 
   else yield* Effect.tryPromise(() => PtyHandoff.clear(options.file ?? fallback()))
   if (info !== undefined) yield* terminate(info, options, defaultEnsureTiming)
 })
-
-function fallback() {
-  const state = process.env["XDG_STATE_HOME"] ?? join(homedir(), ".local", "state")
-  return join(state, "orbit", "service.json")
-}
 
 /** Create HTTP authentication headers for a service endpoint. */
 export function headers(endpoint: Endpoint) {
