@@ -266,6 +266,8 @@ interface Result extends Check {
   readonly message?: string
   readonly rules: Permission.Ruleset
   readonly mode?: Permission.Mode
+  /** An ask that no grant lifts: one that someone wrote held over every allow, or a managed ask binds. */
+  readonly lasting?: boolean
 }
 
 interface Pending {
@@ -389,9 +391,11 @@ const layer = Layer.effect(
       )
       return inside.startsWith("..") || path.isAbsolute(inside) ? [] : [path.join(memory.folder, inside)]
     }
-    // What the lists of rules decide about one resource. Each list (the agent's own, each config document's, the
-    // session's, the saved approvals) gives its own verdict, last-match as one list always was, and the verdicts combine
-    // so that no list lifts a deny or a written ask of another (`PermissionMatch.combine`).
+    // What the lists of rules decide about one resource. In each list (the agent's own, each config document's, the
+    // session's, the saved approvals) the last matching rule speaks, as in one list it always did, and the lists combine
+    // so that no list lifts a deny or a written ask of another. The places a link leads to are decided by the lists
+    // together too, so an allow one list holds for the link does not lift another list's question for the place it leads
+    // to (`PermissionMatch.verdict`).
     const decide = (
       folders: readonly MemoryTeam.Folder[],
       input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "probe">,
@@ -414,19 +418,15 @@ const layer = Layer.effect(
       const memoryFolder = inMemory(folders, input, resource)
       if (memoryFolder !== undefined) {
         const spellings = [...subjects, ...memorySpelled(memoryFolder, resource)]
-        return (
-          used
-            .map((rules) =>
-              PermissionMatch.verdict(
-                input.action,
-                spellings,
-                leads,
-                rules.filter((rule) => rule.effect !== "ask" && !Agent.isModeRule(rule)),
-              ),
-            )
-            .find((rule) => rule?.effect === "deny") ??
-          ({ action: input.action, resource: "*", effect: "allow" } satisfies Permission.Rule)
+        const ruled = PermissionMatch.verdict(
+          input.action,
+          spellings,
+          leads,
+          used.map((rules) => rules.filter((rule) => rule.effect !== "ask" && !Agent.isModeRule(rule))),
         )
+        return ruled?.effect === "deny"
+          ? ruled
+          : ({ action: input.action, resource: "*", effect: "allow" } satisfies Permission.Rule)
       }
       // The allows for a scratchpad, for saved tool results and for the memory folder are written for the spelling that a
       // call gives, and a link inside the folder can lead out of it, so such an allow decides only a call whose real place
@@ -448,9 +448,11 @@ const layer = Layer.effect(
         contained(rule) &&
         !(input.escaped?.includes(resource) && Agent.isOwnFolder(rule)) &&
         !(steers && rule.origin?.source === "saved" && (rule.resource !== resource || /[*?]/.test(rule.resource)))
-      return PermissionMatch.combine(
+      return PermissionMatch.decide(
         input.action,
-        used.map((rules) => PermissionMatch.verdict(input.action, subjects, leads, rules.filter(usable))),
+        subjects,
+        leads,
+        used.map((rules) => rules.filter(usable)),
       )
     }
     let closed = false
@@ -709,7 +711,13 @@ const layer = Layer.effect(
           : handed === "allow" && ruling.stage !== "allow"
             ? { stage: "mode" }
             : ruling
-        return { effect: lifted ? "allow" : answered, message: answer.message, rules: all, ...by }
+        return {
+          effect: lifted ? "allow" : answered,
+          message: answer.message,
+          rules: all,
+          lasting: held !== undefined,
+          ...by,
+        }
       }
       // A managed ask tightens an allow, never a hook's deny, and binds in every mode but don't-ask.
       const bound = decided.find((rule) => rule?.effect === "ask")
@@ -741,6 +749,7 @@ const layer = Layer.effect(
                   rules: all,
                   stage: "managed",
                   rule: bound,
+                  lasting: true,
                 }
               : outcome(handed, answer)
           // Rules with no ask give the allow in every mode, so `asks` only spares that allow a reading of the mode. Over
@@ -833,12 +842,9 @@ const layer = Layer.effect(
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
-        // An "always" reply would save a grant, which lifts no ask that someone wrote, and managed_permissions_only ignores
-        // grants, so neither offers one.
-        save:
-          result.stage === "explicit-ask" || managed.current().restrictions.managed_permissions_only
-            ? undefined
-            : input.save,
+        // An "always" reply would save a grant, which lifts neither an ask that someone wrote nor a managed ask, whatever
+        // stage reports it, and managed_permissions_only ignores grants, so none of them offers one.
+        save: result.lasting || managed.current().restrictions.managed_permissions_only ? undefined : input.save,
         metadata: input.metadata,
         source: input.source,
         message: result.message,

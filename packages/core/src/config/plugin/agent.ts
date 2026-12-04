@@ -85,12 +85,12 @@ export const Plugin = define({
       // built-in rules.
       const only = managed.current().restrictions.managed_permissions_only === true
       // Each document's rules carry where they were read from, so `Permission` decides them as one list per document.
-      const permissions = loaded.documents.flatMap((document) =>
+      const permissions = loaded.documents.flatMap((document, index) =>
         document.scope === "managed" || only
           ? []
           : Permission.stamp(
               ConfigPermissionExpand.expandPermissions(document.info.permissions ?? [], global.home),
-              origin("config", document),
+              origin("config", document, index),
             ),
       )
       const configuredDefault = Config.latest(loaded.documents, "default_agent")
@@ -115,7 +115,7 @@ export const Plugin = define({
       // came from. The first entry after it that is not held back records that, as if it had created the agent.
       const unowned = new Set<Agent.ID>()
 
-      for (const document of loaded.documents) {
+      for (const [index, document] of loaded.documents.entries()) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
           if (item.disabled) {
@@ -216,7 +216,7 @@ export const Plugin = define({
               agent.permissions.push(
                 ...Permission.stamp(
                   ConfigPermissionExpand.expandPermissions(item.permissions, global.home),
-                  origin("agent", document),
+                  origin("agent", document, index),
                 ),
               )
             }
@@ -242,12 +242,11 @@ export const Plugin = define({
 })
 
 // Where a document's rules came from. Whatever origin a rule of the document claims is dropped for this one (class 8).
-function origin(source: "config" | "agent", document: Document): Permission.Origin {
-  return {
-    source,
-    scope: document.scope ?? "user",
-    ...(document.path === undefined ? {} : { document: document.path }),
-  }
+// A document read from no file (a well-known remote one, inline flag content) is named by its place in the load
+// (`index`), so two such documents of one scope stay two lists of rules and neither lifts the other's deny or ask.
+function origin(source: "config" | "agent", document: Document, index: number): Permission.Origin {
+  const scope = document.scope ?? "user"
+  return { source, scope, document: document.path ?? `(${scope} document ${index + 1})` }
 }
 
 // A copy the transform may edit: the document it came from stays as it was read.

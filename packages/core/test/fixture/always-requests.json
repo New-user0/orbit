@@ -37,5 +37,43 @@
         "{root}/elsewhere/*"
       ]
     }
+  },
+  {
+    "id": "a managed Bash git tag * ask",
+    "request": {
+      "action": "Bash",
+      "resources": [
+        "git tag v1"
+      ],
+      "metadata": {
+        "workdir": "{root}/repo",
+        "findings": []
+      }
+    }
+  },
+  {
+    "id": "a managed Bash git push * ask over a configured one",
+    "request": {
+      "action": "Bash",
+      "resources": [
+        "git push origin main"
+      ],
+      "metadata": {
+        "workdir": "{root}/repo",
+        "findings": []
+      }
+    }
+  },
+  {
+    "id": "the default question for a folder outside under managed asks (control)",
+    "request": {
+      "action": "external_directory",
+      "resources": [
+        "{root}/elsewhere/*"
+      ],
+      "save": [
+        "{root}/elsewhere/*"
+      ]
+    }
   }
 ]

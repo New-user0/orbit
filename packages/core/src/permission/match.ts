@@ -53,7 +53,7 @@ function fallthrough(action: string): Permission.Rule {
   return rule
 }
 
-/** Whether `rule`, as `evaluate` or `combine` returned it, is the default ask that no configured or saved rule matched. */
+/** Whether `rule`, as `evaluate` or `decide` returned it, is the default ask that no configured or saved rule matched. */
 export function isFallthrough(rule: Permission.Rule) {
   return fallthroughs.has(rule)
 }
@@ -63,37 +63,52 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 }
 
 /**
- * What one list of rules says about a resource, or nothing when no rule of the list speaks to it. The last rule that
- * matches one of the resource's `subjects` decides, unless a place it leads to is decided more strictly: `leads` holds,
- * for each such place, every spelling it may be written in. A deny or an ask that matches such a place applies to the
- * resource, while an allow that matches only such a place never does, since it was written for the place and not for
- * the spelling that leads there.
+ * What the lists of rules say together about a resource, or nothing when no rule of any list speaks to it. In each list
+ * the last rule that matches one of the resource's `subjects` speaks for that list, and the lists combine (`pick`). A
+ * place the resource leads to is decided by the lists together in the same way, and decides the resource when it is
+ * stricter: `leads` holds, for each such place, every spelling it may be written in. A deny or an ask for such a place
+ * applies to the resource, while an allow that matches only such a place never does, since it was written for the place
+ * and not for the spelling that leads there. So an allow that one list holds for a link's spelling (a saved "Always" for
+ * the folder the link is in) does not lift the question another list puts to the place the link leads to; an allow for
+ * that place, in any list, does (classes 4, 8).
  */
 export function verdict(
   action: string,
   subjects: ReadonlyArray<string>,
   leads: ReadonlyArray<ReadonlyArray<string>>,
-  rules: Permission.Ruleset,
+  lists: ReadonlyArray<Permission.Ruleset>,
 ) {
-  const decided = last(action, subjects, rules)
+  const decided = pick(lists.map((rules) => last(action, subjects, rules)))
   if (decided?.effect === "deny") return decided
-  const led = strictest(action, leads, rules)
+  const led = strictest(action, leads, lists)
   if (led === undefined || decided === undefined) return led ?? decided
   if (led.effect === "deny" || decided.effect !== "ask") return led
   // Both ask: an ask that someone wrote for the place holds over the question nobody wrote for the spelling.
   return liftable(decided) && !liftable(led) ? led : decided
 }
 
-/** The managed layer's verdict, which is last-match over the managed rules as every list's is. */
-export const managedVerdict = verdict
+/** The managed layer's verdict, which is last-match over the managed rules, one list. */
+export function managedVerdict(
+  action: string,
+  subjects: ReadonlyArray<string>,
+  leads: ReadonlyArray<ReadonlyArray<string>>,
+  rules: Permission.Ruleset,
+) {
+  return verdict(action, subjects, leads, [rules])
+}
 
-// The strictest rule that decides one of the places a resource leads to: a deny, else an ask that is not the default
-// question, else the default question. Only a deny or an ask counts. The spelling of the resource itself is not among a
-// lead's spellings: a rule that names only the link must not decide the place it leads to, which is why the Plan agent's
-// allow for its folder is also written for the folder's real path (`PlanPlugin`).
-function strictest(action: string, leads: ReadonlyArray<ReadonlyArray<string>>, rules: Permission.Ruleset) {
+// The strictest decision about one of the places a resource leads to, each place decided by every list together: a
+// deny, else an ask that is not the default question, else the default question. Only a deny or an ask counts. The
+// spelling of the resource itself is not among a lead's spellings: a rule that names only the link must not decide the
+// place it leads to, which is why the Plan agent's allow for its folder is also written for the folder's real path
+// (`PlanPlugin`).
+function strictest(
+  action: string,
+  leads: ReadonlyArray<ReadonlyArray<string>>,
+  lists: ReadonlyArray<Permission.Ruleset>,
+) {
   const found = leads.flatMap((subjects) => {
-    const rule = last(action, subjects, rules)
+    const rule = pick(lists.map((rules) => last(action, subjects, rules)))
     return rule?.effect === "deny" || rule?.effect === "ask" ? [rule] : []
   })
   return found.find((rule) => rule.effect === "deny") ?? found.find((rule) => !Agent.isDefaultAsk(rule)) ?? found[0]
@@ -123,18 +138,25 @@ export function liftable(rule: Permission.Rule) {
   )
 }
 
-/**
- * The verdicts of every list combined, so that nothing one list says lifts a deny or an ask that another list wrote: a
- * deny from any list denies, else an ask that someone wrote asks, else an allow allows, else the question nobody wrote
- * is asked.
- */
-export function combine(action: string, verdicts: ReadonlyArray<Permission.Rule | undefined>) {
-  const found = verdicts.filter((rule) => rule !== undefined)
+/** What the lists decide about a resource (`verdict`), or the question nobody wrote when no rule of theirs speaks to it. */
+export function decide(
+  action: string,
+  subjects: ReadonlyArray<string>,
+  leads: ReadonlyArray<ReadonlyArray<string>>,
+  lists: ReadonlyArray<Permission.Ruleset>,
+) {
+  return verdict(action, subjects, leads, lists) ?? fallthrough(action)
+}
+
+// What each list's rule gives together, so that nothing one list says lifts a deny or an ask that another list wrote: a
+// deny from any list denies, else an ask that someone wrote asks, else an allow allows, else the question nobody wrote is
+// asked. Nothing when no list has a rule.
+function pick(rules: ReadonlyArray<Permission.Rule | undefined>) {
+  const found = rules.filter((rule) => rule !== undefined)
   return (
     found.find((rule) => rule.effect === "deny") ??
     found.find((rule) => rule.effect === "ask" && !liftable(rule)) ??
     found.find((rule) => rule.effect === "allow") ??
-    found.find((rule) => rule.effect === "ask") ??
-    fallthrough(action)
+    found.find((rule) => rule.effect === "ask")
   )
 }
