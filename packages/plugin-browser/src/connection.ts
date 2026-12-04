@@ -19,14 +19,14 @@ type Attachment = {
 export type Connection = Effect.Success<ReturnType<typeof make>>
 
 export const make = Effect.fn("BrowserConnection.make")(function* (
-  ctx: Pick<Context, "agent" | "rpc" | "session" | "location" | "event">,
+  ctx: Pick<Context, "rpc" | "session" | "location" | "event">,
 ) {
   const browsers = new Map<Session.ID, Attachment>()
-  // Appended after config, so every agent hides the browser until an attachment allows it.
-  yield* ctx.agent.transform((editor) =>
-    editor.list().forEach((agent) => agent.permissions.push({ action: "browser", resource: "*", effect: "deny" })),
-  )
-  // Each attachment adds and removes its own allow, so a replaced attachment keeps the new one's.
+  // No rule denies the browser: an agent's deny would hold over every session's allow (the deny floor), so a session
+  // with no attachment is refused by its tools instead (`target`). The allow an attachment adds answers only the question
+  // that no rule wrote about `browser`: a deny that someone wrote still holds, and so does the deny of an agent that
+  // refuses what it does not name (`permission/browser.test.ts` in core). Each attachment adds and removes its own allow,
+  // so a replaced attachment keeps the new one's.
   const grant = (sessionID: Session.ID) =>
     Effect.acquireRelease(
       ctx.session.get({ sessionID }).pipe(
