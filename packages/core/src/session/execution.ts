@@ -5,6 +5,9 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { ManagedPolicy } from "../managed-policy.js"
+import { PermissionMode } from "../permission/mode.js"
 import { ProjectTrust } from "../project-trust.js"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { SessionEvent } from "./event.js"
@@ -80,6 +83,30 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const db = (yield* Database.Service).db
+    // What the undo of a run's mode reads, as starting a session reads it.
+    const undo = {
+      bus,
+      db,
+      policy: yield* ManagedPolicy.Service,
+      host: yield* PermissionMode.Probe,
+      locations: yield* LocationServiceMap.Service,
+    }
+    const boot = (yield* PermissionMode.Boot).id
+    // The top-level session that a session runs under, by its parents. A parent that is missing, or a chain that loops,
+    // ends the walk where it is, as the mode's own walk reads such a chain as default.
+    const root = (
+      sessionID: SessionSchema.ID,
+      seen: ReadonlySet<SessionSchema.ID> = new Set(),
+    ): Effect.Effect<SessionSchema.ID> =>
+      store
+        .get(sessionID)
+        .pipe(
+          Effect.flatMap((session) =>
+            session?.parentID === undefined || seen.has(session.parentID)
+              ? Effect.succeed(sessionID)
+              : root(session.parentID, new Set([...seen, sessionID])),
+          ),
+        )
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -133,10 +160,20 @@ export const layer = Layer.effect(
       })
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+      // A run's selection that another server process armed ended with that process, so it is undone before this busy
+      // period claims the session and runs any of its work. A subagent session runs in its root's mode, so the arming
+      // undone is the root's.
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
-          bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+          root(sessionID).pipe(Effect.flatMap((id) => PermissionMode.revert(undo, id, (owner) => owner !== boot))),
+        ).pipe(
+          Effect.andThen(
+            reportLifecycle(
+              sessionID,
+              bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+            ),
+          ),
         ),
       drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
@@ -145,6 +182,12 @@ export const layer = Layer.effect(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
+            // A run's selection of the mode lasts for the busy period that releases the claim, and is undone before its
+            // end is published, so a client that waits for idle and then selects again arms the next busy period. A
+            // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work (a server
+            // that does not recover undoes it as it stops).
+            if (outcome.type !== "interrupted" || outcome.reason !== "shutdown")
+              yield* PermissionMode.revert(undo, sessionID)
             if (outcome.type === "succeeded") {
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
               return
@@ -202,7 +245,17 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node],
+  deps: [
+    SessionStore.node,
+    Instance.node,
+    Bus.node,
+    Database.node,
+    Job.node,
+    ManagedPolicy.node,
+    PermissionMode.probeNode,
+    PermissionMode.bootNode,
+    LocationServiceMap.node,
+  ],
 })
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */

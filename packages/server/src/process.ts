@@ -114,11 +114,16 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
       applicationScope,
     )
-    if (lifecycle) {
-      yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
-        Effect.provideService(Scope.Scope, applicationScope),
-      )
-    }
+    const restart = Context.get(context, SessionRestart.Service)
+    if (lifecycle) yield* installRestartContinuity(restart).pipe(Effect.provideService(Scope.Scope, applicationScope))
+    // A server without the managed lifecycle never recovers, so it undoes the runs it armed when it stops, before its
+    // services close, rather than leave them to the next busy period of another server on the same database.
+    if (!lifecycle)
+      yield* Effect.addFinalizer(() =>
+        restart.revertOwnRuns.pipe(
+          Effect.catchCause((cause) => Effect.logError("failed to undo this server's run-scoped modes", { cause })),
+        ),
+      ).pipe(Effect.provideService(Scope.Scope, applicationScope))
     if (options.retention !== false)
       yield* SessionRetention.schedule(retentionSetting(Context.get(context, LocationServiceMap.Service))).pipe(
         Effect.provideService(SessionRetention.Service, Context.get(context, SessionRetention.Service)),
@@ -260,8 +265,10 @@ const retentionSetting = (locations: LocationServiceMap.Service["Service"]) =>
 /**
  * The managed server owns restart continuity: at boot it resumes Sessions whose execution claim was
  * never released. Claims are written when execution starts (see SessionExecution), so recovery covers
- * graceful restarts and unclean deaths alike — no shutdown hook participates.
+ * graceful restarts and unclean deaths alike — no shutdown hook participates. The undo of the runs it left armed is
+ * awaited, since the server admits requests once this returns; only the resume is forked.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (restart: SessionRestart.Interface) {
+  yield* restart.revertRuns
   yield* Effect.forkScoped(restart.resumeSuspendedSessions)
 })

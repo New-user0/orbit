@@ -54,9 +54,12 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
 
   return yield* Effect.gen(function* () {
     const services = yield* runtime.contextEffect
-    // The sweep is a no-op when nothing is suspended. ManagedRuntime owns the
-    // fiber so recovery never delays startup but still stops with the host.
-    runtime.runFork(Context.get(services, SessionRestart.Service).resumeSuspendedSessions)
+    const restart = Context.get(services, SessionRestart.Service)
+    // The undo of the runs a stopped host left armed comes before the host is returned, so no prompt runs in their
+    // mode. The sweep is a no-op when nothing is suspended. ManagedRuntime owns the
+    // fiber so the resume never delays startup but still stops with the host.
+    yield* restart.revertRuns
+    runtime.runFork(restart.resumeSuspendedSessions)
     const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest | Scope.Scope>(
       context(services),
     )(Context.get(services, HttpRouter.HttpRouter).asHttpEffect())
