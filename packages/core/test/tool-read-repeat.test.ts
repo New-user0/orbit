@@ -1,7 +1,10 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { LanguageModel, LLM, LLMEvent } from "@orbit/ai"
+import { OpenAIChat } from "@orbit/ai/protocols/openai-chat"
+import { TestLLM } from "@orbit/ai/testing"
 import { Agent } from "@orbit/core/agent"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
@@ -24,8 +27,12 @@ import { InstructionTriggers } from "@orbit/core/instruction-triggers"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
+import { SessionStep } from "@orbit/core/session/runner/step"
 import { SessionStore } from "@orbit/core/session/store"
+import { Snapshot } from "@orbit/core/snapshot"
 import { Tool } from "@orbit/core/tool"
+import { ToolOutput } from "@orbit/core/tool-output"
 import { ReadTool } from "@orbit/core/tool/plugin/read"
 import { ReadToolFileSystem } from "@orbit/core/tool/read-filesystem"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
@@ -356,4 +363,132 @@ describe("Read repeat stubs", () => {
             }).pipe(Effect.provide(stack(triggers)))
           }),
       )
+
+  // FU-M3-080 (a), the step: Read stores its mark as its last step, but the registry runs the `execute.after` hooks
+  // after that (a configured PostToolUse command, or a plugin's), and the step can still drop the result while one
+  // runs. The step takes back the mark of every call whose result it does not publish, so the next identical read
+  // shows the text. The hook waits on a Deferred, so each way of dropping the result lands inside it every time; in
+  // the control the hook finishes, the step publishes the result, and the mark stays.
+  const model = SessionRunnerModel.resolved(
+    LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+    {
+      capabilities: { tools: true, input: ["text"], output: ["text"] },
+      limit: { context: 100_000, output: 1_000 },
+      cost: [],
+    },
+  )
+  const stepLayers = Layer.merge(
+    AppNodeBuilder.build(ToolOutput.node, []),
+    Layer.mock(Snapshot.Service)({ capture: () => Effect.succeed(undefined), files: () => Effect.succeed([]) }),
+  )
+  interface Drop {
+    readonly steer: Effect.Effect<unknown>
+    readonly attempt: Fiber.Fiber<unknown, unknown>
+    readonly fail: Effect.Effect<unknown>
+    readonly release: Effect.Effect<unknown>
+  }
+  // Each way the step drops a result: a steer and a failed sibling cancel the call, a stopped turn interrupts it.
+  const drops: ReadonlyArray<
+    readonly [string, string | undefined, "sibling" | undefined, (drop: Drop) => Effect.Effect<unknown>]
+  > = [
+    ["a steer", "tool.cancelled", undefined, (drop) => drop.steer],
+    ["a failed sibling", "tool.cancelled", "sibling", (drop) => drop.fail],
+    ["a stopped turn", "aborted", undefined, (drop) => Fiber.interrupt(drop.attempt)],
+    ["nothing", undefined, undefined, (drop) => drop.release],
+  ]
+  for (const [name, error, sibling, drop] of drops)
+    alone.live(
+      error
+        ? `a read whose result ${name} drops while an execute.after hook runs leaves no mark, ` +
+            "so the same read shows the text"
+        : "a read whose result the step publishes after an execute.after hook keeps its mark, " +
+            "so the same read is the stub (control)",
+      () =>
+        Effect.gen(function* () {
+          const { sessionID, registry, bus } = yield* setup
+          const hooks = yield* PluginHooks.Service
+          const llm = yield* TestLLM.Test
+          const entered = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const fail = yield* Deferred.make<void>()
+          const hold = { blocking: true }
+          yield* hooks.register("tool", "execute.after", (event) =>
+            event.tool === "Read" && hold.blocking
+              ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          )
+          // A call beside the read that fails the way a timed-out shell does, once the row lets it.
+          yield* registry.transform((editor) =>
+            editor.add({
+              name: "sibling",
+              description: "Fail when the test lets it",
+              input: Schema.Struct({}),
+              output: Schema.Struct({}),
+              options: { authorizes: true, codemode: false },
+              traits: { concurrencySafe: true, cancelSiblingsOnFailure: true },
+              execute: () =>
+                Deferred.await(fail).pipe(Effect.as({ output: {}, content: "failed", metadata: { error: true } })),
+            }),
+          )
+          const tools = yield* registry.snapshot()
+          const steps = yield* SessionStep.make.pipe(Effect.provide(stepLayers))
+          yield* llm.push(
+            TestLLM.toolCalls(
+              LLMEvent.toolCall({ id: "a", name: "Read", input: { file_path: "notes.txt" } }),
+              ...(sibling ? [LLMEvent.toolCall({ id: "s", name: "sibling", input: {} })] : []),
+            ),
+          )
+          const attempt = yield* steps
+            .attempt({
+              isLocationClosed: () => false,
+              sessionID,
+              assistantMessageID: SessionMessage.ID.create(),
+              agent: Agent.ID.make("build"),
+              model,
+              prepared: {
+                retry: () => Effect.void,
+                escalation: false,
+                request: LLM.request({ model: model.model, prompt: "Read the notes" }),
+                options: {},
+                executeTool: (call) => tools.execute(call),
+                toolTraits: (call) => tools.traits({ call }),
+                describeTool: (tool) => tools.describe(tool),
+              },
+              retry: () => Effect.succeed({ retry: false }),
+              recoverContinuation: true,
+              recoverOverflow: Effect.succeed(false),
+            })
+            .pipe(Effect.forkChild)
+          yield* Deferred.await(entered)
+          yield* drop({
+            steer: bus.publish(SessionEvent.InboxEnqueued, {
+              sessionID,
+              inboxID: SessionMessage.ID.create(),
+              item: { type: "user", payload: { text: "STEER" }, delivery: "steer" },
+            }),
+            attempt,
+            fail: Deferred.succeed(fail, undefined),
+            release: Deferred.succeed(release, undefined),
+          })
+          // The hook is left waiting: only the drop ends the call, and in the control only its release does.
+          yield* Fiber.await(attempt)
+          hold.blocking = false
+
+          // The step published what this row says: the read's text, or the failure that replaced it.
+          const store = yield* SessionStore.Service
+          const first = (yield* store.context(sessionID))
+            .flatMap((message) => (message.type === "assistant" ? message.content : []))
+            .find((part) => part.type === "tool" && part.id === "a")
+          expect(first).toMatchObject(
+            error ? { state: { status: "error", error: { type: error } } } : { state: { status: "completed" } },
+          )
+          const second = yield* executeTool(registry, readCall(sessionID, "b", "notes.txt"))
+          expect(second).toMatchObject({ status: "completed" })
+          if (error) {
+            expect(text(second)).toContain("1: one")
+            expect(second.metadata?.unchanged).not.toBe(true)
+          }
+          if (!error) expect(second).toMatchObject({ content: unchanged, metadata: { unchanged: true } })
+        }).pipe(Effect.provide(Layer.mergeAll(stack(), config, TestLLM.testLayer()))),
+    )
 })

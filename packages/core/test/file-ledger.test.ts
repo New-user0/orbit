@@ -18,7 +18,7 @@ const sessionID = Session.ID.make("ses_file_ledger_test")
 const other = Session.ID.make("ses_file_ledger_other")
 
 // What a read does with the marks: ask whether it repeats the last read, then store its own mark.
-const readMark = (ledger: FileLedger.Interface, ...mark: Parameters<FileLedger.Interface["markRead"]>) =>
+const readMark = (ledger: FileLedger.Interface, ...mark: Parameters<FileLedger.Interface["repeat"]>) =>
   ledger.repeat(...mark).pipe(Effect.tap(() => ledger.markRead(...mark)))
 
 const message = (exit: Exit.Exit<void, { readonly message: string }>) =>
@@ -153,6 +153,34 @@ describe("FileLedger", () => {
       expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
       expect(yield* ledger.repeat(sessionID, file, "5:10", "a")).toBe(false)
       expect(yield* ledger.repeat(other, file, "1:default", "a")).toBe(false)
+    }).pipe(Effect.provide(ledgerLayer)),
+  )
+
+  // A step that drops a call's result takes back the marks that call stored, and nothing else: not the mark of a later
+  // read that replaced it, not a mark stored without a call (a restore after compaction), not another call's or another
+  // session's.
+  it.live("dropped forgets only the marks that call stored and no later read replaced", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const call = { messageID: "msg_a", callID: "call_1" }
+      const [kept, replaced, restored, sibling, same] = ["kept", "replaced", "restored", "sibling", "same"].map(
+        (name) => path.join("some", `${name}.ts`),
+      )
+      yield* ledger.markRead(sessionID, kept, "1:default", "a", call)
+      yield* ledger.markRead(sessionID, replaced, "1:default", "a", call)
+      yield* ledger.markRead(sessionID, replaced, "1:default", "a", { messageID: "msg_a", callID: "call_2" })
+      yield* ledger.markRead(sessionID, restored, "1:default", "a")
+      yield* ledger.markRead(sessionID, sibling, "1:default", "a", { messageID: "msg_b", callID: "call_1" })
+      yield* ledger.markRead(other, same, "1:default", "a", call)
+
+      yield* ledger.dropped(sessionID, call)
+
+      expect(
+        yield* Effect.forEach([kept, replaced, restored, sibling], (file) =>
+          ledger.repeat(sessionID, file, "1:default", "a"),
+        ),
+      ).toEqual([false, true, true, true])
+      expect(yield* ledger.repeat(other, same, "1:default", "a")).toBe(true)
     }).pipe(Effect.provide(ledgerLayer)),
   )
 

@@ -158,9 +158,15 @@ export const Plugin = {
                         sessionID: context.sessionID,
                         targets: [{ path: result.absolute, listing: result.output.type === "list-page" }],
                       })
-                    // The mark goes last, with nothing after it that can wait: a read cancelled before here (a steer
-                    // while the instruction files load) showed the model nothing, so its repeat must show the text.
-                    if (mark) yield* ledger.markRead(context.sessionID, result.absolute, mark.key, mark.digest)
+                    // The mark goes last: a read cancelled before here (a steer while the instruction files load)
+                    // showed the model nothing, so its repeat must show the text. The result can still be dropped
+                    // after this (an `execute.after` hook that waits), so the mark names the call, and the step takes
+                    // it back for a call whose result it does not publish.
+                    if (mark)
+                      yield* ledger.markRead(context.sessionID, result.absolute, mark.key, mark.digest, {
+                        messageID: context.messageID,
+                        callID: context.id,
+                      })
                     return { output: result.output, content: note === "" ? content : `${note}${content}`, metadata }
                   }
                   return {
