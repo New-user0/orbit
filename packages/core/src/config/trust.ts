@@ -125,7 +125,9 @@ function inside(place: Place, entry: string) {
   return place.roots.some((root) => FSUtil.contains(root, resolved))
 }
 
-// An ask or allow rule can shadow a deny the user wrote, because the last matching rule wins, and then be approved.
+// An untrusted folder may only narrow. Its allow would lift the question no rule wrote, and in an agent's own list, where
+// the last matching rule wins, an ask or allow of its `agents.<id>.permissions` would come after a deny the user wrote
+// there and shadow it, and then be approved.
 function denyRules(rules: Permission.Ruleset): Outcome<Permission.Ruleset> {
   const denies = rules.filter((rule) => rule.effect === "deny")
   if (denies.length === rules.length) return { value: rules, withheld: [] }
@@ -382,7 +384,8 @@ export const classification = {
     template: flag("commands", hasShellSnippet),
     description: inert,
     // Which agent a command runs as decides which permission rules apply to it, as `default_agent` does for a session: an
-    // agent's own rules come after the user's and win. The template runs as the session's current agent instead.
+    // agent's own rules decide over Orbit's built-in ones and over the question no rule wrote. The template runs as the
+    // session's current agent instead.
     agent: withhold("permissions"),
     model: withhold("providers"),
     subagent: inert,

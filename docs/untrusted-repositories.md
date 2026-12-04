@@ -1994,8 +1994,9 @@ runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
 `permissions: auto` approves everything its agents ask, and the `agent` of a node picks whichever of the user's agents
-has the widest rules, because an agent's own rules come after the global ones and the last match wins. A fresh clone
-that holds only `workflow.yaml` could therefore act as the user.
+has the widest rules, because an agent's own rules decide over Orbit's built-in ones and over the question no rule
+wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
+`workflow.yaml` could therefore act as the user.
 
 **In M1:** modules, commands, approvals and agent choice were closed one at a time, in four commits over six hours, for
 what is one question: what does this file carry? The round-2 fix agent had declined to gate YAML commands because
@@ -2631,9 +2632,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
 approvals, scope order, aliases and wildcard host patterns. Classify it in the `ConfigTrust` table, give untrusted
 sources deny-only authority, and show approvers what they are approving.
 
-**Why:** An agent's own rules are appended after the user's global rules and the last match wins. Naming the user's most
-permissive agent, hiding built-in agents, widening a subagent set or approving `auto` therefore gets actions done with
-no question, while the user's `ask` rules look intact.
+**Why:** An agent's own rules come after Orbit's built-in rules for that agent and the last of them that matches wins,
+and an allow from any list lifts the question no rule wrote; only a deny or an ask that the user's top-level rules wrote
+holds whichever agent runs. Naming the user's most permissive agent, hiding built-in agents, widening a subagent set or
+approving `auto` therefore gets actions done with no question that another agent, a built-in rule or the default
+question would have asked.
 
 **In M1:** Plan mode let a session spawn any agent, and a `* * allow` rule after Plan's rules let a general child edit
 and run shell (#2). `default_agent`, `agents.*.disabled` and `warming` were classified inert (#14), and then a command's
