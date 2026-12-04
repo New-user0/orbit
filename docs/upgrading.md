@@ -985,7 +985,10 @@ Two changes to the project ID of a git repository:
   taking trust back, and also when the folder stays trusted the whole time and only its remote goes or its repository
   is replaced: the next time Orbit opens it, its sessions move. It holds as well when Orbit had opened the folder before
   its first grant. Only the sessions inside the folder move: another clone of the same remote keeps its sessions under
-  the project the two shared. A folder whose remote was changed to another one keeps its sessions where they are, as
+  the project the two shared. Memory notes stay under that earlier project, where the other clones of the remote, or of
+  the repository that was at the path before, keep reading them with their index; the folder's own project starts its
+  memory folder anew (`memory-instructions.test.ts`, "a clone that loses the remote it shares with another leaves that
+  clone's notes"). Notes saved under the project Orbit had named by the folder's path still move, as before. A folder whose remote was changed to another one keeps its sessions where they are, as
   before (`project-trust-previous.test.ts`, "sessions under a reused stored row follow the grant", the "granted again"
   and "stays trusted" rows). Such a repository that git cannot name once trusted (no remote and no commit yet) keeps
   that earlier project after the grant, where it used to go back to the project Orbit had named by its folder before
