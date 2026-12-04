@@ -220,3 +220,42 @@ describe("the allow of a working directory", () => {
     }),
   )
 })
+
+// Added by fix round 2 of permissions-6-p1 (class 4, the place side). Outside Windows `\` is a character of a name, so
+// `working\x` is a folder beside the working directory `working`, not one inside it. The placed allow is a wildcard,
+// which reads `\` as a separator, so the place a question names must be in the real folder too, and the question must
+// keep the name as it is. Rows: a file in an existing sibling `working\x`, and a new file under a sibling `working\y`
+// not made yet, whose folder question is about that folder itself. Control: `working/x/a.txt` is allowed. Mutations:
+// check only the leads in `decide.contained` (both sibling rows allow), or slash a resource outside Windows in
+// `FileAccess` (both sibling rows allow, and the resource reads `working/x/*`).
+describe.skipIf(process.platform === "win32")("a folder beside a working directory named with a backslash", () => {
+  it.live("is asked about, as a folder outside every working directory", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const sibling = `${l.working}\\x`
+      yield* Effect.promise(async () => {
+        await fs.mkdir(sibling)
+        await fs.writeFile(path.join(sibling, "a.txt"), "beside")
+        await fs.mkdir(path.join(l.working, "x"))
+        await fs.writeFile(path.join(l.working, "x", "a.txt"), "inside")
+      })
+      const decided = yield* Effect.gen(function* () {
+        yield* seed(l)
+        const existing = yield* folderQuestion(path.join(sibling, "a.txt"))
+        return {
+          existing: existing.effect,
+          // The question names the sibling as it is, not as the folder `x` inside the working directory.
+          resources: existing.request?.resources,
+          "not yet made": yield* answer(path.join(`${l.working}\\y`, "new.txt")),
+          inside: yield* answer(path.join(l.working, "x", "a.txt")),
+        }
+      }).pipe(provide(l, [directoriesDocument("user", [l.working])]))
+      expect(decided).toEqual({
+        existing: "ask",
+        resources: [`${sibling}/*`],
+        "not yet made": "ask",
+        inside: "allow",
+      })
+    }),
+  )
+})

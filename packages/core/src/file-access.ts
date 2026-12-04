@@ -210,7 +210,9 @@ export const leadsOf = (targets: readonly Target[]) => {
 }
 /** Where a target really is once its links, and the links of every folder above it, are followed. */
 export const realPlace = (target: Pick<Target, "place" | "leads">) => target.leads ?? target.place
-const slash = (value: string) => value.replaceAll("\\", "/")
+// A resource is written with `/` between its parts. Outside Windows `\` is a character of a name, not a separator, so it
+// stays: `wd\x` beside a working directory `wd` must not read as the folder `wd/x` inside it (class 4).
+const slash = (value: string) => (process.platform === "win32" ? value.replaceAll("\\", "/") : value)
 const invocation = (context: Invocation) => ({
   sessionID: context.sessionID,
   agent: context.agent,

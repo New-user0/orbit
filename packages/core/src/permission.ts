@@ -422,14 +422,18 @@ const layer = Layer.effect(
       // for the spelling that a call gives, and a link inside the folder can lead out of it, so such an allow decides only
       // a call whose real place is in the folder too. A link that points out is decided by the rules for the place it
       // points to (class 4). The memory allow is for the file tools, so it never decides the folder question of a shell
-      // command (class 8); a working directory's allow does, as the shell's paths are checked against them too.
+      // command (class 8); a working directory's allow does, as the shell's paths are checked against them too. A call
+      // with no leads is where it is named, and that place must be in the folder too: the rule is a wildcard, which reads
+      // a `\` as a separator, so outside Windows it would match `wd\x` beside the folder `wd` as if it were `wd/x`.
       const contained = (rule: Permission.Rule) => {
         const memoryFolders = Agent.memoryFolders(rule)
         if (memoryFolders !== undefined && input.shell) return false
         const folders = Agent.narrowedFolders(rule) ?? memoryFolders ?? Agent.workingFolders(rule)
         return (
           folders === undefined ||
-          (input.leads?.[resource] ?? []).every((lead) => folders.some((folder) => FSUtil.contains(folder, lead)))
+          (input.leads?.[resource] ?? [path.resolve(location.directory, resource)]).every((lead) =>
+            folders.some((folder) => FSUtil.contains(folder, lead)),
+          )
         )
       }
       // A memory folder is written and read without a question, as the reference's file tools do: no ask of the

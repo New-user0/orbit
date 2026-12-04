@@ -204,7 +204,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   "maps additionalDirectories to additional_directories with the file's scope" in `packages/compat/test/settings.test.ts`
   (T3), `test/working-directories.test.ts` (T4, T6, T8, T9, T18 and the builder rows),
   `test/permission-working-directories.test.ts` (T7, T10, the linked entry and the Explore row),
-  `test/shell-guard-working-directories.test.ts` (T11), "recovers list items for additional_directories" in
+  `test/shell-guard-working-directories.test.ts` (T11), the backslash sibling rows of both (outside Windows a place in
+  `wd\x` beside a working directory `wd` is asked about: `FileAccess` keeps a `\` in a resource outside Windows, and a
+  placed allow needs a place with no lead to be in the real folder too), "recovers list items for additional_directories" in
   `test/config/normalization.test.ts` and "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
@@ -2307,7 +2309,10 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   only when every lead of the place is in the real folder (`Agent.workingFolders`, beside `narrowedFolders` and
   `memoryFolders` in `decide.contained`). So a link inside a working directory that points out of it, a dangling one and
   a file not yet made under an outward link are asked about where they lead, and the other case or the 8.3 name of the
-  folder is the folder (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+  folder is the folder (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`). The same
+  check holds for the scratchpad, saved-results and memory allows: outside Windows a folder beside one, named as it is
+  and a `\`, is asked about (the backslash rows of `test/permission-scratchpad.test.ts`,
+  `test/permission-tool-output.test.ts` and `test/permission-memory.test.ts`).
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that
