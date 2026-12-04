@@ -126,17 +126,21 @@ describe("CI is green on every run", () => {
     }
     const steps = workflow.jobs.windows!.steps
     const index = (name: string) => steps.findIndex((step) => step.name === name)
+    // The sampler starts with the job, so its reader compiles while the job sets up, and the tests start only once it
+    // has written its header, or has ended.
     expect(index("Start the process trace")).toBeGreaterThan(-1)
-    expect(index("Start the process trace")).toBeLessThan(index("Test"))
+    expect(index("Start the process trace")).toBeLessThan(
+      steps.findIndex((step) => step.uses === "./.github/actions/setup-bun"),
+    )
+    expect(index("Wait for the process trace")).toBe(index("Test") - 1)
     expect(index("Stop the process trace")).toBeGreaterThan(index("Test"))
     const start = steps[index("Start the process trace")]!.run ?? ""
     expect(start).toMatch(/Start-Process pwsh\b[^\n]*-PassThru/)
     expect(start).toContain("trace-processes.ps1")
     expect(start).toContain("PROCESS_TRACE_PID=")
-    // The tests start only once the sampler has compiled its reader and written its header, or has failed.
-    expect(start).toMatch(
-      /while \(-not \(Test-Path "\$env:RUNNER_TEMP\\trace-processes\.csv"\) -and -not \$sampler\.HasExited/,
-    )
+    const wait = steps[index("Wait for the process trace")]!
+    expect(wait.run).toContain('while (-not (Test-Path "$env:RUNNER_TEMP\\trace-processes.csv") -and')
+    expect(wait.run).toContain("(Get-Process -Id $env:PROCESS_TRACE_PID -ErrorAction SilentlyContinue)")
     // Every process's totals from one call, keyed by PID and start time, so no process lends its counts to another.
     expect(start).toContain("NtQuerySystemInformation(5, buffer, length, out needed)")
     expect(start).toContain('row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32)')
