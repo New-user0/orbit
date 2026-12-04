@@ -107,6 +107,8 @@ const setup = Effect.fnUntraced(function* (options?: {
       }),
     awaitIdle: () => Effect.void,
     interrupt: () => Effect.succeed(false),
+    hold: () => Effect.void,
+    release: () => Effect.void,
     wake: (id) =>
       Effect.gen(function* () {
         const pending = yield* SessionInbox.list(database.db, id)
@@ -647,6 +649,8 @@ describe("Session-owned handles", () => {
               yield* coordinator.run(id)
             }),
           wake: coordinator.wake,
+          hold: coordinator.hold,
+          release: coordinator.release,
           awaitIdle: coordinator.awaitIdle,
           interrupt: (id, options) =>
             Effect.sync(() => void interrupts.push({ sessionID: id, options })).pipe(

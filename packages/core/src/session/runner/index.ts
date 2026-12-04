@@ -34,6 +34,12 @@ export interface Interface {
     readonly continuation?: Continuation
     /** "steer" settles the active intent without promoting queued next-turn work. */
     readonly promotable?: Promotable
+    /**
+     * Startup recovery: once the rows the stopped process cut off are settled, the drain goes on where the stopped
+     * drain stood (a turn left mid-work continues, a finished turn runs what follows its last step), never as a new
+     * forced step.
+     */
+    readonly recover?: boolean
   }) => Effect.Effect<DrainResult, RunError>
 }
 

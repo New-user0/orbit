@@ -18,6 +18,7 @@ import { Workspace } from "@orbit/schema/workspace"
 import { InstructionState } from "./instruction-state.js"
 import {
   SessionAdmissionTable,
+  SessionCallTable,
   SessionInboxTable,
   SessionMessageTable,
   SessionRemovedTable,
@@ -781,6 +782,41 @@ const layer = Layer.effectDiscard(
         yield* applyUsage(db, event.data.sessionID, event.data)
         yield* recordUsage(db, event, "side_query", { ...event.data, source: event.data.purpose })
       }),
+    )
+    // A call's mark is kept only while its Session is there (the delete cascades), and its end removes it.
+    yield* bus.project(SessionEvent.CallSent, (event) =>
+      Effect.gen(function* () {
+        const session = yield* db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!session) return
+        yield* db
+          .insert(SessionCallTable)
+          .values({
+            id: event.data.callID,
+            session_id: event.data.sessionID,
+            seq: event.durable.seq,
+            kind: event.data.kind,
+            purpose: event.data.purpose,
+            provider_id: event.data.model.providerID,
+            model_id: event.data.model.id,
+            cost: event.data.cost,
+            tokens_input: event.data.tokens.input,
+            tokens_output: event.data.tokens.output,
+            tokens_reasoning: event.data.tokens.reasoning,
+            tokens_cache_read: event.data.tokens.cache.read,
+            tokens_cache_write: event.data.tokens.cache.write,
+          })
+          .onConflictDoNothing()
+          .run()
+          .pipe(Effect.orDie)
+      }),
+    )
+    yield* bus.project(SessionEvent.CallEnded, (event) =>
+      db.delete(SessionCallTable).where(eq(SessionCallTable.id, event.data.callID)).run().pipe(Effect.orDie),
     )
     yield* bus.project(SessionEvent.Forked, (event) => projectFork(db, event))
     yield* bus.project(SessionEvent.InboxDelivered, (event) =>

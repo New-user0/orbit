@@ -133,7 +133,10 @@ it.live("the cost route answers the summary and refuses an unknown session with 
     expect(info.rows.length).toBeGreaterThan(0)
     expect(info.rows.reduce((sum, row) => sum + row.responses, 0)).toBeGreaterThan(0)
     expect(info.cost).toBeCloseTo(0.25)
-    expect(info.other).toBeCloseTo(0.25)
+    // The model has no price, so its response is itemized at the fixed tier; the rest of the total is the other spend.
+    const itemized = info.rows.reduce((sum, row) => sum + row.cost, 0)
+    expect(itemized).toBeGreaterThan(0)
+    expect(info.other).toBeCloseTo(0.25 - itemized, 10)
     expect(info.lines).toEqual({ added: 0, removed: 0 })
 
     const missing = yield* s.cost("ses_cost_missing")
