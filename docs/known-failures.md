@@ -469,3 +469,13 @@ this section was taken on 1.4.2.
   (`packages/core/test/fixture/short-name.ts`), as the TUI plugin-door row does since a PowerShell probe outlasted its
   30 s there; the 8.3 row still runs, with a real short spelling (`ORE346~1` here, which resolves to the root). The
   standalone and server-process rows keep their limits.
+- Windows cli 3/6 of run 47352319948 (head 8fdd008f): config.test.ts 'serializes migration and updates across
+  processes' timed out at 30 s. It took 3.7, 4.3, 12.1 and 23.4 s on Windows in the four runs before (47330404087,
+  47340437090, 47338942983, 47346128474). Its two `bun` children load the config module from source with the test's own
+  environment, so each wrote Bun's transpiler cache (about 9 MB from cold) and Orbit's cache folder into the home, which
+  on a Windows runner is on C:. They now keep both caches in the row's folder and share the run's transpiler cache
+  (`sharedTranspilerCache()`); the row asserts that Orbit's cache folder is there (dropping the child's
+  `XDG_CACHE_HOME` fails it). Here it took 1.7 to 2.4 s in 20 runs with 2 workers; the 30 s limit stays.
+- The CI-green policy test (`packages/core/test/ci-green-policy.test.ts`) pins the trace's process list and Defender
+  state: each is read inside a `try` with `-ErrorAction Stop`, written to `trace-processes.txt` and uploaded beside
+  `trace.csv`.
