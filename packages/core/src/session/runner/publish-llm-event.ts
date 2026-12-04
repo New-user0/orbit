@@ -125,14 +125,19 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   })
   const currentAssistantMessageID = () =>
     stepStarted ? Effect.succeed(assistantMessageID) : Effect.die(new Error("Tool event before assistant step start"))
-  // `ended`: the stream ran to its end, with no failure and no interruption. Only such a stream, with no provider error
-  // and a finish the runner goes on from, records its finish, which a restart reads to end the response as a step.
+  // `ended`: the stream ran to its end, with no failure and no interruption. The finish recorded here is the one a
+  // restart ends the response with as a step. A finish the runner goes on from counts only from such a stream with no
+  // provider error. A content-filter finish counts whatever followed it: the step takes it as its failure when it
+  // arrives and reads no event after it.
   const streamed = Effect.fnUntraced(function* (ended: boolean) {
     const finish = stepSettlement?.finish
     yield* bus.publish(SessionEvent.Step.Streamed, {
       sessionID: input.sessionID,
       assistantMessageID: yield* startAssistant(),
-      finish: ended && !providerFailed && Schema.is(SessionMessage.StreamFinish)(finish) ? finish : undefined,
+      finish:
+        finish === "content-filter" || (ended && !providerFailed && Schema.is(SessionMessage.StreamFinish)(finish))
+          ? finish
+          : undefined,
     })
   })
   const providerState = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]

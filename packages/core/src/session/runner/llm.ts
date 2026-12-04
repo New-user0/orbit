@@ -887,13 +887,15 @@ const layer = Layer.effect(
     // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier when
     // neither does. A response whose stream ended cleanly (the death came while its tools ran) recorded the finish it
     // ended with (`streamFinish`), so it is complete: its row ends with that finish and no error, which keeps its
-    // provider state for the next request, and it is a step. Every other row fails as cut off and is not a step: one cut
-    // off mid-stream, and one whose stream had ended but failed, was interrupted, reported a provider error or gave no
-    // finish the runner goes on from, which its drain would have failed or continued after its tools. A row stored before
-    // the finish was recorded fails too. One drain runs a Session at a time, so no row of this Session is streaming
-    // as its drain starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front
-    // of an idle marker (an interruption ends its busy period with one), one that a later response closed (the draft a
-    // fallback switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
+    // provider state for the next request, and it is a step. One the provider blocked recorded `content-filter`: its
+    // row fails as blocked with that finish, as its drain fails it, and it is a step too. Every other row fails as cut
+    // off and is not a step: one cut off mid-stream, and one whose stream had ended but failed, was interrupted,
+    // reported a provider error or gave no finish the runner goes on from, which its drain would have failed or
+    // continued after its tools. A row stored before the finish was recorded fails too. One drain runs a Session at a
+    // time, so no row of this Session is streaming as its drain starts. Three unfinished rows are left as they are,
+    // since nothing of theirs is in flight: one in front of an idle marker (an interruption ends its busy period with
+    // one), one that a later response closed (the draft a fallback switch leaves), and one that waits for a retry,
+    // whose failed attempt recorded its own spend.
     const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (
       sessionID: SessionSchema.ID,
       own: boolean,
@@ -931,6 +933,16 @@ const layer = Layer.effect(
           ),
           size,
         )
+        if (message.streamFinish === "content-filter") {
+          yield* bus.publish(SessionEvent.Step.Failed, {
+            sessionID,
+            assistantMessageID: message.id,
+            error: { type: "provider.content-filter", message: "Provider blocked the response" },
+            finish: message.streamFinish,
+            ...spent,
+          })
+          continue
+        }
         if (message.streamFinish) {
           yield* bus.publish(SessionEvent.Step.Ended, {
             sessionID,

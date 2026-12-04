@@ -21812,7 +21812,7 @@
       },
       "Session.Message.Assistant.StreamFinish": {
         "type": "string",
-        "enum": ["stop", "length", "tool-calls"]
+        "enum": ["stop", "length", "tool-calls", "content-filter"]
       },
       "Session.Message.Assistant.Text": {
         "type": "object",

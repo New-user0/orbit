@@ -457,7 +457,7 @@ export namespace Step {
     schema: {
       ...Base,
       assistantMessageID: SessionMessage.ID,
-      /** How the response ended, only when its stream ended cleanly (see `SessionMessage.StreamFinish`). */
+      /** The finish a restart ends the response with, when its stream gave one (see `SessionMessage.StreamFinish`). */
       finish: SessionMessage.StreamFinish.pipe(optional),
     },
   })

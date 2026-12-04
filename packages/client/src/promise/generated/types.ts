@@ -250,7 +250,7 @@ export type ToolFileContent = { type: "file"; uri: string; mime: string; name?: 
 
 export type SessionStructuredError = { type: string; message: string; status?: number; response?: { body: string } }
 
-export type SessionMessageAssistantStreamFinish = "stop" | "length" | "tool-calls"
+export type SessionMessageAssistantStreamFinish = "stop" | "length" | "tool-calls" | "content-filter"
 
 export type SessionMessageCompactionRunning = {
   type: "compaction"
@@ -4055,7 +4055,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-          readonly streamFinish?: "stop" | "length" | "tool-calls"
+          readonly streamFinish?: "stop" | "length" | "tool-calls" | "content-filter"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number
@@ -4430,7 +4430,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-          readonly streamFinish?: "stop" | "length" | "tool-calls"
+          readonly streamFinish?: "stop" | "length" | "tool-calls" | "content-filter"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number
@@ -4805,7 +4805,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-          readonly streamFinish?: "stop" | "length" | "tool-calls"
+          readonly streamFinish?: "stop" | "length" | "tool-calls" | "content-filter"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number

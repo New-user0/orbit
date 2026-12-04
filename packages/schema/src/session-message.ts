@@ -245,10 +245,11 @@ export const AssistantRetry = Schema.Struct({
 }).annotate({ identifier: "Session.Message.Assistant.Retry" })
 
 /**
- * How a provider response ended when its stream ran to its end with a finish the runner goes on from: no failure, no
- * interruption, no provider error, and a finish that is not `content-filter`, `error` or `unknown`.
+ * How a provider response ended, as a restart ends it: `stop`, `length` or `tool-calls` when its stream ran to its end
+ * with that finish and no failure, interruption or provider error, and `content-filter` whenever the provider blocked
+ * it, which fails it as a step whatever followed.
  */
-export const StreamFinish = Schema.Literals(["stop", "length", "tool-calls"]).annotate({
+export const StreamFinish = Schema.Literals(["stop", "length", "tool-calls", "content-filter"]).annotate({
   identifier: "Session.Message.Assistant.StreamFinish",
 })
 export type StreamFinish = typeof StreamFinish.Type
@@ -267,8 +268,9 @@ export const Assistant = Schema.Struct({
   }).pipe(optional),
   finish: FinishReason.pipe(optional),
   /**
-   * Set when the response body ended cleanly, before its tools settle: the finish a restart ends the response with if
-   * the process stops while its tools run. Absent while it streams, and for a stream that did not end cleanly.
+   * Set when the response body ended, before its tools settle: the finish a restart ends the response with if the
+   * process stops while its tools run (see `StreamFinish`). Absent while it streams, and for a stream that has no such
+   * finish.
    */
   streamFinish: StreamFinish.pipe(optional),
   rawFinish: Schema.String.pipe(optional),

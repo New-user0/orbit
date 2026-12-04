@@ -4351,9 +4351,11 @@ The next run of that session now ends the response before its first step and rec
 priced at the model the response ran on (the turn's fallback after a switch), which the turn's cost and token limits
 count. A response whose stream had ended cleanly, when the process stopped while its tools ran, ends with no error and
 with the finish its stream ended with (`tool-calls`, `stop` or `length`), so the next request still sends its
-reasoning as it came, and it counts as a step under `--max-steps`. Every other response ends with an error and is not
-a step: one cut off mid-stream, and one whose stream had ended but failed, reported a provider error or gave no finish
-that the run goes on from, which its run would have failed or continued. A response stored by an earlier version
+reasoning as it came, and it counts as a step under `--max-steps`. A response that the provider blocked ends as its
+run ends it, failed with "Provider blocked the response" and the `content-filter` finish, and counts as a step too,
+whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
+one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
+its run would have failed or continued. A response stored by an earlier version
 while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
 priced at the session's model (at the fixed tier when that no longer resolves), which the turn's cost and token limits
 count. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,

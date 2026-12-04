@@ -13419,13 +13419,15 @@ describe("clients-ux-26 part 1 restart settle", () => {
 
   // A response whose stream ended cleanly before a restart is a step: its tool calls ran, and the next request sends
   // their results, so a recovered turn at its step limit sends no other request. It ends with the finish its stream
-  // recorded. Controls: a response cut off mid-stream, one whose stream ended before the finish was recorded (a row
+  // recorded, and one the provider blocked fails with its content-filter finish and is a step too, as its drain
+  // records it. Controls: a response cut off mid-stream, one whose stream ended before the finish was recorded (a row
   // stored by an earlier version), and one whose attempt started again after a clean end are not steps, and the
   // recovered turn sends one request.
   for (const [name, tool, streamed, finish] of [
     ["streamed to its end with a tool call", true, "tool-calls", "tool-calls"],
     ["streamed to its end with text alone", false, "stop", "stop"],
     ["streamed to an output limit", false, "length", "length"],
+    ["was blocked by a content filter", true, "content-filter", "content-filter"],
     ["was cut off mid-stream", true, undefined, "error"],
     ["streamed before the finish was recorded", true, "unrecorded", "error"],
     ["started again after it streamed to its end", true, "started again", "error"],
@@ -13467,7 +13469,12 @@ describe("clients-ux-26 part 1 restart settle", () => {
       const exit = yield* s.resume.pipe(Effect.exit)
 
       const settled = yield* row(s, sessionID, assistantMessageID)
-      expect(settled?.type === "assistant" ? settled.finish : "missing").toBe(finish)
+      expect(settled?.type).toBe("assistant")
+      if (settled?.type !== "assistant") return
+      expect({ finish: settled.finish, error: settled.error?.type }).toEqual({
+        finish,
+        error: finish === "error" ? "aborted" : finish === "content-filter" ? "provider.content-filter" : undefined,
+      })
       expect(limitOf(exit)).toBe(finish === "error" ? undefined : "limit.steps")
       expect(s.requests).toHaveLength(finish === "error" ? 1 : 0)
     })
@@ -13475,8 +13482,9 @@ describe("clients-ux-26 part 1 restart settle", () => {
   // How the real step's stream ended decides how a restart settles its row. Each row runs the real step to the point a
   // process death would hit: the stream has stopped and the step waits on a tool that is still running. A new drain then
   // settles what is stored, as the next start would: the drain of the same Session, or the parent's drain for a
-  // subagent. Only a stream that ended cleanly, with a finish the runner goes on from, ends as a step with that finish
-  // and no error; every other one fails as cut off and is not a step.
+  // subagent. A stream that ended cleanly, with a finish the runner goes on from, ends as a step with that finish and
+  // no error. One the provider blocked fails as blocked and is a step, as its drain records it, whatever followed its
+  // finish. Every other one fails as cut off and is not a step.
   const heldCall = (text: string) => LLMEvent.toolCall({ id: `call-${text}`, name: "held", input: { text } })
   const begin = LLMEvent.stepStart({ index: 0 })
   const deaths = [
@@ -13519,8 +13527,19 @@ describe("clients-ux-26 part 1 restart settle", () => {
     },
     {
       name: "was blocked by a content filter",
-      finish: "error",
+      finish: "content-filter",
       response: (text: string) => TestLLM.complete({ reason: { normalized: "content-filter" } }, heldCall(text)),
+    },
+    {
+      name: "failed after a content-filter finish",
+      finish: "content-filter",
+      response: (text: string) =>
+        TestLLM.failAfter(
+          streamDisconnected(),
+          begin,
+          heldCall(text),
+          LLMEvent.stepFinish({ index: 0, reason: { normalized: "content-filter" } }),
+        ),
     },
     {
       name: "ended with an unknown finish",
@@ -13573,9 +13592,14 @@ describe("clients-ux-26 part 1 restart settle", () => {
 
         expect(settled?.type).toBe("assistant")
         if (settled?.type !== "assistant") return
-        expect({ finish: settled.finish, error: settled.error?.type, priced: (settled.cost ?? 0) > 0 }).toEqual({
+        expect({ finish: settled.finish, error: settled.error, priced: (settled.cost ?? 0) > 0 }).toEqual({
           finish: death.finish,
-          error: death.finish === "error" ? "aborted" : undefined,
+          error:
+            death.finish === "error"
+              ? { type: "aborted", message: "The response was cut off when the process stopped" }
+              : death.finish === "content-filter"
+                ? { type: "provider.content-filter", message: "Provider blocked the response" }
+                : undefined,
           priced: true,
         })
         // The Session's own response is a step under its limit only when it ended cleanly; a subagent's is not the
