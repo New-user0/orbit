@@ -265,16 +265,35 @@ const layer = Layer.effect(
                     Effect.andThen(require(input.sessionID)),
                   )
                 : found
-            const refused = yield* unavailable(input.mode, row)
+            const now = yield* inForce(row)
+            // Compared with the mode a read of the state gives, which is what a client that sends it has seen.
+            if (input.expected !== undefined && input.expected !== now.mode)
+              return yield* new PermissionMode.ConflictError({
+                sessionID: input.sessionID,
+                expected: input.expected,
+                mode: now.mode,
+              })
+            if (input.mode === "bypass" && input.allowBypass === false)
+              return yield* new PermissionMode.BypassInUseError({ sessionID: input.sessionID })
+            // The availability this selection would leave the session with decides it.
+            const refused = yield* unavailable(
+              input.mode,
+              input.allowBypass === undefined ? row : { ...row, allow_bypass: input.allowBypass },
+            )
             if (refused !== undefined) return yield* refused
             // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
             // while the root's folder cannot start still writes default.
-            const inPlan = (yield* inForce(row)).plan
+            const inPlan = now.plan
             const kept = yield* stored(row)
             const armed = row.permission_run !== null
+            const grant =
+              input.allowBypass === undefined || input.allowBypass === (row.allow_bypass === true)
+                ? {}
+                : { allow_bypass: input.allowBypass }
             // A run's selection is always written, to arm its undo or to keep it armed. Any other selection made while a
-            // run's is armed is written too, so that it disarms the undo and the run's end does not overwrite it.
-            const write = input.scope === "run" || armed
+            // run's is armed is written too, so that it disarms the undo and the run's end does not overwrite it. So is
+            // one that changes whether bypass is available.
+            const write = input.scope === "run" || armed || grant.allow_bypass !== undefined
             if ((inPlan ? "plan" : kept) === input.mode && !write) return
             const enter = input.mode === "plan" && !inPlan
             const leave = inPlan && input.mode !== "plan"
@@ -321,6 +340,7 @@ const layer = Layer.effect(
                         sessionID: input.sessionID,
                         mode,
                         source: input.source,
+                        ...grant,
                         ...(input.scope === undefined ? {} : { scope: input.scope }),
                         ...(restore === undefined ? {} : { restore }),
                       },
@@ -352,11 +372,25 @@ const layer = Layer.effect(
       state: Effect.fn("PermissionMode.state")(function* (sessionID) {
         const walked = yield* walk(sessionID)
         const notice = PermissionMode.notice(walked.root.id)
+        // Decided as a selection of the root would decide each mode now.
+        const inputs = {
+          process: host,
+          policy: policy.current(),
+          entries: yield* config.entries(),
+          allowBypass: walked.root.allow_bypass === true,
+        }
+        const decided = PermissionMode.ring.map((mode) => ({ mode, refused: PermissionMode.availability(mode, inputs) }))
         return {
           mode: walked.mode,
           root: walked.root.id,
           allow_bypass: walked.root.allow_bypass === true,
           ...(notice === undefined ? {} : { notice }),
+          available: decided.filter((entry) => entry.refused === undefined).map((entry) => entry.mode),
+          unavailable: decided.flatMap((entry) =>
+            entry.refused === undefined
+              ? []
+              : [{ mode: entry.mode, reason: entry.refused.reason, message: entry.refused.message }],
+          ),
         }
       }),
     })

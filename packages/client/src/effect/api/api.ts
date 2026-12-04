@@ -391,9 +391,29 @@ export type SessionCreateInput = {
   readonly location?: Location.PublicRef | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
+  readonly permission_mode?: Permission.Mode | undefined
+  readonly allow_bypass?: boolean | undefined
 }
 export type SessionCreateOutput = Session.Info
 export type SessionCreateOperation<E = never> = (input?: SessionCreateInput) => Effect.Effect<SessionCreateOutput, E>
+
+export type SessionPermissionModeGetInput = { readonly sessionID: Session.ID }
+export type SessionPermissionModeGetOutput = Permission.ModeState
+export type SessionPermissionModeGetOperation<E = never> = (
+  input: SessionPermissionModeGetInput,
+) => Effect.Effect<SessionPermissionModeGetOutput, E>
+
+export type SessionPermissionModeSetInput = {
+  readonly sessionID: Session.ID
+  readonly mode: Permission.Mode
+  readonly allow_bypass?: boolean | undefined
+  readonly expected?: Permission.Mode | undefined
+  readonly scope?: "run" | undefined
+}
+export type SessionPermissionModeSetOutput = Permission.ModeState
+export type SessionPermissionModeSetOperation<E = never> = (
+  input: SessionPermissionModeSetInput,
+) => Effect.Effect<SessionPermissionModeSetOutput, E>
 
 export type SessionImportInput = {
   readonly info: Session.Info
@@ -1917,6 +1937,10 @@ export interface SessionApi<E = never> {
   readonly list: SessionListOperation<E>
   readonly stats: SessionStatsOperation<E>
   readonly create: SessionCreateOperation<E>
+  readonly permissionMode: {
+    readonly get: SessionPermissionModeGetOperation<E>
+    readonly set: SessionPermissionModeSetOperation<E>
+  }
   readonly import: SessionImportOperation<E>
   readonly export: SessionExportOperation<E>
   readonly active: SessionActiveOperation<E>
@@ -2873,6 +2897,7 @@ export type ConfigUpdateInput = {
   readonly shell?: string | null
   readonly output_style?: string | null
   readonly language?: string | null
+  readonly permission_mode?: Permission.Mode | null
   readonly memory?: { readonly enabled?: boolean | null }
 }
 export type ConfigUpdateOutput = void

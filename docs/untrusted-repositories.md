@@ -2814,7 +2814,14 @@ runs" is a permission.
   `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
   in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
   is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
-  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`). Whether bypass is available
+  to a session has no config key at all: only the `allow_bypass` field of `POST /api/session` and of
+  `POST /api/session/:sessionID/permission-mode` sets it, and a project's or the person's `orbit.json` that writes
+  `session.allow_bypass` or `session.permission_mode` changes nothing ("no config key sets allow_bypass" in
+  `packages/server/test/session-create-mode.test.ts`). The API and the SDK hosts set a mode through those two routes
+  (the effect host creates through `Session.create`), and each makes the core's one availability check; a subagent
+  session cannot set its own (class 12;
+  `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
 - The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
   is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
   folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in

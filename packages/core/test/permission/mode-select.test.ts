@@ -364,7 +364,13 @@ describe("PermissionMode: select, resolve and state", () => {
         const created = yield* sessions.create({ location: setup.location, permissionMode: "bypass" })
         const child = yield* sessions.create({ parentID: created.id })
         const service = yield* modes(child.id)
-        expect(yield* service.state(child.id)).toEqual({ mode: "bypass", root: created.id, allow_bypass: true })
+        expect(yield* service.state(child.id)).toEqual({
+          mode: "bypass",
+          root: created.id,
+          allow_bypass: true,
+          available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+          unavailable: [{ mode: "auto", reason: "unsupported", message: expect.any(String) }],
+        })
         expect(yield* service.resolve(child.id)).toEqual({
           root: created.id,
           rootMode: "bypass",

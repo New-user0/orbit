@@ -217,6 +217,8 @@ export const Patch = Schema.Struct({
   shell: Schema.optionalKey(Schema.NullOr(Schema.String)),
   output_style: Schema.optionalKey(Schema.NullOr(Schema.String)),
   language: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  // The mode new sessions start in, as `permission_mode` in the person's own config. Null removes it.
+  permission_mode: Schema.optionalKey(Schema.NullOr(Permission.Mode)),
   memory: Schema.optionalKey(
     Schema.Struct({
       enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),

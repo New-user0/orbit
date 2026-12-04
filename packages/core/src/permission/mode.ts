@@ -132,6 +132,29 @@ export class ChildError extends Schema.TaggedError<ChildError>()("PermissionMode
   }
 }
 
+/** A selection that named the mode it expected to replace, made while the session was in another one. */
+export class ConflictError extends Schema.TaggedError<ConflictError>()("PermissionMode.ConflictError", {
+  sessionID: SessionSchema.ID,
+  expected: Permission.Mode,
+  mode: Permission.Mode,
+}) {
+  override get message() {
+    return `Session ${this.sessionID} is in the ${this.mode} permission mode, not ${this.expected}`
+  }
+}
+
+/** A selection that would keep the session in bypass while taking bypass away from it. */
+export class BypassInUseError extends Schema.TaggedError<BypassInUseError>()("PermissionMode.BypassInUseError", {
+  sessionID: SessionSchema.ID,
+}) {
+  override get message() {
+    return `Session ${this.sessionID} cannot stay in the bypass permission mode without bypass being available to it`
+  }
+}
+
+/** Every mode, in the order a client cycles through them, as `state` lists them. */
+export const ring: ReadonlyArray<Permission.Mode> = ["default", "accept-edits", "plan", "bypass", "auto", "dont-ask"]
+
 /** The mode a new top-level session starts in, and who chose it. */
 export interface Start {
   readonly mode: Permission.Mode
@@ -152,13 +175,18 @@ export interface Interface {
   /**
    * Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. With scope
    * "run" the selection lasts until the end of the session's busy period that follows it, when the server undoes it.
+   * `allowBypass` makes bypass available to the session, or takes it away, with the selection. `expected` is the mode
+   * the selection replaces: when the session is in another one, nothing changes. Every check is made under the
+   * session's lock, before anything is written.
    */
   readonly select: (input: {
     readonly sessionID: SessionSchema.ID
     readonly mode: Permission.Mode
     readonly source: Permission.ModeSource
     readonly scope?: "run"
-  }) => Effect.Effect<void, NotFoundError | ChildError | UnavailableError>
+    readonly allowBypass?: boolean
+    readonly expected?: Permission.Mode
+  }) => Effect.Effect<void, NotFoundError | ChildError | ConflictError | BypassInUseError | UnavailableError>
   /** The mode in force for any session, read now: its top-level session's. */
   readonly resolve: (sessionID: SessionSchema.ID) => Effect.Effect<Resolved, NotFoundError>
   readonly state: (sessionID: SessionSchema.ID) => Effect.Effect<Permission.ModeState, NotFoundError>
