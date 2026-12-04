@@ -103,6 +103,7 @@ const cases: ReadonlyArray<readonly [NodeJS.Platform, string, boolean]> = [
   ["linux", "/sys/kernel/tracing/instances/trace_pipe", false],
   ["linux", "/sys/kernel/tracing/instances/foo/bar/trace_pipe", false],
   ["linux", "/sys/kernel/tracing/per_cpu/cpux/trace_pipe", false],
+  ["linux", "/sys/kernel/tracing/per_cpu/cpu/trace_pipe", false],
   ["linux", "/sys/kernel/tracing/trace_pipe.bak", false],
   ["linux", "/home/me/sys/kernel/tracing/trace_pipe", false],
   ["linux", "/proc/kmsg.bak", false],

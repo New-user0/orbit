@@ -1772,6 +1772,21 @@ describe("PatchTool hunk order", () => {
       before: ["keep me\n", "keep me\ntwo\n"],
     },
     {
+      // The update leaves the BOM in the pending text, so the add over it keeps the BOM and shows the text without it.
+      name: "an update of a file with a BOM, then an add over it, keeps the BOM",
+      files: { "t.txt": "﻿keep me\ntwo\n" },
+      patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Add File: t.txt\n+new"),
+      expected: { "t.txt": "﻿new\n" },
+      before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+    },
+    {
+      name: "an update of a file with a BOM, then a delete of it, shows the updated text removed without the BOM",
+      files: { "t.txt": "﻿keep me\ntwo\n" },
+      patch: patch("*** Update File: t.txt\n@@\n-two\n+TWO", "*** Delete File: t.txt"),
+      expected: { "t.txt": undefined },
+      before: ["keep me\ntwo\n", "keep me\nTWO\n"],
+    },
+    {
       name: "a delete of a, then an update of a, is refused",
       files: { "a.txt": "a1\na2\n" },
       patch: patch("*** Delete File: a.txt", "*** Update File: a.txt\n@@\n-a2\n+A2"),

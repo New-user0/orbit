@@ -319,7 +319,11 @@ describe("QuestionTool", () => {
       }
       expect(find(schema, "questions")).toMatchObject({ minItems: 1, maxItems: 4, description: "Questions to ask (1-4)" })
       expect(find(schema, "options")).toMatchObject({ minItems: 2, maxItems: 4, description: "Available choices (2-4)" })
-      expect(find(schema, "preview")).toMatchObject({ type: "string", description: expect.stringContaining("markdown") })
+      // The preview's description names the field by the name the model is shown.
+      expect(find(schema, "preview")).toMatchObject({
+        type: "string",
+        description: expect.stringMatching(/markdown.*ignored when multiSelect is true/),
+      })
       expect(find(schema, "multiSelect")).toMatchObject({ description: "Allow selecting multiple choices" })
       expect(JSON.stringify(schema)).not.toMatch(/"required":\[[^\]]*"preview"/)
     }),
