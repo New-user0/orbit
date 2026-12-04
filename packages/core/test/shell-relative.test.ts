@@ -146,9 +146,20 @@ describe("ShellSelect answers only an absolute program", () => {
     },
   )
 
-  // One log line for the server, however many Locations it builds, and none for an absolute path (class 7).
+  // An absolute name is used only when it is a file there: a folder, or a file that is not there, is passed over for the
+  // platform's default shell, as an unset one is.
+  test("an absolute shell that is not a file is not used", async () => {
+    const names = [path.join(session, "tools"), path.join(session, "missing", "bash")]
+    ShellSelect.resolve.reset()
+    const answers = names.map((config) => ShellSelect.resolve({ priority: "config" }, config))
+    expect(answers.map((answer) => names.includes(answer))).toEqual([false, false])
+    expect(answers.map((answer) => FSUtil.fullyAbsolute(answer) || answer === "cmd.exe")).toEqual([true, true])
+  })
+
+  // One log line for the server, however many Locations it builds, and none for an absolute path or an unset one
+  // (class 7).
   test("a Git Bash path that is not absolute is refused with one log line", async () => {
-    const lines = (gitbash: string) =>
+    const lines = (gitbash: string | undefined) =>
       Effect.gen(function* () {
         const said: string[] = []
         const logger = Logger.make((entry) => {
@@ -178,5 +189,7 @@ describe("ShellSelect answers only an absolute program", () => {
       "ignoring windows.gitbash: not an absolute path",
     ])
     expect(await Effect.runPromise(lines(absolute))).toEqual([])
+    expect(await Effect.runPromise(lines(undefined))).toEqual([])
+    expect(await Effect.runPromise(lines(""))).toEqual([])
   })
 })

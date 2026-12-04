@@ -1,7 +1,7 @@
 import path from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { expect, test } from "bun:test"
-import { Effect, Logger } from "effect"
+import { Cause, Effect, Exit, Logger } from "effect"
 import { Commands } from "../src/commands/commands"
 import { Env } from "../src/env"
 import { Runtime } from "../src/framework/runtime"
@@ -238,6 +238,30 @@ test("orb locates every variable before a command runs, and logs each name it le
     read: [Object.fromEntries(names.map((name) => [name, undefined]))],
     said: ignored(...names),
   })
+})
+
+// Runtime.run installs the CA bundles and client certificates (Network.install) for every command, and only once the
+// variables are located, so a relative ORBIT_CA_CERTS is read from the folder orb started in. The bundle named here is
+// not there, so Network.install stops the command before its handler runs and names the file it looked for, which
+// shows both that it ran and what it was handed; it changes nothing global when it stops.
+test("orb installs the CA bundles before a command runs, from the names it located", async () => {
+  const before = process.env.ORBIT_CA_CERTS
+  const handled: string[] = []
+  const load = async () => ({ default: () => Effect.sync(() => void handled.push("doctor")) })
+  process.env.ORBIT_CA_CERTS = "missing-ca.pem"
+  const exit = await Effect.runPromise(
+    Runtime.run(Commands, Runtime.handlers(Commands.commands.doctor, load), { version: "0.0.0" }, ["doctor"]).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.exit,
+    ),
+  ).finally(() => {
+    if (before === undefined) delete process.env.ORBIT_CA_CERTS
+    else process.env.ORBIT_CA_CERTS = before
+  })
+  expect({ failed: Exit.isFailure(exit), handled }).toEqual({ failed: true, handled: [] })
+  expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "").toContain(
+    `ORBIT_CA_CERTS: ${path.resolve(process.cwd(), "missing-ca.pem")} does not exist`,
+  )
 })
 
 // Class 3 and class 10: each variable read anywhere in Orbit whose name says it names a path, a file, a folder or a
