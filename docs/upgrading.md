@@ -981,8 +981,11 @@ Two changes to the project ID of a git repository:
 - A repository that Orbit had named while it was trusted, and that has since lost its remote or been replaced at the
   same path by another repository, keeps that earlier project while it is untrusted. The sessions made then used to stay
   with that project after you trusted the folder again; they now move to the project the folder gets with the grant, as
-  the sessions of a folder that was named by its path already did (`project-trust-previous.test.ts`, "sessions under a
-  reused stored row follow the grant").
+  the sessions of a folder that was named by its path already did, also when Orbit had opened the folder before its
+  first grant (`project-trust-previous.test.ts`, "sessions under a reused stored row follow the grant"). Such a
+  repository that git cannot name once trusted (no remote and no commit yet) keeps that earlier project after the
+  grant, where it used to go back to the project Orbit had named by its folder before the first grant ("a row from
+  before trust is there: a folder git cannot name keeps the row trust made across the grant").
 
 **Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
 worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
