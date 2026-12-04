@@ -1,7 +1,8 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { Agent } from "@orbit/core/agent"
+import { PermissionMatch } from "@orbit/core/permission/match"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
 import { agentRules } from "../lib/permission-mode-transform"
@@ -263,4 +264,48 @@ describe("permissions-3 test 3: a saved always lifts only the default ask (FU-M2
       }).pipe(Effect.provide(made.stack))
     }),
   )
+})
+
+describe("permissions-3-p1: one list per document, also inside one scope", () => {
+  // A project's `orbit.json` and `orbit.jsonc` are two documents of the same scope, and each is a list of its own, so a
+  // deny of either holds over the other's allow whichever is read first: each document denies one file and allows the
+  // file that the other denies. Control: a file neither names is read. Mutation: key the lists by the scope alone (the
+  // later document's allow then lifts one of the two denies).
+  it.live("a deny of one project document holds over another project document's allow", () =>
+    Effect.gen(function* () {
+      const first = [rule("Read", "one.txt", "deny"), rule("Read", "two.txt", "allow")]
+      const second = [rule("Read", "two.txt", "deny"), rule("Read", "one.txt", "allow")]
+      const made = yield* documents({
+        project: { permissions: first },
+        files: { "repo/orbit.jsonc": JSON.stringify({ permissions: second }) },
+      })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        yield* loaded(session.id, ["build"], [...first, ...second])
+        const read = (resource: string) =>
+          decide({ sessionID: session.id, agent: build, action: "Read", resources: [resource] }).pipe(
+            Effect.map((decided) => decided.effect),
+          )
+        expect({ one: yield* read("one.txt"), two: yield* read("two.txt"), other: yield* read("three.txt") }).toEqual({
+          one: "deny",
+          two: "deny",
+          other: "allow",
+        })
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+
+  // Documents with no path, such as inline content of two scopes, are two lists too: a list is keyed by the scope as well
+  // as the path. Rules with no config origin share the agent's list. Mutation: key the lists by the path alone (the
+  // two documents then share one list).
+  test("documents with no path are told apart by their scope", () => {
+    const at = (scope: string) => ({ source: "config" as const, scope })
+    const lists = PermissionMatch.groups([
+      { ...rule("Read", "*", "deny"), origin: at("user") },
+      { ...rule("Read", "*", "allow"), origin: at("flag") },
+      rule("Read", "x", "allow"),
+    ])
+    expect(lists.map((list) => list.map((item) => item.effect))).toEqual([["deny"], ["allow"], ["allow"]])
+  })
 })

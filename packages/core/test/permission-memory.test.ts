@@ -282,6 +282,32 @@ describe("the memory folder of the project", () => {
     timeout,
   )
 
+  // Each list of rules decides a memory file by its own last rule that allows or denies, and a deny of any list denies
+  // it: the session's deny holds over the agent's own allow of every edit, which decides the file in a session without
+  // that deny (the control). Mutation: take the verdict of the first list that speaks (the agent's allow then decides).
+  it.live(
+    "denies a memory file under the session's deny over the agent's own allow",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l, [{ action: "Edit", resource: "*", effect: "allow" }])
+          yield* insertSession({
+            id: "ses_memory_floor",
+            directory: l.project,
+            agent: probe,
+            permission: [{ action: "Edit", resource: path.join(l.memory, "*"), effect: "deny" }],
+          })
+          return {
+            agent: yield* decide(path.join(l.memory, "other.md")),
+            session: yield* decide(path.join(l.memory, "other.md"), "Edit", probe, "ses_memory_floor"),
+          }
+        }).pipe(provide(l))
+        expect(out).toEqual({ agent: allowEdit, session: { effect: "deny", stage: "Edit" } })
+      }),
+    timeout,
+  )
+
   // A mode is not a rule of the person's: the reference lets plan mode write memory, so Plan's deny of every edit does
   // not stop a memory write, while it still stops a project file.
   it.live(

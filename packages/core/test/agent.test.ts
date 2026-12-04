@@ -513,4 +513,22 @@ describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)",
     })
     expect(marked).not.toEqual(unmarked)
   })
+
+  // An allow that `placeMemory` already placed is kept as it is when the rules are placed again, and a mark keeps the
+  // source of the rule it is put on. Mutations: place a placed allow again (it then names the other folder); mark every
+  // rule as Orbit's built-in one.
+  test("placing twice changes nothing, and a mark keeps the source of its rule", () => {
+    const placed = Agent.placeMemory(Agent.memory(global), [memoryFolder])
+    const other = { folder: "/data/memory/other", real: "/data/memory/other" }
+    const written = {
+      action: "Bash",
+      resource: "*",
+      effect: "ask" as const,
+      origin: { source: "config" as const, scope: "user", document: "/config/orbit.json" },
+    }
+    expect({ placed: Agent.placeMemory(placed, [other]), source: Agent.modeRule(written).origin?.source }).toEqual({
+      placed,
+      source: "config",
+    })
+  })
 })

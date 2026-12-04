@@ -1,4 +1,5 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import path from "path"
 import { Effect, Exit, Layer } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
@@ -16,6 +17,7 @@ import {
   evaluateHook,
   loaded,
   originOf,
+  plan,
   rule,
   saveAlways,
   slashed,
@@ -302,6 +304,47 @@ describe("permissions-3-p1: the stage of an answer that a lift or a mode gave", 
           lifted: { effect: "allow", stage: "mode" },
           refused: { effect: "deny", stage: "mode" },
           denied: false,
+        })
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+})
+
+describe("permissions-3-p1: the rule behind a question nobody wrote", () => {
+  // At the default stage `check` names the rule that asked, when a rule did: the built-in `external_directory * ask` for
+  // a folder outside the project, and Plan's `Bash * ask`, the mode's. Plan's ask stays the mode's under bypass, which
+  // lifts only a question nobody wrote (2.2), so the command is still asked. Mutations: end the combine with the
+  // fallthrough in place of an ask that an allow may lift (both rules then read as no rule, and bypass lifts Plan's
+  // ask); name no rule at the default stage (both rules read as no rule).
+  it.live("the default folder question and Plan's command ask each name their rule, and bypass does not lift the mode's", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ beside: ["outside"] })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location, allowBypass: true })
+        yield* loaded(session.id, ["build", "plan"], [])
+        const traits = { readOnly: false, requiresUserInteraction: false, mcp: false }
+        const seen = (result: CheckResult) => ({
+          effect: result.effect,
+          stage: result.stage,
+          mark: originOf(result.rule)?.mark,
+        })
+        const folder = yield* check({
+          sessionID: session.id,
+          agent: build,
+          action: "external_directory",
+          resources: [path.join(made.root, "outside", "*")],
+          traits,
+        })
+        const command = (resource: string) =>
+          check({ sessionID: session.id, agent: plan, action: "Bash", resources: [resource], traits })
+        const before = yield* command("ls")
+        yield* select(session.id, "bypass")
+        const bypassed = yield* command("ls -a")
+        expect({ folder: seen(folder), command: seen(before), bypassed: seen(bypassed) }).toEqual({
+          folder: { effect: "ask", stage: "default", mark: "default-ask" },
+          command: { effect: "ask", stage: "default", mark: "mode" },
+          bypassed: { effect: "ask", stage: "default", mark: "mode" },
         })
       }).pipe(Effect.provide(made.stack))
     }),
