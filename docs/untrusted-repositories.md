@@ -1012,7 +1012,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   fork names its source), so it names a folder only when it is `ses_` and letters, digits and underscores (class 5): any
   other ID gives no folder, no section of the baseline, no allow and no removal, and making the folder says so once, with
   the characters of the ID that act on a terminal written out (class 9). A link where the folder should be is logged and
-  left alone. A deletion first `lstat`s the temporary folder and its `sessions` folder (each a folder and not a link, and
+  left alone, and so is anything but the user's own folder at the temporary folder or at its `sessions` folder: making
+  the folder asks `SessionScratchpad.foreignFolder` first, as a deletion does. A deletion first `lstat`s the temporary
+  folder and its `sessions` folder (each a folder and not a link, and
   off Windows the user's own, by `SessionScratchpad.foreignFolder`) and then the session's folder (a folder and not a
   link); otherwise nothing is removed and one warning names the folder (classes 3 and 4: the system's temporary folder
   is shared off Windows, so Orbit's folder there is `orbit-<uid>`, made with mode 0700, and only the shared base is
@@ -1024,8 +1026,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `test/session-scratchpad.test.ts` (the hostile IDs as the ID, the parent and the fork source, each with a marker where the
   ID would name a folder, and a control; "a scratchpad remove does not follow a link at the sessions folder or at a
   session folder", with a link at the temporary folder, at `sessions` and at a session's folder, each with a marker
-  behind it), `packages/util/test/global.test.ts` ("the temp root is private to the user" and "a link at the per-user
-  root is not adopted as the root"), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
+  behind it; "makes no folder below ... at the temporary folder / at the folder of sessions", with a link to a folder
+  elsewhere, a link that leads nowhere, a file and, as the control, nothing there), `packages/util/test/global.test.ts`
+  ("the temp root is private to the user", "a link at the per-user root is not adopted as the root" and "starts with
+  ... at the temporary folder's name"), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
   the links and the Windows spellings, with the plain file in the folder as the control),
   `test/session-scratchpad-baseline.test.ts` and the `scratchpad` rows of `test/session-runner.test.ts`.
 - The memory folder (`MemoryStore`, `packages/core/src/memory/store.ts`): `<data>/memory/<project ID>`, or the folder
@@ -2247,21 +2251,32 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
 - Every other refusal that can name a folder a person's shell need not be in says how to trust that folder with the same
   words (`trustCommand` and `untrustedMessage` in `packages/util/src/trust-advice.ts`): the server's
   `UntrustedFolderError` for work refused in a folder, such as a session created in or moved to another one, ACP's for
-  the folder an editor opens, and the session move tool's for its destination. Proof:
-  `packages/util/test/trust-advice.test.ts` (a plain name, a name with a space and a name with a terminal escape),
-  `packages/server/test/trust-error.test.ts`, `packages/cli/test/acp/trust-first.test.ts` 'the refusal of an editor's
-  folder with a plain name / with a name with a terminal escape names it in its advice only when it is safe to paste'
-  and `packages/core/test/plugin/move-spellings.test.ts` (the destination's name, quoted off Windows and not quotable on
-  Windows).
+  the folder an editor opens, the session move tool's for its destination, VS Code's notes for its chat's folder (the
+  editor's, built on the client), and the refusal of a call that a PreToolUse hook would judge while the session's
+  project folder is not trusted. Proof: `packages/util/test/trust-advice.test.ts` (a plain name, a name with a space
+  and a name with a terminal escape), `packages/server/test/trust-error.test.ts`,
+  `packages/cli/test/acp/trust-first.test.ts` 'the refusal of an editor's folder with a plain name / with a name with a
+  terminal escape names it in its advice only when it is safe to paste', `packages/core/test/plugin/move-spellings.test.ts`
+  (the destination's name, quoted off Windows and not quotable on Windows), `packages/vscode/test/trust-first.test.ts`
+  'the notes for a folder that is not trusted name it in their advice' (a plain name, and a name no quoting makes safe on
+  each platform) and `packages/core/test/plugin/lifecycle-hooks-untrusted.test.ts` 'the refusal of an untrusted guard
+  names the project folder' (a plain name and a name with a terminal escape). The class is closed by construction:
+  `packages/util/test/trust-advice.test.ts` 'no source gives a bare orb trust for a folder a person's shell need not be
+  in' lists every bare `orb trust` left in the sources with its reason (the start folder of a CLI command, the Mini's own
+  folder, "run `orb trust` in it" after a named folder, and the words to type), so a new one fails it.
 - Orbit's temporary folder is named for one user: the system's temporary folder is shared off Windows, so Orbit's folder
   there is `orbit-<uid>`, made with mode 0700 when Orbit creates it, and only the shared base is resolved through links,
   so the path Orbit reports is the per-user name (`packages/util/src/global.ts`; proof:
   `packages/util/test/global.test.ts` 'the temp root is private to the user' and 'a link at the per-user root is not
-  adopted as the root', which checks the reported path). Orbit still creates and writes under that name, as the
-  reference does, when a link or another user's folder is already there; such a folder is refused before any recursive
-  removal (`SessionScratchpad.foreignFolder`, proof: `packages/core/test/session-scratchpad.test.ts` 'a scratchpad
-  remove does not follow a link at the sessions folder or at a session folder' and, off Windows, 'a folder on the way
-  that is another user's is refused').
+  adopted as the root', which checks the reported path). Whatever another user puts at that name first costs only that
+  folder: Orbit starts with a file, a link to a folder, a file or nowhere, or a link to itself there, or with a temporary
+  folder that cannot be made, and logs one warning that names it (proof: `packages/util/test/global.test.ts` 'starts
+  with ... at the temporary folder's name', with nothing there as the control, and 'starts when the temporary folder
+  cannot be made, keeping its spelling'). Every use then asks whether the folder is the user's own and refuses anything
+  else: making a session's scratchpad and removing it (`SessionScratchpad.foreignFolder`, proof:
+  `packages/core/test/session-scratchpad.test.ts` 'makes no folder below ... at the temporary folder / at the folder of
+  sessions', 'a scratchpad remove does not follow a link at the sessions folder or at a session folder' and, off
+  Windows, 'a folder on the way that is another user's is refused'), the retention sweep and `fs.write` (below).
 - No layer below `Global` resolves that folder through a link again (class 4). `Agent` writes Orbit's own allows for the
   temporary folder and the scratchpads for the folder as named, and `Permission` does not respell a place a link at it
   leads to as a place in it, for the person's rules either, so a link planted at `<tmp>/orbit-<uid>` makes no file where

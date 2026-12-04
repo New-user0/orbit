@@ -974,12 +974,16 @@ your own config.
 On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
 system's temporary folder, where `<uid>` is your user ID, and Orbit creates it readable by you only. Before, it was
 `orbit`, which every user of the machine shared. Only the system's temporary folder is resolved through links, so the
-path Orbit reports is the per-user name. Orbit still creates that folder and writes under that name as it did before,
-even when a link or another user's folder is already there; such a folder is refused only before a removal. A session's
-scratchpad is removed with the session only when the temporary folder, its `sessions` folder and the scratchpad itself
-are real folders, not links, and on Linux and macOS the first two are yours; otherwise the scratchpad stays and the
-server logs one warning that names the folder. The idle-session cleanup checks the temporary folder and its `sessions`
-folder the same way before it removes any scratchpad. Windows keeps `orbit` under your own temporary folder.
+path Orbit reports is the per-user name. When something other than your own folder stands at that name, such as a
+file, a link or another user's folder, or when the folder cannot be made, Orbit still starts and logs one warning that
+names the folder. Before, a file or a link that leads nowhere there stopped every `orb` command, the server and the
+terminal UI at startup. Orbit then keeps no scratchpad there: a session's scratchpad is made only when the temporary
+folder and its `sessions` folder are real folders, not links, and on Linux and macOS yours; otherwise the session runs
+without one and the server logs one warning that names the folder. A session's scratchpad is removed with the session
+only when the temporary folder, its `sessions` folder and the scratchpad itself are real folders, not links, and on
+Linux and macOS the first two are yours; otherwise the scratchpad stays and the server logs one warning that names the
+folder. The idle-session cleanup checks the temporary folder and its `sessions` folder the same way before it removes
+any scratchpad. Windows keeps `orbit` under your own temporary folder.
 
 Orbit's own allows for that folder, which let an agent reach it and edit in a session's scratchpad without a question,
 are written for the folder as it is named and no longer for wherever a link at that name leads, and a rule you write for
@@ -2606,12 +2610,16 @@ names the folder instead, which trusts the same folder.
 
 The refusals that every client shows for a folder the server checks now name the folder in the same way: work refused
 in a folder that is not trusted, such as a session created in or moved to another folder, a folder an editor opens
-through ACP, and the session move tool's refusal of its destination. Before, each said a bare `orb trust`, which trusts
-the folder your shell is in. A home directory or a filesystem root that an editor opens through ACP now gets the
-refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of `orb trust`.
+through ACP, and the session move tool's refusal of its destination. So do the VS Code chat's notes when its folder,
+which is the editor's, is not trusted, and the refusal of a tool call that a PreToolUse hook would judge while the
+session's project folder is not trusted, which also still names `/trust` and `--trust`. Before, each said a bare
+`orb trust`, which trusts the folder your shell is in. A home directory or a filesystem root that an editor opens
+through ACP now gets the refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of
+`orb trust`.
 
 **Affects:** people who run a session from a folder other than its own, or import one into another folder, editors
-that open a folder through ACP, and clients that show the server's refusal text.
+that open a folder through ACP, VS Code users with more than one folder open, and clients that show the server's
+refusal text.
 
 **What to do:** Nothing.
 
