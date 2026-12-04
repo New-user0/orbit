@@ -265,13 +265,16 @@ const layer = Layer.effect(
                     Effect.andThen(require(input.sessionID)),
                   )
                 : found
-            const now = yield* inForce(row)
-            // Compared with the mode a read of the state gives, which is what a client that sends it has seen.
-            if (input.expected !== undefined && input.expected !== now.mode)
+            // Compared with the mode a read of the state gives, which is what a client that sends it has seen. Read before
+            // the availability check only for that comparison: otherwise a refused selection reads nothing more, and one
+            // that passes reads the mode in force after its check, as close to its write as it can.
+            const seen =
+              input.expected === undefined ? undefined : { expected: input.expected, now: yield* inForce(row) }
+            if (seen !== undefined && seen.expected !== seen.now.mode)
               return yield* new PermissionMode.ConflictError({
                 sessionID: input.sessionID,
-                expected: input.expected,
-                mode: now.mode,
+                expected: seen.expected,
+                mode: seen.now.mode,
               })
             if (input.mode === "bypass" && input.allowBypass === false)
               return yield* new PermissionMode.BypassInUseError({ sessionID: input.sessionID })
@@ -283,7 +286,7 @@ const layer = Layer.effect(
             if (refused !== undefined) return yield* refused
             // Compared with what the row records, not with a narrowed read: selecting default over a kept accept-edits
             // while the root's folder cannot start still writes default.
-            const inPlan = now.plan
+            const inPlan = (seen?.now ?? (yield* inForce(row))).plan
             const kept = yield* stored(row)
             const armed = row.permission_run !== null
             const grant =
