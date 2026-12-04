@@ -448,3 +448,35 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
+- cli `standalone.test.ts` 'the error of a standalone server that exits before it is ready and says why names its exit
+  and output' and '... writes an escape sequence names its exit and output' (30.0 s each, against their 30 s limit) and
+  `server-process.test.ts` 'a private server started with the retention switch forks no schedule, and one without it
+  does' (96.6 s, against its 60 s limit), with an unhandled error in `settings-flag.test.ts` (a `powershell.exe`
+  short-path lookup that did not end within 60 s, reported at 13:48:51), in Windows cli 5/6 of run 47346128474 (PR
+  #219). Its runner trace (`trace-windows-cli-5of6`) shows C:, the system disk, saturated from 13:47:45 to 13:51:41
+  UTC: under 5% idle in 235 of those 236 one-second samples (under 1% in 202), a queue of 1 to 5 in 228 of them (at
+  most 13), and only 6.3 MB/s on average. D:, which holds the checkout, TEMP and Bun, stayed over 99% idle in 234 of
+  them, the processor fell below 10% in 93 (lowest 1.6%), and more than 12 GB stayed available. The three rows ended
+  inside that window, at 13:50:33, 13:51:03 and 13:51:43, and the lookup started in it. The trace does not say which
+  process kept C: busy. Each Windows test job now also writes, every 5 s, the eight processes that read and wrote the
+  most bytes in those 5 s and the eight that took the most hard page faults (pages read from disk), with their PIDs
+  (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process trace"), to name that process next time.
+  A process's IO counts every read and write it asks for (files, network and devices), not the disk alone, and leaves
+  out the pages it reads in a hard fault; Windows Defender's scanner shows under its own name, MsMpEng.exe.
+- The first run of that sampler's pull request (run 47356261638, #221) failed three Windows jobs, each while C: was
+  saturated and D: idle: core 2/3 `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the
+  real path' (10.0 s against its 10 s limit, 14:54:31 to 14:54:41, with C: under 5% idle from 14:54:33 to 14:54:38 at
+  34 to 42 MB/s), the same row that failed core 2/3 of run 47350782541; cli 5/6's `settings-flag.test.ts` short-path
+  lookup again (started about 14:54:27, inside a C: stall from 14:54:19 to 14:55:28); and server
+  `trust-grant-install.test.ts` 'a revoke and a second grant ...', whose client requests timed out (27.4 s, ending
+  15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's
+  sampler read the Process performance counters, which never listed a bun process, so it named nothing; the sampler
+  now reads every process's totals directly.
+- Its next run (47362911299) failed cli 3/6 `serializes migration and updates across processes` (30 s limit), the row
+  that failed cli 3/6 of run 47352319948, and cli 2/6 'the start gate > the workers of one run share its slots ...'
+  (60 s limit), each inside a C: stall. In cli 3/6's, from 15:29:25 to 15:30:48 (12.1 MB/s, a queue of up to 17, D:
+  idle, the processor down to 0.5%, 100 page reads a second), the processes the sampler listed (the eight with the
+  most bytes and the eight with the most hard faults) together read and wrote 0.5 MB/s and took 5 hard faults a second:
+  no process's own reads, writes or hard faults account for that C: traffic. In cli 2/6's, from 15:34:58 to 15:37:04,
+  two bun test processes read and wrote about 11 and 8 MB/s and MsMpEng.exe read 2.1 MB/s, while D: moved 5.3 MB/s, so
+  the trace does not say which of those bytes went to C:.
