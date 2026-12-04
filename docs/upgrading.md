@@ -3271,6 +3271,56 @@ takes `permissionMode` and `allowBypass` for a top-level session and can fail wi
 
 **What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
 
+### A mode selected for one run is undone by the server when the run's work ends
+
+`PermissionMode.select` takes `scope: "run"`: the selection holds for the session's busy period that is running when
+it is made, or else the next one to start, and the server puts back the mode and bypass availability the session had
+before. When the run's selections, the first or one sent again during the busy period, left the session on the other
+side of plan from where it was, the undo first switches back to the agent the session ran as when the run first
+selected. It does not when an agent switch by another client or a plan tool came after the run's latest selection, or
+when such a switch was the first one after the run selected and the session had no agent of its own, since that switch
+does not say which agent the session ran as.
+A selection that enters or leaves plan now names in its agent switch the agent the session ran as, even when the
+session had no agent of its own and ran as the configured default. The undo is written when that busy period ends,
+whether it finished, failed, the person stopped it, or the server stopped it after its folder was quiet for the
+inactivity limit, and before the session can be seen idle, so a client that waits for idle and then selects the run's
+mode again before its next prompt sets it for that prompt's busy period. Prompts that the busy period's work delivers
+before it ends stay inside it. Sending the run's selection again while one is waiting to be undone keeps the first
+target and belongs to that same busy period, so it is undone with it. A server that shuts down, or stops, before the
+busy period ends keeps the selection until it next starts, and that start undoes every such selection before it
+admits any request or resumes any work: the managed server, `ServerFetch.make` and the SDK host wait for the undo
+(`SessionRestart.revertRuns`) before they serve, and only resuming the claimed work runs in the background. The
+server also records which server process made the run's selection, since a selection ends with its process. A busy
+period that another server process on the same database starts for the session or one of its subagent sessions, such
+as the managed server after the CLI's private server stopped or died, undoes it before that busy period claims that
+session, and a run's selection made
+on another process undoes it before it is recorded in its place; the process that made it keeps it for its own busy
+period. A server without the managed lifecycle never recovers, so when it stops it undoes the selections its own
+process made (`SessionRestart.revertOwnRuns`) and leaves those of other processes alone. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
+it is never overwritten, even when it selects plan or the mode the run already set. The undo puts back only what the
+server allows at the moment it is written, at the busy period's end or at the next server start, decided as starting a
+session decides it. When the server refuses bypass then, because it runs as root without `ORBIT_SANDBOXED`, because the
+managed settings set `disable_bypass_permissions` or a `permission.mode` statement that denies bypass or cannot be read,
+or because a `permission.mode` statement in the config the session's folder reads denies bypass, the undo puts back
+default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off. Lifting
+that reason later puts back neither. The undo reads policy after the folder's config, so a policy change that lands
+while it reads that config decides it too; one that lands after the undo read policy moves the session to default once
+the undo is written, as policy moves any session kept in a mode it turns off. A target of auto is undone to default.
+When the folder's config cannot be read at
+that moment, or does not answer in time, none of its statements applies to the undo, and the server logs one
+line. A run that selects a mode and is
+stopped before it sends any prompt, while the server it selected on keeps running, leaves the selection in place until
+the session's next busy period on that server ends, or until another server process starts one for the session or one
+of its subagent sessions; until then, every prompt to one of its subagent sessions on that server runs in the
+selected mode too.
+
+**Affects:** code built on `@orbit/core` that selects a mode for a headless run, and code that builds the server's
+application layer itself and calls `SessionRestart.resumeSuspendedSessions`.
+
+**What to do:** Nothing. Clients that change a session's mode for one run can pass `scope: "run"`. Code that starts
+recovery itself awaits `SessionRestart.revertRuns` before it serves requests, as the server does; the undo runs once, so
+the resume that follows does not undo it again.
+
 ### An imported session runs under your own rules, mode, model and agents
 
 `orb session import` and `POST /api/experimental/session/import` used to copy a session file's permission rules, agent

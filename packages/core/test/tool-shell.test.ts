@@ -874,7 +874,10 @@ describe("ShellTool conditional process substitution", () => {
               const location = yield* Location.Service
               yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["wait *"] })
               const marker = path.join(directory.active, "marker")
-              const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
+              // Bash can reap a substitution that ends at once and forget it before `wait` asks for it ("pid N is not a
+              // child of this shell", exit 127; seen once on a loaded CI runner). Its process has ended then, so the
+              // command succeeds only when the marker it wrote is there.
+              const command = '[[ -n <(printf reached > marker) ]]; wait "$!" || [[ -s marker ]]'
               const result = yield* runPermissionCommand(registry, command, marker, [reply])
               // Process substitution is beyond what Orbit analyses: the whole input is asked about first, then its
               // fragments, and "always" has nothing to save.
