@@ -20,6 +20,7 @@ import { Plugin } from "../plugin.js"
 import type { PersistentPty } from "../persistent-pty.js"
 import { NotFoundError } from "../session/error.js"
 import { SessionEvent } from "../session/event.js"
+import { SessionRoot } from "../session/root.js"
 import type { SessionSchema } from "../session/schema.js"
 import { SessionTable } from "../session/sql.js"
 import { SessionStore } from "../session/store.js"
@@ -38,8 +39,8 @@ type Row = {
   readonly allow_bypass: boolean | null
 }
 
-// One line per session whose chain is broken, for the life of the process, so that a check at every tool call does not
-// flood the log. A top-level session whose folder's services cannot start is kept here too, by its own ID.
+// One line per top-level session whose folder's services cannot start, for the life of the process, so that a check at
+// every tool call does not flood the log.
 const broken = new Set<string>()
 
 // How much each mode lets through without asking, so a root whose agent is unknown never reads wider than default. Every
@@ -171,29 +172,16 @@ const layer = Layer.effect(
       return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const) }
     })
 
-    // The bound is the depth that subagents are admitted to, so a chain longer than that, or one that loops, was not
-    // written by Orbit and reads as default.
-    const climb = (
-      row: Row,
-      chain: ReadonlyArray<SessionSchema.ID>,
-      limit: number,
-    ): Effect.Effect<{ readonly root: Row; readonly mode: Permission.Mode; readonly chain: typeof chain }> =>
-      Effect.gen(function* () {
-        if (row.parent_id === null) return { root: row, mode: (yield* inForce(row)).mode, chain }
-        const parent = chain.length > limit ? undefined : yield* find(row.parent_id)
-        if (parent !== undefined) return yield* climb(parent, [...chain, parent.id], limit)
-        if (!broken.has(chain[0])) {
-          broken.add(chain[0])
-          yield* Effect.logWarning("session parent chain does not reach a top-level session, read as default", {
-            chain: chain.join(" > "),
-            parent: row.parent_id,
-          })
-        }
-        return { root: row, mode: "default" as const, chain }
-      })
+    // A chain that the walk gives up on (`SessionRoot.of`) was not written by Orbit and reads as default.
     const walk = Effect.fn("PermissionMode.walk")(function* (sessionID: SessionSchema.ID) {
       const row = yield* require(sessionID)
-      return yield* climb(row, [row.id], Config.experimental(yield* config.entries(), "subagent_depth") ?? 1)
+      const walked = yield* SessionRoot.of(
+        row,
+        find,
+        Config.experimental(yield* config.entries(), "subagent_depth") ?? 1,
+      )
+      const mode: Permission.Mode = walked.ended ? (yield* inForce(walked.last)).mode : "default"
+      return { root: walked.last, mode, chain: walked.chain }
     })
 
     // A change of policy reaches this Location as `config.updated` (a managed settings reload publishes it too). Each

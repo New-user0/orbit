@@ -34,30 +34,57 @@ export { Event } from "@orbit/schema/agent"
  * Each rule is marked where it is made (`isOwnFolder`), not recognised by its value, so a rule of the person's with the
  * very same value is the person's. The mark is the rule object itself: an agent that takes the object over by reference
  * keeps it, and a copy of the object, a stored rule or a decoded one does not carry it, so such a copy counts as the
- * person's.
+ * person's. Each is held to its folder in both spellings (`held`).
  */
 export const folders = (
   global: Pick<Global.Interface, "data" | "tmp" | "config">,
   real: Pick<Global.Interface, "data" | "tmp" | "config"> = global,
 ): Info["permissions"] => {
-  const allow = (resource: string) => ({ action: "external_directory", resource, effect: "allow" as const })
-  const toolOutputs = places(global.data, real.data).map((data) => path.join(data, "tool-output"))
-  const rules = [
-    ...places(global.data, real.data).flatMap((data, index) => {
+  const allow = (resource: string, folders: readonly string[]) =>
+    own({ action: "external_directory", resource, effect: "allow" as const }, folders)
+  const data = places(global.data, real.data)
+  const toolOutputs = data.map((data) => path.join(data, "tool-output"))
+  const shellOutputs = data.map((data) => path.join(data, "shell"))
+  const tmp = places(global.tmp, real.tmp)
+  const config = places(global.config, real.config)
+  return [
+    ...data.flatMap((data, index) => {
       // Names every session's saved results until `narrowToolOutput` cuts it to the folder of the session that asks.
-      const output = allow(path.join(toolOutputs[index]!, "*"))
+      const output = allow(path.join(toolOutputs[index]!, "*"), toolOutputs)
       perSession.set(output, { kind: "tool-output", root: toolOutputs[index]!, roots: toolOutputs })
-      return [allow(SHELL_OUTPUT_GLOB(data)), output]
+      return [allow(SHELL_OUTPUT_GLOB(data), shellOutputs), output]
     }),
-    ...places(global.tmp, real.tmp).map((tmp) => allow(path.join(tmp, "*"))),
-    ...places(global.config, real.config).map((config) => allow(path.join(config, "*"))),
+    ...tmp.map((folder) => allow(path.join(folder, "*"), tmp)),
+    ...config.map((folder) => allow(path.join(folder, "*"), config)),
   ]
-  rules.forEach((rule) => orbitOwn.add(rule))
-  return rules
 }
+
+/**
+ * Every allow Orbit writes for a folder, with the folders it is held to. Such an allow is a wildcard, `<folder>/*`, and
+ * a wildcard reads a `\` as a separator, so outside Windows it would also match `<folder>\x`, a folder beside the folder;
+ * and a link inside the folder can lead out of it. `Permission` therefore lets the allow decide a place only when the
+ * place, and every place it leads to, is in one of these folders (class 4). `held` is the only writer, and the allows
+ * of Orbit's own are marked only through `own`, which holds them, so no allow of Orbit's for a folder is without them.
+ */
+const holds = new WeakMap<object, readonly string[]>()
+
+/** Holds `rule`, an allow Orbit writes for a folder, to `folders` (see `holds`) and returns it. */
+export const held = <A extends object>(rule: A, folders: readonly string[]) => {
+  holds.set(rule, folders)
+  return rule
+}
+
+/** The folders that `rule` may decide a place in, when Orbit wrote it for a folder (`held`). */
+export const heldFolders = (rule: object) => holds.get(rule)
 
 const orbitOwn = new WeakSet<object>()
 export const isOwnFolder = (rule: object) => orbitOwn.has(rule)
+
+// Marks an allow of Orbit's own for a folder and holds it to `folders`.
+const own = <A extends object>(rule: A, folders: readonly string[]) => {
+  orbitOwn.add(held(rule, folders))
+  return rule
+}
 
 // A folder reached through a link is decided by where it really leads, so each allow is also written for the real path.
 const places = (spelled: string, leads: string) => (spelled === leads ? [spelled] : [spelled, leads])
@@ -76,16 +103,6 @@ const perSession = new WeakMap<
   { readonly kind: "scratchpad" | "tool-output"; readonly root: string; readonly roots: readonly string[] }
 >()
 
-/** The allows that `narrowScratchpad` and `narrowToolOutput` cut, and the folders of the one session each is for. */
-const narrowed = new WeakMap<object, readonly string[]>()
-
-/**
- * The folders that `rule` allows, when `narrowScratchpad` or `narrowToolOutput` made it: the folder as it is spelled and
- * as it really is. A name is not where a file is: a link inside the folder can point out of it, so `Permission` lets the
- * rule decide only a place whose real path is in one of these folders too (class 4).
- */
-export const narrowedFolders = (rule: object) => narrowed.get(rule)
-
 /**
  * The allow that lets an agent edit in its session's scratchpad without a question, written for each spelling of the
  * temporary folder. It sits next to the allows of `folders`, before the rules of the person, so a deny of theirs still
@@ -97,9 +114,8 @@ export const scratchpad = (
 ): Info["permissions"] => {
   const roots = places(global.tmp, real.tmp).map(scratchpadRoot)
   return roots.map((root) => {
-    const rule = { action: "Edit", resource: path.join(root, "*"), effect: "allow" as const }
+    const rule = own({ action: "Edit", resource: path.join(root, "*"), effect: "allow" as const }, roots)
     perSession.set(rule, { kind: "scratchpad", root, roots })
-    orbitOwn.add(rule)
     return rule
   })
 }
@@ -120,25 +136,25 @@ export const narrowScratchpad = (rules: Info["permissions"], key: string | undef
 export const narrowToolOutput = (rules: Info["permissions"], sessionID: string) =>
   narrow("tool-output", rules, SessionFolder.KEY.test(sessionID) ? sessionID : undefined)
 
+// The cut allow is held to the folder of the one session it is for, as it is spelled and as it really is.
 const narrow = (kind: "scratchpad" | "tool-output", rules: Info["permissions"], key: string | undefined) =>
   rules.flatMap((rule) => {
     const written = perSession.get(rule)
     if (written?.kind !== kind) return [rule]
     if (key === undefined) return []
-    const cut = { ...rule, resource: path.join(written.root, key, "*") }
-    narrowed.set(
-      cut,
-      written.roots.map((root) => path.join(root, key)),
-    )
-    orbitOwn.add(cut)
-    return [cut]
+    return [
+      own(
+        { ...rule, resource: path.join(written.root, key, "*") },
+        written.roots.map((root) => path.join(root, key)),
+      ),
+    ]
   })
 
 /** The allow that `memory` writes, which `placeMemory` turns into the allow for the project's memory folder. */
 const memoryAllows = new WeakSet<object>()
 
-/** The allows that `placeMemory` made, and the real memory folder each is for. */
-const placedMemory = new WeakMap<object, readonly string[]>()
+/** The allows that `placeMemory` made. */
+const placedMemory = new WeakSet<object>()
 
 /**
  * The allow of Orbit's own for the project's memory folder, which the file tools reach without a question. As written it
@@ -147,40 +163,77 @@ const placedMemory = new WeakMap<object, readonly string[]>()
  * `folders`, so an agent that keeps those after a deny of everything, as Explore does, keeps this one too.
  */
 export const memory = (global: Pick<Global.Interface, "data">): Info["permissions"] => {
-  const rule = {
-    action: "external_directory",
-    resource: path.join(global.data, "memory", "*"),
-    effect: "allow" as const,
-  }
+  const folder = path.join(global.data, "memory")
+  const rule = own({ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" as const }, [
+    folder,
+  ])
   memoryAllows.add(rule)
-  orbitOwn.add(rule)
   return [rule]
 }
 
 /**
  * `rules` with each allow that `memory` wrote replaced by allows for each memory folder (the project's, and the roots of
  * agent memory) as it is named and as it really is. The real folder is the only one a call's real place may be in for
- * the allow to decide (`memoryFolders`), so a link inside the folder cannot carry the allow out of it. The order of the
+ * the allow to decide (`heldFolders`), so a link inside the folder cannot carry the allow out of it. The order of the
  * rules is kept.
  */
-export const placeMemory = (
+export const placeMemory = (rules: Info["permissions"], folders: readonly Placed[]) =>
+  place(memoryAllows, rules, folders, placedMemory)
+
+/** Whether `placeMemory` made `rule`: the allow for a memory folder, which the file tools use and the shell does not. */
+export const isMemoryAllow = (rule: object) => placedMemory.has(rule)
+
+/** The allow that `workingDirectories` writes, which `placeWorkingDirectories` turns into the allows for each one. */
+const workingAllows = new WeakSet<object>()
+
+/**
+ * The allow of Orbit's own for the session's working directories (`additional_directories`), which the file tools and
+ * the shell reach without the folder question. As written it names a folder under the data folder that holds nothing and
+ * decides nothing: `Permission` puts the working directories in its place (`placeWorkingDirectories`). It sits next to
+ * the allows of `folders`, after the default question and before the rules of the person, so a deny or an ask of theirs
+ * for a place in a working directory still decides. Being Orbit's own, it never decides a place that a link of an
+ * untrusted project leads out to, and an agent that keeps the `external_directory` allows, as Explore does, keeps it.
+ */
+export const workingDirectories = (global: Pick<Global.Interface, "data">): Info["permissions"] => {
+  const folder = path.join(global.data, "working")
+  const rule = own({ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" as const }, [
+    folder,
+  ])
+  workingAllows.add(rule)
+  return [rule]
+}
+
+/**
+ * `rules` with the allow that `workingDirectories` wrote replaced by allows for each working directory as it is named
+ * and as it really is. The real folder is the only one a call's real place may be in for the allow to decide
+ * (`heldFolders`), so a link inside a working directory that leads out of it is decided by the rules for where it
+ * leads (class 4). The order of the rules is kept.
+ */
+export const placeWorkingDirectories = (rules: Info["permissions"], folders: readonly Placed[]) =>
+  place(workingAllows, rules, folders)
+
+/** A folder an allow is placed for: as it is named, and where it really is. */
+interface Placed {
+  readonly folder: string
+  readonly real: string
+}
+
+const place = (
+  markers: WeakSet<object>,
   rules: Info["permissions"],
-  folders: readonly { readonly folder: string; readonly real: string }[],
+  folders: readonly Placed[],
+  placed?: WeakSet<object>,
 ) =>
   rules.flatMap((rule) => {
-    if (!memoryAllows.has(rule)) return [rule]
+    if (!markers.has(rule)) return [rule]
     return folders.flatMap((folder) =>
-      places(folder.folder, folder.real).map((place) => {
-        const placed = { ...rule, resource: path.join(place, "*") }
-        placedMemory.set(placed, [folder.real])
-        orbitOwn.add(placed)
-        return placed
+      places(folder.folder, folder.real).map((spelling) => {
+        const made = own({ ...rule, resource: path.join(spelling, "*") }, [folder.real])
+        placed?.add(made)
+        return made
       }),
     )
   })
-
-/** The real memory folder that `rule` allows, when `placeMemory` made it. */
-export const memoryFolders = (rule: object) => placedMemory.get(rule)
 
 /**
  * Marks a rule that a mode puts on an agent, such as Plan's deny of every edit, and returns it. The mode decides what the
@@ -266,7 +319,12 @@ const layer = Layer.effect(
       tmp: yield* lead(global.tmp),
       config: yield* lead(global.config),
     }
-    const permissions = [...folders(global, real), ...memory(global), ...scratchpad(global, real)]
+    const permissions = [
+      ...folders(global, real),
+      ...memory(global),
+      ...workingDirectories(global),
+      ...scratchpad(global, real),
+    ]
     const state = State.create<Data, Editor>({
       name: "agent",
       initial: () => ({ agents: new Map() }),

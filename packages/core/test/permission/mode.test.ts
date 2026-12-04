@@ -476,6 +476,38 @@ describe("PermissionMode: children and the root", () => {
     }),
   )
 
+  // Added by the test gate of permissions-6-p1. With no `experimental.subagent_depth`, a subagent is admitted one level
+  // below its root, so the walk (`SessionRoot.of`) reaches the root from a child and gives up on a session one level
+  // deeper, which reads as default. The chain names the sessions walked, from the one asked about up. Mutations: a
+  // default depth other than one (the deeper session reads the root's mode); a chain of the asking session alone.
+  it.live("the default depth reaches the root from a child and gives up one level deeper", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { db } = yield* Database.Service
+        const root = yield* sessions.create({ location: setup.location, permissionMode: "accept-edits" })
+        const child = yield* sessions.create({ parentID: root.id })
+        // Written into the database, since no subagent starts that deep.
+        const deeper = yield* sessions.create({ location: setup.location })
+        yield* db
+          .update(SessionTable)
+          .set({ parent_id: child.id })
+          .where(eq(SessionTable.id, deeper.id))
+          .run()
+          .pipe(Effect.orDie)
+        const service = yield* modes(child.id)
+        expect({
+          child: yield* service.resolve(child.id),
+          deeper: yield* logged([], service.resolve(deeper.id)),
+        }).toEqual({
+          child: { root: root.id, rootMode: "accept-edits", chain: [child.id, root.id] },
+          deeper: { root: child.id, rootMode: "default", chain: [deeper.id, child.id] },
+        })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   // T12, forced timing: the select and the child's creation start at the same moment, every round.
   it.live("a select and a create of a child in the same tick agree", () =>
     Effect.gen(function* () {
