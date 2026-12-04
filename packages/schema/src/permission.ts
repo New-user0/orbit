@@ -23,6 +23,13 @@ export const Source = Schema.Union([
 ]).annotate({ identifier: "Permission.Source" })
 export type Source = typeof Source.Type
 
+export const Mode = Schema.Literals(["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"]).annotate({
+  identifier: "Permission.Mode",
+  description:
+    "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide",
+})
+export type Mode = typeof Mode.Type
+
 const RequestFields = {
   sessionID: SessionID,
   action: Schema.String,
@@ -34,6 +41,9 @@ const RequestFields = {
   // Set on an Edit or Write question: a person may answer it once with their own version of the file instead of the
   // proposal. The server keeps the text it read, so the reply carries only the new content.
   revisable: Schema.Boolean.pipe(optional),
+  // The mode the session was in when the question was asked. A server older than this field leaves it out, and a client
+  // reads its absence as not known, never as a mode.
+  mode: Mode.pipe(optional),
 }
 
 export const Request = Schema.Struct({
@@ -42,12 +52,37 @@ export const Request = Schema.Struct({
 }).annotate({ identifier: "Permission.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 
-export const Mode = Schema.Literals(["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"]).annotate({
-  identifier: "Permission.Mode",
+export const ModeSource = Schema.Literals(["create", "config", "api", "tool", "policy", "revert"]).annotate({
+  identifier: "Permission.ModeSource",
   description:
-    "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide",
+    "Who selected a permission mode: the request that created the session, the config it started from, a client, a tool, organization policy, or the server undoing a run's selection",
 })
-export type Mode = typeof Mode.Type
+export type ModeSource = typeof ModeSource.Type
+
+/**
+ * A mode that cannot be used now. `reason` is `environment`, `managed`, `not_allowed` or `unsupported` today; it decodes
+ * as any string, so a reason added by a newer server still reaches an older client. `message` is the server's own text.
+ */
+export class ModeUnavailableError extends Schema.TaggedError<ModeUnavailableError>()(
+  "PermissionMode.UnavailableError",
+  {
+    mode: Mode,
+    reason: Schema.String,
+    message: Schema.String,
+  },
+) {}
+
+export const ModeState = Schema.Struct({
+  /** The mode in force: the root session's, and plan while the root runs as the plan agent. */
+  mode: Mode,
+  /** The top-level session whose mode applies. */
+  root: SessionID,
+  /** Whether bypass may be selected for the session. */
+  allow_bypass: Schema.Boolean,
+  /** Set when the configured starting mode could not be used, so the session started in default. */
+  notice: Schema.String.pipe(optional),
+}).annotate({ identifier: "Permission.ModeState" })
+export interface ModeState extends Schema.Schema.Type<typeof ModeState> {}
 
 export const Reply = Schema.Literals(["once", "always", "reject"]).annotate({ identifier: "Permission.Reply" })
 export type Reply = typeof Reply.Type

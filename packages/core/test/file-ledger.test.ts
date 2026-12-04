@@ -17,6 +17,10 @@ import { it } from "./lib/effect"
 const sessionID = Session.ID.make("ses_file_ledger_test")
 const other = Session.ID.make("ses_file_ledger_other")
 
+// What a read does with the marks: ask whether it repeats the last read, then store its own mark.
+const readMark = (ledger: FileLedger.Interface, ...mark: Parameters<FileLedger.Interface["repeat"]>) =>
+  ledger.repeat(...mark).pipe(Effect.tap(() => ledger.markRead(...mark)))
+
 const message = (exit: Exit.Exit<void, { readonly message: string }>) =>
   Exit.isFailure(exit) ? exit.cause.toString() : "ok"
 
@@ -121,16 +125,75 @@ describe("FileLedger", () => {
     Effect.gen(function* () {
       const ledger = yield* FileLedger.Service
       const file = path.join("some", "marked.ts")
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBe(false)
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBe(true)
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBe(true)
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "b")).toBe(false)
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "b")).toBe(true)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "b")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "b")).toBe(true)
       // Another range, file or session has its own mark.
-      expect(yield* ledger.markRead(sessionID, file, "5:10", "b")).toBe(false)
-      expect(yield* ledger.markRead(sessionID, path.join("some", "other.ts"), "1:default", "b")).toBe(false)
-      expect(yield* ledger.markRead(other, file, "1:default", "b")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, file, "5:10", "b")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, path.join("some", "other.ts"), "1:default", "b")).toBe(false)
+      expect(yield* readMark(ledger, other, file, "1:default", "b")).toBe(false)
     }).pipe(Effect.provide(ledgerLayer)),
+  )
+
+  // FU-M3-080 (a): asking whether a read repeats the last one must store nothing, so a read whose result is dropped after
+  // it asked leaves no mark behind; only `markRead`, the read's last step, stores one.
+  it.live("repeat answers without storing; markRead stores", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const file = path.join("some", "asked.ts")
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBeUndefined()
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "b")).toBe(false)
+      // Asking about another digest did not replace the mark.
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* ledger.repeat(sessionID, file, "5:10", "a")).toBe(false)
+      expect(yield* ledger.repeat(other, file, "1:default", "a")).toBe(false)
+    }).pipe(Effect.provide(ledgerLayer)),
+  )
+
+  // A step that drops a call's result takes back the marks that call stored, and nothing else: not the mark of a later
+  // read that replaced it, not a mark stored without a call (a restore after compaction), not another call's or another
+  // session's.
+  it.live("dropped forgets only the marks that call stored and no later read replaced", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const call = { messageID: "msg_a", callID: "call_1" }
+      const [kept, replaced, restored, sibling, same] = ["kept", "replaced", "restored", "sibling", "same"].map(
+        (name) => path.join("some", `${name}.ts`),
+      )
+      yield* ledger.markRead(sessionID, kept, "1:default", "a", call)
+      yield* ledger.markRead(sessionID, replaced, "1:default", "a", call)
+      yield* ledger.markRead(sessionID, replaced, "1:default", "a", { messageID: "msg_a", callID: "call_2" })
+      yield* ledger.markRead(sessionID, restored, "1:default", "a")
+      yield* ledger.markRead(sessionID, sibling, "1:default", "a", { messageID: "msg_b", callID: "call_1" })
+      yield* ledger.markRead(other, same, "1:default", "a", call)
+
+      yield* ledger.dropped(sessionID, call)
+
+      expect(
+        yield* Effect.forEach([kept, replaced, restored, sibling], (file) =>
+          ledger.repeat(sessionID, file, "1:default", "a"),
+        ),
+      ).toEqual([false, true, true, true])
+      expect(yield* ledger.repeat(other, same, "1:default", "a")).toBe(true)
+    }).pipe(Effect.provide(ledgerLayer)),
+  )
+
+  // The permissive ledger of tests that do not check freshness never calls a read a repeat, so a read under it always
+  // shows the text.
+  it.live("the permissive ledger never calls a read a repeat, even after a mark", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const file = path.join("some", "permissive.ts")
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBeUndefined()
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+    }).pipe(Effect.provide(FileLedger.permissiveLayer)),
   )
 
   it.live("marks one slot per file: a read of another range replaces the first, so A, B, A is never a repeat", () =>
@@ -138,16 +201,16 @@ describe("FileLedger", () => {
       const ledger = yield* FileLedger.Service
       const file = path.join("some", "slot.ts")
       expect([
-        yield* ledger.markRead(sessionID, file, "A", "x"),
-        yield* ledger.markRead(sessionID, file, "B", "x"),
-        yield* ledger.markRead(sessionID, file, "A", "x"),
+        yield* readMark(ledger, sessionID, file, "A", "x"),
+        yield* readMark(ledger, sessionID, file, "B", "x"),
+        yield* readMark(ledger, sessionID, file, "A", "x"),
       ]).toEqual([false, false, false])
       expect([
-        yield* ledger.markRead(sessionID, file, "A", "x"),
-        yield* ledger.markRead(sessionID, file, "A", "x"),
+        yield* readMark(ledger, sessionID, file, "A", "x"),
+        yield* readMark(ledger, sessionID, file, "A", "x"),
       ]).toEqual([true, true])
       // The same range with other text is not a repeat either.
-      expect(yield* ledger.markRead(sessionID, file, "A", "y")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, file, "A", "y")).toBe(false)
     }).pipe(Effect.provide(ledgerLayer)),
   )
 
@@ -270,14 +333,14 @@ describe("FileLedger", () => {
       yield* ledger.markRead(sessionID, sibling, "1:default", "a")
 
       yield* ledger.recordRead(sessionID, file, { mtimeMs: 1 })
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBe(true)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "a")).toBe(true)
 
       yield* ledger.recordWrite(sessionID, file, { mtimeMs: 2 })
-      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBe(false)
-      expect(yield* ledger.markRead(sessionID, sibling, "1:default", "a")).toBe(true)
+      expect(yield* readMark(ledger, sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, sibling, "1:default", "a")).toBe(true)
 
       yield* ledger.forgetReads(sessionID)
-      expect(yield* ledger.markRead(sessionID, sibling, "1:default", "a")).toBe(false)
+      expect(yield* readMark(ledger, sessionID, sibling, "1:default", "a")).toBe(false)
       yield* ledger.assertFresh(sessionID, file, "a.ts", { mtimeMs: 2, digest: "x" })
     }).pipe(Effect.provide(ledgerLayer)),
   )

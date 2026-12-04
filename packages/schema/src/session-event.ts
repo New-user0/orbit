@@ -131,6 +131,34 @@ export const Permissions = Event.durable({
 })
 export type Permissions = typeof Permissions.Type
 
+export const PermissionModeSelected = Event.durable({
+  type: "session.permission.mode.selected",
+  ...options,
+  schema: {
+    ...Base,
+    /**
+     * The selected mode, never plan: plan is the plan agent. Text rather than the literal, so that a row a newer build
+     * wrote with a mode this build does not know still decodes, and reads as default.
+     */
+    mode: Schema.String,
+    source: Permission.ModeSource,
+    /**
+     * Whether bypass may be selected from now on. The server's undo of a run (`source: "revert"`) always carries it;
+     * any other selection carries it only when it sets or changes it.
+     */
+    allow_bypass: Schema.Boolean.pipe(optional),
+    /** "run": the selection lasts for the run that made it, and the server undoes it when that run ends. */
+    scope: Schema.Literal("run").pipe(optional),
+    /** What undoing a run's selection returns to. Present only on the selection that arms the undo. */
+    restore: Schema.Struct({
+      mode: Schema.String,
+      allow_bypass: Schema.Boolean,
+      agent: Agent.ID.pipe(optional),
+    }).pipe(optional),
+  },
+})
+export type PermissionModeSelected = typeof PermissionModeSelected.Type
+
 export const Viewed = Event.durable({
   type: "session.viewed",
   ...options,
@@ -759,6 +787,7 @@ export const Definitions = Event.inventory(
   Renamed,
   MetadataUpdated,
   Permissions,
+  PermissionModeSelected,
   Viewed,
   UsageUpdated,
   ContextUpdated,

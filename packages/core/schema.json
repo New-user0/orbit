@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ce19ff19-6ab2-4f93-85db-0265fc23e0ea",
-  "prevIds": ["c9d282d4-2a7f-4c7d-a53f-f04672f710e6"],
+  "id": "6ff9a602-7c2a-4644-87e6-1556824a638c",
+  "prevIds": ["ce19ff19-6ab2-4f93-85db-0265fc23e0ea"],
   "ddl": [
     {
       "name": "account_state",
@@ -1573,6 +1573,36 @@
       "default": null,
       "generated": null,
       "name": "permission",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "permission_mode",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "allow_bypass",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "permission_run",
       "entityType": "columns",
       "table": "session_v2"
     },

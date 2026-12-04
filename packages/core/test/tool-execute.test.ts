@@ -3,6 +3,7 @@ import { CodeModeTool } from "@orbit/core/codemode/tool"
 import { Permission } from "@orbit/core/permission"
 import { Tool } from "@orbit/core/tool"
 import { runTool } from "./lib/tool"
+import { execute } from "@orbit/core/tool/runtime"
 import { ToolTraits } from "@orbit/core/tool/traits"
 import { Agent } from "@orbit/schema/agent"
 import { Session } from "@orbit/schema/session"
@@ -567,4 +568,34 @@ test("shows a fetch as running only once it may go ahead, and a refused one as a
       }),
     ),
   )
+})
+
+// permissions-7: the gate's check and the tool's own are made with the call's traits as its tool resolved them for this
+// input, so a mode decides the call by what its tool is. Validation asks nobody and gets none. Mutations: carry another
+// readOnly or requiresUserInteraction, mark the call an MCP server's, or leave the traits off the gate or the tool.
+test("a call's gate and tool read its resolved traits, and its validation none", async () => {
+  const input = Schema.Struct({ write: Schema.Boolean })
+  const seen: Array<readonly [string, Permission.Traits | undefined]> = []
+  const read = (stage: string) =>
+    Effect.gen(function* () {
+      seen.push([stage, yield* Permission.CallTraits])
+    })
+  const tool: Info<typeof input, undefined> = {
+    name: "traced",
+    description: "Traced",
+    input,
+    traits: { readOnly: ({ write }) => !write, requiresUserInteraction: true },
+    validate: () => read("validate"),
+    execute: () => read("execute").pipe(Effect.as({ content: "done" })),
+  }
+  for (const write of [false, true]) await Effect.runPromise(execute(tool, { write }, context, () => read("gate")))
+  const traits = (readOnly: boolean) => ({ readOnly, requiresUserInteraction: true, mcp: false })
+  expect(seen).toEqual([
+    ["validate", undefined],
+    ["gate", traits(true)],
+    ["execute", traits(true)],
+    ["validate", undefined],
+    ["gate", traits(false)],
+    ["execute", traits(false)],
+  ])
 })

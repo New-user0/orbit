@@ -1455,3 +1455,97 @@ describe("ShellGuard.facts: the bare-repository probe and links to shares", () =
           60_000,
         )
 })
+
+// permissions-7: the shell request may carry `fileEdit`, which lets accept-edits allow it, only when every command is a
+// file-system command (`ShellPaths.Facts.fileEdit`) and every place it names really is in the session's folder or the
+// project's (class 4). A place the sandbox may write elsewhere is no working directory, nor is a worktree that is the
+// root of a drive, which FileAccess leaves out of the project's folders too. Mutations: take the guard's status for
+// containment (the sandbox row then reads true), keep a root worktree as a working directory (the root row does), or
+// take one place inside for all of them (the row with one place inside and one outside does).
+describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
+  const prepare = (command: string, options: { cwd: string; project?: string; writable?: string[] }) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      const prepared = yield* ShellGuard.prepare({
+        command,
+        shell: "sh",
+        cwd: yield* access.resolve({ path: options.cwd, kind: "directory" }),
+        env: {},
+        portable: true,
+        writable: options.writable,
+        base: { sessionID },
+      })
+      return prepared.shell?.fileEdit === true
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          [
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location(
+                    { directory: AbsolutePath.make(options.cwd) },
+                    options.project === undefined ? {} : { projectDirectory: AbsolutePath.make(options.project) },
+                  ),
+                ),
+              ),
+            ),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+          ],
+        ),
+      ),
+    )
+
+  it.live("only for file-system commands whose every place is in a working directory", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      const sub = path.join(project, "sub")
+      const away = `mkdir ${slash(path.join(outside, "x"))}`
+      expect({
+        inside: yield* prepare("mkdir made && touch made/a", { cwd: project }),
+        "in the project's folder, from a folder below it": yield* prepare(
+          `mkdir ${slash(path.join(project, "a", "x"))}`,
+          { cwd: sub, project },
+        ),
+        outside: yield* prepare(away, { cwd: project }),
+        "one place inside and one outside": yield* prepare(`mkdir made ${slash(path.join(outside, "x"))}`, {
+          cwd: project,
+        }),
+        "outside, where the sandbox may write": yield* prepare(away, { cwd: project, writable: [outside] }),
+        "outside, under a worktree at the root of the drive": yield* prepare(away, {
+          cwd: sub,
+          project: path.parse(project).root,
+        }),
+        "a command that is not one of them": yield* prepare("ls", { cwd: project }),
+        "reading a file outside by a redirect": yield* prepare(`mkdir made < ${slash(path.join(outside, "in"))}`, {
+          cwd: project,
+        }),
+        ...(win
+          ? {
+              "through a loop of links in the project": yield* Effect.gen(function* () {
+                // Windows follows links part by part and gives up on a loop, so the place is unresolved, never placed.
+                yield* Effect.promise(async () => {
+                  await link(path.join(project, "loop-b"), path.join(project, "loop-a"))
+                  await link(path.join(project, "loop-a"), path.join(project, "loop-b"))
+                })
+                return yield* prepare("touch loop-a/x", { cwd: project })
+              }),
+            }
+          : {}),
+      }).toEqual({
+        inside: true,
+        "in the project's folder, from a folder below it": true,
+        outside: false,
+        "one place inside and one outside": false,
+        "outside, where the sandbox may write": false,
+        "outside, under a worktree at the root of the drive": false,
+        "a command that is not one of them": false,
+        "reading a file outside by a redirect": false,
+        ...(win ? { "through a loop of links in the project": false } : {}),
+      })
+    }),
+  )
+})

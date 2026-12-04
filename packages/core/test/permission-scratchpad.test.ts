@@ -651,9 +651,21 @@ describe("the spellings of a file in the scratchpad", () => {
       file: (scratch) => `${scratch}${path.sep}a.txt.`,
       effect: "allow",
     },
+    // Outside Windows `\` is a character of a name, so `<scratchpad>\x` is a folder beside the scratchpad, which the
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Mutation: check only the leads in
+    // `Permission`'s `decide.contained`, or slash a resource outside Windows in `FileAccess` (each makes this row allow).
+    {
+      name: "a folder beside it whose name is the scratchpad's and a backslash",
+      windows: false,
+      file: (scratch) => `${scratch}\\x${path.sep}a.txt`,
+      effect: "ask",
+    },
   ]
   for (const row of spellings) {
-    const run = row.windows && process.platform !== "win32" ? it.live.skip : it.live
+    const run =
+      (row.windows === true && process.platform !== "win32") || (row.windows === false && process.platform === "win32")
+        ? it.live.skip
+        : it.live
     run(
       `${row.effect === "allow" ? "allows" : "asks about"} ${row.name}`,
       () =>

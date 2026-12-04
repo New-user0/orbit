@@ -290,7 +290,8 @@ test("concurrent service processes elect one server", async () => {
       pid: info.pid,
       urls: [info.url],
       // The server reports the canonical tmp directory; Windows os.tmpdir() can be an 8.3 short name.
-      paths: { tmp: await fs.realpath(path.join(os.tmpdir(), "orbit")) },
+      // Off Windows the folder carries the user's ID.
+      paths: { tmp: await fs.realpath(path.join(os.tmpdir(), process.platform === "win32" ? "orbit" : `orbit-${process.getuid!()}`)) },
     })
     const contender = Bun.spawn(command, { env, stderr: "pipe", stdout: "ignore" })
     try {

@@ -874,7 +874,10 @@ describe("ShellTool conditional process substitution", () => {
               const location = yield* Location.Service
               yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["wait *"] })
               const marker = path.join(directory.active, "marker")
-              const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
+              // Bash can reap a substitution that ends at once and forget it before `wait` asks for it ("pid N is not a
+              // child of this shell", exit 127; seen once on a loaded CI runner). Its process has ended then, so the
+              // command succeeds only when the marker it wrote is there.
+              const command = '[[ -n <(printf reached > marker) ]]; wait "$!" || [[ -s marker ]]'
               const result = yield* runPermissionCommand(registry, command, marker, [reply])
               // Process substitution is beyond what Orbit analyses: the whole input is asked about first, then its
               // fragments, and "always" has nothing to save.
@@ -3745,15 +3748,19 @@ describe("ShellTool timeouts", () => {
       inFolder({ shell_tool: { timeout: 300, max_timeout: 300 } }, ({ registry }) =>
         Effect.gen(function* () {
           const shell = yield* Shell.Service
-          const started = Date.now()
           const settled = yield* executeTool(
             registry,
             call({ command: idleCommand, timeout: 5000, run_in_background: true }),
           )
           const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
           if (!shellID) throw new Error("Expected a shell ID")
-          expect((yield* shell.wait(ID.make(shellID)).pipe(Effect.timeout("4 seconds"))).status).toBe("timeout")
-          expect(Date.now() - started).toBeLessThan(4000)
+          const ended = yield* shell.wait(ID.make(shellID))
+          expect(ended.status).toBe("timeout")
+          // The deadline is read from the command's own times: from its start (its spawn included) to the moment the
+          // deadline ended it. The kill and the output's end come after that and are not the deadline; with them, a
+          // loaded Windows runner took 4.45 s for the whole row (run 46871119125). This span took 304 to 328 ms in 25
+          // Windows runs beside eight busy loops; uncapped, it is the requested 5 s (5011 ms).
+          expect((ended.time.completed ?? Number.POSITIVE_INFINITY) - ended.time.started).toBeLessThan(4000)
         }),
       ),
     { timeout: 30_000 },

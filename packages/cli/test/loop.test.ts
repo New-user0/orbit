@@ -6,8 +6,10 @@ import { parseInterval } from "../src/commands/handlers/loop"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
-// A scripted Ollama that answers every prompt with how many user messages it has seen, so repeated loop runs in one
-// session show up as a growing count.
+// A scripted Ollama that answers every prompt with how many of the loop's prompts it has seen, so repeated loop runs in
+// one session show up as a growing count. Only the prompts count: a run that starts on a new day carries the date's
+// update, which a chat model reads as one more user message (a Windows run of this file that crossed midnight UTC saw
+// "seen 3" on its second run).
 const counts: number[] = []
 const details = {
   format: "gguf",
@@ -35,8 +37,10 @@ const ollama = Bun.serve({
         details: { parent_model: "", ...details },
       })
     if (pathname === "/api/ps") return Response.json({ models: [] })
-    const body: { tools?: unknown; messages: { role: string }[] } = await request.json()
-    const users = body.messages.filter((message) => message.role === "user").length
+    const body: { tools?: unknown; messages: { role: string; content: unknown }[] } = await request.json()
+    const users = body.messages.filter(
+      (message) => message.role === "user" && JSON.stringify(message.content).includes("check the build"),
+    ).length
     if (body.tools) counts.push(users)
     const text = body.tools ? `seen ${users}` : "Loop"
     const events = [
@@ -113,3 +117,9 @@ test("orb loop sends the message to one session on each run", async () => {
   expect(stderr).toContain("Loop run 2 of 2")
   expect(counts).toEqual([1, 2])
 }, 60_000)
+
+// permissions-5c T8 (FU-M3-332): once managed settings turn bypass off, the next Edit under a global `edit: ask` is
+// rejected, not approved, so a loop started with --auto stops approving everything. The server moves the session out of
+// bypass (permissions-5c T2, mode-revoke.test.ts); this row turns on when clients-ux-19 moves `orb loop --auto` onto the
+// server's bypass mode instead of answering every question itself.
+test.todo("orb loop --auto stops approving when bypass is turned off (clients-ux-19)")

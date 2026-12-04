@@ -453,6 +453,17 @@ describe("ConfigNormalize", () => {
     ])
   })
 
+  // permissions-6-p1 (class 7): one entry of `additional_directories` that is not text costs only itself. Mutation: drop
+  // the key from the lists decoded entry by entry (the whole list is lost with one diagnostic at the key).
+  test("recovers list items for additional_directories, and reports each one that is not text", () => {
+    const result = normalized({ additional_directories: ["~/a", 7, "~/b"] })
+    expect(result.encoded.additional_directories).toEqual(["~/a", "~/b"])
+    expect(result.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["additional_directories", "1"],
+    ])
+    expect(decoded({ additional_directories: ["~/a", 7] }).additional_directories).toEqual(["~/a"])
+  })
+
   test("omits an instructions_exclude that is not a list, and keeps the empty list it was given", () => {
     const bad = normalized({ instructions_exclude: "**/AGENTS.md", instructions: ["one"] })
     expect(bad.encoded).not.toHaveProperty("instructions_exclude")

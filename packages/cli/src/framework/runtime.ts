@@ -1,8 +1,10 @@
 import { Effect, FileSystem, Scope } from "effect"
 import { Command } from "effect/unstable/cli"
-import { PrintLogs } from "../commands/commands"
+import { Commands, PrintLogs } from "../commands/commands"
+import { Env } from "../env"
 import { Spec } from "./spec"
 import { Global } from "@orbit/util/global"
+import { Network } from "@orbit/util/network"
 import { Config } from "../config"
 import { Npm } from "@orbit/util/npm"
 
@@ -86,8 +88,13 @@ export function run(
   options: { readonly version: string },
   args: ReadonlyArray<string>,
 ) {
-  return Command.runWith(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options)(
-    args,
+  // Class 8: an argument can be a message or the text of a command, and ORBIT_LOG_LEVEL defaults to INFO, whose lines
+  // also reach a configured OTLP endpoint, so orb's own arguments are logged here, at Debug. The start and failure lines
+  // in index.ts carry no `args` field; the failure line's cause is the error, which can name a folder or file passed.
+  return Effect.logDebug("cli arguments", { args }).pipe(
+    Effect.andThen(
+      Command.runWith(provide(commands, handlers).pipe(Command.withGlobalFlags([PrintLogs])), options)(args),
+    ),
   ) as Effect.Effect<void, unknown, Command.Environment>
 }
 
@@ -98,6 +105,16 @@ function provide(node: Spec.Any, handlers: ReadonlyArray<LazyHandler>): Provided
         Command.withHandler((input) =>
           Effect.gen(function* () {
             if (yield* PrintLogs) process.env.ORBIT_PRINT_LOGS = "1"
+            // Before the command reads a variable that names a file, a folder or a program, connects, or starts a
+            // process that inherits one (class 3, class 10). See Env.located.
+            const unlocated = Env.locate(process.env, process.cwd(), node.spec === Commands.commands.serve.spec)
+            yield* Effect.forEach(
+              unlocated,
+              (item) => Effect.logWarning(`ignoring ${item.name}: not an absolute path`, { value: item.value }),
+              { discard: true },
+            )
+            // Custom CA bundles and client certificates apply to every request the command makes.
+            Network.install()
             const module = yield* Effect.promise(handler.load)
             return yield* module.default(input)
           }),

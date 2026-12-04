@@ -3,7 +3,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Git } from "../src/git"
+import { which } from "@orbit/util/which"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
 
@@ -76,6 +78,12 @@ test("a node named like a path stays inside the folder of its run, and a run is 
 // Git can fail one of several concurrent `worktree add` calls in a repository ("failed to read commondir"), a race that
 // shows about once in a few hundred adds. The post-checkout hook runs inside each add, so a hook that is slow and logs
 // when it starts and ends shows whether two adds overlapped.
+//
+// The four adds run one after another and each runs the hook, whose `sleep` the MSYS shell of Git for Windows starts
+// with an emulated fork: a fork there now and then takes seconds. The row passed Bun's 5 s default on a Windows runner
+// in run 46259966705 (about 2 s in the eleven runs before it), and its adds took up to 5.8 s in 250 runs on the
+// development machine under load (one add 3.4 s; without the hook no add of 200 passed 0.4 s). Its limit is twice that
+// worst time, rounded up to 5 s.
 test("worktrees of parallel nodes are added one at a time", async () => {
   const directory = await repository("parallel")
   const base = await Git.head(directory)
@@ -90,7 +98,7 @@ test("worktrees of parallel nodes are added one at a time", async () => {
   expect((await Bun.file(log).text()).split(/\r?\n/).filter(Boolean)).toEqual(Array(4).fill(["start", "end"]).flat())
   expect(places.map((place) => place.branch).sort()).toEqual(["a", "b", "c", "d"].map((node) => `orbit/${run}/${node}`))
   for (const place of places) expect(await fs.stat(place.directory)).toBeTruthy()
-})
+}, 15_000)
 
 // Git lists a worktree under the long name of each folder, in the case it has on disk, and the caller may spell the
 // repository otherwise: a drive or folder name in other case, or the 8.3 short name of a folder (GitHub's Windows runner
@@ -384,4 +392,38 @@ test.skipIf(process.platform !== "win32")("holder reads a start spelled with an 
   const real = await fs.realpath(directory)
 
   expect(Git.holder(path.join(root, short, "inner"), real)).toBe(real)
+})
+
+// Class 10: Windows looks for a program started by its bare name in the working folder before PATH, unless the process
+// that starts it has NoDefaultCurrentDirectoryInExePath, and a clone chooses what is in its folder. Git runs in the
+// repository, so the flow finds git with the runner's `which` (absolute PATH entries only) and starts it by that full
+// path: with no git on PATH nothing starts, and with the real one first on PATH (the trusted control) that one answers,
+// while a `git.exe`, `git.bat` or `git.cmd` that the folder holds never runs.
+test.skipIf(process.platform !== "win32")("windows: starts the git that which finds, by its full path", async () => {
+  const directory = await repository("decoy-git")
+  const real = which("git")
+  if (!real) throw new Error("this test needs git on PATH")
+  const ran = await plant(directory, "git")
+  const batch = path.join(directory, "batch-ran.txt")
+  await Promise.all(
+    [".bat", ".cmd"].map((extension) =>
+      fs.writeFile(path.join(directory, `git${extension}`), `@echo off\r\necho ran> "${batch}"\r\n`),
+    ),
+  )
+  const empty = path.join(root, "decoy-git-empty-path")
+  await fs.mkdir(empty, { recursive: true })
+  const before = { PATH: process.env.PATH, Path: process.env.Path }
+  using _ = currentDirectoryOnPath()
+  const decoys = async () => [...(await ran()), ...((await Bun.file(batch).exists()) ? ["batch"] : [])]
+  try {
+    process.env.PATH = empty
+    expect(await Git.root(directory)).toEqual({})
+    expect(await decoys()).toEqual([])
+
+    process.env.PATH = `${path.dirname(real)}${path.delimiter}${before.PATH ?? before.Path ?? ""}`
+    expect(await Git.root(directory)).toEqual({ root: await fs.realpath(directory) })
+    expect(await decoys()).toEqual([])
+  } finally {
+    process.env.PATH = before.PATH ?? before.Path
+  }
 })

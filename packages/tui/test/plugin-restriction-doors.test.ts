@@ -5,7 +5,7 @@ import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import type { Config } from "../src/config"
-import { runProgram } from "../../core/test/fixture/run-program"
+import { shortName } from "../../core/test/fixture/short-name"
 
 // The other doors a plugin reaches the TUI by: a package named in cli.json, one the server lists for the TUI, and a
 // folder reached through a link. Each is checked in this process, before the package is prepared or the folder read.
@@ -163,16 +163,15 @@ test("a cli.json entry spelled with its 8.3 short name is blocked by the long pa
   if (process.platform !== "win32") return
   const { fixture, marks, real } = await outside()
   await using _ = fixture
-  const short = (
-    await runProgram(
-      ["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:P).ShortPath"],
-      { env: { ...process.env, P: real } },
-    )
-  ).stdout
-    .toString()
-    .trim()
+  // The plugin folder's parent, "elsewhere", is longer than eight characters, so it is the part spelled short. The
+  // listing comes from cmd.exe: a PowerShell asked for the short path was still running when the row's 30 s ran out on
+  // a loaded runner (Windows tui 2/2 of run 46846988801). That run killed one dangling child; a wait in the app that
+  // runs out leaves none, so the time went to the PowerShell and not to either app run.
+  const base = path.dirname(path.dirname(real))
+  const name = await shortName(base, "elsewhere")
   // The volume may not create short names; the row then has nothing to spell.
-  if (!short || short.toLowerCase() === real.toLowerCase()) return
+  if (!name) return
+  const short = path.join(base, name, "hello")
   // The control: an allow list on the long path admits the short spelling.
   await run({
     plugins: { allow: [real] },

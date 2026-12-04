@@ -44,6 +44,9 @@ async function command(setup: Awaited<ReturnType<typeof render>>, text: string, 
   await setup.waitForFrame((frame) => promptReady(frame))
   await Bun.sleep(150)
   await setup.mockInput.typeText(text)
+  // Enter acts on what the prompt holds when the key arrives: on `/ide` with its menu open it completes the command
+  // instead of running it. So it waits until the whole text is drawn.
+  await setup.waitForFrame((frame) => frame.includes(`› ${text}`))
   // A command that takes arguments is first completed by Enter, and run by the next.
   for (let press = 0; press < enters; press++) {
     setup.mockInput.pressEnter()
@@ -189,7 +192,11 @@ test("the toasts of /ide open write out the control characters of a folder and a
         return json({ location: evil, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
     },
   })
-  await command(setup, "/ide open", 2)
+  await command(setup, "/ide open")
+  // The Enter that picks the editor waits for the list: one pressed a fixed 60 ms after the command ran reached the
+  // prompt before the list was there on a loaded Windows runner, and the list then waited for a key that never came.
+  await setup.waitForFrame((frame) => frame.includes("Open this folder in"))
+  setup.mockInput.pressEnter()
   const frame = await setup.waitForFrame((frame) => frame.includes("cannot start"))
   // The toast names the editor and the folder with their escape characters written out, not acted on.
   const toast = frame.replace(/\s+/g, "")
@@ -213,8 +220,10 @@ test.each([
     // The toast wraps inside its box, so the row looks for the part that stays on one line.
     // The editor is looked up and run before the toast shows, and a cold `bun` start on a loaded Windows runner took
     // longer than the fixed 1.5 s this row once waited, so it draws until the toast is there, within the row's limit.
+    // The limit is measured: the row takes about 1 s on a Windows runner and took 15.4 s on one that stalled its process
+    // starts (run 46927403899); twice that, rounded up to 5 s, is 35 s, and the wait ends before it.
     const shown = message.slice(0, 32)
-    const deadline = Date.now() + 25_000
+    const deadline = Date.now() + 30_000
     while (!setup.captureCharFrame().includes(shown) && Date.now() < deadline) {
       await Bun.sleep(50)
       await setup.renderOnce()
@@ -226,4 +235,4 @@ test.each([
       else process.env[name] = value
     }
   }
-}, 30_000)
+}, 35_000)

@@ -17,6 +17,9 @@ export const Restrictions = Schema.Struct({
   disable_bypass_permissions: Schema.Boolean.pipe(optional).annotate({
     description: "Refuse the mode that skips permission prompts.",
   }),
+  disable_auto_mode: Schema.Boolean.pipe(optional).annotate({
+    description: "Refuse the mode that lets a classifier decide permission requests.",
+  }),
   managed_permissions_only: Schema.Boolean.pipe(optional).annotate({
     description: "Apply only the permission rules that managed settings define.",
   }),

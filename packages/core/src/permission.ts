@@ -4,17 +4,19 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import path from "path"
-import { Context, Deferred, Effect, Exit, Layer, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schema, Stream } from "effect"
 import { Permission } from "@orbit/schema/permission"
 import { Bus } from "./bus.js"
 import { Location } from "./location.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
+import { SessionEvent } from "./session/event.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionScratchpad } from "./session/scratchpad.js"
 import { SessionStore } from "./session/store.js"
 import { Wildcard } from "./util/wildcard.js"
 import { ToolNames } from "./tool/names.js"
+import { PermissionMode } from "./permission/mode.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -26,6 +28,7 @@ import { Bom } from "@orbit/util/bom"
 import { fileDiff } from "./tool/plugin/file-diff.js"
 import { MemoryTeam } from "./memory/team.js"
 import { MemoryAgent } from "./memory/agent.js"
+import { WorkingDirectories } from "./working-directories.js"
 
 const PermissionEffect = Permission.Effect
 export { PermissionEffect as Effect }
@@ -87,8 +90,43 @@ export const AssertInput = Schema.Struct({
     status: Schema.Literals(["added", "modified"]),
   }).pipe(Schema.optional),
   agent: Agent.ID.pipe(Schema.optional),
+  // What the calling tool is, from its resolved traits. A mode lifts an ask only for a call that brings them and does not
+  // need a person; a call that brings none gets the strict answer (class 7). A check made while a tool call runs and
+  // that names none takes the call's own (`CallTraits`). They stay off the public Request.
+  traits: Schema.Struct({
+    readOnly: Schema.Boolean,
+    requiresUserInteraction: Schema.Boolean,
+    // The tool is an MCP server's.
+    mcp: Schema.Boolean,
+  }).pipe(Schema.optional),
+  // Set by ShellGuard on a shell command whose every command is one of the file-system commands that accept-edits allows,
+  // with arguments read before it runs, and every place it names inside the working directories. It stays off the public
+  // Request.
+  fileEdit: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
+export type Traits = NonNullable<AssertInput["traits"]>
+
+/**
+ * The traits of the tool call executing in this fiber, which the tool runtime sets once it has resolved them, for the
+ * checks the call makes that name none of their own. Outside a tool call it is `undefined`.
+ */
+export const CallTraits = Context.Reference<Traits | undefined>("@orbit/Permission/CallTraits", {
+  defaultValue: () => undefined,
+})
+
+/**
+ * The working directories that accept-edits lets a call change files in, out of the folders given (the session folder
+ * and the project's worktree, as written or as the disk has them). A folder that is the root of a drive is none, since it
+ * would hold every place on that drive. Permission and ShellGuard both decide with this, so a file tool and the shell get
+ * the same answer for one place (class 3).
+ */
+export const workingDirectories = (folders: ReadonlyArray<string>) =>
+  folders.filter((folder) => folder !== path.parse(folder).root)
+
+/** What a refusal in don't-ask mode says, which the model reads as the tool's output. */
+export const dontAskMessage = (action: string) =>
+  `Not run: this session is in don't-ask mode, which refuses every call that would need approval, and this ${action} call would. Do without it, or ask the person to allow it or to change the permission mode.`
 
 export const ReplyInput = Schema.Struct({
   requestID: ID,
@@ -221,6 +259,15 @@ export interface Interface {
    * runs no plugin hook, so a hook that would turn the question into an allow is not seen and the answer stays false.
    */
   readonly allowed: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+  /**
+   * Called by a tool just before it puts a question of its own to the person (a form) outside any check of its call, as
+   * WebSearch does to ask which provider may receive queries. Fails with a block naming don't-ask while the session's
+   * top-level session is in don't-ask, as a check of a call that needs a person fails, so nothing is asked.
+   */
+  readonly consult: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly action: string
+  }) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | RevisionError>
 
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
@@ -232,6 +279,14 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/Permission") {}
 
+/** What one evaluation decided, and, for an ask, the mode it was asked in. */
+interface Result {
+  readonly effect: Permission.Effect
+  readonly message?: string
+  readonly rules: Permission.Ruleset
+  readonly mode?: Permission.Mode
+}
+
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
@@ -241,6 +296,8 @@ interface Pending {
   readonly leads?: AssertInput["leads"]
   readonly shell?: AssertInput["shell"]
   readonly original?: AssertInput["original"]
+  readonly traits?: AssertInput["traits"]
+  readonly fileEdit?: AssertInput["fileEdit"]
   readonly deferred: Deferred.Deferred<Revision | void, DeclinedError | CorrectedError>
   // The tool call that was executing when the request was made, for deciding and explaining it. Never on the public Request.
   readonly call?: ToolCurrentCall.Call
@@ -262,6 +319,8 @@ const layer = Layer.effect(
     const memory = yield* MemoryStore.Service
     const teams = yield* MemoryTeam.Service
     const agentMemory = yield* MemoryAgent.Service
+    const modes = yield* PermissionMode.Reader
+    const directories = yield* WorkingDirectories.Service
     // The session folder and the project's worktree as written and as the disk has them. A session reached through a link
     // gets real-path leads, so a lead is also written in the project's own spelling before rules are matched against it.
     const spelled = [location.directory, path.resolve(location.project.directory)]
@@ -273,6 +332,9 @@ const layer = Layer.effect(
         Effect.catchCause(() => Effect.succeed(folder)),
       )
     const real = yield* Effect.forEach(spelled, realOf)
+    // The working directories that accept-edits allows edits in: the session folder and the project's worktree, as written
+    // and as the disk has them, less a folder that is the root of a drive (`workingDirectories`).
+    const working = workingDirectories([...spelled, ...real])
     // Orbit's own folders as spelled and as the disk has them. An allow of Orbit's own is written for both, so a rule the
     // person wrote for the spelling (a deny on the linked config folder) must also decide a place named by its real path.
     const orbitSpelled = [global.data, global.tmp, global.config].map((folder) => path.resolve(folder))
@@ -288,6 +350,13 @@ const layer = Layer.effect(
       })
     }
     const pending = new Map<ID, Pending>()
+    // Takes a question out of `pending` while it is still `item`, and says whether it did. Every settle goes through here
+    // with no wait between the look and the take, so two settles of one question cannot both win.
+    const claim = (id: ID, item: Pending) => {
+      if (pending.get(id) !== item) return false
+      pending.delete(id)
+      return true
+    }
     // Orbit's own allows are marked where `Agent.folders` makes them, not recognised by value: a copy that an agent took
     // of them, as Explore does, keeps the mark, and a rule of the person's with the same value does not have it.
     const own = (rules: Permission.Ruleset) => rules.filter((rule) => !Agent.isOwnFolder(rule))
@@ -349,17 +418,22 @@ const layer = Layer.effect(
       rules: Permission.Ruleset,
       approvals: Permission.Ruleset = [],
     ) => {
-      // The allows for a scratchpad, for saved tool results and for the memory folder are written for the spelling that a
-      // call gives, and a link inside the folder can lead out of it, so such an allow decides only a call whose real place
-      // is in the folder too. A link that points out is decided by the rules for the place it points to (class 4). The
-      // memory allow is for the file tools, so it never decides the folder question of a shell command (class 8).
+      // Every allow Orbit writes for a folder (its own folders, a scratchpad, saved tool results, a memory folder, a
+      // working directory, the plan folder) is held to that folder (`Agent.heldFolders`). It is written for the spelling
+      // that a call gives, and a link inside the folder can lead out of it, so such an allow decides only a call whose
+      // real place is in the folder too: a link that points out is decided by the rules for the place it points to. A
+      // call with no leads is where it is named, and that place must be in the folder too: the rule is a wildcard, which
+      // reads a `\` as a separator, so outside Windows it would match `wd\x` beside the folder `wd` as if it were `wd/x`
+      // (class 4). The memory allow is for the file tools, so it never decides the folder question of a shell command
+      // (class 8); the other allows do, as the shell's paths are checked against them too.
       const contained = (rule: Permission.Rule) => {
-        const memoryFolders = Agent.memoryFolders(rule)
-        if (memoryFolders !== undefined && input.shell) return false
-        const folders = Agent.narrowedFolders(rule) ?? memoryFolders
+        if (input.shell && Agent.isMemoryAllow(rule)) return false
+        const folders = Agent.heldFolders(rule)
         return (
           folders === undefined ||
-          (input.leads?.[resource] ?? []).every((lead) => folders.some((folder) => FSUtil.contains(folder, lead)))
+          (input.leads?.[resource] ?? [path.resolve(location.directory, resource)]).every((lead) =>
+            folders.some((folder) => FSUtil.contains(folder, lead)),
+          )
         )
       }
       // A memory folder is written and read without a question, as the reference's file tools do: no ask of the
@@ -392,7 +466,8 @@ const layer = Layer.effect(
       ])
       if (decided.effect === "deny") return decided
       const led = stricter(input.action, input.leads?.[resource], all)
-      if (led.effect === "deny") return { action: input.action, resource: "*", effect: "deny" } satisfies Permission.Rule
+      if (led.effect === "deny")
+        return { action: input.action, resource: "*", effect: "deny" } satisfies Permission.Rule
       if (led.effect !== "ask" || decided.effect !== "allow") return decided
       const rule = { action: input.action, resource: "*", effect: "ask" } satisfies Permission.Rule
       // A lead that only the built-in `external_directory * ask` decided is still the default question.
@@ -440,13 +515,18 @@ const layer = Layer.effect(
           // The allow for editing in a scratchpad names the scratchpad of this session's lineage and no other, the allow for
           // saved tool results names this session's own folder and no other, and the allow for the memory folder names the
           // folder of this Location and the agent memory roots it accepted, so an agent that keeps Orbit's own folders
-          // after a deny of everything, as Explore does, can reach an agent's memory folder outside the project too.
-          Agent.placeMemory(
-            Agent.narrowToolOutput(
-              Agent.narrowScratchpad(agent?.permissions ?? missingAgentPermissions, SessionScratchpad.key(session)),
-              session.id,
+          // after a deny of everything, as Explore does, can reach an agent's memory folder outside the project too. The
+          // allow for the working directories names each working directory of this session, read once for this check, so
+          // a check that meets a change of the config is decided by one set, the old or the new.
+          Agent.placeWorkingDirectories(
+            Agent.placeMemory(
+              Agent.narrowToolOutput(
+                Agent.narrowScratchpad(agent?.permissions ?? missingAgentPermissions, SessionScratchpad.key(session)),
+                session.id,
+              ),
+              [memory, ...(yield* agentMemory.current())],
             ),
-            [memory, ...(yield* agentMemory.current())],
+            yield* directories.current(session.id),
           ),
           managed.current().restrictions.managed_permissions_only ? own.filter((rule) => rule.effect !== "allow") : own,
         ),
@@ -524,15 +604,12 @@ const layer = Layer.effect(
     // One lead is tried in every spelling of `leadSpellings`. The spelling of the resource itself is not a subject: a rule
     // that names only the link must not decide the place it leads to, so the Plan agent's allow for its folder is also
     // written for the folder's real path (`PlanPlugin`). The last rule that matches any of them decides, as for aliases.
-    function stricter(
-      action: string,
-      leads: ReadonlyArray<string> | undefined,
-      rules: Permission.Ruleset,
-    ) {
+    function stricter(action: string, leads: ReadonlyArray<string> | undefined, rules: Permission.Ruleset) {
       const effects = (leads ?? []).flatMap((lead) => {
         const subjects = leadSpellings(lead)
         const rule = rules.findLast(
-          (rule) => actionMatches(action, rule.action) && subjects.some((subject) => Wildcard.match(subject, rule.resource)),
+          (rule) =>
+            actionMatches(action, rule.action) && subjects.some((subject) => Wildcard.match(subject, rule.resource)),
         )
         return rule?.effect === "deny" || rule?.effect === "ask" ? [rule] : []
       })
@@ -571,6 +648,34 @@ const layer = Layer.effect(
     const refusedByPolicy = (input: Pick<AssertInput, "action" | "resources" | "aliases" | "leads">) =>
       policy.refuses(policySubject(input))
 
+    // An ask that nobody wrote: the fallthrough, the built-in default ask, or a rule of the default posture.
+    const unwritten = (rule: Permission.Rule) =>
+      isFallthrough(rule) || Agent.isDefaultAsk(rule) || Agent.isPostureRule(rule)
+
+    // Every place of an edit's resource, its own and each one it leads to, is in one of the working directories (class 4).
+    // A resource without leads is where it is: FileAccess gives a lead wherever the disk has the place elsewhere.
+    // The registry gate's `*` names no place: a tool it asks about can write anywhere, so it is not lifted for being here.
+    // A file named `*` is then asked about too, which is the strict side.
+    const inWorking = (input: AssertInput, resource: string) =>
+      resource !== "*" &&
+      [path.resolve(location.directory, resource), ...(input.leads?.[resource] ?? [])].every((place) =>
+        working.some((folder) => FSUtil.contains(folder, place)),
+      )
+
+    // Whether `mode` lifts the ask `rule` gave `resource`. Only an ask that nobody wrote is lifted, for a call that brings
+    // its traits and does not need a person, and never for a place that a link in an untrusted project leads out to.
+    // Bypass lifts each of those. Accept-edits lifts an edit inside the working directories, and a shell command that
+    // ShellGuard found to only make, remove, move, copy or edit files there (`fileEdit`); never the folder question.
+    const lifts = (input: AssertInput, mode: Permission.Mode | undefined, rule: Permission.Rule, resource: string) => {
+      if (rule.effect !== "ask") return true
+      if (input.traits === undefined || input.traits.requiresUserInteraction) return false
+      if (!unwritten(rule) || input.escaped?.includes(resource)) return false
+      if (mode === "bypass") return true
+      if (mode !== "accept-edits") return false
+      if (ToolNames.canonical(input.action) === "Edit") return inWorking(input, resource)
+      return input.fileEdit === true && ToolNames.spellings(input.action).includes("Bash")
+    }
+
     // `hooked` false leaves the plugin hooks out, for a check that must not reach plugin code (`allowed`).
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput, hooked = true) {
       const current = managed.current()
@@ -583,26 +688,32 @@ const layer = Layer.effect(
       const approvals = only ? [] : yield* savedRules()
       const all = [...rules, ...approvals]
       const decisions = input.resources.map((resource) => decide(folders, input, resource, rules, approvals))
-      const effect: Permission.Effect = decisions.some((rule) => rule.effect === "ask") ? "ask" : "allow"
       // An ask that a rule wrote (yours, the project's, an agent's built-in `.env` ask) is explicit, and so is a lead onto
       // such a rule (a grant's lead onto the person's ask). A lead onto the built-in default ask is not.
-      // The built-in `external_directory * ask` of every agent is the default question, so it counts like the fallthrough.
-      const explicit = decisions.some(
-        (rule) => rule.effect === "ask" && !isFallthrough(rule) && !Agent.isDefaultAsk(rule),
-      )
+      // The built-in `external_directory * ask` of every agent is the default question, so it counts like the fallthrough,
+      // and so does a rule of the default posture.
+      const explicit = decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
+      // The mode stage: the root's mode in force, read now, lifts the asks it may (`lifts`). Rules are never rewritten.
+      // What the rules give under a mode: an ask while one of their asks is not lifted (`lifts` passes every other rule).
+      const asks = decisions.some((rule) => rule.effect === "ask")
+      const ruled = (mode: Permission.Mode | undefined): Permission.Effect =>
+        decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
+      const effect = ruled(asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined)
       // With the hooks left out, the configuration policies still refuse, as their plugin's hook would (`refusedByPolicy`).
       const refused = hooked ? undefined : refusedByPolicy(input)
       if (refused !== undefined) return { effect: "deny" as const, message: refused, rules }
-      const event = hooked
-        ? yield* hooks.trigger("permission", "evaluate", {
-            sessionID: input.sessionID,
-            agent: input.agent,
-            ...policySubject(input),
-            metadata: input.metadata,
-            source: input.source,
-            effect,
-          })
-        : { effect, message: undefined }
+      const judge = (handed: Permission.Effect) =>
+        hooked
+          ? hooks.trigger("permission", "evaluate", {
+              sessionID: input.sessionID,
+              agent: input.agent,
+              ...policySubject(input),
+              metadata: input.metadata,
+              source: input.source,
+              effect: handed,
+            })
+          : Effect.succeed({ effect: handed, message: undefined as string | undefined })
+      const event = yield* judge(effect)
       // The managed layer runs last and in core, so no plugin hook (nor a later classifier) can override it. Order:
       // configured deny > managed rule > plugin hooks > grants and config rules > default ask.
       const layer = [
@@ -614,6 +725,57 @@ const layer = Layer.effect(
         current.organization === undefined
           ? "Blocked by managed settings"
           : `Blocked by ${current.organization}'s managed settings`
+      // What the hooks' answer to `handed` decides with the rules and a managed allow. A hook's allow answers the question
+      // nobody wrote; an ask that a rule wrote stays an ask, in every mode. A managed allow lifts only the default ask that
+      // no rule spoke to. It never undoes an ask that a rule or a plugin hook gave (the hook left the effect as it was
+      // handed it, or it is not lifted), nor a hook's deny, and it does not decide a place that a link in an untrusted
+      // project leads out to. Only a managed ask or deny overrides those. No mode lifts a written ask, so the hooks were
+      // handed an ask whenever one is `explicit`, and a handed ask means a resource asked, so `decided` is not empty.
+      const outcome = (handed: Permission.Effect, answer: typeof event): Result => {
+        const answered = answer.effect === "allow" && explicit ? "ask" : answer.effect
+        const lifted =
+          answered === "ask" &&
+          handed === "ask" &&
+          !explicit &&
+          decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
+        return { effect: lifted ? "allow" : answered, message: answer.message, rules: all }
+      }
+      // A managed ask tightens an allow, never a hook's deny, and binds in every mode but don't-ask.
+      const bound = decided.includes("ask")
+      // The call puts its own question to a person (AskUserQuestion's form, ExitPlanMode's), which no rule, grant, hook or
+      // mode answers in its place: don't-ask refuses it like any question.
+      const person = input.traits?.requiresUserInteraction === true
+      // Don't-ask runs last, after the hooks and the managed layer, by the mode read after the hooks last ran: a mode
+      // selected while a hook ran decides the call, however many times it changed. When the rules give something else
+      // under that reading than what the hooks were handed, the hooks are handed what the rules give now and decide
+      // again, as they would have, a managed allow lifts that answer as it lifts any (`outcome`), and the mode is read
+      // again after them. An ask the new mode lifts is handed the allow, which a hook may still ask about or refuse, even
+      // where a hook or a managed allow had answered it; an allow that a lift gave is handed the ask, which a hook's allow
+      // answers only where it answers any ask. Under a managed ask the hooks are handed the new value too, so one that
+      // refuses it refuses the held check as it refuses a new one, while the managed ask still binds over any other
+      // answer. A hook's deny is its decision about the call and keeps its own message. Only a reading that agrees with
+      // what the hooks were last handed decides: don't-ask then refuses what is still an ask, or a call that needs a
+      // person, with nothing asked. So a call is decided by one mode, the one an ask names (`Request.mode`), as a new
+      // check made then would be. Each further run of the hooks follows a selection made while they ran, so this ends.
+      const settle = (
+        handed: Permission.Effect,
+        answer: typeof event,
+      ): Effect.Effect<Result, Effect.Error<ReturnType<typeof judge>> | SessionErrors.NotFoundError> =>
+        Effect.gen(function* () {
+          const result: Result = bound
+            ? { effect: answer.effect === "deny" ? "deny" : "ask", message: answer.message, rules: all }
+            : outcome(handed, answer)
+          // Rules with no ask give the allow in every mode, so `asks` only spares that allow a reading of the mode. Over
+          // rules that ask, an allow is read again however it came: from a lift, or from a hook or a managed allow that
+          // answered the ask, which a new mode would hand the hooks as an allow.
+          if (result.effect === "deny" || (result.effect === "allow" && !asks && !person)) return result
+          const now = (yield* modes.resolve(input.sessionID))?.rootMode
+          const given = ruled(now)
+          if (given !== handed) return yield* settle(given, yield* judge(given))
+          if (now === "dont-ask" && (result.effect === "ask" || person))
+            return { effect: "deny" as const, message: dontAskMessage(input.action), rules: result.rules }
+          return result.effect === "ask" ? { ...result, mode: now } : result
+        })
       // denied_domains binds every URL-bearing action and beats grants, config allows and hook allows. Only the deny list
       // does: allowed_domains and allow_managed_domains_only govern the shell sandbox, never a fetch.
       if (
@@ -622,23 +784,20 @@ const layer = Layer.effect(
       )
         return { effect: "deny" as const, message: blocked, rules: [...all, ...layer] }
       if (decided.includes("deny")) return { effect: "deny" as const, message: blocked, rules: [...all, ...layer] }
-      // A managed ask tightens an allow, never a hook's deny.
-      if (decided.includes("ask"))
-        return {
-          effect: event.effect === "deny" ? ("deny" as const) : ("ask" as const),
-          message: event.message,
-          rules: all,
-        }
-      // A managed allow lifts only the default ask that no rule spoke to. It never undoes an ask that a rule or a plugin
-      // hook gave (the hook left `effect` as it was handed it, or it is not lifted), nor a hook's deny, and it does not
-      // decide a place that a link in an untrusted project leads out to. Only a managed ask or deny overrides those.
-      const lifted =
-        event.effect === "ask" &&
-        effect === "ask" &&
-        !explicit &&
-        decided.length > 0 &&
-        decided.every((effect, index) => effect === "allow" && !input.escaped?.includes(input.resources[index]!))
-      return { effect: lifted ? ("allow" as const) : event.effect, message: event.message, rules: all }
+      return yield* settle(effect, event)
+    })
+
+    const consult = Effect.fn("Permission.consult")(function* (input: {
+      readonly sessionID: SessionSchema.ID
+      readonly action: string
+    }) {
+      if ((yield* modes.resolve(input.sessionID))?.rootMode !== "dont-ask") return
+      return yield* new BlockedError({
+        rules: [],
+        permission: input.action,
+        resources: [],
+        reason: dontAskMessage(input.action),
+      })
     })
 
     const denied = Effect.fn("Permission.denied")(function* (input: AssertInput) {
@@ -663,11 +822,30 @@ const layer = Layer.effect(
       return input.resources.some((resource) => managedEffect(folders, input, resource, layer) === "deny")
     })
 
+    // A check that names no traits of its own takes those of the tool call it is made in, when there is one.
+    const withTraits = Effect.fnUntraced(function* (input: AssertInput) {
+      if (input.traits !== undefined) return input
+      const traits = yield* CallTraits
+      return traits === undefined ? input : { ...input, traits }
+    })
+
+    // A pending question as it was asked, for deciding it again.
+    const asked = (item: Pending): AssertInput => ({
+      ...item.request,
+      agent: item.agent,
+      aliases: item.aliases,
+      escaped: item.escaped,
+      leads: item.leads,
+      shell: item.shell,
+      traits: item.traits,
+      fileEdit: item.fileEdit,
+    })
+
     const allowed = Effect.fn("Permission.allowed")(function* (input: AssertInput) {
       return (yield* evaluateInput(input, false)).effect === "allow"
     })
 
-    function request(input: AssertInput, message?: string): Request {
+    function request(input: AssertInput, result: Result): Request {
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
@@ -677,14 +855,18 @@ const layer = Layer.effect(
         save: managed.current().restrictions.managed_permissions_only ? undefined : input.save,
         metadata: input.metadata,
         source: input.source,
-        message,
+        message: result.message,
         revisable: input.original ? true : undefined,
+        mode: result.mode,
       }
     }
 
     const create = (
       request: Request,
-      input: Pick<AssertInput, "agent" | "aliases" | "escaped" | "leads" | "shell" | "original">,
+      input: Pick<
+        AssertInput,
+        "agent" | "aliases" | "escaped" | "leads" | "shell" | "original" | "traits" | "fileEdit"
+      >,
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
@@ -697,6 +879,8 @@ const layer = Layer.effect(
             leads: input.leads,
             shell: input.shell,
             original: input.original,
+            traits: input.traits,
+            fileEdit: input.fileEdit,
             deferred,
             call: yield* ToolCurrentCall.Current,
           }
@@ -714,18 +898,20 @@ const layer = Layer.effect(
         }),
       )
 
-    const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
-      if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
-      const result = yield* evaluateInput(input)
-      const value = request(input, result.message)
-      if (result.effect === "ask") yield* create(value, input)
+    const ask = Effect.fn("Permission.ask")(function* (given: AssertInput) {
+      if (closed) return { id: given.id ?? ID.create(), effect: "deny" as const }
+      const input = yield* withTraits(given)
+      const result: Result = yield* evaluateInput(input)
+      const value = request(input, result)
+      if (result.effect === "ask") yield* caught(yield* create(value, input))
       return { id: value.id, effect: result.effect }
     })
 
-    const assert = Effect.fn("Permission.assert")((input: AssertInput) =>
+    const assert = Effect.fn("Permission.assert")((given: AssertInput) =>
       Effect.gen(function* () {
         if (closed) return yield* Effect.die(new DeclinedError())
-        const result = yield* evaluateInput(input)
+        const input = yield* withTraits(given)
+        const result: Result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             if (result.effect === "deny") {
@@ -737,8 +923,8 @@ const layer = Layer.effect(
               })
             }
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result.message), input)
-            return yield* restore(Deferred.await(item.deferred)).pipe(
+            const item = yield* create(request(input, result), input)
+            return yield* restore(caught(item).pipe(Effect.andThen(Deferred.await(item.deferred)))).pipe(
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
               // resurfaces as a typed failure at SessionModelRequest.executeTool. A decline
@@ -773,6 +959,9 @@ const layer = Layer.effect(
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
           const revised = input.content === undefined ? undefined : yield* revise(existing, input.reply, input.content)
+          // Claimed before anything is published: a question is settled only by whoever takes it out of `pending`, so a
+          // reply and the re-check after a mode change (`recheck`) never both settle it.
+          if (!claim(input.requestID, existing)) return yield* new NotFoundError({ requestID: input.requestID })
           // A version equal to the file as it was read keeps nothing of the proposal, so it is a reject, as when the
           // person undoes the proposal in the editor.
           const decision = revised === null ? "reject" : input.reply
@@ -788,9 +977,8 @@ const layer = Layer.effect(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
             )
-            pending.delete(input.requestID)
             for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
+              if (item.request.sessionID !== existing.request.sessionID || !claim(id, item)) continue
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
                 requestID: item.request.id,
@@ -801,7 +989,6 @@ const layer = Layer.effect(
                 item.deferred,
                 input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
               )
-              pending.delete(id)
             }
             return
           }
@@ -816,26 +1003,19 @@ const layer = Layer.effect(
             })
           }
           yield* Deferred.succeed(existing.deferred, revised ? { content: revised.content } : undefined)
-          pending.delete(input.requestID)
           if (!always || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
-            const result = yield* evaluateInput({
-              ...item.request,
-              agent: item.agent,
-              aliases: item.aliases,
-              escaped: item.escaped,
-              leads: item.leads,
-              shell: item.shell,
-            }).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
-            if (result?.effect !== "allow") continue
+            const result = yield* evaluateInput(asked(item)).pipe(
+              Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
+            )
+            if (result?.effect !== "allow" || !claim(id, item)) continue
             yield* bus.publish(Permission.Event.Replied, {
               sessionID: item.request.sessionID,
               requestID: item.request.id,
               reply: "always",
             })
             yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
           }
         }),
       ),
@@ -864,6 +1044,68 @@ const layer = Layer.effect(
       }
     })
 
+    // Decides a pending question again with the inputs it kept, and settles it as allowed, once, when it now allows.
+    const redecide = Effect.fnUntraced(function* (id: ID, item: Pending) {
+      const result = yield* evaluateInput(asked(item)).pipe(
+        Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
+      )
+      if (result?.effect !== "allow") return
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (!claim(id, item)) return
+          yield* bus.publish(Permission.Event.Replied, {
+            sessionID: item.request.sessionID,
+            requestID: item.request.id,
+            reply: "once",
+          })
+          yield* Deferred.succeed(item.deferred, undefined)
+        }),
+      )
+    })
+
+    // A question is decided before it is pending, so a mode selected in between, whose re-check pass (`recheck`) listed
+    // the pending questions before this one was among them, would never reach it. Once it is pending, the mode is read
+    // again, and a mode other than the one it was asked in decides it again here.
+    const caught = Effect.fnUntraced(function* (item: Pending) {
+      const now = yield* modes.resolve(item.request.sessionID).pipe(
+        Effect.map((resolved) => resolved?.rootMode),
+        Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
+      )
+      if (now !== item.request.mode) yield* redecide(item.request.id, item)
+    })
+
+    // After a session's mode or agent changes (a selection, leaving or entering plan, a revocation by policy), each pending
+    // question of its root's family is decided again with the inputs it kept, plugin hooks included. One that now allows is
+    // settled as allowed once; one that now denies or still asks stays pending for the person.
+    const recheck = Effect.fn("Permission.recheck")(function* (sessionID: SessionSchema.ID) {
+      if (closed || pending.size === 0) return
+      const family = (id: SessionSchema.ID) =>
+        modes.resolve(id).pipe(
+          Effect.map((resolved) => resolved?.root),
+          Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
+        )
+      const root = yield* family(sessionID)
+      if (root === undefined) return
+      for (const [id, item] of [...pending]) {
+        if ((yield* family(item.request.sessionID)) !== root) continue
+        yield* redecide(id, item)
+      }
+    })
+    // Every Location's events, not only this one's: a session event reaches only its own session's Location, while a family
+    // can span Locations (a root or a child that entered a worktree) and its questions stay where they were asked. The bus
+    // keeps to the Location it finds in the subscriber's context, so the subscription runs without one, and each re-check
+    // with this one.
+    yield* bus.subscribe([SessionEvent.PermissionModeSelected, SessionEvent.AgentSelected]).pipe(
+      Stream.runForEach((event) =>
+        recheck(event.data.sessionID).pipe(
+          Effect.catchCause((cause) => Effect.logError("failed to decide pending questions again", { cause })),
+          Effect.provideService(Location.Service, location),
+        ),
+      ),
+      Effect.updateContext((context: Context.Context<never>) => Context.omit(Location.Service)(context)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     const list = Effect.fn("Permission.list")(function* () {
       return Array.from(pending.values(), (item) => item.request)
     })
@@ -880,7 +1122,7 @@ const layer = Layer.effect(
       return pending.get(id)?.call
     })
 
-    return Service.of({ ask, assert, denied, allowed, reply, get, forSession, list, callOf, close })
+    return Service.of({ ask, assert, denied, allowed, consult, reply, get, forSession, list, callOf, close })
   }),
 )
 
@@ -894,6 +1136,7 @@ export const node = makeLocationNode({
     SessionStore.node,
     PermissionSaved.node,
     PermissionPolicy.node,
+    PermissionMode.readerNode,
     PluginHooks.node,
     ManagedPolicy.node,
     Global.node,
@@ -903,5 +1146,6 @@ export const node = makeLocationNode({
     // of the config's own error (test/location-layer.test.ts, "retries after repairing config reference").
     MemoryAgent.node,
     MemoryTeam.node,
+    WorkingDirectories.node,
   ],
 })

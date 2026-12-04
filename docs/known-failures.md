@@ -335,34 +335,37 @@ it:
   out the flush), and `controller.test.ts` dropped its first prompt when the cold server's first trust read outlasted
   the controller's 2 s limit, which then handed the scripted Write call to the next row. The file waits for the
   server's trust answer before its rows, and its model answers by what the prompt asks.
-- core, the rows that timed out at 5 s in the Windows core 1/3 runs of ci-measure run 45955987228 although they
-  took at most 2.4 s in the 50 runs before (SessionRetention 'home: a document that does not parse skips the pass',
+- core, the rows that timed out at 5 s in the Windows core 1/3 runs of ci-measure run 45955987228 although they took at
+  most 2.4 s in the 50 runs before (SessionRetention 'home: a document that does not parse skips the pass',
   `edit-link.test.ts` 'ask for its absolute spelling: Patch update through a folder link, in an untrusted folder' and
   the `Lsp.ignored` gitlink row of `git-gitlink.test.ts`): the runner's system disk stopped. The typeperf logs of the
   103 traced Windows jobs (about 181,000 seconds) show C:, where the runner's TEMP is and so every folder the tests
   made, holding queued requests and moving no byte for 305 seconds in all, 25 times for 3 s or more and at most 7 s,
-  while D: never did. Each of these rows ran inside such a stall of 4 to 7 s, with the processor nearly idle, and so
-  did 9 of the 16 other rows that timed out in those jobs. `check.yml` now keeps TEMP and TMP of the Windows test jobs
-  in `D:\orbit-test-temp`, and keeps what the tests needed of the C: folder: D: makes 8.3 short names (fsutil turns
-  them on, and the step fails if D: still makes none), the path holds no character that Markdown escapes (the ACP
-  approval titles show a path as plain text only then, and `RUNNER_TEMP` is `D:\a\_temp`), Bun runs from a copy on D:
+  while D: never did. Each of these rows ran inside such a stall of 4 to 7 s, with the processor nearly idle, and so did
+  9 of the 16 other rows that timed out in those jobs. `check.yml` now keeps TEMP and TMP of the Windows test jobs in
+  `D:\orbit-test-temp` (on a runner whose D: is ReFS, which makes no 8.3 short names, in `T:\orbit-test-temp` on an NTFS
+  virtual disk stored on D:), and keeps what the tests needed of the C: folder: that volume makes 8.3 short names
+  (fsutil turns them on system-wide, and the step fails only when neither D: nor T: makes them), the path holds no
+  character that Markdown escapes (the ACP approval titles show a path as plain text only then, and `RUNNER_TEMP` is
+  `D:\a\_temp`), Bun runs from a copy on the same volume (`D:\orbit-bun`, or `T:\orbit-bun` on a ReFS runner)
   (`retained-image.test.ts` hard-links the running image into a temp folder), and the sdk row 'the Effect SDK's
   sessions.create and sessions.move refuse an untrusted folder, however it is spelled' makes its folders in the home
   when the temp folder is not in it, for its `~` spelling (run 46006785063). The C: temp folder is named in
   `ORBIT_TEST_OTHER_VOLUME` for 'copies the output to the session's folder when the shell file is on another volume'
   (`tool-shell-output-cap.test.ts`), which needs a second volume. That folder also holds the class 3 and 4 rows that
   spell a path through the legacy junctions `Documents and Settings` and `Local Settings`, which lead only below a
-  profile's `AppData\Local`: with TEMP on D: those spellings named nothing, and the rows dropped them without a skip
-  (98 ACP approval rows of `acp/spelling-matrix-*` and `acp/permission-spellings`, and spellings inside the
+  profile's `AppData\Local`: with TEMP on D: those spellings named nothing, and the rows dropped them without a skip (98
+  ACP approval rows of `acp/spelling-matrix-*` and `acp/permission-spellings`, and spellings inside the
   `file-access-spelling.test.ts` and `external-leads.test.ts` rows; run 46021659425). They make their folders through
   `packages/core/test/fixture/legacy-junction.ts` now, and a Windows row of each file fails when those spellings are
-  missing ('the rows go through the Documents and Settings and Local Settings spellings of the workspace folder',
-  which `spellingPresence` in `acp/spelling-rows.ts` registers in `acp/permission-spellings` and, through
-  `spellingMatrix`, in each of the four `acp/spelling-matrix-*` files, as CI runs them in different jobs; 'has the Documents and Settings and Local Settings spellings of the project to decide', and the `external-leads`
-  row itself). The `file-access-spelling.test.ts` rows that use them have a measured limit of 20 s for the C: stall.
-  The fourth row of that run, 'enters at most MAX_FOLDERS folders, however many empty ones a rules folder
-  holds' (`config/instruction-rules.test.ts`), waited on the same disk while it made and removed 2,048 folders, and
-  makes twice the cap in folders now (366c0b55).
+  missing ('the rows go through the Documents and Settings and Local Settings spellings of the workspace folder', which
+  `spellingPresence` in `acp/spelling-rows.ts` registers in `acp/permission-spellings` and, through `spellingMatrix`, in
+  each of the four `acp/spelling-matrix-*` files, as CI runs them in different jobs; 'has the Documents and Settings and
+  Local Settings spellings of the project to decide', and the `external-leads` row itself). The
+  `file-access-spelling.test.ts` rows that use them have a measured limit of 20 s for the C: stall. The fourth row of
+  that run, 'enters at most MAX_FOLDERS folders, however many empty ones a rules folder holds'
+  (`config/instruction-rules.test.ts`), waited on the same disk while it made and removed 2,048 folders, and makes twice
+  the cap in folders now (366c0b55).
 - core `ShellTool timeouts` 'returns a command that exits as the deadline passes inline, with no notification and no
   marker' (`tool-shell.test.ts`, Windows core 3/3 of run 46017939770): the row held the call 1.5 s after the deadline
   and needed the command to end in that time, so a PowerShell that took longer to start found the command still
@@ -393,6 +396,13 @@ it:
   wait of `packages/core/test/fixture/pty-windows.ts` now ends by one 25 s deadline for the whole child, inside the
   30 s the row gives it. A forced case, a PowerShell that sleeps 6 s before its prompt, failed with CI's message
   before and passes after.
+- tui `plugin-restriction-doors.test.ts` 'a cli.json entry spelled with its 8.3 short name is blocked by the long path'
+  (Windows tui 2/2 of run 46846988801, 30 s, file recorded at 7.5 s): the row read the plugin folder's short path from
+  a `powershell -NoProfile` child with a COM object before its two app runs, and that child was still running when the
+  row's 30 s ran out (the harness then reported "killed 1 dangling process"; the row starts no other program). The row
+  now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
+  `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
+  ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late
@@ -407,7 +417,9 @@ it:
   7 rows each time) without a failure, and six full parallel cli runs passed.
 - util `observability-otlp.test.ts` 'exports a span through the configured OTLP trace endpoint': no cause in the code.
   The row starts no child and nothing in `packages/util` changed; it ran 50 times under load on Windows (4 CPUs,
-  coverage on) with no failure, so the row is closed on that count.
+  coverage on) with no failure, so the row was closed on that count. It then timed out once on a busy Windows runner
+  (5.6 s, limit 5 s) at the five dynamic imports of the OpenTelemetry packages that `tracingLayer` makes; the test now loads
+  them before it starts, and the export runs under the default 5 s limit (at most 0.37 s under load).
 - The rows of the side builders of this task (cli children through the start gate and measured limits, the TUI waits,
   the sdk first-request row) are named with their causes in their own commits on PR #195.
 
@@ -415,3 +427,24 @@ Bun 1.4.2's segfault of a long-lived Windows test worker (FU-M5-023) is fixed by
 the decoded reports are a FinalizationRegistry cleanup of a finished file's global, which oven-sh/bun#44279 cancels from
 Bun 1.4.3 on, and its reproduction crashed 10 of 10 runs on 1.4.2 and none of 10 on 1.4.5. Every ci-measure count in
 this section was taken on 1.4.2.
+
+## server-load-timeouts
+
+- server `plugin-managed.test.ts` 'refuses with a 403 to update or check a plugin package that managed settings block,
+  before any registry request' (36.9 s) and `trust-grant-install.test.ts` 'a revoke and a second grant while the first
+  grant's package install waits each answer and list the folder as it then stands' (36.7 s), both against their 30 s
+  limit, in the two workers of Windows server of run 47184432228 (branch perm5b-part3; the next commit was green): no
+  cause in the code. Both workers stopped running for about 35 s at the same time, from about 19:31:30.6 to 19:32:05.8.
+  Their 30 s timers fired 6.8 s late at the same moment (the tests ended 0.16 s apart), where bun reports a timed-out
+  row within 2 ms of its limit in a parallel run here. The revoke row (4 assertions: the revoke was in flight) carries a
+  10 s client `AbortSignal.timeout`, which here fires within about 1 s of its 10 s limit against a server that never
+  answers, and it never fired. Run here as CI runs them (2 workers, coverage on) the rows took 1.3 and 2.3 s (1.5 and
+  2.4 s in CI's next run), at most 5.2 and 7.5 s in 8 runs beside the core suite, and a traced copy of the revoke row
+  held its install open in 30 rounds, 25 of them under that load, with a revoke of at most 1.24 s and an event-loop
+  pause of at most 1.2 s. A coordinator that stops reading freezes only a worker that fills its pipe, and these two
+  wrote about 2 KB and nothing. Twice the worst time, 15 s, is below the 30 s limit, so no limit changes. The run kept
+  nothing to tell a paused machine, a stopped disk (D: holds TEMP and Bun) or paging apart: the server suite's bun
+  processes peaked at 2.9 GB in the reproduction here, which does not rule out paging on the runner. Each Windows test
+  job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
+  the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
+  trace"); a recurrence names its cause from them.

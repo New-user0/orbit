@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
+import { Session } from "@orbit/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
@@ -26,6 +27,18 @@ type Reply = {
 type Recorded = {
   readonly kind: "step" | "suggestion" | "other"
   readonly body: { model?: string; messages: Array<{ role: string; content?: unknown }>; tools?: unknown }
+}
+
+// An export's JSON under new IDs. Each session gets an ID made as Orbit makes one, since an import refuses any other
+// shape, and each message and part keeps its own with `suffix` added.
+const renamed = (exported: unknown, suffix: string) => {
+  const sessions = new Map<string, string>()
+  return JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, (_, id: string) => {
+    if (!id.startsWith("ses_")) return `"${id}${suffix}"`
+    const made = sessions.get(id) ?? Session.ID.create()
+    sessions.set(id, made)
+    return `"${made}"`
+  })
 }
 
 // The text of a recorded message, whether the provider protocol sent it as a string or as parts.
@@ -365,9 +378,7 @@ it.live(
       yield* Effect.promise(async () => {
         const batch = await withBatch(server, llm, notes, folders.repo)
         const exported = (await request(server, "GET", `/api/experimental/session/${batch.id}/export`)).body?.data
-        const copy = JSON.parse(
-          JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, '"$1after"'),
-        ) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
+        const copy = JSON.parse(renamed(exported, "after")) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
         const messageID = `${batch.messageID}after`
         copy.messages.find((message) => message.id === messageID)?.content?.push({ type: "text", text: "TRAILING-TEXT" })
         const imported = await request(server, "POST", "/api/experimental/session/import", {
@@ -402,9 +413,7 @@ it.live(
         ]
         const seen: Array<readonly [string, string]> = []
         for (const [name, text] of texts) {
-          const copy = JSON.parse(
-            JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, `"$1${name}"`),
-          ) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
+          const copy = JSON.parse(renamed(exported, name)) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
           const messageID = `${batch.messageID}${name}`
           const content = copy.messages.find((message) => message.id === messageID)?.content
           const at = content?.findIndex((part) => part.type === "text") ?? -1
@@ -946,9 +955,7 @@ it.live(
         const seen: Array<readonly [string, unknown]> = []
         for (const [index, [kind, tokens]] of spends.entries()) {
           // A copy under new IDs, with the same order, whose last response reports these tokens.
-          const copy = JSON.parse(
-            JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, `"$1c${index}"`),
-          ) as { info: { id: string }; messages: Array<{ type: string; tokens?: unknown }> }
+          const copy = JSON.parse(renamed(exported, `c${index}`)) as { info: { id: string }; messages: Array<{ type: string; tokens?: unknown }> }
           const last = copy.messages.findLast((message) => message.type === "assistant")
           if (last) last.tokens = tokens
           const imported = await request(server, "POST", "/api/experimental/session/import", {

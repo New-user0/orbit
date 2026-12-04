@@ -1,7 +1,8 @@
 export * as PlanMode from "./plan-mode.js"
 
-import { Agent } from "@orbit/schema/agent"
 import { Effect } from "effect"
+import { plain } from "@orbit/util/plain"
+import { Agent } from "./agent.js"
 import path from "path"
 import type { SessionMessage } from "./session/message.js"
 import type { SessionSchema } from "./session/schema.js"
@@ -50,4 +51,28 @@ export const previousAgent = Effect.fn("PlanMode.previousAgent")(function* <E>(
     (message): message is SessionMessage.AgentSelected =>
       message.type === "agent-switched" && message.agent === agent && message.previous !== agent,
   )?.previous
+})
+
+/**
+ * The agent a session switches to when it leaves Plan mode: the one it planned from, else the one the runner picks for
+ * a session without one (the configured default). Never Plan itself, which a configured default of Plan would give.
+ *
+ * The history an imported session brings names any agent it likes (class 5), and a live one can name an agent that has
+ * since been removed, so the one it planned from is kept only when the Location still has it and it is not hidden, as
+ * an import keeps a session's own agent. A subagent's session that planned goes back to that subagent.
+ */
+export const exitAgent = Effect.fn("PlanMode.exitAgent")(function* <E>(
+  store: { readonly messages: (input: SessionStore.MessagesInput) => Effect.Effect<SessionMessage.Info[], E> },
+  agents: Pick<Agent.Interface, "resolve" | "select">,
+  sessionID: SessionSchema.ID,
+) {
+  const previous = yield* previousAgent(store, sessionID)
+  const found = previous === undefined ? undefined : yield* agents.resolve(previous)
+  const kept = found !== undefined && !found.hidden
+  if (previous !== undefined && !kept)
+    yield* Effect.logWarning("leaving Plan mode for the default agent, not an unknown or hidden one", {
+      agent: plain(previous),
+    })
+  const target = kept ? found.id : (yield* agents.select()).id
+  return target === agent ? Agent.defaultID : target
 })

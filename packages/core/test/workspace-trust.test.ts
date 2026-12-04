@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Effect, Exit, Fiber, Layer, Logger, Stream } from "effect"
 import { Trust } from "@orbit/schema/trust"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -9,6 +9,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { KV } from "@orbit/core/kv"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -246,6 +247,124 @@ describe("WorkspaceTrust", () => {
         expect(yield* trust.list()).toHaveLength(2)
         expect(yield* trust.revoke(ghost.toLowerCase())).toMatchObject({ trusted: false })
         expect(yield* trust.status(ghost.toUpperCase())).toMatchObject({ trusted: false })
+      }).pipe(Effect.provide(build(folders)))
+    }),
+  )
+
+  // `orb trust` takes the Git Bash spelling of a folder (`/c/x`) as the drive folder it names, never as a folder
+  // `\c\x` on the drive this process runs from.
+  windows("answers for a folder spelled as Git Bash spells it as for its drive spelling", () =>
+    Effect.gen(function* () {
+      const folders = yield* fixture
+      const bash = (directory: string) => `/${directory[0]!.toLowerCase()}${directory.slice(2).replaceAll("\\", "/")}`
+      yield* Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        yield* trust.grant(folders.repo, { persist: true, via: "test" })
+        expect(yield* trust.status(bash(folders.repo))).toMatchObject({
+          directory: folders.repo,
+          trusted: true,
+          source: "saved",
+        })
+      }).pipe(Effect.provide(build(folders)))
+    }),
+  )
+
+  // A name the disk refuses outright (longer than any file system takes) is untrusted, as the reference answers for a
+  // name its saved folders do not hold: the decision never stops with a defect, and nothing is granted to such a name
+  // (class 7, FU-M4-371).
+  it.live("answers untrusted for a name no file system takes, and stores no grant for it", () =>
+    Effect.gen(function* () {
+      const folders = yield* fixture
+      const long = path.join(folders.root, "a".repeat(40_000))
+      const untrusted = { directory: AbsolutePath.make(FSUtil.normalizePath(long)), trusted: false, persistent: false }
+      const lines: unknown[] = []
+      const logger = Logger.make((entry) => lines.push(entry.message))
+      yield* Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        const kv = yield* KV.Service
+        const bus = yield* Bus.Service
+        // Subscribed before the refused calls, so the first event it gets after them shows whether they published.
+        const first = yield* bus
+          .subscribe(Trust.Event.Updated)
+          .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+
+        const calls = {
+          status: trust.status(long),
+          "grant to keep": trust.grant(long, { persist: true, via: "test" }),
+          "grant for this process": trust.grant(long, { persist: false, via: "test" }),
+          revoke: trust.revoke(long),
+          "status after the grants": trust.status(long),
+          // Another spelling of the same name is answered with the folder's normalised path.
+          "status by another spelling": trust.status([folders.root, "x", "..", "a".repeat(40_000)].join(path.sep)),
+          // On Windows the Git Bash spelling (`/c/…`) names the same drive folder.
+          ...(process.platform === "win32"
+            ? {
+                "status by the Git Bash spelling": trust.status(
+                  `/${long[0]!.toLowerCase()}${long.slice(2).replaceAll("\\", "/")}`,
+                ),
+              }
+            : {}),
+        }
+        for (const [call, effect] of Object.entries(calls)) {
+          const before = lines.length
+          const exit = yield* Effect.exit(effect)
+          expect({ call, answer: Exit.isSuccess(exit) ? exit.value : String(exit.cause).slice(0, 300) }).toEqual({
+            call,
+            answer: untrusted,
+          })
+          expect({ call, lines: lines.length - before }).toEqual({ call, lines: 1 })
+        }
+        expect((yield* kv.scan({ prefix: "trust/", limit: 1000 })).entries).toEqual([])
+        expect(yield* trust.list()).toEqual([])
+
+        // The control: a folder that is there is trusted once it is granted, and its event is the first one published.
+        expect(yield* trust.grant(folders.repo, { persist: true, via: "test" })).toMatchObject({
+          directory: folders.repo,
+          trusted: true,
+        })
+        expect((yield* Fiber.join(first)).map((event) => event.data)).toEqual([
+          { directory: folders.repo, trusted: true },
+        ])
+      }).pipe(Effect.provide(Logger.layer([logger])), Effect.provide(build(folders)))
+    }),
+  )
+
+  // A folder below a part this user may not search is a name the disk refuses (EACCES) rather than one that is missing,
+  // so it is untrusted as well, and no grant above that part covers it: there is no real path to walk up from (class 4).
+  // Windows has no such name: it reads a folder's name through its parent, so a denied ACL leaves the folder's real path
+  // readable. A user the denial does not hold (root) has nothing to check here.
+  const posix = process.platform === "win32" ? it.live.skip : it.live
+  posix("a folder below a part this user may not search is untrusted and covered by no grant above it", () =>
+    Effect.gen(function* () {
+      const folders = yield* fixture
+      const outer = path.join(folders.root, "outer")
+      const denied = path.join(outer, "denied")
+      const inside = path.join(denied, "inside")
+      const open = path.join(outer, "open")
+      yield* Effect.promise(() => fs.mkdir(inside, { recursive: true }).then(() => fs.mkdir(open)))
+      yield* Effect.acquireRelease(
+        Effect.promise(() => fs.chmod(denied, 0o000)),
+        () => Effect.promise(() => fs.chmod(denied, 0o755)),
+      )
+      const holds = yield* Effect.promise(() =>
+        fs.realpath(inside).then(
+          () => false,
+          () => true,
+        ),
+      )
+      if (!holds) return
+      yield* Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        yield* trust.grant(outer, { persist: false, via: "test" })
+
+        // The control: a folder below a part that opens is covered by the grant above it.
+        expect(yield* trust.status(path.join(open, "inside"))).toMatchObject({ trusted: true, granted: outer })
+        const exit = yield* Effect.exit(trust.status(inside))
+        expect(Exit.isSuccess(exit) ? exit.value : String(exit.cause).slice(0, 300)).toEqual({
+          directory: AbsolutePath.make(FSUtil.normalizePath(inside)),
+          trusted: false,
+          persistent: false,
+        })
       }).pipe(Effect.provide(build(folders)))
     }),
   )

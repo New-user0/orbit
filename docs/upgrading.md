@@ -833,6 +833,141 @@ and its skills folder comes later' and 'lists a compatibility skills folder afte
 
 **What to do:** Nothing.
 
+### A relative name in a path variable is read from the folder you start `orb` in, or not used
+
+Eleven of Orbit's variables name a file, a folder or a program: `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`, `ORBIT_MODELS_PATH`,
+`ORBIT_CA_CERTS` (a list separated like `PATH`), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`, `TACHYON_CERT_PATH`,
+`ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` name a file or a folder, and `ORBIT_GIT_BASH_PATH` and `ORBIT_PTY_BIN` a
+program. Every `orb` command now reads all eleven before it runs, connects or starts a server.
+
+A relative file or folder name, such as `cfg.json` or `./cfg.json`, is made absolute against the folder you start `orb`
+in, once, each entry of `ORBIT_CA_CERTS` on its own. So the command, also after it moves to another folder as
+`orb <dir>` does, and every server it starts, such as the private server of `orb api --standalone` or a shared service,
+which runs in your home folder, read the file or folder you meant. No shell expanded a `~` in the value, so `~/cfg.json`
+names a folder called `~` there. Before, only the first three were made absolute: the CA bundles and the client
+certificate were read from whatever folder each process started in, and the others reached a server as you typed them.
+The `orb` process's own config folder, which it sets up before any command runs, still keeps a relative
+`ORBIT_CONFIG_DIR` as you typed it; that is open in the follow-up register as FU-M6-007.
+
+A relative program name is not used by any command. `ORBIT_GIT_BASH_PATH` names the shell a session starts in its own
+folder, so a relative one would run a program from that folder; Git Bash is found from git on `PATH` instead.
+`orb serve`, started with a relative value of any of the eleven, as from a unit file or a launcher that did not make it
+absolute, does not use it either: a relative entry of `ORBIT_CA_CERTS` is left out and the others are kept. Before, it
+read each from its own working folder.
+
+Each variable a name is left out of is logged once, as `ignoring <NAME>: not an absolute path`, and the rest goes on
+without it. A server started by something other than `orb`, and an SDK host, also leave out a relative `config.file`
+(with the line `ignoring ORBIT_CONFIG: not an absolute path`) and a relative `windows.gitbash` (with the line
+`ignoring windows.gitbash: not an absolute path`, once for the server). The shell a session starts is an absolute
+program or a bare name looked up on `PATH`: a relative `SHELL` or configured `shell` with a folder part, such as
+`tools/bash`, or on Windows one read from the root of a drive (a name that starts with one backslash) or from a drive's
+folder (`C:tools\bash.exe`), is not used, and the default shell starts instead.
+
+The XDG base folders, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`, are
+not made absolute. As the XDG Base Directory spec says, one that is not an absolute path is now ignored, without a log
+line, and its default is used: `~/.local/share`, `~/.cache`, `~/.config` and `~/.local/state`, and for the terminal
+daemon a folder in the system's temporary folder. On Windows that includes a name that starts with one backslash or
+slash, a drive-relative name such as `C:state`, and the `\\?\` and `\\.\` forms. This holds for Orbit's own data, cache,
+config and state folders, the `service.json` a client looks for, the terminal daemon's folder, the editor keybindings
+file the terminal UI writes on Linux, and the Drive registry. Before, each process read a relative one from the folder
+it started in, so the service, which runs in your home folder, and `orb` started in a project used different folders and
+did not find each other.
+
+Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a folder or a program, with
+its kind", "a relative name of a file or a folder is made absolute against the folder orb started in, and a relative
+program, or anything relative given to orb serve, is not used", "each file of ORBIT_CA_CERTS is made absolute on its
+own, and orb serve leaves out only the relative ones", "orb locates every variable before a command runs, and logs each
+name it leaves out, for orb serve too" and "every variable whose name says it names a path is located or has a reason
+not to be"; `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb started in, and a
+server never reads one from its own folder" and "orb serve uses no relative name it inherits, of any variable that names
+a file, a folder or a program"; `packages/core/test/config/config-file-base.test.ts` "the core config sources take only
+an absolute explicit file"; `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash
+path is never looked up in the server's folder or started from the session's", "a Git Bash path that is not absolute is
+not used, and Git Bash is found from git instead" and "a Git Bash path that is not absolute is refused with one log
+line"; for the XDG base folders, `packages/util/test/global-roots.test.ts` "an XDG base folder that is not fully
+absolute is ignored", `packages/util/test/fs-util.test.ts` "FSUtil.fullyAbsolute",
+`packages/client/test/service-file.test.ts` "the client looks for service.json in the state folder the service writes it
+to" and "the Effect and Promise clients discover the service in the home folder when XDG_STATE_HOME is relative",
+`packages/core/test/persistent-pty-daemon.test.ts` "the terminal daemon's folder ignores an XDG_RUNTIME_DIR that is not
+fully absolute", `packages/tui/test/util/terminal-setup.test.ts` "each editor keeps its keybindings where the platform
+puts them" and `packages/simulation/test/manifest.test.ts` "the Drive registry ignores an XDG_STATE_HOME that is not
+fully absolute".
+
+**Affects:** people who set one of these variables to a relative name that they meant to be read from the folder a
+server or a session runs in, people who give `orb serve`, or a server they start without `orb`, a relative one, people
+whose `SHELL` or configured `shell` is a relative path with a folder part, SDK callers that pass a relative
+`config.file` or `windows.gitbash`, and people who set an XDG base folder to a relative path.
+
+**What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
+
+
+### The Windows managed settings folder is always `C:\Program Files\Orbit`
+
+On Windows the managed settings folder is always `C:\Program Files\Orbit`. The `ProgramFiles` variable no longer moves
+it: before, a `ProgramFiles` of `D:\Apps` moved it to `D:\Apps\Orbit`, even in the released `orb`. `ORBIT_MANAGED_DIR`
+(read in a run from source only) and `ServerOptions.managed.directory` must now be a full drive path such as
+`D:\managed` on Windows. A path without a drive (`\managed`, `/tmp/managed`), a drive without a root (`C:managed`) or a
+network or device path (`\\host\share`, `\\?\C:\m`) is refused with one log line, and the default folder applies. On
+Linux and macOS a path that starts with `//` is refused the same way. `orb debug paths managed` prints the folder in use.
+
+**Affects:** organizations whose Windows machines keep Program Files on another drive, and source runs or embedding
+applications that name the folder without a drive.
+
+**What to do:** On Windows put managed settings in `C:\Program Files\Orbit`, and give an override as a full drive path.
+
+### The global config folder is read once however a project spells it
+
+When your global config folder (`ORBIT_CONFIG_DIR`) sits inside a trusted project, such as a dotfiles repository, Orbit
+now recognizes it on its real path. Its `orbit.json` is read once, as your config, when the project reaches it through
+a link or, on Windows, when the folder and the project spell it in another case or one of them by its 8.3 short name
+(such as `REPOSI~1`). Before, it loaded a second time as project config. A global config folder that a project uses as
+its `.agents` folder, spelled in another case or by its short name on Windows, is no longer listed as the project's
+`.agents` folder too.
+
+**Affects:** people whose global config folder is inside a project they open.
+
+**What to do:** Nothing.
+
+### A config file named by a network or device path is not read
+
+A config file given by `ORBIT_CONFIG` or `--settings` is no longer read from a network or device path: a path that
+starts with two slashes or backslashes (`\\server\share\team.json`, `//server/share/team.json`, `\\?\C:\team.json` or
+`\\.\C:\team.json`), or with the NT prefix `\??\`, is not opened. Nor is a relative name given in a working folder
+on a share, or a Windows path with a link on the way that leads to a share: the links are read, never
+followed. A file on a mapped network drive, whose real path is the share, is not read either. From `ORBIT_CONFIG` each
+is skipped with one warning, `explicit config file not read`, and the rest of the config loads without it.
+`--settings` stops with one error line, `is a network or device path; copy the file to a local drive`, before any
+server starts, as it does for a file it cannot read. Such a spelling can name a project's own `orbit.json`, which then
+loaded as your config, outside the folder's trust. An inline `--settings '{...}'` is unaffected.
+
+**Affects:** people who keep a shared config file on a network share or a mapped network drive and point `ORBIT_CONFIG`
+or `--settings` at it.
+
+**What to do:** Copy the file to a local drive and name that copy.
+
+### Working directories outside the project (`additional_directories`)
+
+A new key, `additional_directories`, lists folders outside the project that the file tools and the shell may work in
+without asking about the folder. Before, every place outside the session folder and the project asked an
+`external_directory` question. An entry is an absolute path, a path starting with `~`, or a path relative to the
+session folder; the lists of every config level are combined, and another product's settings file adds the
+`additionalDirectories` of its permissions block. Your own deny and ask rules for a place inside one still decide, and
+a link inside one that leads elsewhere, including one that leads nowhere, is asked about where it leads. A network
+share or device path, a name with `*` or `?` (outside Windows also `\`), as written, as it resolves or where its links
+lead, a folder that is not there and a file are left out, each with one log line. Outside Windows a folder beside a
+working directory whose name is the working directory's followed by `\` (such as `wd\x` beside `wd`) is asked about,
+and so is one beside the scratchpad, the saved tool results, the memory folder, Orbit's temporary, config or
+shell-output folder, or the Plan agent's plan folder (where an edit is then refused, as outside the plan folder), which
+before were reached as if inside them; the folder question now names such a place with its `\` instead of a `/`. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
+
+**Affects:** people who approve the same outside folder in every session, and code built on `@orbit/core` that counts
+the rules of an agent: each agent now has one more `external_directory` allow of Orbit's own, which decides nothing
+until a working directory is configured. `Agent.narrowedFolders` and `Agent.memoryFolders` are replaced by
+`Agent.heldFolders`, which gives the folders of every allow Orbit writes for a folder, and `Agent.isMemoryAllow`.
+
+**What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
+your own config.
+
 ### Orbit's temporary folder is your own on Linux and macOS
 
 On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
@@ -2380,6 +2515,74 @@ machine a command line with several steps (`a & b`) can still start its next ste
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
 
+### `orb doctor` reports the ripgrep and git that Orbit runs
+
+The `ripgrep` and `git` lines of `orb doctor` used Bun's own program lookup, which differs from the one Orbit uses to
+start those programs. They now use Orbit's: a relative `PATH` entry such as `node_modules/.bin` is skipped, a quoted
+entry on Windows is read without its quotes, and a ripgrep that is only in Orbit's `bin` folder is reported as found,
+with its path, as the search tools use it. Before, the doctor could name a program that Orbit never started, and said
+`rg is not on PATH` for a copy in the `bin` folder. `orb flow` also starts git by the full path that this lookup finds,
+not by its name.
+
+**Affects:** people who read `orb doctor` output, and those who keep git or ripgrep only in a folder that a relative
+`PATH` entry names.
+
+**What to do:** Nothing. If a line now says the program is missing, put it in a folder that an absolute `PATH` entry
+names, or, for ripgrep, copy it to the `bin` folder that the message names.
+
+### The log names each program Orbit starts without its arguments
+
+Each program that Orbit starts used to be logged at the default level with all its arguments, which could hold the text
+of a shell command that you declined or that never ran, such as the script Orbit hands PowerShell to parse a command.
+No line above Debug holds those arguments now, nor the text of a command from your config:
+
+- The line for each program that Orbit starts holds the program, the number of arguments and the folder.
+- An error about a program that could not start, timed out or exited with an error names the program and the number of
+  its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
+  fails to run no longer show the command, and neither does any other line that logs such an error.
+- The lines for a formatter and a terminal give the number of arguments. Orbit's own start and failure lines (`cli
+  starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
+  The failure line still holds the error that ended the command, and that error can name a value you passed, such as a
+  project folder or a session file to import that does not exist.
+- A custom command that fails is logged with its name and the kind of failure.
+
+The arguments and the command text are logged at Debug only. A configured OTLP endpoint gets the same lines as the local
+log. The same errors also reach you where Orbit shows them, for example when the shell tool cannot start its shell: they
+name the shell and the number of its arguments in place of the command line.
+
+**Affects:** people who read the log, or an OTLP collector, for the arguments of started programs or for configured
+command text.
+
+**What to do:** set `ORBIT_LOG_LEVEL=DEBUG` to see the arguments again.
+
+### ACP refuses a folder with no model or no primary agent at once
+
+When an editor asked for a new ACP session in a folder that had no enabled model, `orb acp` read the model list again
+every 25 ms for up to 5 s and then answered with an internal error. The server now answers the model list once the
+folder's plugins are applied, so the first answer is used: `session/new` fails at once with an invalid-params error that
+says "No enabled model is configured for this folder", or "No primary agent is available" when every primary agent is
+turned off. The refusal is not kept, so a later `session/new` reads again once a model is configured or a provider
+package has finished installing.
+
+LM Studio and vLLM used to look for their models in the background, which the 5 s of reading again covered. Like
+Ollama, they now count as applied only once their first look has answered, or each of its requests has reached its
+1 second limit, so a folder whose only models come from a local LM Studio or vLLM server gets a session on its first
+`session/new`. When one of these servers is slow to reply, the first answer in a folder waits for it, up to that limit.
+
+**Affects:** editors that use `orb acp`, and scripts that matched the internal error.
+
+**What to do:** configure a model (or turn a primary agent back on) for the folder, then start the session again.
+
+### `/reload-plugins` is another name for `/reload`
+
+The terminal UI now also accepts `/reload-plugins`. It runs the same command as `/reload`, which reloads the folder's
+configuration, plugins included, and answers "Configuration reloaded". Before, the prompt menu showed "No matching
+commands" for it. It does not say how many plugins, skills, agents, hooks or MCP servers it loaded.
+
+**Affects:** people who use the terminal UI.
+
+**What to do:** Nothing.
+
 ### A refusal for a session in another folder names that folder
 
 When `orb run --session` or another headless command stops because the session it names lives in a folder that is not
@@ -3085,6 +3288,251 @@ also starts from a fresh parser, so a slow earlier command no longer changes how
 
 **What to do:** Nothing.
 
+### A session keeps its permission mode, and `permission_mode` sets the mode a new one starts in
+
+The permission mode (default, accept-edits, plan, bypass, dont-ask or auto) is now kept with each top-level session on
+the server, so it survives a server restart, and a session the server recovers after a restart goes on in the mode it
+was left in. A subagent session has no mode of its own: it follows its top-level session's mode, read again at each
+check. Plan is still the plan agent, and the mode kept beside it is what leaving plan returns to. A session without an
+agent of its own runs as the configured default agent, so when that default is plan (`default_agent: "plan"`) the
+session is in plan, and selecting another mode switches it to build, as approving a plan does. The mode is read once the folder's plugins are
+active, as the session's runner reads its agent. When a top-level session has moved to a folder whose services cannot
+start (a worktree that was removed, say), a subagent session left behind reads what the top-level session records,
+never wider than default: plan when it runs as the plan agent, dont-ask when that is its mode, and default otherwise,
+with one log line.
+
+A new top-level session starts in the mode its client asks for, else in the new `permission_mode` key of the folder's
+config, else in default. Requested bypass that organization policy turns off (`disable_bypass_permissions`) refuses
+the session. Configured bypass that policy turns off starts the session in default, with one log line. A value Orbit
+does not know reads as default, with one log line. A project's `orbit.json`, `.orbit/orbit.json` or `orbit.local.json`
+in a folder that is not trusted cannot set the key. A fork starts in default, even when its source is in bypass, and
+keeps plan only through the agent it copies. A folder's config is read for this without starting the folder's
+services, so creating a session still starts none of the folder's plugins or MCP servers and watches none of its
+files. A session that asks for no mode in a folder whose config cannot be read starts in default, with one log line; a
+session that asks for a mode starts in it there too, and a requested bypass that policy turns off is still refused.
+
+Apart from plan, whose agent has its own rules, a mode does not yet change how a request is answered; a later change
+does that. `Session.Info` now carries
+`permissionMode` and `allowBypass`, which a server from before this change leaves out.
+
+**Affects:** people who want their sessions to start in another mode, and code built on `@orbit/core`: `Session.create`
+takes `permissionMode` and `allowBypass` for a top-level session and can fail with `PermissionMode.UnavailableError`.
+
+**What to do:** Nothing. To start sessions in another mode, set `"permission_mode"` in your own config.
+
+### A mode selected for one run is undone by the server when the run's work ends
+
+`PermissionMode.select` takes `scope: "run"`: the selection holds for the session's busy period that is running when
+it is made, or else the next one to start, and the server puts back the mode and bypass availability the session had
+before. When the run's selections, the first or one sent again during the busy period, left the session on the other
+side of plan from where it was, the undo first switches back to the agent the session ran as when the run first
+selected. It does not when an agent switch by another client or a plan tool came after the run's latest selection, or
+when such a switch was the first one after the run selected and the session had no agent of its own, since that switch
+does not say which agent the session ran as.
+A selection that enters or leaves plan now names in its agent switch the agent the session ran as, even when the
+session had no agent of its own and ran as the configured default. The undo is written when that busy period ends,
+whether it finished, failed, the person stopped it, or the server stopped it after its folder was quiet for the
+inactivity limit, and before the session can be seen idle, so a client that waits for idle and then selects the run's
+mode again before its next prompt sets it for that prompt's busy period. Prompts that the busy period's work delivers
+before it ends stay inside it. Sending the run's selection again while one is waiting to be undone keeps the first
+target and belongs to that same busy period, so it is undone with it. A server that shuts down, or stops, before the
+busy period ends keeps the selection until it next starts, and that start undoes every such selection before it
+admits any request or resumes any work: the managed server, `ServerFetch.make` and the SDK host wait for the undo
+(`SessionRestart.revertRuns`) before they serve, and only resuming the claimed work runs in the background. The
+server also records which server process made the run's selection, since a selection ends with its process. A busy
+period that another server process on the same database starts for the session or one of its subagent sessions, such
+as the managed server after the CLI's private server stopped or died, undoes it before that busy period claims that
+session, and a run's selection made
+on another process undoes it before it is recorded in its place; the process that made it keeps it for its own busy
+period. A server without the managed lifecycle never recovers, so when it stops it undoes the selections its own
+process made (`SessionRestart.revertOwnRuns`) and leaves those of other processes alone. Any selection made without the scope while one is waiting, by another client, cancels the undo, so
+it is never overwritten, even when it selects plan or the mode the run already set. The undo puts back only what the
+server allows at the moment it is written, at the busy period's end or at the next server start, decided as starting a
+session decides it. When the server refuses bypass then, because it runs as root without `ORBIT_SANDBOXED`, because the
+managed settings set `disable_bypass_permissions` or a `permission.mode` statement that denies bypass or cannot be read,
+or because a `permission.mode` statement in the config the session's folder reads denies bypass, the undo puts back
+default instead of a target of bypass, puts back any other mode as it was, and turns bypass availability off. Lifting
+that reason later puts back neither. The undo reads policy after the folder's config, so a policy change that lands
+while it reads that config decides it too; one that lands after the undo read policy moves the session to default once
+the undo is written, as policy moves any session kept in a mode it turns off. A target of auto is undone to default.
+When the folder's config cannot be read at
+that moment, or does not answer in time, none of its statements applies to the undo, and the server logs one
+line. A run that selects a mode and is
+stopped before it sends any prompt, while the server it selected on keeps running, leaves the selection in place until
+the session's next busy period on that server ends, or until another server process starts one for the session or one
+of its subagent sessions; until then, every prompt to one of its subagent sessions on that server runs in the
+selected mode too.
+
+**Affects:** code built on `@orbit/core` that selects a mode for a headless run, and code that builds the server's
+application layer itself and calls `SessionRestart.resumeSuspendedSessions`.
+
+**What to do:** Nothing. Clients that change a session's mode for one run can pass `scope: "run"`. Code that starts
+recovery itself awaits `SessionRestart.revertRuns` before it serves requests, as the server does; the undo runs once, so
+the resume that follows does not undo it again.
+
+### An imported session runs under your own rules, mode, model and agents
+
+`orb session import` and `POST /api/experimental/session/import` used to copy a session file's permission rules, agent
+and model into the imported session, and kept any session ID that began with `ses`. An imported session now takes none
+of them from the file: its rules come from your config, it starts in your folder's configured `permission_mode` (or
+default), as a new session does, and it runs on your configured model. The file's history does not choose the next turn
+either: an imported prompt keeps no `turn` (its step, cost and token limits, fallback model and output format), and an
+imported synthetic message keeps no `metadata.notice`, so neither a notice that switched to a fallback model nor any
+other notice counts toward your next turn. The first prompt after an import of a session exported in the middle of a
+turn still joins that turn, as the note on turn options above says, but takes no limits or model from it. The file's
+agent is kept only when the folder has an agent of that name that is not hidden, and is otherwise dropped with one log
+line, so the session runs as your default agent. The same goes for the agent a session goes back to when it leaves Plan
+mode, by selecting another mode or by approving a plan: the agent its history says it planned from is kept only when the
+folder has it and it is not hidden, and otherwise the session leaves Plan mode for your default agent, with one log
+line, whether the history came with an imported file or the agent was removed after the session entered Plan mode. A
+session ID that does not have the exact generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or
+digits) is refused before anything is written: the route answers 400 with an `InvalidRequestError` whose `field` is
+`info.id`. This includes the export of a session you created under an ID of your own (with `orb --session <id>` or the
+`id` on `POST /api/session`) when that ID lacks the generated shape, such as `ses_mywork`. Message IDs are unique across
+every session stored on a machine, so a file with a message ID that a stored session already holds (such as the session
+it was exported from, while that session is still there) or that repeats an earlier message of the file is refused
+before anything is written too: the route answers 400 with an `InvalidRequestError` whose `field` is
+`messages.<index>.id` and whose message names the stored session, where it used to answer 500. The text of the file's
+prompts (and of the skills they carry), of its synthetic, system and skill messages, and a shell message's command are
+stored with any `<system-reminder>` or `<system-update>` tag escaped, so the model reads it as text; this includes
+Orbit's own reminders in a session exported from Orbit. A prompt's text and its skills' text are escaped together, so a
+tag cut across them is escaped too. A system message from the file is stored as an ordinary notice and reaches the model
+as user text, not as a system message. A compaction that kept a provider's own context window is dropped with a log
+line, and the model sees the conversation it replaced instead. A move recorded in the file (a session moved to another
+folder) is stored as naming the folder you import into, on both sides, so the session's diffs and rewind look only in
+that folder and never in a folder, network share or workspace the file names; the transcript shows such a move as a move
+to that folder.
+
+**Affects:** people who import sessions from files, scripts that build session files with IDs of their own, and code
+built on `@orbit/core`: `SessionTransfer.import` can fail with `SessionTransfer.InvalidError` and
+`SessionTransfer.MessageConflictError`, and `PlanMode.exitAgent` takes agents that can `resolve` as well as `select`.
+
+**What to do:** When an import is refused for its ID, put a new generated ID (from `Session.ID.create()` in
+`@orbit/core`) in the file's `info.id` and import it again; the session's history imports under that ID. On the machine
+the session was exported from, remove that session first (`orb session delete <id>`), or the import is refused for its
+messages, whose IDs the file keeps. When an import is refused for a message, remove the session the refusal names before
+importing the file again. To use the imported session in another mode or with another model or agent, select it after
+the import.
+
+### The server decides when bypass and auto can be used, and moves sessions out of them when policy changes
+
+The server now decides, in one place, whether bypass and auto may be used: for a session that asks for a mode when it is
+created, for one that starts in its folder's `permission_mode`, and for a later selection. Default, accept-edits, plan
+and dont-ask are always available. A refused request or selection fails with `PermissionMode.UnavailableError`, which
+now carries `reason` and `message` beside `mode`, and writes nothing. The reasons, checked in this order, are:
+
+- `environment`: bypass while the server runs as root (user 0) on Linux or macOS. Set `ORBIT_SANDBOXED=1` (or `true`)
+  in the server's own environment when it runs in a sandbox, such as a container; nothing else is guessed. Windows is
+  not checked.
+- `managed`: managed settings set `disable_bypass_permissions`, or the new `disable_auto_mode`; a managed settings file
+  is there and could not be read (a folder in its place, a file that is not JSON), since what it turned off is then
+  unknown; or a `permission.mode` statement denies the mode.
+- `not_allowed`: selecting bypass on a session that was not created in bypass or with `allowBypass`. Before, any
+  session could select it.
+- `unsupported`: auto, which nothing in this build can decide requests for.
+
+The new policy action `permission.mode` goes in `experimental.policies`:
+`{ "action": "permission.mode", "resource": "bypass", "effect": "deny" }`. Its statements are ranked by scope as the
+other actions' are, with the organization's last, so a project's `allow` does not lift your own `deny`. Only `bypass`
+and `auto`, written exactly, are honoured; a statement for another mode or a pattern is logged once and ignored. A folder
+that is not trusted cannot add one, as before for `experimental`.
+
+A configured mode that is unavailable starts the session in default, with one log line and the notice in the mode's
+state, as a configured bypass under `disable_bypass_permissions` already did. `allowBypass` is not recorded while bypass
+is unavailable. When policy changes, every top-level session of the folder kept in bypass, or in auto, moves to default
+at once, by one selection with the source `policy`; a plan session's kept mode moves too, so leaving plan lands in
+default. The same happens when a folder's services start after the policy changed while the server was down, and when a
+session moves into a folder whose own statements turn its mode off. A session also reads as default from the moment its
+folder refuses its mode, before that move is recorded, so leaving plan then lands in default too. Lifting the policy
+restores no mode, and bypass can be selected again on a session that may use it. A new server now reads the
+managed settings when it starts, so the first session it creates already obeys them.
+
+The `warning` line that `--format json` and `stream-json` print when managed settings refuse `--auto` or `--yolo` now
+writes U+2028, U+2029 and other control characters as escapes, so it stays one line. Since `bypass` in
+`config.effective` is now false for each of these reasons, the notice that `orb`, `orb run`, `orb loop`, flow and eval
+print, the TUI's auto-accept toast and the feedback a flow `auto` node gets no longer say that the organization's managed
+settings turned bypass off: they say the server does not allow it, because its settings or its organization's policy
+turn it off or it runs as root without `ORBIT_SANDBOXED=1`. When the server does not report `permissions` (it is older)
+or cannot be asked, the TUI's toast and a flow `auto` node's feedback no longer name those causes either: like the CLI's
+notice, they say that it cannot be confirmed that the server allows it, and why (the server does not report it, or it
+could not be asked). Before, the TUI showed no toast when the server could not be asked. In every case permission prompts
+stay on and an `auto` node's asks are rejected. Showing the server's own reason for a refusal comes with each client's
+change.
+
+**Affects:** servers that run as root, organizations that manage settings, people whose config sets
+`"permission_mode": "auto"`, and code built on `@orbit/core`: `PermissionMode.UnavailableError` has the new fields,
+and `select` of bypass needs a session created in bypass or with `allowBypass`.
+
+**What to do:** If the server runs as root inside a sandbox, set `ORBIT_SANDBOXED=1` in its environment. Otherwise
+nothing; to turn a mode off, add a `permission.mode` statement or the managed key.
+
+### Bypass, accept-edits and don't-ask now change how a request is answered
+
+Before, a session's mode was kept but, apart from plan, did not change any answer. Now Permission reads the mode of the
+session's top-level session at each check, so a subagent follows a mode selected while it runs. Rules are never
+rewritten; the mode decides at the moment of the check.
+
+- **Bypass** allows a call that would only be asked because nobody decided it: no rule matched, the built-in question
+  for a folder outside the project asked, or a rule of the default posture asked. It still asks for an ask rule that you,
+  a project, an agent definition or a session wrote (the built-in `.env` asks included), a managed ask, an ask a plugin
+  hook adds, a tool that waits for a person (`AskUserQuestion`), and a place that a link in a folder you have not
+  trusted leads out to. Deny rules still deny. Once policy turns bypass off, a session kept in bypass allows nothing
+  more at its next check, even before its move to default is recorded. A `!` span of a command that you run is decided
+  as the same command through the shell tool is, so bypass answers its question for a folder outside the project.
+- **Accept-edits** allows the same kind of question only for an edit (Edit, Write, NotebookEdit, Patch) whose every
+  place, followed through links, is in the session's folder or the project's worktree, and for a shell command made of
+  `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and an in-place `sed` substitution alone (in PowerShell, `Set-Content`,
+  `Add-Content`, `Clear-Content` and `Remove-Item`), with arguments that can be read before it runs and every place
+  it names inside. A command list that mixes in any other command, even a read-only one, or that reads a file by a
+  redirect (`mkdir made < in`), is asked as before. The question for a folder outside the project is never answered by
+  accept-edits, and a session folder or worktree that is the root of a drive counts as no working directory, for the
+  file tools as for the shell. A plugin tool that does not ask about its own calls and is declared as an edit names no
+  place, so accept-edits keeps asking about it; bypass allows it.
+- **Don't-ask** refuses whatever would still be asked once the plugin hooks and the managed rules have spoken, with a
+  message naming the mode that the model reads as the tool's result. Nobody is asked and no question is created. A
+  plugin hook's allow of a call that no rule asks about still runs it. A tool that puts its own question to you is
+  refused the same way, whatever allows it (a rule, a plugin hook or a managed allow), and shows nothing:
+  `AskUserQuestion`, `ExitPlanMode`, a plugin tool declared as waiting for a person, and `WebSearch` when no search
+  provider has been chosen yet, since its first search asks you which provider may receive your queries. A plugin
+  hook's refusal of such a call keeps its own reason. `EnterPlanMode` asks nobody, so it no longer counts as waiting
+  for a person and runs in don't-ask.
+- **Default** and **plan** answer as before. Plan keeps its rules until a later change.
+
+Two more changes come with this:
+
+- A `permission.evaluate` plugin hook that sets `allow` no longer allows a call that an ask rule someone wrote covers, in
+  any mode. Before, the hook's allow won over such a rule. A hook's allow still answers the question no rule wrote.
+- When a top-level session's mode or agent changes (a selection, leaving or entering plan, a move to default by policy),
+  each question still pending in its family is decided again, plugin hooks included, in whichever folder a session of
+  the family runs (a child that entered a worktree included). One that is now allowed is answered as approved once, and
+  closes for clients like a reply; one that would now be refused, or still asks, stays for the person. A person's reply
+  and this re-check never both answer the same question. A check that was waiting in a plugin hook when the mode
+  changed is decided by the mode in force once the hooks are done, whichever way it moved and however many times: the
+  hooks are handed that mode's answer and decide again (under a managed ask too), the mode is read again after them,
+  a managed allow then lifts a question no rule wrote, and only then does don't-ask refuse what is still asked or a call
+  that waits for a person. So the check is decided as a new check made at that moment would be: one that bypass or
+  accept-edits allowed before the hook is asked in default and refused in don't-ask unless a plugin hook or a managed
+  allow answers it, one that default asked about runs in bypass, and one held while you select bypass and then
+  don't-ask is refused. A plugin hook's refusal stands. A question that is still asked names the mode it was decided
+  in.
+
+`Permission.Request` has a new optional `mode`: the mode the session was in when the question was asked. A server
+older than this leaves it out.
+
+Orbit's default rules still allow almost every call without a question, so for now bypass mostly answers the question
+for a folder outside the project, and accept-edits an edit or file-system command that no rule speaks to.
+
+**Affects:** people who use bypass, accept-edits or don't-ask; plugin authors whose `permission.evaluate` hook sets
+`allow` to override an `ask` rule; clients and SDK callers that read permission requests (the new `mode`); and code
+built on `@orbit/core`: `Permission.AssertInput` takes `traits` and `fileEdit`, a check names its tool's traits or
+takes them from the running tool call (`Permission.CallTraits`), and a check with neither is never lifted by a mode.
+A check whose traits say the tool waits for a person is refused in don't-ask. A tool that shows a form of its own only
+sometimes calls the new `Permission.Service.consult` first, which refuses in don't-ask. `ShellPaths.Facts.fileEdit` is
+now true only for the command lists above, and true for an in-place `sed` substitution.
+
+**What to do:** Nothing for most setups. A plugin that relied on its hook's allow to lift your own ask rule should ask
+you to remove or narrow that rule instead.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
@@ -3301,6 +3749,84 @@ link named like a tui entry" and "a plugin folder whose package.json main climbs
 outside the folder.
 
 **What to do:** Remove the link, rename it, or point it at a file inside the plugin folder.
+
+### A Location must name an absolute folder
+
+Every door that names a Location now checks its folder before anything is built for it: the `location[directory]` query
+and the `x-orbit-directory` header that Location routes read, the `location` of `session.create` and
+`experimental.session.import`, a plugin's `location` (as `session.create`, `agent.list` and `mcp.list` take it) and the
+Effect SDK's `sessions.create`. The folder must be absolute on the server's platform and a name the file system takes;
+one that is not there yet is still a valid name. Refused are a relative name (`repo`, `./repo`, `../repo`), a `~` name,
+an empty name, a name with a NUL character, and on Windows a name read against the server's own drive (`\repo`,
+`/repo`), a drive-relative name (`C:repo`), the `\\?\` and `\\.\` device forms and the Git Bash form `/c/repo`. A name
+the file system refuses for a reason other than its not being there is refused too. On Linux and macOS that includes a
+part longer than 255 bytes and a whole name longer than the system takes. Windows reads a name only up to its first part
+that is not there, so it refuses only a name that is longer than 32,767 characters by the end of that part, and takes a
+longer name whose first missing part ends before that as a folder that is not there. Over HTTP the refusal is a 400
+`InvalidRequestError` with `field: "location.directory"`, except that a query or header longer than the HTTP server
+takes is answered 431 before any check. A plugin and the Effect SDK get `Location.InvalidDirectoryError`. Before, such a
+name was read from the server process's own working folder. A request that names no Location still gets the server's
+default one, the folder it was started in (`packages/server/test/location-directory.test.ts` "refuses a Location that is
+not an absolute folder at every door, and never reads one from the server's own folder",
+`packages/core/test/location-directory.test.ts` "Location.directory refuses a long name only where this platform's file
+system does", `packages/core/test/plugin/host-location.test.ts` "a plugin's location and an SDK host's location are
+refused when not absolute", `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location
+are refused when not absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not
+absolute").
+
+**Affects:** HTTP clients, plugins and SDK callers that name a folder by a relative, `~` or drive-relative path.
+
+**What to do:** Send an absolute path, resolved in the process that knows which folder it means.
+
+### Revoking a grant by name, and a terminal for an unknown session, take only an absolute folder
+
+`POST /api/trust/revoke` (`trust.revoke`, which `orb trust --revoke` calls to end a grant by name) now refuses a
+`directory` that is not absolute by the rule of a Location's folder above, with a 400 `InvalidRequestError` and
+`field: "directory"`, and ends no grant. Before, a relative name was matched against the grants as if it were read from
+the server process's own folder, so `{"directory": "repo"}` ended the grant of `repo` in the folder the server ran in.
+An absolute name is matched as before, by name and without the disk. `orb trust` sends an absolute folder, so its use is
+unchanged.
+
+`POST /api/experimental/session/{sessionID}/terminal` for a session the server does not know already refused a `cwd`
+that is not absolute. On Windows it now also refuses `\x`, `/x`, `C:x` and the `\\?\` and `\\.\` device forms, which it
+read from the server's own drive, and every terminal refuses a `cwd` the file system does not take (one too long for
+it), with a 400 `InvalidRequestError` and `field: "cwd"` instead of a server error
+(`packages/server/test/location-directory.test.ts` "revokes a stored grant only by a folder named absolutely, never by
+one read from the server's own folder" and "starts a terminal for a session the server does not know only in a folder
+named absolutely").
+
+**Affects:** HTTP clients that revoke a grant or start a terminal by a relative, root-relative or drive-relative name.
+
+**What to do:** Send an absolute path.
+
+### On Windows, a drive-relative folder on another drive is refused where a session's or Location's folder is the base
+
+A folder or file named relative to a session's or a Location's folder (a terminal's, a `pty` or `shell` `cwd`, the `fs`
+route's `path`, an MCP server's `cwd`, a session move's destination and a worktree's `directory` or `from`) was read on
+Windows from the server process's own folder on that drive when it named a drive with no separator after it (`D:repo`,
+`D:.`, `D:`) and the base folder was on another drive. Such a name is now refused wherever a name with a NUL character
+is; a session's terminal answers a 400 `InvalidRequestError` with `field: "cwd"`. A drive-relative name on the base
+folder's own drive is still read from the base folder (`packages/core/test/file-access.test.ts`
+"FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
+drive-relative cwd only from the session's folder, never the server's own on that drive").
+
+**Affects:** Windows HTTP clients, plugins and SDK callers that name such a folder or file as `D:name` from a session or
+Location on another drive.
+
+**What to do:** Send an absolute path (`D:\name`).
+
+### The trust store answers untrusted for a folder name the file system refuses
+
+`WorkspaceTrust.status`, `grant` and `revoke` in `@orbit/core` now answer that a folder is not trusted, log one line,
+and store and publish nothing, when the file system refuses its name for a reason other than its not being there: a name
+longer than it takes, or one below a folder this user may not open. They used to stop with a defect. A folder below one
+this user may not open is not covered by a grant for a folder above it either
+(`packages/core/test/workspace-trust.test.ts` "answers untrusted for a name no file system takes, and stores no grant
+for it" and "a folder below a part this user may not search is untrusted and covered by no grant above it").
+
+**Affects:** code built on `@orbit/core` that asks the trust store about such a name.
+
+**What to do:** Nothing.
 
 ## Agent loop
 
@@ -4000,6 +4526,60 @@ sends synthetic messages to while they run: such a turn now ends at the limit. S
 
 **What to do:** Nothing for most setups. If an agent now stops at its limit while it waits on background work, raise
 its `steps`, or send a prompt of your own to give it a fresh allowance.
+
+### A structured-output schema with a long chain of references accepts answers
+
+A `turn.output` schema (from `--json-schema`, the HTTP prompt or a workflow) whose `$ref`s lead through hundreds of
+definitions before they reach the schema that checks the answer used to be admitted and then reject every hand-in with
+"is nested too deeply to check", because each reference it followed counted as a level of the answer's nesting. A
+reference now costs none of that depth. Definitions that hold only a `$ref` and annotations are followed however many
+there are, and a definition that also checks something adds to a separate count of at most 2,048 references on one path;
+past that, the hand-in is rejected with "is checked through too many references". A chain of such definitions that comes
+back to itself is rejected as a schema that refers to itself, as a single self-reference already was. An answer nested
+too deeply now gets that failure once, instead of once for each branch that reached the limit (`session-output.test.ts`,
+"validates through long reference chains without spending depth", "follows any number of plain references, and names a
+long cycle of them as one that refers to itself" and "counts only the references on the path being checked against the
+reference cap").
+
+**Affects:** callers whose schemas chain many `$defs` through `$ref`, which now get accepted answers, and anything that
+counted the "nested too deeply" failures of a rejected hand-in.
+
+**What to do:** Nothing.
+
+### A 429 or a throttle code is a rate limit, never a full context
+
+Bedrock throttles with "Too many tokens, please wait before trying again.", and Orbit read those words as a context
+that no longer fits: the step was compacted instead of retried, and then failed. Now an HTTP 429, or a throttle code
+(`ThrottlingException`, a `rate_limit` code or `too_many_requests`), is a rate limit whatever its text says, so the step
+waits and is retried as for any other rate limit, with the provider's retry hints kept. This holds on any provider, so
+a 429 that says "Request too large ... tokens per min" is no longer refused as too large either. A message that says
+"please wait" is never read as an overflow, even with no status or code (`provider-error.test.ts`, "classifies a 429
+or a throttle code as a rate limit whatever the text says" and "does not read a throttle's 'please wait' as context
+overflow"; `bedrock-converse.test.ts`, "classifies a throttlingException that says ... as a rate limit"). A 400 or 413
+that says the prompt is too long is still an overflow.
+
+**Affects:** Bedrock users under load, and anyone whose provider answers a 429 with words about tokens.
+
+**What to do:** Nothing.
+
+### A tool call whose arguments are not valid JSON is never run
+
+When a model wrote tool arguments that were not valid JSON (cut off, or malformed), Orbit rebuilt what it could from
+them and ran the call if the response finished cleanly, so a tool could act on, and ask approval for, arguments the
+model never finished. Now such a call fails as `tool.input-json`, is never run or asked about, and the model is told
+so it can try again. If the response did not finish cleanly (an output limit, no finish, or a failed stream), the
+input is settled as cut off (`tool.input-truncated`), as before. A call with no argument text still runs with `{}` on
+a clean finish. This applies to every native route that streams tool calls through Orbit's shared tool-stream helper,
+and to the routes built on them (`cut-off-calls.test.ts`, "... fails a call whose
+arguments are not valid JSON as an input error when the response finishes" and "... keeps provider order when a
+malformed call sits between complete ones"; `session-runner-tool-events.test.ts`, "a malformed native tool call is
+recorded as tool.input-json and never executed or asked").
+
+**Affects:** sessions whose model sometimes writes broken tool arguments, and code built on `@orbit/ai` that reads
+`tool-call` events: such a call now arrives as a `tool-input-error` event with the raw text, and `partialInput` on a
+`tool-call` now means only that the call had no argument text.
+
+**What to do:** Nothing. Code that read a repaired `tool-call` with `partialInput` should handle `tool-input-error`.
 
 ## Prompts and instructions
 
@@ -4715,6 +5295,20 @@ Bash from that copy, so both resolve to Git Bash's `bin\bash.exe`.
 
 **What to do:** Nothing. Set `shell` in your config to choose another shell.
 
+### The question tool's multi-select field is `multiSelect`
+
+A question that lets the person pick more than one option now says so with `multiSelect: true`, the name the tool's
+schema and description give the model. The field was called `multiple`. A call that still sends `multiple` (an older
+session, or a model prompted with the old schema) is read as before, and where a call sends both, `multiSelect`
+decides. A `multiple` that is not `true` or `false` is ignored. Before, a model that wrote `multiSelect` got a
+single-select question, because the field was dropped. The form a client draws and the way its answer is read both
+follow the one decoded value, so previews are still dropped from a multi-select question.
+
+**Affects:** plugins, SDK callers and agents that build AskUserQuestion input, and code built on `@orbit/schema` that
+reads `Question.Prompt.multiple`, which is now `Question.Prompt.multiSelect`.
+
+**What to do:** Send `multiSelect`. Calls that send `multiple` keep working.
+
 ## Files and web tools
 
 Changes to the file tools and the web tools.
@@ -5192,6 +5786,50 @@ of the new server fails, Orbit asks it again after 1 second, then 2, 4 and so on
 starts.
 
 **What to do:** Nothing.
+
+### Read refuses the kernel log and the tracing pipes
+
+The device list that Read, Grep and Glob share now holds `/proc/kmsg` and the kernel tracing pipes (`trace_pipe` and
+`trace_pipe_raw` under `/sys/kernel/tracing` or `/sys/kernel/debug/tracing`, the same two under `per_cpu/cpu<N>/`, and
+all of these again inside a tracing instance, `instances/<name>/`) on Linux and macOS, so they are refused as devices
+before anything is asked or opened. These files look like regular files, but a read waits until the kernel writes, so
+the tool hung. A link to one of them is refused the same way.
+Other files in those folders, such as `trace`, still read.
+
+**Affects:** people who ask the agent to read the kernel log or a trace pipe, usually as root.
+
+**What to do:** Read them with a bounded shell command instead, such as `timeout 5 cat /sys/kernel/tracing/trace_pipe`.
+
+### A Read whose result is dropped does not count for the "unchanged" note
+
+A repeat read of an unchanged range is answered with a short "unchanged since your last read" note. A read now
+remembers what it showed only as its last step, after the instruction files near the file are loaded, and that memory
+is taken back when the read's result never reaches the model. A read stopped while it loads those files, because you
+sent a message, remembers nothing. A read that finished but whose result was dropped while an `execute.after` hook ran
+after it (a configured PostToolUse command, for example), because you sent a message, a call beside it failed and
+cancelled it, or you stopped the turn, has its memory taken back. Either way the read gave the model nothing, and it
+used to leave the note armed, so the next identical read got the note instead of the text. That read now returns the
+text.
+
+**Affects:** people who steer or stop a running turn while it reads files, most often with hooks that run after Read.
+
+**What to do:** Nothing.
+
+### A Patch applies each hunk to what the hunks before it left
+
+When several hunks of one Patch name the same file, each now changes what the earlier hunks of that patch leave, and
+the approval shows each change from that text, which is what is written. A move followed by an update of the
+destination updates the moved text, where it used to read the file the move replaced and lose the moved content. An add
+followed by an update of the new file now works. A hunk that names a file an earlier hunk of the same patch moved away
+or deleted is refused before you are asked, with "was moved or deleted by an earlier hunk of this patch", and nothing is
+written. A delete of the file a move just wrote removes it, and the approval shows the moved text removed. A move out
+of a file an earlier hunk added, updated or moved in completes and leaves only the destination. A file can still be
+added again after it is deleted. Once the patch completes, each change on a file shows the text it wrote, and only the
+last change that writes the file shows it as written to disk, after the formatter.
+
+**Affects:** models and scripts that send multi-file patches which touch one file more than once.
+
+**What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
 
 ## System prompt
 
@@ -5982,3 +6620,36 @@ keeps what it read of that folder for the life of the process, so the plugin loa
 **Affects:** people who develop a local plugin and install its packages while Orbit runs.
 
 **What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.
+
+### Control characters in `orb run` output, CLI JSON dumps, prompts, error lines and log lines are written out
+
+The default format of `orb run` (and `orb -p`) now writes control characters in the answer and in the thinking lines out as
+`\x1b`-style escapes; line breaks and tabs stay. `orb debug config`, `orb debug agents`, `orb session export`,
+`orb stats --json`, `orb auth export` and `orb auth list --format json` write them as `\uXXXX` in their JSON, which
+`JSON.parse` reads back as the original value. The text of `orb auth list` (integration names and credential labels) and
+of `orb stats --models` and `orb stats --tools` (model and tool names) writes them out as `\x1b`-style escapes before it
+pads its columns.
+
+The interactive prompts and status lines of `orb auth login`, `orb auth logout`, `orb auth switch`, `orb mcp auth` and
+`orb session export` (run with no session ID) write out the same characters in what they draw: session titles, MCP server
+and integration names, credential labels, form fields, the output of an authentication command and error messages. The
+error line that `orb auth export`, `orb auth import`, `orb auth list`, `orb session delete`, `orb session export`,
+`orb session list` and `orb stats` print on failure keeps its line breaks and writes the rest out.
+
+`orb mcp list` (server names and errors), `orb models` (model IDs), `orb plugin list` and `orb plugin check` (plugin IDs,
+versions and sources), `orb plugin update` (plugin IDs, a failed check and a failed update, whose line breaks stay),
+`orb session import` (the imported session's ID) and `orb api` (the status line and the version that a server reports)
+write the same characters out as `\x1b`-style escapes. `orb mcp list` pads its names to their written-out width.
+
+The descriptions that a session stores for the "switched to a fallback model" notice and the "Loaded <paths>" notice of
+nested instruction files write out control characters in the model names and in the paths. A log value or key that is not
+printable ASCII without a space, `=`, `"`, `\` or a backtick is written as quoted JSON in the log file and with
+`--print-logs`. `plain` and `progress` also write out U+2028 and U+2029, so a title or file name holding one shows as
+`\u{2028}`.
+
+**Affects:** scripts that read the default `orb run` output or the text of `orb auth list`, `orb stats`, `orb mcp list`,
+`orb models` or `orb plugin list`, `check` or `update` for control characters, and anything that matches a log value with
+such characters or a backtick.
+
+**What to do:** Read `--format json` or `stream-json` when you need the exact text of the answer, and the JSON formats of
+the other commands when you need the exact stored value.

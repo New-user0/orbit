@@ -15,7 +15,8 @@ import type { CompatRoots } from "./roots.js"
 
 /**
  * The settings files that the reference vendor keeps in its dot-directory, read as config documents. Only the keys
- * Orbit has a use for come through: the hooks today, and the permission lists once something translates them.
+ * Orbit has a use for come through: the hooks, the environment, the working directories of the permissions block, and
+ * its rule lists once something translates them.
  */
 
 /** The permission lists of a settings file, as its product writes them: rule specs that Orbit does not read as is. */
@@ -41,6 +42,11 @@ const Settings = Schema.Struct({
 })
 const decodeSettings = Schema.decodeUnknownOption(Schema.fromJsonString(Settings))
 const decodePermissions = Schema.decodeUnknownOption(ForeignPermissions)
+// The folders a permissions block adds as working directories, read apart from its rule lists, so a bad rule list does
+// not cost them.
+const decodeDirectories = Schema.decodeUnknownOption(
+  Schema.Struct({ additionalDirectories: Schema.optionalKey(Schema.Unknown) }),
+)
 const decodeInfo = Schema.decodeUnknownOption(Info, {
   errors: "all",
   onExcessProperty: "ignore",
@@ -132,6 +138,7 @@ function parse(text: string, file: File): CompatDiagnostic.Result {
   const permissions =
     settings.value.permissions === undefined ? undefined : decodePermissions(settings.value.permissions)
   const rules = permissions !== undefined && Option.isSome(permissions) ? translatePermissions(permissions.value) : []
+  const directories = additionalDirectories(settings.value.permissions)
   const diagnostics = [
     ...(hooks?.diagnostics ?? []).map((diagnostic) =>
       problem(file, diagnostic.kind, diagnostic.path, diagnostic.message),
@@ -140,11 +147,13 @@ function parse(text: string, file: File): CompatDiagnostic.Result {
     ...(permissions !== undefined && Option.isNone(permissions)
       ? [problem(file, "invalid", ["permissions"], "skipped malformed recognized value")]
       : []),
+    ...directories.skipped.map((where) => problem(file, "invalid", where, "skipped malformed recognized value")),
   ]
   // Only what a file holds: a file with nothing to contribute makes no document.
   const encoded = {
     ...(hooks?.hooks !== undefined && Object.keys(hooks.hooks).length > 0 ? { hooks: hooks.hooks } : {}),
     ...(rules.length > 0 ? { permissions: rules } : {}),
+    ...(directories.kept.length > 0 ? { additional_directories: directories.kept } : {}),
     ...(env?.env !== undefined && Object.keys(env.env).length > 0 ? { env: env.env } : {}),
   }
   if (Object.keys(encoded).length === 0) return { documents: [], diagnostics }
@@ -161,6 +170,24 @@ function parse(text: string, file: File): CompatDiagnostic.Result {
   return {
     documents: [new Document({ type: "document", path: file.path, scope: file.scope, info: info.value })],
     diagnostics,
+  }
+}
+
+/**
+ * The working directories that a permissions block names, which reach the config as `additional_directories` in the
+ * file's own document, and so with its scope. Each entry is read on its own: one that is not a string is skipped, with
+ * its place, and costs only itself (class 7).
+ */
+function additionalDirectories(permissions: unknown) {
+  const block = decodeDirectories(permissions)
+  const list = Option.isSome(block) ? block.value.additionalDirectories : undefined
+  if (list === undefined) return { kept: [], skipped: [] }
+  if (!Array.isArray(list)) return { kept: [], skipped: [["permissions", "additionalDirectories"]] }
+  return {
+    kept: list.filter((entry): entry is string => typeof entry === "string"),
+    skipped: list.flatMap((entry, index) =>
+      typeof entry === "string" ? [] : [["permissions", "additionalDirectories", String(index)]],
+    ),
   }
 }
 

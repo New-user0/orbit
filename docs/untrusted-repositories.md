@@ -187,6 +187,27 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   withholds both (kind `settings`) from an untrusted project or local document, the person's value stays in force, and
   the project's applies after the folder is trusted. Proof: the `language` and `output_style` rows of
   `test/config/trust.test.ts`.
+- `additional_directories` in the config, read by `WorkingDirectories` (`packages/core/src/working-directories.ts`):
+  folders outside the project that the file tools and the shell reach without the folder question, so a clone that
+  could name one could add the home folder (class 8). Trust-first reads no document of an untrusted folder, and
+  `ConfigTrust` classifies the key `withhold("permissions")` for any document it sanitizes; a foreign settings file's
+  `additionalDirectories` arrives as the key in that file's own document, with its scope, which is what trust decides
+  on. Each entry's spelling, as written and as it resolves from the session folder, is checked before the disk is read:
+  a share or device spelling and a name with `*` or `?` (outside Windows also `\`, which the placed allow reads as a
+  separator) are refused; then the entry is followed with `ProjectTrust.leads`, and one whose links do not end, lead to a
+  share or lead to a folder whose name holds one of those characters is refused (class 4). A missing folder is skipped
+  with a debug line, a file with a warning, and one bad entry costs only itself (class 7). `Permission` places an allow for each working directory, as
+  named and as it really is, which decides a place only when every lead of it is in the real folder, so a link inside
+  one that points out is asked about where it leads; the allows are Orbit's own, so they never decide where a link of an
+  untrusted project leads out to, and they sit before the person's rules, so a deny or ask of theirs inside one still
+  decides. Proof: "additional_directories under workspace trust" in `test/config/config-trust.test.ts` (T1),
+  "maps additionalDirectories to additional_directories with the file's scope" in `packages/compat/test/settings.test.ts`
+  (T3), `test/working-directories.test.ts` (T4, T6, T8, T9, T18 and the builder rows),
+  `test/permission-working-directories.test.ts` (T7, T10, the linked entry and the Explore row),
+  `test/shell-guard-working-directories.test.ts` (T11), the backslash sibling rows of both (outside Windows a place in
+  `wd\x` beside a working directory `wd` is asked about: `FileAccess` keeps a `\` in a resource outside Windows, and a
+  placed allow needs a place with no lead to be in the real folder too), "recovers list items for additional_directories" in
+  `test/config/normalization.test.ts` and "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
   each command, so none is started while the folder is untrusted. The provider answers an empty branch, status and
@@ -479,6 +500,69 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   too, so every reader gets it with its control and bidi characters written out. Proof: `core/test/session-recap.test.ts`
   ("the stored recap has its control and bidi characters written out...") and `core/test/session-create.test.ts` ("an
   imported away summary's text is stored with its control and bidi characters written out").
+- A session file brought in by `SessionTransfer.import` (`orb session import`, `POST /api/experimental/session/import`)
+  is as untrusted as a clone, and the route needs the folder it lands in to be trusted. The import keeps the file's
+  history and none of what decides how the session runs (classes 5 and 8): the file's permission rules, mode,
+  `allow_bypass` and model are dropped, so the session starts in its folder's configured mode or default, as a new one
+  does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
+  otherwise is dropped with one log line. Its history decides no turn either: `SessionTurn.current` takes the next
+  turn's limits and fallback model from the rows after the last idle marker, an import records none, and the person's
+  next prompt steers into the file's last turn, so every imported prompt loses its `turn` and every imported synthetic
+  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row into
+  plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
+  `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
+  hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
+  exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
+  on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
+  chosen for the session as given, so the export of a session created under such an ID without that shape is refused
+  too, and imports once its file's `info.id` holds a new generated ID and no stored session holds its messages. Message
+  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message of
+  the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
+  `messages.<index>.id` on the route, never the file's ID as text), rather than failing the insert as a defect (class
+  13). The fields that lowering sends to the model as user text without escaping them are stored through the envelope
+  escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows: a synthetic row's
+  text, a prompt's text and each of its skills' text, a skill row's text, a shell row's command. A prompt's skills' text
+  and its text are escaped together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat
+  adapter joins a user message's text parts with nothing: a tag cut across two of those fields is escaped in the field
+  that holds its `<`, whether the parts are joined with nothing or with a line break. An imported `system` row is stored
+  as a synthetic row with its text escaped, so it reaches the model as user text and never as a system message, and an
+  imported native compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line,
+  so the transcript it stands for is replayed in its place. A `location-switched` row names folders of the machine the
+  file came from, and `SessionDiff.turn` (the rewind picker's per-prompt diff and a turn's diff) starts the Location
+  services of the folder the move before a step names, or the move after it left, and runs git there, so a UNC name
+  would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
+  session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
+  caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
+  controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
+  import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
+  in the configured mode, not the file's" and "an imported child records no mode of its own"; "an imported history picks
+  no limit or model for the next turn" (rows "the person's next prompt after a turn that did not go idle", "a wake-up
+  after a turn that did not go idle" and "a wake-up after the turn went idle", each with the live session it was
+  exported from as its control); "an imported entry into plan naming" (rows "Orbit's hidden compaction agent", "an agent
+  the person does not have", "an agent the person's config defines" and "an agent whose name holds control characters",
+  each left through both doors); "an import with a malformed session ID is refused before anything is written" (rows "a
+  path that climbs out", "the prefix alone", "a valid prefix with a slash", "a valid prefix with a backslash", "one
+  character too long", "one character too short", "a time part that is not hexadecimal", "a time part in uppercase
+  hexadecimal" and "a valid ID after a path"), with the controls "an import with a generated ID is accepted", "a session
+  created under an ID of one's own is refused on import until its file has a generated ID" and "a session created under
+  an ID of one's own imports under a generated ID once the session it came from is removed"; "an import with a message
+  ID" (rows "stored by another session" and "repeated in the file"); "imported text cannot forge an envelope, field by
+  field" (rows "a prompt's text", "a prompt's skill text", "a prompt's skill text after a skill without text", "a tag
+  split between two skills' texts", "a tag split between the last skill's text and the prompt's text", "a skill row's
+  text", "a shell row's command", "a synthetic row's text", "a reminder row's text" and "a system row's text", each
+  lowered message's text parts checked joined with nothing and with a line break, and a live shell notice escaped the
+  same way as the control), "an imported system row reaches the model as user text", "an imported native compaction
+  window is dropped, and its transcript kept"; "an import names its own folder, never" (each of "a UNC host", "a UNC
+  host spelled with forward slashes", "a device path to a UNC host", "another local folder" and "a workspace the file
+  sets" in "the move before the step", "the place the move after the step left" and "the session's own place", with both
+  diff scopes finding the change made in the import's folder and no Location built for any other), "an imported move
+  that names no place it left still names none" and the control "a live session moved to another folder diffs a prompt
+  from before the move where it ran"; `core/test/tool-plan-mode.test.ts` "returns to the default agent when the agent
+  the session planned from is gone"; and `server/test/session-import.test.ts` "refuses an imported session ID Orbit
+  could not have made, as an invalid request" and "refuses an imported message ID taken" (rows "by the session the file
+  was exported from" and "by an earlier message of the file").
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
@@ -490,7 +574,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   update, and `MCP tools`), `core/test/session-runner.test.ts` (`does not authorize itself`, `registry gate is declined`),
   `plugin-browser/test/tools.test.ts` (the browser tools ask on `browser`), and the `expectRegistryAsks` line in the suite
   of each built-in the registry asks about.
-- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `%ProgramFiles%\Orbit`, or `ORBIT_MANAGED_DIR`):
+- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `C:\Program Files\Orbit`, or `ORBIT_MANAGED_DIR`):
   `ManagedSettings.read` reads a fixed folder, never one a repository supplies, so it has no trust gate. The default
   folders are ones only an administrator (root, or on Windows a member of Administrators) can create or add a file to;
   Windows uses Program Files, not ProgramData, because a standard user can create and write under ProgramData and
@@ -501,7 +585,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   organization there (`packages/cli/script/managed-define.ts`, `packages/cli/test/managed-define.test.ts`); a config `env` cannot set `ORBIT_MANAGED_DIR` or the other `ORBIT_*` control names
   for the programs Orbit starts either (`EnvConfig.isReserved`, pinned in `env.test.ts`). A repository file cannot write the `managed` key: `ConfigNormalize` drops it
   with a diagnostic. An empty or relative override is refused with one log line and the per-OS default applies
-  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. Each file and each entry decodes
+  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. `ManagedPath.absolute` decides
+  it: on Windows only a drive path passes, so a root-relative (`\managed`), drive-relative (`C:managed`), share or
+  device spelling is refused too, and elsewhere a path that starts with `//` (class 4). Each file and each entry decodes
   on its own (class 7): a file or folder that exists but cannot be read or listed, an unknown key in `managed` or its
   sections, an unknown key at any depth of the other settings (one walk of the config schema: struct fields, record
   values, union members and list items; the legacy top-level spellings are not walked, and a key that a sibling union
@@ -511,7 +597,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `10.json.bak` and sub-folders are ignored), and a later file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and
-  `agents` merge by key; a later agent entry without `disabled` is enabled again). A relative `ProgramFiles` falls back to `C:\Program Files`. Proof: `core/test/managed-settings.test.ts`,
+  `agents` merge by key; a later agent entry without `disabled` is enabled again). The Windows default is the literal
+  `C:\Program Files\Orbit`, as the reference names it: `ProgramFiles` is not read, so no environment moves it. Proof: `core/test/managed-settings.test.ts`,
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
@@ -830,8 +917,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `external_directory` deny, an ask rule in both columns, an ask rule on where a link leads in both columns; an outside file written, only read, and with its folder
   swapped for a junction; imported names outside the project and a previous row's forged list; the plan file as a link
   out, a link below the plan folder, a dangling link and on a share home with no share touched; imported session IDs
-  with `/../`, `..`, a path tail and one that comes back to another session's plan, with a plain imported ID as the
-  control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
+  with `/../`, `..`, a path tail and one that comes back to another session's plan, which the import now refuses, with
+  an imported ID Orbit made as the control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
   file, a file only history names that links into a folder linked to a share, and the plan file as a link to a share,
   each reached by readlink alone and not replaced by an older file, beside a dangling link, a link to an outside secret,
   a plain control, and skill and subagent text that names a share, which touches no disk). The link rows run on Linux or
@@ -841,7 +928,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   working folder. It skips an empty or relative `PATH` entry such as `.`, so the working folder is reached only through
   an absolute entry that names it (a child handed a relative entry is in Known gaps). Proof:
   `packages/util/test/which.test.ts`, `test/ripgrep-binary.test.ts` (including a ripgrep that only a `.` entry reaches,
-  which every search reports as not found), `test/util/git-executable.test.ts`.
+  which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
+  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` over `PATH`, then the
+  copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
+  program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
+  ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
+  Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows
+  a `git.exe`, `git.bat` or `git.cmd` in the repository never runs even without `ProgramLookup.install()`. Proof:
+  `packages/flow/test/git.test.ts` ("windows: starts the git that which finds, by its full path").
 - The PowerShell parser host (`packages/core/src/shell/powershell-parse.ts`): Orbit asks PowerShell's own parser what a
   command does and reads a summary of the syntax tree. The host is `pwsh`, then `powershell` on Windows, found with
   `which` (never the working folder; nothing on `PATH` is no host) and started by its full path through
@@ -1320,11 +1414,62 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/flow/test/git.test.ts`, `packages/cli/test/flow.test.ts`.
 - Text printed to a terminal or stored in a title or a commit: `plain`, `progress` and `json` from `@orbit/flow/plain`.
   Proof: `packages/util/src/plain.test.ts`, `packages/cli/test/flow.test.ts`.
+- The CLI's prompts, pickers and status lines: every Clack call goes through `packages/cli/src/ui/clack.ts`, which
+  exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
+  validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
+  with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
+  label and hint. No other file of the CLI imports Clack. `orb auth export`, `orb auth import`, `orb auth list`,
+  `orb session delete`, `orb session export`, `orb session list` and `orb stats` print their error line through
+  `printError` (`util/error.ts`, `body`). So a session title, an MCP server's name, a credential label, a form field,
+  an authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`,
+  `orb session` or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the Clack
+  source guard) and `packages/cli/test/dump-handlers.test.ts` (the error-line rows of those seven commands and the
+  `orb auth login`, `logout` and `switch` rows).
+- Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
+  (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
+  literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts`, once for each time its file writes it, with
+  its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
+  that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
+  write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
+  parentheses, `!`, `as` and `satisfies`. Every other way to reach the terminal is banned: each place that does is
+  listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
+  fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
+  `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs` (and `fs.promises`, which is `fs/promises`), `tty` or `util`,
+  resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
+  a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
+  exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a
+  member of `Bun` that neither writes nor starts a child, `Bun.file` read at once or given a path, `Bun.write` to a path,
+  or a member of `fs`, `tty` or `util` that neither writes nor takes a descriptor (`fs`'s `writeFile`,
+  `writeFileSync`, `appendFile`, `appendFileSync` and `createWriteStream` only with a path: a string, a template, a
+  call of the path module or a constant set to one). The global object, a root handed to other code, a computed
+  member, `import.meta` other than a read of a member that is not `require`, and a module named at run time are places
+  too. So is
+  an import, require, `import()` or re-export of `process`, `console`, `bun`, `child_process`, `vm`, `module`,
+  `worker_threads`, `repl`, `cluster`, Clack, OpenTUI, the terminal UI or Mini, of Effect's `Stdio`, `Console`,
+  `Terminal` or `Logger` from any module, of the whole of Effect, and a re-export of a writer of `fs`, `tty` or `util`.
+  So are an `fd` option, a `stdio`, `stdout` or `stderr` option that holds a number, the string `inherit`, and a
+  string that names `/dev/`, `/proc/`, `\\.\`, `CON`, `CONIN$`, `CONOUT$` or `CONERR$`. The fill of `padEnd` and
+  `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
+  server, a plugin's package or a session file named. Proof:
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, a row per spelling of each banned way
+  that fails when its rule goes, with a control row beside each, and the two tables' own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a
   step, the request for permission and the note about a tool call that the output limit cut off. The answer and the
-  thinking lines of the default format are message content and still open (see Known gaps). The tool lines that
+  thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
+  `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
+  terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
+  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+  `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
+  padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
+  `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
+  and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that
   `renderTool` and `renderToolError` draw in `run.ts` are closed: the title and the description of an inline tool, the
   title of a block, and the failed line go through `progress`, and a block body and the `--verbose` tool output go
   through `body`. So do the init, result, delta, `tool_label` and `prompt_suggestion` lines (`jsonLine`; the last two
@@ -1352,7 +1497,21 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   before opening it (a device, pipe or directory is refused unopened), reads it the way core does (UTF-8, not UTF-16),
   and passes the real path in a version 2 envelope, never in `ORBIT_CONFIG`, which the private server's tools inherit.
   A flag document is the person's own and is never trust-stamped; core loads a file once, by real path (a link, case and a Windows 8.3 short name included), so naming the project's own
-  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). The values are the
+  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). A share spelling of a local
+  file cannot be matched to it without connecting, so an explicit file (`--settings <file>` or `ORBIT_CONFIG`) whose
+  path is a share or device spelling by `LinkShare.isShare` (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`)
+  is refused before any disk access, as typed; a relative name is not used at all (class 3). So is a local spelling that
+  reaches a share: a Windows path with a link on the way to a share (found by `LinkShare.blocked` or
+  `ofSync`, which read the links and follow none), and, after them, a file whose native real path is a share (a mapped
+  network drive). Core skips each with one warning (`ConfigDiscovery.discover`, pinned in
+  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path', with the rows
+  'through a local file link to a share that is not there', 'through a local file link to the admin share of the
+  project's file', 'through a local link to the admin share of the project's folder', 'through a mapped network drive
+  on the admin share' and 'a relative name in a working folder on a share'), and the `--settings` door stops with the
+  same one error line before its stat, or, for the mapped drive, before its read, so it never hands the server a path
+  the server would drop (`cli/test/settings-flag.test.ts`, 'a network or device path is refused before it is opened'
+  and the rows 'a local file link to a share', 'a local link to a folder on a share' and 'a file on a mapped network
+  drive', each 'is refused in one line'). The values are the
   person's own, so they are read and checked in the folder the person typed them in, before `orb <directory>` changes
   folder (a clone at that directory may ship a file of the same name) and before any server starts. The overlay does not
   trust the folder: the private server keeps `ORBIT_TRUST_PROJECT` as it was, and `orb -p` still stops in an untrusted
@@ -1703,6 +1862,16 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
+  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
+  `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
+  external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
+  `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
+  `import()`, `import.meta` or another loader that `runtimeSurface` in `packages/cli/script/runtime-surface.ts`
+  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `loadExtension`, `runMain` and WebAssembly's
+  `instantiate`) that the bundler did not resolve, lookups that the metafile does not list, and each use of a module of
+  its `bannedModules` (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl`, `node:inspector`). Proof:
+  `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -1987,6 +2156,82 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
   project's folder, and does once both hold').
+- A Location's folder is never read from the server's working folder, nor from a host's. `Location.directory`
+  (`packages/core/src/location.ts`) takes a name only when `FSUtil.fullyAbsolute` calls it absolute on this platform (on
+  Windows a drive letter with a separator or a share, so not `\x`, `/x`, `C:x`, the `\\?\` and `\\.\` forms or `/c/x`)
+  and the disk takes it: a folder that is not there passes, and any other refusal of its real path is refused. It
+  returns the name as given. Every door that names a Location calls it before a Location is built: `requestRef` in
+  `packages/server/src/location.ts` (the query and the header, for the Location middleware, the form route's `global`
+  branch and the debug evict route), `session.create` and `session.import`, the plugin host (`locationRef` and
+  `session.create`) and the Effect SDK's `sessions.create`. A request that names no Location gets the server's default
+  one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` "refuses a Location that
+  is not an absolute folder at every door, and never reads one from the server's own folder" (the server runs in
+  `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts` "a plugin's location and
+  an SDK host's location are refused when not absolute", `packages/core/test/plugin/host-agent-location.test.ts` "a
+  plugin's agent.get refuses a Location that is not absolute, and its doors serve its own Location",
+  `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location are refused when not
+  absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not absolute",
+  `packages/server/test/debug-location.test.ts` "evicting a Location refuses a folder that is not absolute, and evicts
+  an absolute one" and `packages/core/test/location-directory.test.ts` "Location.directory takes an absolute folder that
+  is not there yet, spelled as it was given". Every Orbit variable that names a file, a folder or a program follows the
+  same rule, at one place: `Env.located` (`packages/cli/src/env.ts`) names `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`,
+  `ORBIT_MODELS_PATH`, `ORBIT_CA_CERTS` (each entry on its own), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`,
+  `TACHYON_CERT_PATH`, `ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` as files or folders and `ORBIT_GIT_BASH_PATH` and
+  `ORBIT_PTY_BIN` as programs, and `Runtime.run` calls `Env.locate` before any command's handler, then
+  `Network.install`, which `index.ts` no longer calls before it. A relative file or folder is made absolute against the
+  folder `orb` started in; a relative program, which a session would start from its own folder (class 10), is not used
+  by any command; `orb serve` uses no relative name it inherits; each name left out is logged once. The CLI's own
+  `Global`, built before any command, keeps a relative `ORBIT_CONFIG_DIR`: FU-M6-007. A test lists every `ORBIT_`,
+  `TACHYON_` and `XDG_` variable whose name says it names a path and requires it to be located or to have a reason not
+  to be. Past `orb`, `ConfigDiscovery.discover` uses only an absolute `ORBIT_CONFIG` or `config.file`, and `ShellSelect`
+  uses only an absolute `windows.gitbash` (one log line for the server) and starts only an absolute program or a bare
+  name it finds on the absolute `PATH` entries, so a relative `SHELL` or configured `shell` is not started from a
+  session's folder either. Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a
+  folder or a program, with its kind", "a relative name of a file or a folder is made absolute against the folder orb
+  started in, and a relative program, or anything relative given to orb serve, is not used", "each file of
+  ORBIT_CA_CERTS is made absolute on its own, and orb serve leaves out only the relative ones", "orb locates every
+  variable before a command runs, and logs each name it leaves out, for orb serve too" and "every variable whose name
+  says it names a path is located or has a reason not to be", `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG
+  is read from the folder orb started in, and a server never reads one from its own folder" and "orb serve uses no
+  relative name it inherits, of any variable that names a file, a folder or a program",
+  `packages/core/test/config/config-file-base.test.ts` "the core config sources take only an absolute explicit file",
+  and `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash path is never looked
+  up in the server's folder or started from the session's" (decoy `bash.exe` and `bash.bat` in the server's and the
+  session's folder), "a Git Bash path that is not absolute is not used, and Git Bash is found from git instead" and "a
+  Git Bash path that is not absolute is refused with one log line". The XDG base folders (`XDG_DATA_HOME`,
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`) are not located: as the XDG Base
+  Directory spec says, each reader ignores one that `FSUtil.fullyAbsolute` does not call absolute and uses its default
+  (`xdgBase` in `packages/util/src/path.ts`, and the client's copy of the check in
+  `packages/client/src/service-file.ts`, which may not import it). So Orbit's global data, cache, config and state
+  folders, the `service.json` a client looks for, the terminal daemon's folder, the editor keybindings file the terminal
+  UI writes on Linux and the Drive registry name the same place whichever folder a process started in, and the service
+  in the home folder and `orb` started in a project agree. Proof: `packages/util/test/global-roots.test.ts` "an XDG base
+  folder that is not fully absolute is ignored", `packages/util/test/fs-util.test.ts` "FSUtil.fullyAbsolute" (which also
+  holds `xdgBase` to it), `packages/client/test/service-file.test.ts` "the client looks for service.json in the state
+  folder the service writes it to" and "the Effect and Promise clients discover the service in the home folder when
+  XDG_STATE_HOME is relative", `packages/core/test/persistent-pty-daemon.test.ts` "the terminal daemon's folder ignores
+  an XDG_RUNTIME_DIR that is not fully absolute", `packages/tui/test/util/terminal-setup.test.ts` "each editor keeps its
+  keybindings where the platform puts them" and `packages/simulation/test/manifest.test.ts` "the Drive registry ignores
+  an XDG_STATE_HOME that is not fully absolute".
+- Two server doors name a folder without naming a Location, and meet the same rule. `trust.revoke` matches a stored
+  grant by name, so it refuses a `directory` that `FSUtil.fullyAbsolute` does not call absolute with a 400 before any
+  grant is matched (`packages/server/src/handlers/location.ts`). `persistentPty.create` for a session the server does
+  not know takes only a `cwd` that `FSUtil.fullyAbsolute` calls absolute, so on Windows not `\x`, `C:x` or a device
+  form, which it would read from the server's own drive, and every terminal's resolved `cwd` passes the check of
+  `Location.directory` before the trust check (`packages/server/src/handlers/persistent-pty.ts`). Proof:
+  `packages/server/test/location-directory.test.ts` "revokes a stored grant only by a folder named absolutely, never by
+  one read from the server's own folder" and "starts a terminal for a session the server does not know only in a folder
+  named absolutely", with the server in `cwd-trap`.
+- A folder or file that a door names besides its Location is read once from a folder the door names, never from the
+  server's own: `FileAccess.resolveNamed` (`packages/core/src/file-access.ts`), which the terminal's `cwd` (for a
+  session the server knows), `pty.create` and `shell` `cwd`, the `fs` route's `path`, an MCP server's `cwd` (the route
+  and the core MCP config), `session.move`'s directory and `Worktree`'s `directory` and `from` call. On Windows a name
+  relative to a drive (`D:x`, `D:`, also behind `\\?\` or `\\.\`), which Windows reads from the reading process's own
+  folder on that drive, is read from that folder only when it is on the same drive; on any other drive it is no name,
+  which each door refuses as it refuses a name with a NUL. Proof: `packages/core/test/file-access.test.ts`
+  "FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
+  drive-relative cwd only from the session's folder, never the server's own on that drive" (Windows: the session is on a
+  `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
 - The advice of a refusal names the folder it refuses. A session that lives in another folder than the one the command
   started in gets `orb trust` with that folder, quoted by `shellArgument`, because a bare `orb trust` trusts the start
   folder; a name no quoting makes safe gets no command to paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts`
@@ -2077,6 +2322,23 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
+- A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
+  `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
+  only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside
+  a working directory that points out of it, a dangling one and a file not yet made under an outward link are asked
+  about where they lead, and the other case or the 8.3 name of the folder is the folder
+  (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+- Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
+  outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
+  is made: `Agent.held` records the folders, the allows of Orbit's own are marked only through `own`, which holds them,
+  and `decide.contained` lets one decide a place only when the place, or every place it leads to, is in one of them. The
+  class is Orbit's temporary, config and shell-output folders, the saved tool results, the scratchpad, the memory
+  folders, the working directories and the Plan agent's folder: a folder beside any of them, named as it is and a `\`,
+  is asked about (each writer in "every allow Orbit writes for a folder" in `test/agent.test.ts`, the held allows of
+  `test/plugin/plan.test.ts`, `test/permission-own-folder-sibling.test.ts`, and the backslash rows of
+  `test/permission-scratchpad.test.ts`, `test/permission-tool-output.test.ts`, `test/permission-memory.test.ts` and
+  `test/permission-working-directories.test.ts`). The person's own rules and approvals, and a copy of one of Orbit's
+  allows, are not held: `Wildcard` reads them with portable separators by design.
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that
@@ -2387,6 +2649,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the last answer (`packages/tui/src/context/trust.tsx`); a read that fails, times out or does not decode as a trust
   status keeps its prompts closed and opens the question ('a trust read that … keeps Home's prompt closed').
 - `ConfigTrust.classification` is exhaustive at compile time, and a field it does not know is held back.
+- A folder name the disk refuses for a reason other than its not being there (one too long for it, one below a part this
+  user may not search) is untrusted: `WorkspaceTrust.status`, `grant` and `revoke` answer so with one log line, and
+  store and publish nothing for it (`packages/core/test/workspace-trust.test.ts`, "answers untrusted for a name no file
+  system takes, and stores no grant for it" and "a folder below a part this user may not search is untrusted and covered
+  by no grant above it").
 - Bound what a parsed value comes to, not only its text. YAML keeps an alias as one more reference to the node its
   anchor names, so a few hundred bytes can stand for billions of values, or for a value that holds itself, and every
   reader that copies or serializes the value pays for each reference: the round 11 audit measured about 2 GB for a
@@ -2462,6 +2729,18 @@ runs" is a permission.
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
+- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass
+  and accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
+  `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
+  in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
+  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
+  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+- The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
+  is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
+  folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in
+  `packages/core/test/config/config-trust.test.ts`). A foreign settings file's `additionalDirectories` is read into that
+  file's own document, with its project or local scope, which is what trust decides on
+  (`packages/compat/test/settings.test.ts`).
 - A field that picks a model, a provider or a budget is withheld too, as `providers`, so that an untrusted folder
   cannot choose the most expensive of the models that you configured, another provider that you configured, or a larger
   step allowance. The owner decided this: `model` (top-level, in every agent, so also `title`, which
@@ -3085,18 +3364,129 @@ kind in turn.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
-  three `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module), and
-  the build fails when a replacement matched no module. Add one when a dependency leaves a name to the runtime and the
-  lookup can load code. Two names are not replaced, because nothing loads code through either today (Known gaps, under
-  "Build checks"): `node-gyp`, which the bundle leaves to the runtime and npm only looks up, and `bufferutil`, which is
-  not in the bundle today and would be left to the runtime, and resolve from the working folder, if a change ever
-  bundled the npm `ws`.
+  four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
+  debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a
+  dependency leaves a name to the runtime and the lookup can load code.
+- `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
+  after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
+  that is not another output of the build, a module of the runtime (`ws` and `undici` among them, which Bun carries, so
+  their packages in the folder never run) or an entry of `leftToRuntime`, and names the kind,
+  the specifier and the input that asked. Each entry is exact: it names one specifier and the import kinds its reason
+  covers, and another subpath or kind of the same package fails. `leftToRuntime` holds `node-gyp/bin/node-gyp.js` as a
+  `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
+  `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
+  reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
+  fails until a replacement in `runtime-requires.ts` takes its place. A static import of a bare name or a `./` or `../`
+  path that Bun cannot resolve fails the build, except a name that Bun carries as a module of its own that `isBuiltin`
+  does not know (`node-fetch`, `utf-8-validate`, `isomorphic-fetch`, `@vercel/fetch` and `abort-controller`): the check
+  passes those, and a package of the same name in the folder never runs ("passes a static import of a name that Bun
+  carries", and the static imports in "a name the table holds because Bun carries it loads nothing from the folder the
+  binary starts in"). Such a static import fails when an entry of `external` covers it, read as Bun reads it: a name
+  covers its package and every subpath, and a name with one `*` covers each specifier that starts with the text before
+  the `*` and ends with the text after
+  it. Any other static import fails unless it names a module of the runtime: Bun builds an import of a specifier that
+  starts with `//` or a URL scheme without resolving it, and the compiled binary loads it through a network share on
+  Windows or as `./http:/...` from the folder on Linux. The plugins and external names that the build uses are in
+  `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  `buildPlugins` passes every plugin through `refuseExternals`, which fails the build when a plugin's `onResolve`
+  returns a result marked `external` or a plugin changes `external` through `config` or `initialOptions`, because the
+  metafile records an import made external that way just as it records a dropped one.
+- `verifyRuntimeLookups(metafile)` in `packages/cli/script/runtime-lookups.ts` runs after `verifyExternals` and parses,
+  with the TypeScript parser, the source of every input that the JavaScript loader reads, because the metafile does not
+  list a lookup that the bundler did not resolve, and the compiled binary loads each one from the folder. It denies by
+  default and decides by where a loader is used, not by how it is spelled, so comments, parentheses, line breaks and
+  escapes change nothing. A call of the free `require` or `require.resolve`, or an `import()`, passes when it has one
+  argument (an `import()` may add attributes that are all string literals), is not called with `?.`, and the metafile
+  lists, for that input and that kind, the name that the argument spells with string literals, parentheses and `+`;
+  `verifyExternals` then judges what the bundler left to the runtime. A call of any other `require`, of
+  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of
+  `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, also pass when their one argument is
+  a plain string literal that names a module of the runtime that `packages/cli/script/runtime-surface.ts` classifies; a
+  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). So does each
+  module of `bannedModules` in runtime-surface.ts, which runs code as what it is for and is not classified member by
+  member: `bun:ffi` (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `node:vm`, `node:wasi`, `node:repl`, `node:inspector`
+  and `inspector/promises`, whatever an import, a `require`, an `import()` or `getBuiltinModule` takes from it. Every other
+  loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
+  a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
+  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies each
+  member of the objects of the runtime that a walk of it reaches, as a loader, an owned loader, code from a string or
+  bytes, a program start or inert. The walk first reaches the objects that the check follows: the global object, each
+  module of the runtime that has a member that does more than return data, and each object that a member gives an
+  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ModuleGraph` and their
+  prototypes). It then reaches everything that these objects and each other module of the runtime (`inertModules`,
+  which also says what each holds) reach: every member, named by a string or a symbol, the value that it holds or that
+  its getter returns (a getter of a prototype is not called: it reads an instance), every object that a member holds,
+  whether a function or not, and the prototype of every object. It goes into the value of an inert member, because
+  inert classifies a member and not what it holds, and stops only at data (a number, a string or another primitive,
+  which it does not list), at a loader or an owned loader, which the check denies, at a module of `bannedModules`, and
+  at `process.stdin`, `stdout`, `stderr` and `config` (`machineData`), whose values differ by machine and by run; the
+  objects that hold more than data and whose members are all inert are listed in
+  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  Bun reaches an object that holds more than data and has no entry, or a member that its entry does not classify, when
+  an entry or a classified member is not there, when an inert member holds what another member classifies as more than
+  inert (an owner, a loader, code from a string, a program, or a module of `bannedModules` or one of its members), when
+  an object of the second part holds an owned loader or an owner (the check would not follow it there), when a module of
+  `inertModules` holds a member that is not inert, and when a module of the runtime is not classified; "the walk of the
+  runtime fails %s" changes the table and shows each of these failing, among them the table of round 7, which
+  classified `ModuleGraph` as inert, and "the walk of the runtime reports %s" plants a loader in the runtime where the
+  walk of round 8 did not look (under a getter, under a symbol, in an object that is not a function of a member or of a
+  module of `inertModules`, on a prototype that only another prototype names, on the prototype of an object whose class
+  no member names, under another name than a loader's, a member of `node:vm` and the constructor of async functions)
+  and shows the walk reporting each. So a Bun that adds a member at one of those places fails until it is classified.
+  The walk does not reach an object that only a call returns (FU-M6-006). A loader (`require`, `createRequire`,
+  `Worker`, `dlopen`, `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `ShadowRealm`, `_load`,
+  `_resolveFilename`, `_findPath`, `_preloadModules`, `_extensions` and `_compile`) fails as a name, a member (`.x` or
+  `["x"]`), an import or destructuring that
+  renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
+  same name shadows it. An owned loader has a name that ordinary code also uses (`runMain` and `register` of
+  `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build`, `cron` and `FFI` of `Bun`, `compile`,
+  `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and `Instance` of `WebAssembly`, whatever bytes
+  they are given, `startRemoteDebugger` of `bun:jsc`, and `current` of `Bun.ModuleGraph` with `import` and `run` of its
+  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails, and
+  `Transpiler` of `Bun`, whose `scan`, `transform` and `transformSync` run the file that a `with { type: "macro" }`
+  import of the source they are given names; only its `scanImports` and a transpiler made with `macro: false` run
+  none, and the check does not follow what a constructor returns, so each use of the class fails), so it
+  fails
+  where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
+  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` and `WebAssembly` read from anything), an import,
+  a destructuring,
+  a binding, a `require`, an
+  `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
+  awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
+  owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
+  table has a row. A loader passes when it is read with `typeof` or `!`, and an owner for a member that is not an owned
+  loader or in a destructuring that takes none. A member of a `require` (the free one, `import.meta.require`,
+  `module.require` or what `createRequire` returns, which share one function in Bun 1.4.5) is judged as
+  `requireSurface` in runtime-surface.ts classifies it: `extensions`, which is node:module's `_extensions` and whose
+  `.node` handler opens the folder's file as a native library in the compiled binary, as that loader, through each
+  spelling (a dot or a quoted name, `?.`, a binding, a destructuring); `resolve` by the rule of `require.resolve`; and
+  `cache`, `main`, `length` and `name` pass. The walk of the runtime lists every member of that function and of its
+  prototypes, and fails on one the table does not classify, on an inert one that holds a loader, and on a loader one
+  that does not hold the loader it names. A read of a member of any other loader fails. `import.meta` passes only as a
+  read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
+  one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
+  exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
+  not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
+  holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
+  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
+  SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
+  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
+  plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
+  provider-utils, the uses of `bun:ffi` by Orbit's pty, OpenTUI, fff and bun-pty for the libraries that the binary
+  embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
+  web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
+  embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
+  `_compile` and the `require.extensions` handlers of a TypeScript config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
+  compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
+  lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
+  as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
+  real graph fails on an entry that no input uses.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
 - Find an executable with `which` in `packages/util/src/which.ts` and with nothing else. It feeds `gitExecutable`,
-  `RipgrepBinary`, `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI
-  check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
+  `RipgrepBinary` and `orb doctor` (both through `findRipgrep`), the doctor's git line, the git of `orb flow`,
+  `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
   names it; a relative entry such as `.` is skipped (a child's own search is in Known gaps). It looks at each `PATH` entry
   by its full name, because the npm `which` package that it wraps searches `process.cwd()` first on Windows and has no
   option to skip it. An empty `PATH` entry, which a shell reads as the current folder, is skipped on every platform, a
@@ -3129,6 +3519,36 @@ kind in turn.
   up by name whatever its script starts, as npm's global command wrappers start `node`. A `.cmd` that `PATH` holds still
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
+- No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
+  argument can be the text of a command that was declined or never runs, such as the PowerShell parse script or a
+  hook's shell command, and the log can reach a configured OTLP endpoint (class 8).
+  - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
+    only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
+    at INFO", with "logs arguments only at Debug" as the control).
+  - The errors and results of the process layer name each program and the number of its arguments
+    (`CommandSummary.summarize`, `packages/util/src/command-summary.ts`), never the arguments, so a caller that logs one
+    of them in any shape logs no argument: the spawner's failed start, which also drops the `spawnargs` that Node and
+    Bun put on the error on Linux (a file that is not a program, which Bun throws for on Windows, fails the same typed
+    way), `AppProcess.run`'s failed start, time-out, abort and refused piped input, `runStream`'s non-zero exit,
+    `requireSuccess` and the run result, and the shell service's shell that cannot start, missing sandbox tool and
+    sandbox that the machine cannot give.
+  - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
+    terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
+    logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
+    own "cli starting" and "cli process failed" lines carry no `args` field, as `Runtime.run`
+    (`packages/cli/src/framework/runtime.ts`) logs the arguments on a "cli arguments" line at Debug. The command text and
+    the arguments are on Debug lines. The `cause` of "cli process failed" is the error that ended the command, so it can
+    still name a value the person passed, such as a project folder or a session file to import that does not exist.
+  - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
+    written through the real file logger; at Info no line holds the marker and the row's line names the program or the
+    number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug, through `Runtime.run` in
+    the test's process, and a table of `orb` children that names the lines holding the marker: none for an argument
+    `orb doctor` refuses, "cli arguments" at Debug, and only "cli process failed" for a missing project folder and a
+    missing session file to import).
+  - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
+    arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
+    to execute command") still names the command.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with
@@ -3148,8 +3568,12 @@ kind in turn.
   with its task. A change must not widen one.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
-- When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
-  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `dlopen` and imports of `#` names. The
+- When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
+  follow: `new Function`, `eval`, `.constructor`, `Reflect.get` and a member read by a computed name (FU-M6-005), and a
+  method of an object that a call of the runtime returns (FU-M6-006). When Bun changes, classify each
+  object and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
+  (or, when all its members are inert, in `packages/cli/script/runtime-surface-inert.ts`) before the binary is built
+  with it. The
   binary imports no `#name` at runtime, and a `package.json` `imports` field would map one to a file of the repository.
   When the set of dependencies changes, probe the build rather than reading it: put a marker-writing decoy in
   `node_modules` for each package name in `bun.lock` and see which ones run.
@@ -3592,8 +4016,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
   message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
   session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: `orb run`, whose default format writes the answer and the thinking lines as the model
-  made them (its JSON formats write the same text out with `jsonLine`, and its tool lines are escaped); the text of
+  rows. Open, with no sanitizer: the text of
   the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
   "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
   stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:
@@ -3680,18 +4103,118 @@ The program-wide register of every follow-up, these gaps included, with each one
   node, accept a team member's session only when the run made it, and take no default model or eval models from the
   store, since the owner withholds the choice of a model from an untrusted folder. In a trusted folder a resumed run
   still takes all of these from the store as it records them. No task yet.
-- **Build checks.** `verifyArtifact` fails the build on an import or a `require` of a `#` name in the forms Bun writes in an unsplit build (`import("#x")`, `import"#x"`, `from"#x"`, `__require("#x")` and a call through the minified `import.meta.require` alias)
-  (`packages/cli/test/verify-artifact.test.ts`), and `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the
-  autoload options instead of copying them. The alias set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly, and a `splitting: true` build, where a chunk imports the alias from an earlier or later chunk, is not covered and has no test. It still does not fail the build on a stray bare name: a text scan of the
-  compiled binary finds hundreds of candidates, most of them guarded optional requires in dependencies (`ajv/dist/...`,
-  `node-fetch`, `@aws-sdk/signature-v4-crt`) and bytecode noise, so a reliable check needs the bundler's own list of
-  unresolved imports. Two names are not replaced in `packages/cli/script/runtime-requires.ts`, because nothing loads code through either
-  today. `bufferutil` is not in the bundle: the server uses the `ws` that Bun carries, and Bun carries `utf-8-validate`
-  but not `bufferutil`, so nothing asks for it. The npm `ws` package asks for it when it loads, so if a change ever
-  bundled that package, `bufferutil` would be left to the runtime, resolve from the working folder's `node_modules` and
-  run from there. `node-gyp/bin/node-gyp.js`, which the bundle does leave to the runtime, is only a path that npm looks
-  up with `require.resolve` and does not load, and Orbit installs with scripts off. Replace the first before the binary
-  imports the npm `ws`, and re-check the second before Orbit installs with scripts on.
+- **Build checks.** The build fails on every name that the bundler leaves to the runtime of the compiled binary,
+  unless it is another output of the build, a module of the runtime or an entry of `leftToRuntime`: `verifyExternals`
+  reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
+  name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
+  CLI graph with the plugins of `build.ts` and checks it). It reads a `*` in `external` as Bun does ("reads the external
+  entry %p as Bun does for %p", each row asking Bun first). A plugin that makes a name external fails the build where
+  it does so, through an `onResolve` result or a change to `config.external` or `initialOptions.external`, in `setup`
+  or in `onStart` ("refuses %s"); the metafile cannot tell such an import from a dropped one, so the check could not
+  fail it afterwards. A plugin with native code (`onBeforeParse`) is not covered, and the build uses none. An entry of
+  the table passes only its exact specifier and the import kinds its reason covers, so a `require` of node-gyp or of
+  its script, a static import of it and an `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's
+  reason does not cover"). A static import of a specifier that starts with `//` or a URL scheme fails, since Bun
+  builds it without resolving it ("fails a static import of %s (%s)": `http:`, `https:` and `//host` fail the check,
+  `file:` fails the build), and "a static import of a // or URL specifier runs a file that the build does not hold"
+  shows a compiled binary loading one through this machine's administrative share on Windows and from `./http:/` in the
+  folder on Linux. The metafile does not list a lookup that the bundler did not resolve, so `verifyRuntimeLookups`
+  parses the source of every input and denies each lookup that no rule of it passes ("fails %s", one row for each
+  spelling and use: among them `?.["require"]`, a parenthesised `import.meta`, a comment inside it, `import.meta` bound
+  to a name or read with `Reflect.get`, a `Worker` in parentheses, by its quoted name, aliased, imported or destructured
+  under another name, named with a unicode escape, through `Reflect.construct`, of a name in parentheses, after a
+  comment, with `as`, `!`, `satisfies`, an assertion, a spread, a comma, a conditional or a join; `require` through
+  `.call`, `.apply`, a comma, an alias or `globalThis`; what `createRequire` returns, called, aliased, imported under
+  another name or read from `node:module`; `dlopen` of `bun:ffi` and `process.dlopen` of a file; a free `require` with
+  a second argument, of a spread, of a name after a comma or called with `?.`, and an `import()` of a name after a
+  comma; a `require`, an `import()` or a `Worker` of a name that `import.meta.resolve`, `require.resolve`, the
+  `.resolve` of a `createRequire` result, `Bun.resolveSync` or `Bun.resolve` returns; each of those resolvers asked for
+  a fixed name, read as a value or reached through `Bun` bound to another name or destructured; and a computed name
+  given to `require`, `import()`, `new Worker`, `dlopen` or a `createRequire` result, a `Worker` of a path beside the
+  module or of a URL, and a loader's name taken by a variable or a destructured parameter; and for the loaders that
+  `runtimeSurface` adds, `cc` of `bun:ffi` through its namespace, its `default`, a `require`, an awaited `import()`,
+  `getBuiltinModule`, a quoted name and a destructuring under another name, `bun:ffi` and `node:module` passed on, an
+  `import()` of `bun:ffi` that is not awaited, `loadExtension` of a `Database`, of a `node:sqlite` `DatabaseSync` and
+  renamed, `Database.setCustomSQLite`, `Bun.FFI.dlopen`, `importValue` of a `ShadowRealm`, `runMain`, `_load`,
+  `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
+  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, a `ModuleGraph` of `Bun` asked to import a file by a
+  relative path or a path under the working folder, destructured under another name, bound to a name from the global
+  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `scan`, `transform`
+  and `transformSync` of a `Bun.Transpiler`, and a `Transpiler` imported from `bun`, destructured under another name,
+  bound to a name from the global `Bun` or read from a required `bun`, `Bun` read from the global object or
+  destructured,
+  `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
+  table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
+  an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
+  an owned loader, a re-export of `cc`, of all of `bun:ffi`, of it as a namespace or of the default of `node:module`,
+  `bun:ffi` or `require` in an exported declaration, an import of `ModuleGraph` from `bun`, and `import "node:quic"`),
+  and "passes imports and exports of a
+  module the check follows that take nothing that loads" is their control. "each lookup that verifyRuntimeLookups
+  refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
+  (among them `importValue` of a `ShadowRealm`, both `runMain` rows and the five `ModuleGraph` rows that import a file;
+  "a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold" is their
+  control, and the seven `Transpiler` rows run the folder's macro file; "a Bun.Transpiler of the compiled binary runs
+  the folder's macro file, except through scanImports or macro: false" is theirs), and the folder's file opened for each row that
+  names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
+  `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
+  `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a
+  `require` or `import()` of a name in parentheses, after a comment, joined or in a template, `(require)(...)`,
+  `require?.(...)` and `module.require`, are listed in the metafile ("verifyExternals fails %s"). A read that loads
+  nothing, a module of the runtime named by a plain string literal, a type, a declaration, and a free `require`,
+  `require.resolve` or `import()` whose name the metafile lists pass ("passes %s"), an input that does not parse fails
+  ("fails an input that does not parse"), and only inputs that the JavaScript loader reads are parsed ("reads each input
+  the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
+  own input ("passes a lookup that lookupsInDependencies names, in its input only"), and "a lookup that
+  lookupsInDependencies holds loads nothing from the folder the binary starts in" pins the two reasons that are about
+  the runtime: Orbit opens `kernel32.dll` only on Windows, which loads it from System32 whatever the folder holds, while
+  on Linux Bun's `dlopen` opens a bare name from the folder; and a compiled binary that loads OpenTUI never asks for its
+  `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`. The row's
+  controls show both. "a native library that lookupsInDependencies holds for being embedded loads from inside the
+  binary" pins the reason of the fff and bun-pty entries: a build that compiles as `build.ts` does folds the platform,
+  the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
+  file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
+  pinned version, and no test pins them: re-read an entry when its package changes, which the check of the real graph
+  forces, since a changed lookup is a new text. "an entry holds a lookup that the build for one target drops and the
+  build for another lists" builds isexe's branch with `process.platform` defined as a compiled build defines it: for
+  Windows the metafile does not list `require('./mode.js')` and the entry holds it, for Linux the metafile lists it,
+  and in another input it fails. The check parses the source file, so it judges the source of an input
+  that a plugin replaces (js-yaml's `js/function` type, fff-bun's download module, debug's lookup of `supports-color`
+  and the watcher binding, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
+  `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
+  (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias
+  set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly.
+  That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
+  minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
+  other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
+  instead of copying them. The code-loading APIs of the ban list fail the build wherever the bundle uses them, whatever
+  their argument, unless an entry of `lookupsInDependencies` holds the use with its reason: any use of `bun:ffi`
+  (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `Bun.FFI` and `process.dlopen`, `loadExtension` of a SQLite database,
+  `node:vm` and `node:wasi`, `createRequire`, `_load`, `_resolveFilename`, `_extensions` and `_compile` of
+  `node:module`, `Bun.plugin`, and `compile`, `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and
+  `Instance` of `WebAssembly`; and with them `node:repl`, `node:inspector`, `startRemoteDebugger` of `bun:jsc` and a
+  `ShadowRealm`. "fails %s" has a row for each spelling that round 9 reported (`vm.runInThisContext` of a file's text
+  through a default import, `runInNewContext` imported by name, a `require`, an awaited `import()`, `getBuiltinModule`
+  and `import.meta.require` of `node:vm`, `new WASI`, `linkSymbols`, `CFunction` and `ptr` of `bun:ffi`, and each
+  loader of `WebAssembly` given a file's bytes), and "each lookup that verifyRuntimeLookups refuses loads the folder's
+  code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
+  running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
+  source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
+  "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+  `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
+  function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
+  only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and
+  `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`, `process.execve`, and on the prototypes the walk
+  reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise, `Bun.$.Shell`, a `Bun.Terminal` and the page a
+  `Bun.WebView` shows) is the program lookup rule's, not this check's. Look for those in the unminified bundle when a
+  dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
+  outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
+  the table" runs the check on it). A
+  caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
+  Bun carries the name itself: "a name the table holds because Bun carries it loads nothing from the folder the binary
+  starts in" pins both, the bare `node-fetch` and two controls that run the folder's code, `node-fetch/lib/index.js` and
+  a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
+  from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
+  The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
 - **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
   the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
   so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the

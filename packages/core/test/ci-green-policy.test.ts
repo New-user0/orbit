@@ -79,6 +79,39 @@ describe("CI is green on every run", () => {
     }
   })
 
+  // Run 47184432228 froze both workers of a Windows job for about 35 s and kept nothing that told a paused machine from
+  // a stopped disk. Each Windows test job samples the runner from before its tests to after them, whatever their
+  // outcome, and keeps the samples only when the job fails or is cancelled (docs/known-failures.md,
+  // server-load-timeouts). typeperf runs in the background: in the foreground it would hold every job until its limit.
+  test("each Windows test job traces the runner around its tests and uploads the trace when it fails", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<
+        string,
+        { steps: { name?: string; if?: string; run?: string; uses?: string; with?: Record<string, string | number> }[] }
+      >
+    }
+    const steps = workflow.jobs.windows!.steps
+    const index = (name: string) => steps.findIndex((step) => step.name === name)
+    expect(index("Start the runner trace")).toBeGreaterThan(-1)
+    expect(index("Start the runner trace")).toBeLessThan(index("Test"))
+    expect(index("Stop the runner trace")).toBeGreaterThan(index("Test"))
+    const start = steps[index("Start the runner trace")]!.run ?? ""
+    expect(start).toMatch(/Start-Process typeperf\b[^\n]*-PassThru/)
+    for (const counter of ["% Processor Time", "Page Reads/sec", "Current Disk Queue Length", "% Idle Time"])
+      expect(start).toContain(counter)
+    for (const volume of ["'C:'", "'D:'", "'T:'"]) expect(start).toContain(volume)
+    const stop = steps[index("Stop the runner trace")]!
+    expect(stop.if).toContain("always()")
+    // A PID that ended can be reused, so the stop ends only a typeperf.
+    expect(stop.run).toContain("Where-Object ProcessName -eq 'typeperf'")
+    const upload = steps[index("Upload the runner trace")]!
+    expect(upload.uses).toStartWith("actions/upload-artifact")
+    expect(upload.if).toBe("${{ failure() || cancelled() }}")
+    expect(upload.with?.path).toBe("${{ runner.temp }}/trace.csv")
+    expect(upload.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
+    expect(upload.with?.["retention-days"]).toBe(7)
+  })
+
   // The milestone pull request's head is its integration branch, so a push run there is a second run of the same commit.
   test("the CI workflow runs on push to main only, so a commit is checked once", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {

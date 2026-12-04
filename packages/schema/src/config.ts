@@ -115,6 +115,14 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   permissions: Permission.Ruleset.pipe(optional).annotate({
     description: "Ordered tool permission rules applied to agent tool use",
   }),
+  permission_mode: Schema.String.pipe(optional).annotate({
+    description:
+      'The permission mode a new top-level session starts in when its client asks for none: "default", "accept-edits", "plan", "bypass", "dont-ask" or "auto". A value Orbit does not know reads as "default", and a mode that organization policy turns off starts the session in "default". Not read from a folder that is not trusted. Default "default"',
+  }),
+  additional_directories: Schema.String.pipe(Schema.Array, optional).annotate({
+    description:
+      'Folders outside the project that the file tools and the shell may work in without asking about the folder. Each entry is an absolute path, a path starting with "~", or a path relative to the session folder. The lists of every config level are combined. Your own deny and ask rules for a place inside one still apply, and a link inside one that leads elsewhere is asked about where it leads. A network share, a device path or a name holding "*" or "?" is ignored, as is a folder that is not there. Not read from a folder that is not trusted. Default []',
+  }),
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
   }),
@@ -226,7 +234,7 @@ export const Effective = Schema.Struct({
     Schema.Struct({
       bypass: Schema.Boolean.annotate({
         description:
-          "Whether the mode that skips permission prompts may be selected. False when organization-managed settings set disable_bypass_permissions.",
+          "Whether a session asked for in the mode that skips permission prompts could run in it. False when organization-managed settings set disable_bypass_permissions or cannot be read, when a permission.mode policy statement of any scope denies bypass, and when the server runs as root outside Windows without ORBIT_SANDBOXED=1.",
       }),
       always: Schema.Boolean.annotate({
         description:
@@ -234,7 +242,7 @@ export const Effective = Schema.Struct({
       }),
     }).annotate({
       description:
-        "What organization-managed settings leave open about permission prompts. Absent from a server that predates it, which clients read as bypass refused.",
+        "What the server leaves open about permission prompts. Absent from a server that predates it; clients then cannot confirm bypass and keep asking.",
     }),
   ),
   plugins: Schema.optionalKey(

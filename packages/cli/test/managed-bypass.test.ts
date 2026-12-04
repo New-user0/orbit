@@ -63,7 +63,7 @@ async function orb(args: string[], managed: string, extra: Record<string, string
   return { code, output: stdout + stderr, stdout, stderr }
 }
 
-const notice = "turned off by your organization's managed settings"
+const notice = "does not allow skipping permission prompts"
 const occurrences = (text: string) => text.split(notice).length - 1
 const useModel = ["--model", model.model]
 

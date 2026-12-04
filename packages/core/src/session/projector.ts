@@ -708,7 +708,18 @@ const layer = Layer.effectDiscard(
         yield* run(db, event)
         yield* db
           .update(SessionTable)
-          .set({ agent: event.data.agent, time_updated: event.created })
+          .set({
+            agent: event.data.agent,
+            // While a run's selection is armed, a switch marks that the agent changed after the run's latest selection,
+            // and the first switch after an arming that named no agent names the one the session ran as until then: no
+            // switch came in between, and a selection's own switch names it even when the session has none of its own.
+            // A run's own switch is followed in its batch by the run's selection, which clears the mark.
+            permission_run: sql`CASE WHEN ${SessionTable.permission_run} IS NULL THEN NULL
+              WHEN json_type(${SessionTable.permission_run}, '$.back') IS NULL
+                THEN json_set(${SessionTable.permission_run}, '$.back', ${event.data.previous ?? null}, '$.moved', json('true'))
+              ELSE json_set(${SessionTable.permission_run}, '$.moved', json('true')) END`,
+            time_updated: event.created,
+          })
           .where(eq(SessionTable.id, event.data.sessionID))
           .run()
           .pipe(Effect.orDie)
@@ -745,6 +756,29 @@ const layer = Layer.effectDiscard(
       db
         .update(SessionTable)
         .set({ permission: event.data.permissions, time_updated: event.created })
+        .where(eq(SessionTable.id, event.data.sessionID))
+        .run()
+        .pipe(Effect.orDie),
+    )
+    yield* bus.project(SessionEvent.PermissionModeSelected, (event) =>
+      db
+        .update(SessionTable)
+        .set({
+          // Kept as written: a mode this build does not know costs only itself when it is read.
+          permission_mode: event.data.mode,
+          ...(event.data.allow_bypass === undefined ? {} : { allow_bypass: event.data.allow_bypass }),
+          // A run's selection arms its undo once, and a re-send keeps the first target; any other selection, the undo
+          // itself included, disarms it. Every selection of the run clears `moved`, which a later agent switch sets. The
+          // arming names the agent to go back to, `back`, when it entered or left plan; otherwise the first agent switch
+          // after it does.
+          permission_run:
+            event.data.scope !== "run" || event.data.source === "revert"
+              ? null
+              : event.data.restore === undefined
+                ? sql`json_set(${SessionTable.permission_run}, '$.moved', json('false'))`
+                : { ...event.data.restore, back: event.data.restore.agent, moved: false },
+          time_updated: event.created,
+        })
         .where(eq(SessionTable.id, event.data.sessionID))
         .run()
         .pipe(Effect.orDie),

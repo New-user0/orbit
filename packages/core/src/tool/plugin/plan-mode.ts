@@ -42,7 +42,6 @@ export const Plugin = {
       editor.add({
         name: "EnterPlanMode",
         options: { codemode: false },
-        traits: { requiresUserInteraction: true },
         description:
           "Switch to Plan mode to research and design an approach before changing any files. Use it for large tasks, tasks with several reasonable approaches, or when the user asks for a plan. In Plan mode you can read and search but not edit; finish by calling ExitPlanMode with the plan.",
         input: EnterInput,
@@ -102,15 +101,10 @@ export const Plugin = {
               }
             const file = path.join(PlanMode.directory(global.home), `${context.sessionID}.md`)
             yield* fs.writeWithDirs(file, input.plan)
-            // The agent the session planned from is in its durable history, so a restart does not lose it. When the
-            // history names none (the session started in Plan mode, or had no agent selected), return to the agent the
-            // runner picks for a session without one: the configured default.
-            const previous = yield* PlanMode.previousAgent(sessions, context.sessionID)
-            const target = previous ?? (yield* agents.select()).id
-            // Approving a plan has to leave Plan mode, which a configured default of Plan mode itself would not do.
+            // The agent the session planned from is in its durable history, so a restart does not lose it.
             yield* sessions.switchAgent({
               sessionID: context.sessionID,
-              agent: target === plan ? Agent.defaultID : target,
+              agent: yield* PlanMode.exitAgent(sessions, agents, context.sessionID),
             })
             return {
               output: { approved: true },
