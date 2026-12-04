@@ -473,21 +473,24 @@ const layer = Layer.effect(
         // granted itself, and asking about it would give it another ID than its main checkout's.
         const cachedID = (yield* trust.status(canonical)).trusted ? yield* cached(repo.commonDirectory) : undefined
         const id = (yield* remote(repo)) ?? cachedID ?? (yield* rootCommit(repo))
-        // The ID this folder had while it was untrusted (above), so its sessions follow it into the trusted project.
-        const origin = layout ? remoteID(yield* GitLayout.remote(fs, layout)) : undefined
+        // The ID this folder has while it is untrusted, computed as the untrusted branch above computes it, so its sessions
+        // follow it into the trusted project. With no remote that is the row Orbit holds for its path, and the row trust
+        // made wins there over a path-hash row from before trust (`stored`): a repository that has since lost its remote or
+        // been replaced at that path is named by the row trust made, whatever row from before trust is there too.
         const rows = layout ? yield* stored(layout.canonical) : undefined
-        const earlier = layout ? (origin ?? rows?.pretrust ?? ID.make(Hash.fast(`directory:${layout.worktree}`))) : undefined
-        // With no remote and no row from before trust, the untrusted folder was named by the row that trust made at its
-        // path earlier, for a repository that has since lost its remote or been replaced there, so that row is one too.
-        const reused = origin || rows?.pretrust ? undefined : rows?.preferred
+        const earlier = layout
+          ? (remoteID(yield* GitLayout.remote(fs, layout)) ??
+            rows?.preferred ??
+            ID.make(Hash.fast(`directory:${layout.worktree}`)))
+          : undefined
         // A repository that git cannot name, with no remote and no commit yet, keeps the name it had before the grant and is
         // never put in `global`, the project that every such folder would share with its sessions and memory.
         const named = id ?? earlier ?? ID.global
-        // The sessions follow the repository from the ID it had before (above), or from the one its folder named it by
-        // while it had no name, which a remote added since then no longer leads to. A shipped `.git/orbit` names the ID
-        // but does not drop the sessions made before trust.
+        // The sessions follow the repository from the ID it had before (above), or from the row from before trust, which
+        // holds the sessions made while the folder had no remote, when a remote added since then names it otherwise. A
+        // shipped `.git/orbit` names the ID but does not drop the sessions made before trust.
         const [moved] = yield* Effect.filter(
-          [...new Set([earlier, rows?.pretrust, reused])].filter(
+          [...new Set([earlier, rows?.pretrust])].filter(
             (candidate): candidate is ID => candidate !== undefined && candidate !== named,
           ),
           known,
