@@ -1013,7 +1013,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   other ID gives no folder, no section of the baseline, no allow and no removal, and making the folder says so once, with
   the characters of the ID that act on a terminal written out (class 9). A link where the folder should be is logged and
   left alone, and so is anything but the user's own folder at the temporary folder or at its `sessions` folder: making
-  the folder asks `SessionScratchpad.foreignFolder` first, as a deletion does. A deletion first `lstat`s the temporary
+  the folder asks `SessionScratchpad.foreignFolder` first, as a deletion does, and so do the baseline, which then names
+  no folder, and the agents' allows for the temporary folder and the scratchpads, which are then not written (class 4,
+  below). A deletion first `lstat`s the temporary
   folder and its `sessions` folder (each a folder and not a link, and
   off Windows the user's own, by `SessionScratchpad.foreignFolder`) and then the session's folder (a folder and not a
   link); otherwise nothing is removed and one warning names the folder (classes 3 and 4: the system's temporary folder
@@ -2272,11 +2274,26 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   folder: Orbit starts with a file, a link to a folder, a file or nowhere, or a link to itself there, or with a temporary
   folder that cannot be made, and logs one warning that names it (proof: `packages/util/test/global.test.ts` 'starts
   with ... at the temporary folder's name', with nothing there as the control, and 'starts when the temporary folder
-  cannot be made, keeping its spelling'). Every use then asks whether the folder is the user's own and refuses anything
-  else: making a session's scratchpad and removing it (`SessionScratchpad.foreignFolder`, proof:
+  cannot be made, keeping its spelling'). A folder of the user's own there that other users may list or enter is closed
+  to them (mode 0700) when Orbit starts, with one warning that names it (proof: `packages/util/test/global.test.ts` 'a
+  folder of the user's own at mode ... is closed to other users', with 0700 left as it is as the control). Each of these
+  uses asks whether the temporary folder and its `sessions` folder are the user's own, by one check
+  (`Agent.foreignFolder`, which `SessionScratchpad.foreignFolder` is), and refuses anything else: the agents' allows for
+  the temporary folder and the scratchpads, written once when the agents are built (proof:
+  `packages/core/test/permission-scratchpad.test.ts` 'writes no allows with ... at the temporary folder / at the folder
+  of sessions', a link to a folder elsewhere and a file, with nothing there as the control, and off Windows 'writes no
+  allows for a temporary folder that is another user's' and 'writes no allows for a temporary folder that cannot be
+  looked at'); the scratchpad's instruction, which names no folder then (proof:
+  `packages/core/test/session-scratchpad.test.ts` 'names no folder with ... at the temporary folder / at the folder of
+  sessions', a link to a folder elsewhere, a link that leads nowhere and a file, with nothing there as the control, and
+  off Windows 'names no folder when the temporary folder is another user's' and 'names no folder when the temporary
+  folder cannot be looked at'); making a session's scratchpad and removing it (proof:
   `packages/core/test/session-scratchpad.test.ts` 'makes no folder below ... at the temporary folder / at the folder of
   sessions', 'a scratchpad remove does not follow a link at the sessions folder or at a session folder' and, off
-  Windows, 'a folder on the way that is another user's is refused'), the retention sweep and `fs.write` (below).
+  Windows, 'a folder on the way that is another user's is refused'); the retention sweep; and `fs.write` (below), which
+  asks `Global.ownFolder` of the temporary folder alone. The allows are decided once, when the agents are built, so a
+  folder that another user puts at the name while Orbit runs, after the system's cleaning removed Orbit's, is refused by
+  the other uses but not by the allows.
 - No layer below `Global` resolves that folder through a link again (class 4). `Agent` writes Orbit's own allows for the
   temporary folder and the scratchpads for the folder as named, and `Permission` does not respell a place a link at it
   leads to as a place in it, for the person's rules either, so a link planted at `<tmp>/orbit-<uid>` makes no file where

@@ -972,18 +972,21 @@ your own config.
 ### Orbit's temporary folder is named for your user on Linux and macOS
 
 On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
-system's temporary folder, where `<uid>` is your user ID, and Orbit creates it readable by you only. Before, it was
-`orbit`, which every user of the machine shared. Only the system's temporary folder is resolved through links, so the
-path Orbit reports is the per-user name. When something other than your own folder stands at that name, such as a
-file, a link or another user's folder, or when the folder cannot be made, Orbit still starts and logs one warning that
-names the folder. Before, a file or a link that leads nowhere there stopped every `orb` command, the server and the
-terminal UI at startup. Orbit then keeps no scratchpad there: a session's scratchpad is made only when the temporary
-folder and its `sessions` folder are real folders, not links, and on Linux and macOS yours; otherwise the session runs
-without one and the server logs one warning that names the folder. A session's scratchpad is removed with the session
-only when the temporary folder, its `sessions` folder and the scratchpad itself are real folders, not links, and on
-Linux and macOS the first two are yours; otherwise the scratchpad stays and the server logs one warning that names the
-folder. The idle-session cleanup checks the temporary folder and its `sessions` folder the same way before it removes
-any scratchpad. Windows keeps `orbit` under your own temporary folder.
+system's temporary folder, where `<uid>` is your user ID, and Orbit creates it readable by you only. When a folder of
+yours is already there and other users may list or enter it, Orbit closes it to them when it starts and logs one warning
+that names it. Before, it was `orbit`, which every user of the machine shared. Only the system's temporary folder is
+resolved through links, so the path Orbit reports is the per-user name. When something other than your own folder
+stands at that name, such as a file, a link or another user's folder, or when the folder cannot be made, Orbit still
+starts and logs one warning that names the folder. Before, a file or a link that leads nowhere there stopped every
+`orb` command, the server and the terminal UI at startup. Orbit then keeps no scratchpad there: a session's scratchpad
+is made only when the temporary folder and its `sessions` folder are real folders, not links, and on Linux and macOS
+yours; otherwise the server logs one warning that names the folder, and the model is told of no scratchpad. When Orbit
+starts with such a temporary folder or `sessions` folder, its agents get no allow for the temporary folder or for the
+scratchpads, so a file there is asked about like any other place outside your project. A session's scratchpad is
+removed with the session only when the temporary folder, its `sessions` folder and the scratchpad itself are real
+folders, not links, and on Linux and macOS the first two are yours; otherwise the scratchpad stays and the server logs
+one warning that names the folder. The idle-session cleanup checks the temporary folder and its `sessions` folder the
+same way before it removes any scratchpad. Windows keeps `orbit` under your own temporary folder.
 
 Orbit's own allows for that folder, which let an agent reach it and edit in a session's scratchpad without a question,
 are written for the folder as it is named and no longer for wherever a link at that name leads, and a rule you write for
