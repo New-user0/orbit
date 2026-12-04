@@ -1,28 +1,49 @@
 import { describe, expect } from "bun:test"
 import { asc, eq, sql } from "drizzle-orm"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
+import { LanguageModel, Usage } from "@orbit/ai"
+import { OpenAIChat } from "@orbit/ai/protocols"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
+import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
+import { InstructionBuiltIns } from "@orbit/core/instructions/builtins"
+import { Instructions } from "@orbit/core/instructions/index"
+import { Location } from "@orbit/core/location"
+import { McpInstructions } from "@orbit/core/mcp/instructions"
 import { Model } from "@orbit/core/model"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
+import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { Project } from "@orbit/core/project"
 import { ProjectTable } from "@orbit/core/project/sql"
 import { Provider } from "@orbit/core/provider"
+import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
+import { SessionContext } from "@orbit/core/session/context"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
+import { SessionRehydration } from "@orbit/core/session/rehydration"
+import { SessionReminders } from "@orbit/core/session/reminders"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { InstructionStateTable, SessionInboxTable, SessionMessageTable, SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTurn } from "@orbit/core/session/turn"
+import { SessionUsage } from "@orbit/core/session/usage"
+import { SkillInstructions } from "@orbit/core/skill/instructions"
+import { Tool } from "@orbit/core/tool"
+import { ToolOutput } from "@orbit/core/tool-output"
 import { Money } from "@orbit/schema/money"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
+import { noMemory } from "./lib/memory"
+import { noScratchpad } from "./lib/scratchpad"
+import { noVcsSnapshot } from "./lib/vcs-snapshot"
 
 // Every limit test runs with the Bus a CLI server has (it keeps no event log) and with a persisting one: a limit that
 // reads the event log counts nothing on the first, which is the setting every shipped server uses.
@@ -689,8 +710,6 @@ for (const { persist, it } of modes) {
           steps: 4,
           cost: 1 + 2 + 4 + 8 + 16 + 32 + 64,
           tokens: 5 * 24 + 2 * 11,
-          unknown: 0,
-          unknownTokens: 0,
         })
       }),
     )
@@ -716,13 +735,13 @@ for (const { persist, it } of modes) {
           steps: 1,
           cost: 1 + 2 + 4 + 8,
           tokens: 24 * 3 + 11,
-          unknown: 0,
-          unknownTokens: 0,
         })
       }),
     )
 
-    it.effect("counts what cannot be priced as unknown instead of free", () =>
+    // D3: a stored row with no usage (written before the runner estimated it) counts as what it recorded, and a cost
+    // limit counts on instead of refusing the turn.
+    it.effect("counts a subagent's response stored with no usage as recorded", () =>
       Effect.gen(function* () {
         const s = yield* harness
         yield* children
@@ -730,11 +749,11 @@ for (const { persist, it } of modes) {
         yield* s.promote("input")
         const turn = yield* s.current
         yield* respond(sessionID, 1_000)
-        expect((yield* SessionTurn.usage(s.db, sessionID, since(turn))).unknown).toBe(0)
 
-        // A subagent whose response carried no usage at all.
         yield* respond(childID, 1_100, { cost: 0, tokens: noTokens })
-        expect((yield* SessionTurn.usage(s.db, sessionID, since(turn))).unknown).toBe(1)
+        const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
+        expect(spent).toMatchObject({ cost: 1, tokens: 24 })
+        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(5) }, spent)).toBeUndefined()
       }),
     )
 
@@ -795,78 +814,26 @@ for (const { persist, it } of modes) {
         const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
         expect(spent.cost).toBeCloseTo(0.06)
         expect(spent.tokens).toBe(22)
-        expect(spent.unknown).toBe(0)
-        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(0.05) }, spent, true)?.type).toBe("limit.cost")
-        expect(SessionTurn.exceeded({ maxTokens: 22 }, spent, true)?.type).toBe("limit.tokens")
-        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(0.07), maxTokens: 23 }, spent, true)).toBeUndefined()
+        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(0.05) }, spent)?.type).toBe("limit.cost")
+        expect(SessionTurn.exceeded({ maxTokens: 22 }, spent)?.type).toBe("limit.tokens")
+        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(0.07), maxTokens: 23 }, spent)).toBeUndefined()
       }),
     )
 
-    it.effect("counts a side query that carried tokens and no cost as unknown", () =>
-      Effect.gen(function* () {
-        const s = yield* harness
-        yield* s.admit("Now", { turn: { maxCost: Money.USD.make(5) } })
-        yield* s.promote("input")
-        const turn = yield* s.current
-        yield* sideQuery(sessionID, 0)
-
-        const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
-        expect(spent).toMatchObject({ unknown: 1, unknownTokens: 0 })
-        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(5) }, spent, true)?.type).toBe("limit.cost-unknown")
-      }),
-    )
-
-    // FU-M2-055: a record with no tokens at all is spend the provider did not report, not free spend.
-    it.effect("counts a usage record with no tokens and no cost as unknown for cost and for tokens", () =>
+    // FU-M2-110 (D2): a record with tokens and a cost of zero came from a free model (its catalog entry has zero rates),
+    // since a model with no entry is priced where it is resolved, so it counts as zero and its tokens count in full.
+    it.effect("counts a side query that carried tokens and no cost at a cost of zero", () =>
       Effect.gen(function* () {
         const s = yield* harness
         yield* s.admit("Now", { turn: { maxCost: Money.USD.make(5), maxTokens: 500 } })
         yield* s.promote("input")
         const turn = yield* s.current
-        const bus = yield* Bus.Service
-        yield* bus.publish(SessionEvent.UsageRecorded, {
-          sessionID,
-          source: "title",
-          cost: Money.USD.make(0),
-          tokens: noTokens,
-        })
+        yield* sideQuery(sessionID, 0)
 
         const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
-        expect(spent).toMatchObject({ unknown: 1, unknownTokens: 1 })
-        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(5) }, spent, true)?.type).toBe("limit.cost-unknown")
-      }),
-    )
-
-    // FU-M2-056: a token limit does not read a response that reported no usage as zero tokens.
-    it.effect("refuses a token limit when a finished response reported no tokens, and not when it reported some", () =>
-      Effect.gen(function* () {
-        const s = yield* harness
-        yield* s.admit("Now", { turn: { maxTokens: 500 } })
-        yield* s.promote("input")
-        const turn = yield* s.current
-        yield* respond(sessionID, 1_000)
-        const control = yield* SessionTurn.usage(s.db, sessionID, since(turn))
-        expect(control.unknownTokens).toBe(0)
-        expect(SessionTurn.exceeded({ maxTokens: 500 }, control, true)).toBeUndefined()
-
-        yield* respond(sessionID, 1_100, { cost: 0, tokens: noTokens })
-        const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
-        expect(spent.unknownTokens).toBe(1)
-        expect(SessionTurn.exceeded({ maxTokens: 500 }, spent, true)?.type).toBe("limit.tokens-unknown")
-      }),
-    )
-
-    it.effect("keeps the unknown counts of cost and of tokens apart", () =>
-      Effect.gen(function* () {
-        const s = yield* harness
-        yield* s.admit("Now", { turn: { maxTokens: 500 } })
-        yield* s.promote("input")
-        const turn = yield* s.current
-        // A response with tokens and a cost of zero: its price is unknown, its size is not.
-        yield* respond(sessionID, 1_000, { cost: 0 })
-        const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
-        expect(spent).toMatchObject({ unknown: 1, unknownTokens: 0 })
-        expect(SessionTurn.exceeded({ maxTokens: 500 }, spent, true)).toBeUndefined()
+        expect(spent).toMatchObject({ cost: 0, tokens: 11 })
+        expect(SessionTurn.exceeded({ maxCost: Money.USD.make(5), maxTokens: 500 }, spent)).toBeUndefined()
+        expect(SessionTurn.exceeded({ maxTokens: 11 }, spent)?.type).toBe("limit.tokens")
       }),
     )
 
@@ -1012,7 +979,7 @@ for (const { persist, it } of modes) {
           tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } },
         })
         yield* Effect.gen(function* () {
-          expect(yield* SessionTurn.usage(s.db, sessionID, since(turn))).toMatchObject({ cost: 7, tokens: 24, unknown: 0 })
+          expect(yield* SessionTurn.usage(s.db, sessionID, since(turn))).toMatchObject({ cost: 7, tokens: 24 })
 
           yield* bus.publish(SessionEvent.Step.Ended, {
             sessionID,
@@ -1044,51 +1011,28 @@ for (const { persist, it } of modes) {
           started: 1_000,
         })
         // The child has no turn of its own; its parent's turn limits it.
-        expect(yield* SessionTurn.ancestorLimit(s.db, childID, true)).toBeUndefined()
+        expect(yield* SessionTurn.ancestorLimit(s.db, childID)).toBeUndefined()
         SessionTurn.reportStep(sessionID, assistantMessageID, {
           cost: Money.USD.make(7),
           tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } },
         })
-        const limit = yield* SessionTurn.ancestorLimit(s.db, childID, true).pipe(
+        const limit = yield* SessionTurn.ancestorLimit(s.db, childID).pipe(
           Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(sessionID, assistantMessageID))),
         )
 
         expect(limit?.type).toBe("limit.cost")
-        expect(yield* SessionTurn.ancestorLimit(s.db, childID, true)).toBeUndefined()
+        expect(yield* SessionTurn.ancestorLimit(s.db, childID)).toBeUndefined()
       }),
     )
 
-    // A response the provider reported with no usage is unknown spend while its step is open, never free: a subagent's
-    // limit check refuses instead of reading the parent's step as costing nothing.
-    it.effect("counts a reported but unended step with no usage as unknown cost and unknown tokens", () =>
-      Effect.gen(function* () {
-        const s = yield* harness
-        yield* s.admit("Now", { turn: { maxCost: Money.USD.make(5), maxTokens: 1_000 } })
-        yield* s.promote("input")
-        const turn = yield* s.current
-        const bus = yield* Bus.Service
-        const assistantMessageID = SessionMessage.ID.create()
-        yield* bus.publish(SessionEvent.Step.Started, {
-          sessionID,
-          assistantMessageID,
-          agent: Agent.ID.make("build"),
-          model: primary,
-          started: 1_000,
-        })
-        SessionTurn.reportStep(sessionID, assistantMessageID, { cost: Money.USD.make(0), tokens: noTokens })
-        const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn)).pipe(
-          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(sessionID, assistantMessageID))),
-        )
-
-        expect(spent).toMatchObject({ unknown: 1, unknownTokens: 1 })
-      }),
-    )
-
-    for (const [name, turnOptions, type] of [
-      ["cost", { maxCost: Money.USD.make(5) }, "limit.cost-unknown"],
-      ["token", { maxTokens: 1_000 }, "limit.tokens-unknown"],
+    // An open step counts what was reported for it. The runner reports an estimate for a response with no usage
+    // (session-runner.test.ts, `a response with no tokens counts its estimate`), so a report of zeros is a free response
+    // and a subagent's limit check goes on.
+    for (const [name, turnOptions] of [
+      ["cost", { maxCost: Money.USD.make(5) }],
+      ["token", { maxTokens: 1_000 }],
     ] as const)
-      it.effect(`refuses a subagent under the parent's ${name} limit while a step with no usage is open`, () =>
+      it.effect(`does not refuse a subagent under the parent's ${name} limit while a step reported as free is open`, () =>
         Effect.gen(function* () {
           const s = yield* harness
           yield* s.admit("Now", { turn: turnOptions })
@@ -1104,24 +1048,25 @@ for (const { persist, it } of modes) {
             started: 1_000,
           })
           SessionTurn.reportStep(sessionID, assistantMessageID, { cost: Money.USD.make(0), tokens: noTokens })
-          const limit = yield* SessionTurn.ancestorLimit(s.db, childID, true).pipe(
+          const limit = yield* SessionTurn.ancestorLimit(s.db, childID).pipe(
             Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(sessionID, assistantMessageID))),
           )
 
-          expect(limit?.type).toBe(type)
+          expect(limit).toBeUndefined()
         }),
       )
 
-    const unknownSpend: ReadonlyArray<
+    // Rows stored before the upgrade with a cost of zero count as recorded: a cost limit goes on counting.
+    const zeroSpend: ReadonlyArray<
       [string, (id: Session.ID) => Effect.Effect<void, unknown, Bus.Service>]
     > = [
       ["a response with tokens and a cost of zero", (id) => respond(id, 1_100, { cost: 0 })],
       ["a failed response with no recorded cost", (id) => respondFailed(id, 1_100)],
       ["a usage record with tokens and a cost of zero", (id) => record(id, "title", 0)],
     ]
-    for (const [name, spend] of unknownSpend)
+    for (const [name, spend] of zeroSpend)
       for (const where of ["the session", "a subagent"] as const)
-        it.effect(`counts ${name} in ${where} as unknown`, () =>
+        it.effect(`counts ${name} in ${where} as recorded`, () =>
           Effect.gen(function* () {
             const s = yield* harness
             yield* children
@@ -1129,10 +1074,12 @@ for (const { persist, it } of modes) {
             yield* s.promote("input")
             const turn = yield* s.current
             yield* respond(sessionID, 1_000)
-            expect((yield* SessionTurn.usage(s.db, sessionID, since(turn))).unknown).toBe(0)
 
             yield* spend(where === "the session" ? sessionID : childID)
-            expect((yield* SessionTurn.usage(s.db, sessionID, since(turn))).unknown).toBe(1)
+            const spent = yield* SessionTurn.usage(s.db, sessionID, since(turn))
+            expect(spent.cost).toBe(1)
+            expect(SessionTurn.exceeded({ maxCost: Money.USD.make(5) }, spent)).toBeUndefined()
+            expect(SessionTurn.exceeded({ maxCost: Money.USD.make(1) }, spent)?.type).toBe("limit.cost")
           }),
         )
 
@@ -1240,21 +1187,435 @@ for (const { persist, it } of modes) {
 }
 
 describe("SessionTurn.exceeded", () => {
-  const spent = { steps: 2, cost: 3, tokens: 100, unknown: 0, unknownTokens: 0 }
-  const table: ReadonlyArray<readonly [string, SessionTurn.Options, SessionTurn.Usage, boolean, string | undefined]> = [
-    ["no limit", {}, spent, true, undefined],
-    ["under every limit", { maxSteps: 3, maxCost: Money.USD.make(4), maxTokens: 101 }, spent, true, undefined],
-    ["steps reached", { maxSteps: 2 }, spent, true, "limit.steps"],
-    ["cost reached", { maxCost: Money.USD.make(3) }, spent, true, "limit.cost"],
-    ["tokens reached", { maxTokens: 100 }, spent, true, "limit.tokens"],
-    ["cost limit, model without a price", { maxCost: Money.USD.make(50) }, spent, false, "limit.cost-unknown"],
-    ["cost limit, unknown spend", { maxCost: Money.USD.make(50) }, { ...spent, unknown: 1 }, true, "limit.cost-unknown"],
-    ["unknown spend, no cost limit", { maxTokens: 500 }, { ...spent, unknown: 1 }, false, undefined],
+  const spent = { steps: 2, cost: 3, tokens: 100 }
+  const table: ReadonlyArray<readonly [string, SessionTurn.Options, SessionTurn.Usage, string | undefined]> = [
+    ["no limit", {}, spent, undefined],
+    ["under every limit", { maxSteps: 3, maxCost: Money.USD.make(4), maxTokens: 101 }, spent, undefined],
+    ["steps reached", { maxSteps: 2 }, spent, "limit.steps"],
+    ["cost reached", { maxCost: Money.USD.make(3) }, spent, "limit.cost"],
+    ["tokens reached", { maxTokens: 100 }, spent, "limit.tokens"],
+    ["cost limit, nothing spent", { maxCost: Money.USD.make(50) }, { steps: 0, cost: 0, tokens: 0 }, undefined],
   ]
-  for (const [name, options, usage, priced, type] of table)
+  for (const [name, options, usage, type] of table)
     modes[0]!.it.effect(name, () =>
       Effect.sync(() => {
-        expect(SessionTurn.exceeded(options, usage, priced)?.type).toBe(type)
+        expect(SessionTurn.exceeded(options, usage)?.type).toBe(type)
+      }),
+    )
+})
+
+// clients-ux-26 part 1. `exceeded` loses its `priced` argument (FU-M2-110, D2): a limit check takes the turn's options
+// and what it spent, and an unpriced model is priced where it is resolved instead of refused.
+const exceeded = SessionTurn.exceeded as (
+  options: SessionTurn.Options,
+  spent: SessionTurn.Usage,
+) => ReturnType<typeof SessionTurn.exceeded>
+const turnTokens = { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } }
+const noTurnTokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+
+// A response written the way the runner writes one, started and ended, with the cost and tokens it recorded.
+const respondWith = (id: Session.ID, at: number, spend: { readonly cost: number; readonly tokens?: typeof turnTokens }) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID: id,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: primary,
+      started: at,
+    })
+    yield* bus.publish(SessionEvent.Step.Ended, {
+      sessionID: id,
+      assistantMessageID,
+      finish: "tool-calls",
+      cost: Money.USD.make(spend.cost),
+      tokens: spend.tokens ?? turnTokens,
+    })
+  })
+
+for (const { persist, it } of modes)
+  describe(`clients-ux-26 part 1 limits (persist: ${persist})`, () => {
+    // The limit the runner checks before each request: the turn's options against what the turn spent under them.
+    const limitOf = (s: Effect.Success<typeof harness>) =>
+      Effect.gen(function* () {
+        const turn = yield* s.current
+        if (!turn.options) return undefined
+        return exceeded(turn.options, yield* SessionTurn.usage(s.db, sessionID, turn.options))
+      })
+    const spentOf = (s: Effect.Success<typeof harness>) =>
+      Effect.gen(function* () {
+        const turn = yield* s.current
+        return yield* SessionTurn.usage(s.db, sessionID, turn.options!)
+      })
+
+    // FU-M4-007 (D5): a wake-up runs as a new prompt with the same limits, so its steps start again at its boundary,
+    // while what the turn spent keeps counting from the person's prompt.
+    for (const delivery of ["steer", "queue"] as const)
+      it.effect(`a wake-up starts a fresh step count and keeps the cost (${delivery})`, () =>
+        Effect.gen(function* () {
+          const s = yield* harness
+          yield* s.admit("Work", { turn: { maxSteps: 2, maxCost: Money.USD.make(3) } })
+          yield* s.promote("input")
+          yield* respondWith(sessionID, 1_000, { cost: 1 })
+          yield* respondWith(sessionID, 1_100, { cost: 1 })
+          expect((yield* limitOf(s))?.type).toBe("limit.steps")
+          yield* s.idle
+          yield* s.admitSynthetic("Background work finished", delivery)
+          yield* s.promote("input")
+
+          expect(yield* limitOf(s)).toBeUndefined()
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 2 })
+          yield* respondWith(sessionID, 2_000, { cost: 0.5 })
+          expect(yield* limitOf(s)).toBeUndefined()
+          yield* respondWith(sessionID, 2_100, { cost: 0.25 })
+          expect((yield* limitOf(s))?.type).toBe("limit.steps")
+          expect(yield* spentOf(s)).toMatchObject({ steps: 2, cost: 2.75 })
+
+          // Control: the person's own prompt starts its own turn, fresh on steps and on spend alike.
+          yield* s.idle
+          yield* s.admit("Next", { delivery: "queue", turn: { maxSteps: 2, maxCost: Money.USD.make(3) } })
+          yield* s.promote("input")
+          expect(yield* limitOf(s)).toBeUndefined()
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 0 })
+        }),
+      )
+
+    // Forced timing (FU-M4-007): the completion notice is admitted in the same tick as the idle marker, before any
+    // delay, while a subagent's spend from that tick is on the books. The step count still starts at the wake-up and
+    // the spend still counts from the prompt, the subagent's included.
+    for (const delivery of ["steer", "queue"] as const)
+      it.effect(`a wake-up fired at once after the turn ends (${delivery})`, () =>
+        Effect.gen(function* () {
+          const s = yield* harness
+          const childID = Session.ID.make("ses_turn_wake_child")
+          yield* s.db
+            .insert(SessionTable)
+            .values({
+              id: childID,
+              parent_id: sessionID,
+              project_id: Project.ID.global,
+              slug: childID,
+              directory: "/project",
+              title: "child",
+              version: "test",
+            })
+            .run()
+          yield* s.admit("Work", { turn: { maxSteps: 2, maxCost: Money.USD.make(2) } })
+          yield* s.promote("input")
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          yield* respondWith(childID, 0, { cost: 0.5 })
+          yield* s.idle
+          yield* s.admitSynthetic("Background work finished", delivery)
+          yield* s.promote("input")
+
+          expect(yield* spentOf(s)).toMatchObject({ steps: 0, cost: 1.5 })
+          expect(yield* limitOf(s)).toBeUndefined()
+          yield* respondWith(sessionID, 0, { cost: 0.5 })
+          expect(yield* spentOf(s)).toMatchObject({ steps: 1, cost: 2 })
+          expect((yield* limitOf(s))?.type).toBe("limit.cost")
+        }),
+      )
+
+    // D3: a response or record stored with no tokens (before the upgrade, or from a provider that omits usage) counts as
+    // recorded, so a token limit does not refuse the turn over it. The runner records an estimate instead of zeros from
+    // now on (session-runner.test.ts, the test of the same name).
+    it.effect("a response with no tokens counts its estimate", () =>
+      Effect.gen(function* () {
+        const s = yield* harness
+        yield* s.admit("Work", { turn: { maxTokens: 500 } })
+        yield* s.promote("input")
+        yield* respondWith(sessionID, 1_000, { cost: 1 })
+        // Control: a row with tokens counts them.
+        expect(yield* spentOf(s)).toMatchObject({ tokens: 24 })
+        expect(yield* limitOf(s)).toBeUndefined()
+
+        yield* respondWith(sessionID, 1_100, { cost: 0, tokens: noTurnTokens })
+        const bus = yield* Bus.Service
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "title",
+          cost: Money.USD.make(0),
+          tokens: noTurnTokens,
+        })
+        expect(yield* spentOf(s)).toMatchObject({ tokens: 24, cost: 1 })
+        expect(yield* limitOf(s)).toBeUndefined()
+      }),
+    )
+  })
+
+// FU-M2-110 (D2) and FU-M4-302: a model with no price is priced where it is resolved for a request, which every recorder
+// shares (`SessionContext.resolveModel`): at the rate of the Location's default model (`Model.Service.default`, which the
+// configured `model` sets), or else at a fixed tier.
+describe("clients-ux-26 part 1 pricing", () => {
+  const usd = (value: number) => Money.USDPerMillionTokens.make(value)
+  const rate = (input: number, output: number, read: number, write: number): Model.Info["cost"] => [
+    { input: usd(input), output: usd(output), cache: { read: usd(read), write: usd(write) } },
+  ]
+  // A model's own price. Its cache reads are free, so a response of cache reads alone costs exactly zero.
+  const own = rate(3, 15, 0, 3.75)
+  const defaultRate = rate(1, 2, 0.1, 1.25)
+  const fixedTier = rate(5, 25, 0.5, 6.25)
+  // The spellings of no price: no entry at all (what every catalog lists for a model it gives no price) and a price
+  // that applies only past a context size, which leaves a smaller request without one.
+  const unpriced: ReadonlyArray<readonly [string, Model.Info["cost"]]> = [
+    ["no entry at all", []],
+    ["a price past a context size alone", [{ ...rate(3, 15, 0, 3.75)[0]!, tier: { type: "context", size: 100_000 } }]],
+  ]
+  // A free model: a base entry of zero rates, which is a price.
+  const zeroRates = rate(0, 0, 0, 0)
+  const costs = new Map<string, Model.Info["cost"]>()
+  const state = { defaultModel: undefined as Model.Info | undefined }
+  const defaultModel = (cost: Model.Info["cost"]) =>
+    Model.Info.make({ ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("default-model")), cost })
+  const language = (id: string) => LanguageModel.make({ id, provider: "test", route: OpenAIChat.route })
+  const runnerModels = Layer.mock(SessionRunnerModel.Service)({
+    resolve: (session) =>
+      Effect.succeed(
+        SessionRunnerModel.resolved(language(session.model?.id ?? "unset"), {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          cost: costs.get(session.model?.id ?? "unset") ?? [],
+          limit: { context: 200_000, output: 32_000 },
+        }),
+      ),
+  })
+  const catalog = Layer.mock(Model.Service, {
+    default: () => Effect.sync(() => state.defaultModel),
+    get: (_providerID, id) => Effect.sync(() => (id === state.defaultModel?.id ? state.defaultModel : undefined)),
+    available: () => Effect.sync(() => (state.defaultModel ? [state.defaultModel] : [])),
+    all: () => Effect.sync(() => (state.defaultModel ? [state.defaultModel] : [])),
+    small: () => Effect.undefined,
+  })
+  const empty = Instructions.empty
+  const it = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        Project.node,
+        SessionProjector.node,
+        SessionStore.node,
+        Agent.node,
+        SessionContext.node,
+        SessionReminders.node,
+        InstructionBuiltIns.node,
+        PluginHooks.node,
+        ToolOutput.node,
+      ]),
+      [
+        SessionReminders.node.replace(SessionReminders.configured(SessionReminders.production)),
+        Model.node.replace(catalog),
+        SessionRunnerModel.node.replace(runnerModels),
+        InstructionBuiltIns.node.replace(
+          Layer.mock(InstructionBuiltIns.Service, {
+            preferences: () => Effect.succeed(empty),
+            toolResults: () => empty,
+            load: () => Effect.succeed(empty),
+          }),
+        ),
+        noScratchpad,
+        noMemory,
+        noVcsSnapshot,
+        SessionRehydration.node.replace(SessionRehydration.noopLayer),
+        InstructionDiscovery.node.replace(
+          Layer.mock(InstructionDiscovery.Service, { project: true, global: true, load: () => Effect.succeed(empty) }),
+        ),
+        SkillInstructions.node.replace(Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(empty) })),
+        ReferenceInstructions.node.replace(
+          Layer.mock(ReferenceInstructions.Service, { load: () => Effect.succeed(empty) }),
+        ),
+        McpInstructions.node.replace(Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(empty) })),
+        PluginSupervisor.node.replace(Layer.empty),
+        Tool.node.replace(Layer.mock(Tool.Service, {})),
+        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      ],
+    ),
+  )
+  const pricingID = Session.ID.make("ses_turn_pricing")
+
+  // Resolves a model for a request of the Session, as every recorder does, and returns the price it carries.
+  const setup = Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const store = yield* SessionStore.Service
+    const context = yield* SessionContext.Service
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: pricingID,
+        project_id: Project.ID.global,
+        slug: pricingID,
+        directory: "/project",
+        title: "pricing",
+        version: "test",
+      })
+      .run()
+    const session = (yield* store.get(pricingID))!
+    const priceOf = (id: string) =>
+      context
+        .resolveModel({ ...session, model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(id) }) })
+        .pipe(Effect.map((resolved) => resolved.cost))
+    return { db, priceOf }
+  })
+  const reset = (input: { readonly default?: Model.Info["cost"]; readonly unpriced?: Model.Info["cost"] }) => {
+    costs.clear()
+    costs.set("priced", own)
+    costs.set("free", zeroRates)
+    costs.set("unpriced", input.unpriced ?? [])
+    state.defaultModel = input.default === undefined ? undefined : defaultModel(input.default)
+  }
+  // What one million tokens of each kind cost at a price, which tells every rate of it apart.
+  const rates = (cost: Model.Info["cost"]) => ({
+    input: SessionUsage.calculateCost(cost, { ...noTurnTokens, input: 1_000_000 }),
+    output: SessionUsage.calculateCost(cost, { ...noTurnTokens, output: 1_000_000 }),
+    read: SessionUsage.calculateCost(cost, { ...noTurnTokens, cache: { read: 1_000_000, write: 0 } }),
+    write: SessionUsage.calculateCost(cost, { ...noTurnTokens, cache: { read: 0, write: 1_000_000 } }),
+  })
+  // Everything the Session recorded counts: the window starts before its first row.
+  const window = { seq: -1, time: DateTime.makeUnsafe(0) }
+  const reported = { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } }
+
+  for (const [spelling, cost] of unpriced) {
+    it.effect(`an unpriced model is priced at the default model's rate (${spelling})`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        const price = yield* s.priceOf("unpriced")
+        const recorded = SessionUsage.record(
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+          price,
+        )
+        expect(recorded.cost).toBeGreaterThan(0)
+        expect(recorded.cost).toBeCloseTo(SessionUsage.calculateCost(defaultRate, reported), 12)
+        // Control: a model with a price keeps its own.
+        expect(rates(yield* s.priceOf("priced"))).toEqual(rates(own))
+
+        // The recorded step counts at that rate, and a cost limit counts it instead of refusing the turn.
+        yield* respondWith(pricingID, 1_000, { cost: recorded.cost, tokens: recorded.tokens })
+        const spent = yield* SessionTurn.usage(s.db, pricingID, window)
+        expect(spent.cost).toBeCloseTo(recorded.cost, 12)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, spent)).toBeUndefined()
+        expect(exceeded({ maxCost: Money.USD.make(recorded.cost) }, spent)?.type).toBe("limit.cost")
+      }),
+    )
+
+    // FU-M4-302: the open step (reported, not yet ended) uses the same pricing; a model priced at zero counts zero, and
+    // so does a response from a priced model that costs exactly zero.
+    it.effect(`an open step with tokens from an unpriced model is counted (${spelling})`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        const bus = yield* Bus.Service
+        const open = (model: string, usage: Usage) =>
+          Effect.gen(function* () {
+            const assistantMessageID = SessionMessage.ID.create()
+            yield* bus.publish(SessionEvent.Step.Started, {
+              sessionID: pricingID,
+              assistantMessageID,
+              agent: Agent.ID.make("build"),
+              model: primary,
+              started: 1_000,
+            })
+            SessionTurn.reportStep(pricingID, assistantMessageID, SessionUsage.record(usage, yield* s.priceOf(model)))
+            return assistantMessageID
+          })
+        const unpricedStep = yield* open(
+          "unpriced",
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+        )
+        const spent = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, unpricedStep))),
+        )
+        expect(spent.cost).toBeGreaterThan(0)
+        expect(spent.cost).toBeCloseTo(SessionUsage.calculateCost(defaultRate, reported), 12)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, spent)).toBeUndefined()
+
+        // Control: a priced model's response of cache reads alone costs zero, and counts zero.
+        const freeStep = yield* open("priced", Usage.from({ cacheReadInputTokens: 5_000 }))
+        const free = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, freeStep))),
+        )
+        expect(free.cost).toBe(0)
+        expect(exceeded({ maxCost: Money.USD.make(100) }, free)).toBeUndefined()
+
+        // Control: a free model keeps its zero rates, so a response that used tokens counts zero under a cost limit.
+        expect(rates(yield* s.priceOf("free"))).toEqual(rates(zeroRates))
+        const zeroPricedStep = yield* open(
+          "free",
+          Usage.from({ nonCachedInputTokens: reported.input, outputTokens: reported.output }),
+        )
+        const zeroPriced = yield* SessionTurn.usage(s.db, pricingID, window).pipe(
+          Effect.ensuring(Effect.sync(() => SessionTurn.settleStep(pricingID, zeroPricedStep))),
+        )
+        expect(zeroPriced).toMatchObject({ cost: 0, tokens: reported.input + reported.output })
+        expect(exceeded({ maxCost: Money.USD.make(Number.MIN_VALUE) }, zeroPriced)).toBeUndefined()
+      }),
+    )
+  }
+
+  // A default model with a base input or output rate lends that price, whatever its other rates.
+  for (const [name, cost] of [
+    ["an input rate alone", rate(3, 0, 0, 0)],
+    ["an output rate alone", rate(0, 15, 0, 0)],
+  ] as const)
+    it.effect(`a default model with ${name} prices a model with no price`, () =>
+      Effect.gen(function* () {
+        reset({ default: cost })
+        const s = yield* setup
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(cost))
+      }),
+    )
+
+  // A free default model charges nothing, so it is no rate for a model whose price is unknown: an unknown cost is not
+  // zero (class 7). The model that is itself free still counts zero ("a model with zero rates (a free model) keeps its
+  // own rate" below). Without any available model, `Model.Service.default()` is undefined; with models but no
+  // configured `model`, it is the newest available one (`catalog.test.ts`, "falls back to newest available model when
+  // no default is configured"), which the default rows here stand for.
+  for (const [name, fallback] of [
+    ["the default model has no price", [] as Model.Info["cost"]],
+    ["the default model has a price past a context size alone", unpriced[1]![1]],
+    ["the default model is free", zeroRates],
+    ["the default model charges for cache reads alone", rate(0, 0, 0.3, 0)],
+    ["no model is available", undefined],
+  ] as const)
+    it.effect(`falls back to the fixed tier when ${name}`, () =>
+      Effect.gen(function* () {
+        reset({ default: fallback })
+        const s = yield* setup
+        // $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens.
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual({
+          input: Money.USD.make(5),
+          output: Money.USD.make(25),
+          read: Money.USD.make(0.5),
+          write: Money.USD.make(6.25),
+        })
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(fixedTier))
+
+        // Control: a default model with a price is the rate instead.
+        reset({ default: defaultRate })
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(defaultRate))
+      }),
+    )
+
+  // What counts as a price of the model's own: a base entry, whatever its rates, zeros included. A price that applies
+  // only past a context size leaves every smaller request without one, so it is not one.
+  for (const [name, cost, keeps] of [
+    ["an input rate alone", rate(3, 0, 0, 0), true],
+    ["an output rate alone", rate(0, 15, 0, 0), true],
+    ["a cache read rate alone", rate(0, 0, 0.3, 0), true],
+    ["zero rates (a free model)", zeroRates, true],
+    ["a price past a context size alone", unpriced[1]![1], false],
+  ] as const)
+    it.effect(`a model with ${name} ${keeps ? "keeps its own rate" : "is priced at the default model's rate"}`, () =>
+      Effect.gen(function* () {
+        reset({ default: defaultRate, unpriced: cost })
+        const s = yield* setup
+        expect(rates(yield* s.priceOf("unpriced"))).toEqual(rates(keeps ? cost : defaultRate))
       }),
     )
 })

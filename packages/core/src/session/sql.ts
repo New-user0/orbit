@@ -85,6 +85,13 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
+    /**
+     * The sequence of the Session's newest message when the start counted its latest resume (SessionStore.countResume),
+     * or -1 when it had none. The recovered drain reads the turn as it stood at that point to decide where it enters
+     * and whether the stop left it mid-work (SessionRunner's turnState); a turn that a later delivery begins, such as a
+     * queued prompt, starts after it.
+     */
+    resume_seq: integer().notNull().default(-1),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -193,6 +200,33 @@ export const SessionUsageTable = sqliteTable(
     primaryKey({ columns: [table.session_id, table.seq] }),
     index("session_usage_time_idx").on(table.time_created),
   ],
+)
+
+/**
+ * The one-shot calls charged to a Session that were sent and have recorded nothing yet (`SessionEvent.CallSent`), each
+ * with the estimate it records if it never ends. A row is removed in the commit that records what the call spent.
+ */
+export const SessionCallTable = sqliteTable(
+  "session_call",
+  {
+    id: text().primaryKey(),
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    kind: text().$type<"title" | "side_query">().notNull(),
+    purpose: text().notNull(),
+    provider_id: text().notNull(),
+    model_id: text().notNull(),
+    cost: real().notNull(),
+    tokens_input: integer().notNull(),
+    tokens_output: integer().notNull(),
+    tokens_reasoning: integer().notNull(),
+    tokens_cache_read: integer().notNull(),
+    tokens_cache_write: integer().notNull(),
+  },
+  (table) => [index("session_call_session_idx").on(table.session_id)],
 )
 
 /**

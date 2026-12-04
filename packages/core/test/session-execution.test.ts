@@ -278,21 +278,16 @@ describe("SessionExecution lifecycle", () => {
       yield* Deferred.await(bothDraining)
       yield* Effect.forEach([first, second], execution.awaitIdle, { discard: true })
       expect(drained.toSorted()).toEqual([first, second])
-      expect(continued.map((event) => event.data).toSorted((a, b) => a.sessionID.localeCompare(b.sessionID))).toEqual(
-        [first, second].map((sessionID) => ({
-          sessionID,
-          text: "The server restarted while you were working. Continue from where you left off without repeating completed work.",
-          description: "Continuing after restart",
-          metadata: { notice: "restart" },
-        })),
-      )
+      // The sweep counts each resume and publishes nothing: the resumed drain tells the turn it continues, once its rows
+      // are settled and its limits let it go on (session-runner.test.ts, "the restart notice").
+      expect(continued).toEqual([])
       // Drains completed naturally, so claims are released and counters reset.
       expect(yield* claims(database)).toEqual({ [first]: false, [second]: false })
       expect(yield* attempts(database, first)).toBe(0)
 
       yield* restart.resumeSuspendedSessions
       expect(drained.length).toBe(2)
-      expect(continued.length).toBe(2)
+      expect(continued).toEqual([])
       yield* Scope.close(scope, Exit.void)
     }),
   )
@@ -647,7 +642,6 @@ describe("SessionRestart background recovery", () => {
       const execution = Context.get(context, SessionExecution.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       expect(yield* Deferred.await(observed)).toEqual([
-        "The server restarted while you were working. Continue from where you left off without repeating completed work.",
         expect.stringContaining("Command cancelled because the server restarted"),
       ])
       yield* execution.awaitIdle(parent)
@@ -768,10 +762,7 @@ describe("SessionRestart background recovery", () => {
             if (resumeAttempts < 2) {
               expect(yield* Deferred.await(observed)).toEqual({
                 attempts: 2,
-                notices: [
-                  expect.stringContaining("The server restarted while you were working"),
-                  expect.stringContaining("Command cancelled because the server restarted"),
-                ],
+                notices: [expect.stringContaining("Command cancelled because the server restarted")],
               })
               expect(drained).toEqual([child])
               expect(yield* execution.active).not.toContain(parent)
@@ -1028,7 +1019,7 @@ describe("SessionRestart background recovery", () => {
         if (resumeAttempts < 2) {
           expect(yield* Deferred.await(draining)).toBe(2)
           expect(drained).toEqual([parent])
-          expect(continued).toEqual([parent])
+          expect(continued).toEqual([])
           yield* Deferred.succeed(release, undefined)
           yield* execution.awaitIdle(parent)
         }
@@ -1168,6 +1159,155 @@ describe("SessionRestart background recovery", () => {
           },
         },
       ])
+    }),
+  )
+
+  // clients-ux-26 §2a step 5: only startup recovery's own drain enters where the stopped drain stood. The start resumes
+  // a claimed Session with `recover`, which reaches the runner's first drain of that busy period; a drain the doorbell
+  // runs after it, and a resume that a person asks for, force a step as before. Mutation: drop `recover` from the
+  // start's resume (the first row reads false), or pass it to every drain of the busy period (the doorbell's reads true).
+  it.effect("startup recovery's first drain, and only it, enters as a recovery", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const recovered = Session.ID.make("ses_recover_entry")
+      const asked = Session.ID.make("ses_recover_asked")
+      yield* seedSessions(database, [recovered], { time_suspended: Date.now() })
+      yield* seedSessions(database, [asked])
+      const drained: Array<{ readonly sessionID: string; readonly force: boolean; readonly recover?: boolean }> = []
+      const first = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.gen(function* () {
+          drained.push({ sessionID: input.sessionID, force: input.force, recover: input.recover })
+          if (drained.length > 1) return
+          yield* Deferred.succeed(first, undefined)
+          yield* Deferred.await(release)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(first)
+      // Rung while the recovered drain runs: the same busy period drains once more.
+      yield* execution.wake(recovered)
+      yield* Deferred.succeed(release, undefined)
+      yield* execution.awaitIdle(recovered)
+      yield* execution.resume(asked)
+
+      expect(drained).toEqual([
+        { sessionID: recovered, force: true, recover: true },
+        { sessionID: recovered, force: false, recover: false },
+        { sessionID: asked, force: true, recover: false },
+      ])
+    }),
+  )
+
+  // clients-ux-26 §2a step 8, §5a P11 (Q1): input still pending when the recovered busy period fails behind a limit has
+  // lost the wake that admitted it, with the stopped process; the start wakes the Session once after that terminal, so
+  // a successor busy period answers it. Forced: the queued prompt is admitted inside the terminal's own commit, the
+  // transaction that releases the claim, so it is pending the moment the terminal is visible and no doorbell of the
+  // recovered busy period can see it. Mutation: drop the wake after the terminal (the successor never drains). Controls:
+  // a recovered busy period that a person interrupts leaves its input parked, as any interruption does; one that
+  // succeeds leaves it parked too (mutation: wake after any terminal that is not an interruption); and one that fails
+  // with nothing pending is not woken (mutation: wake after a failure whatever is pending).
+  for (const ending of ["fails at its limit", "is interrupted by a person", "succeeds", "fails with nothing pending"] as const)
+    it.effect(`input pending after a recovered busy period that ${ending} ${ending === "fails at its limit" ? "is woken once" : "stays parked"}`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const sessionID = Session.ID.make("ses_recover_pending")
+        yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+        const drained: Array<{ readonly force: boolean; readonly recover?: boolean }> = []
+        const running = yield* Deferred.make<void>()
+        const successor = yield* Deferred.make<void>()
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        // The terminal's commit releases the claim; the prompt is admitted in that same transaction.
+        const admitting = SessionStore.Service.of({
+          ...store,
+          release: (id) =>
+            store
+              .release(id)
+              .pipe(Effect.andThen(ending === "fails with nothing pending" ? Effect.void : seedInbox(database, id, ["queue"]))),
+        })
+        const context = yield* buildExecution(
+          scope,
+          (input) =>
+            Effect.gen(function* () {
+              drained.push({ force: input.force, recover: input.recover })
+              if (drained.length > 1) return yield* Deferred.succeed(successor, undefined)
+              if (ending === "is interrupted by a person") {
+                yield* Deferred.succeed(running, undefined)
+                return yield* Effect.never
+              }
+              if (ending === "succeeds") return
+              return yield* new StepFailedError({ error: { type: "limit.steps", message: "The turn reached its limit." } })
+            }),
+          undefined,
+          undefined,
+          undefined,
+          admitting,
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        if (ending === "fails at its limit") {
+          yield* Deferred.await(successor)
+          yield* execution.awaitIdle(sessionID)
+          expect(drained).toEqual([
+            { force: true, recover: true },
+            { force: false, recover: false },
+          ])
+          return
+        }
+        if (ending === "is interrupted by a person") {
+          yield* Deferred.await(running)
+          yield* execution.interrupt(sessionID, { reason: "user", awaitSettlement: true })
+        }
+        while (drained.length === 0) yield* Effect.yieldNow
+        yield* execution.awaitIdle(sessionID)
+        // The start's fiber resumes with this one when the busy period ends: one yield lets it decide, and a wake it
+        // rang starts a busy period that the second wait waits out.
+        yield* Effect.yieldNow
+        yield* execution.awaitIdle(sessionID)
+        expect(drained).toEqual([{ force: true, recover: true }])
+        expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(ending === "fails with nothing pending" ? 0 : 1)
+      }),
+    )
+
+  // clients-ux-26 §5a L15, the top-level cell: a claimed Session in a folder no longer trusted is not resumed, and its
+  // claim and its count of resumes stay as they are, so a later start resumes it once the folder is trusted (trust-first,
+  // class 1 and 3: its own folder). Mutation: count the resume before the trust check (the untrusted start counts 2).
+  it.effect("leaves a claimed Session in a folder no longer trusted, and resumes it once trusted", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_recover_untrusted")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), resume_attempts: 1 })
+      const drained: Array<{ readonly sessionID: string; readonly recover?: boolean }> = []
+      const untrusted = yield* Scope.make()
+      const blocked = yield* buildExecution(
+        untrusted,
+        (input) => Effect.sync(() => void drained.push({ sessionID: input.sessionID, recover: input.recover })),
+        undefined,
+        undefined,
+        untrustedProject({ directory: "/project" }),
+      )
+      yield* Context.get(blocked, SessionRestart.Service).resumeSuspendedSessions
+      expect(drained).toEqual([])
+      expect((yield* claims(database))[sessionID]).toBe(true)
+      expect(yield* attempts(database, sessionID)).toBe(1)
+      yield* Scope.close(untrusted, Exit.void)
+
+      // The control: the next start, in a folder trusted by then, counts the resume and recovers the Session.
+      const trusted = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(trusted, Exit.void))
+      const resumed = yield* buildExecution(trusted, (input) =>
+        Effect.sync(() => void drained.push({ sessionID: input.sessionID, recover: input.recover })),
+      )
+      yield* Context.get(resumed, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(resumed, SessionExecution.Service).awaitIdle(sessionID)
+      while (drained.length === 0) yield* Effect.yieldNow
+      expect(drained).toEqual([{ sessionID, recover: true }])
     }),
   )
 })
@@ -1423,11 +1563,12 @@ function buildExecution(
   overrideJobs?: Job.Interface,
   // What every Session's folder answers about trust: trusted, unless a test says otherwise.
   trust: Layer.Layer<ProjectTrust.Service> = trustedProject,
+  overrideStore?: SessionStore.Interface,
 ) {
   return Effect.gen(function* () {
     const database = yield* Database.Service
     const bus = yield* Bus.Service
-    const store = yield* SessionStore.Service
+    const store = overrideStore ?? (yield* SessionStore.Service)
     const jobs = overrideJobs ?? (yield* Job.Service)
     const sessions = yield* Session.Service
     const sessionLayer = Layer.effect(
