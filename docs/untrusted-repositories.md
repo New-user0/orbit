@@ -2266,6 +2266,17 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/util/test/trust-advice.test.ts` 'no source gives a bare orb trust for a folder a person's shell need not be
   in' lists every bare `orb trust` left in the sources with its reason (the start folder of a CLI command, the Mini's own
   folder, "run `orb trust` in it" after a named folder, and the words to type), so a new one fails it.
+- Every heading of a CLI refusal names its folder through `plain` (class 9), however the server answered: a folder that
+  is not trusted (`refusal`, and `holderRefusal` for the folder of a flow's file), a server older than workspace trust
+  (`unanswered`), and a trust question that fails, as it does for a folder that is gone (`unchecked`). The headings get
+  the folder from `lead` in `packages/cli/src/util/trust.ts` only as `plain` writes it. The name can come from the
+  start folder, a session's stored folder or `orb session import --directory`, and under `--format json`, `stream-json`
+  and `result` the text is a value that a program reads back with every character it held, so escaping it on stderr
+  alone is not enough. Proof: `packages/cli/test/trust-sessions.test.ts` 'orb run names a folder through plain in every
+  refusal and every format, from the start folder and a session's' and 'eval --resume, loop -s, session import
+  --directory and a flow's file in another folder name it through plain too' (a real server behind a door that answers
+  as an older server or with a refusal; POSIX names hold an escape that sets the window title, a line break, U+202E and
+  U+009B, and Windows names hold the last two).
 - Orbit's temporary folder is named for one user: the system's temporary folder is shared off Windows, so Orbit's folder
   there is `orbit-<uid>`, made with mode 0700 when Orbit creates it, and only the shared base is resolved through links,
   so the path Orbit reports is the per-user name (`packages/util/src/global.ts`; proof:

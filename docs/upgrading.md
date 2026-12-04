@@ -2620,9 +2620,15 @@ session's project folder is not trusted, which also still names `/trust` and `--
 through ACP now gets the refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of
 `orb trust`.
 
+A refusal from a server older than workspace trust, and the error when Orbit cannot check whether a folder is trusted,
+now write out the control and format characters of the folder's name, as the refusal of a folder that is not trusted
+already did. Under `orb run --format json`, `stream-json` or `result` and `orb eval --resume --format json` the error
+message holds the name as written out. Before, it held the name with those characters, so a program that printed the
+message passed them to the terminal.
+
 **Affects:** people who run a session from a folder other than its own, or import one into another folder, editors
-that open a folder through ACP, VS Code users with more than one folder open, and clients that show the server's
-refusal text.
+that open a folder through ACP, VS Code users with more than one folder open, clients that show the server's refusal
+text, and programs that print the error message of `orb run` or `orb eval` in a JSON format.
 
 **What to do:** Nothing.
 
