@@ -979,20 +979,26 @@ Two changes to the project ID of a git repository:
   read it once the main checkout is trusted, and get the same ID (`project-git-trust.test.ts`, "a linked worktree reads
   .git/orbit by its main checkout's trust").
 - A repository that Orbit had named while it was trusted, and that has since lost its remote or been replaced at the
-  same path by another repository, keeps that earlier project while it is untrusted. The sessions made then used to stay
-  with that project after you trusted the folder again; they now move to the project the folder gets with the grant, as
-  the sessions of a folder that was named by its path already did, also when Orbit had opened the folder before its
-  first grant (`project-trust-previous.test.ts`, "sessions under a reused stored row follow the grant"). Such a
-  repository that git cannot name once trusted (no remote and no commit yet) keeps that earlier project after the
-  grant, where it used to go back to the project Orbit had named by its folder before the first grant ("a row from
-  before trust is there: a folder git cannot name keeps the row trust made across the grant"). When the sessions of
-  one folder sit under two such earlier projects, the sessions under both now move: a linked worktree opened before the
-  first grant, whose sessions stayed under the project named by its main checkout's path while that checkout moved on,
-  and a folder opened before it got a remote that git rewrites ("sessions under every earlier row follow the grant").
+  same path by another repository, is named by that earlier project while it is untrusted. Its sessions under that
+  project used to stay there once git named the folder otherwise; they now move to the project the folder gets, as the
+  sessions of a folder that was named by its path already did. This happens when you trust the folder again after
+  taking trust back, and also when the folder stays trusted the whole time and only its remote goes or its repository
+  is replaced: the next time Orbit opens it, its sessions move. It holds as well when Orbit had opened the folder before
+  its first grant. Only the sessions inside the folder move: another clone of the same remote keeps its sessions under
+  the project the two shared. A folder whose remote was changed to another one keeps its sessions where they are, as
+  before (`project-trust-previous.test.ts`, "sessions under a reused stored row follow the grant", the "granted again"
+  and "stays trusted" rows). Such a repository that git cannot name once trusted (no remote and no commit yet) keeps
+  that earlier project after the grant, where it used to go back to the project Orbit had named by its folder before
+  the first grant ("a row from before trust is there: a folder git cannot name keeps the row trust made across the
+  grant"). When the sessions of one folder sit under two such earlier projects, the sessions under both now move: a
+  linked worktree opened before the first grant, whose sessions stayed under the project named by its main checkout's
+  path while that checkout moved on, and a folder opened before it got a remote that git rewrites ("sessions under every
+  earlier row follow the grant").
 
 **Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
 worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
-another one.
+another one; people who remove a repository's remote, or clone another repository into its folder, and keep working
+there.
 
 **What to do:** Nothing.
 
