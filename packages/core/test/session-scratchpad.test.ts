@@ -29,6 +29,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
+import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { readInitial, readUpdate, state } from "./lib/instructions"
@@ -648,10 +649,24 @@ describe("removing the folder with its session", () => {
   )
 
   // Class 7: a session's folder that cannot be looked at is not taken for a missing one either. With the folder of
-  // sessions closed to its owner, POSIX answers EACCES for the session's folder: the remove fails with one warning and
-  // removes nothing, and once the folder of sessions opens again the same deletion removes it (the control). Root may
-  // look into any folder, and Windows has no such mode, so the row runs as a user who is not root, off Windows.
-  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a closed folder of sessions", () =>
+  // sessions closed to its owner, POSIX answers EACCES for the session's folder, and Windows EPERM once the user is
+  // denied listing the folder of sessions and reading the session folder's attributes: the remove fails with one
+  // warning and removes nothing, and once the folders open again the same deletion removes it (the control). Root may
+  // look into any folder, so off Windows the row runs as a user who is not root.
+  const icacls = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe")
+  const closeFolders = (l: Layout, key: string) =>
+    Effect.promise(async () => {
+      if (process.platform !== "win32") return fs.chmod(l.sessions, 0)
+      await runProgram([icacls, l.sessions, "/deny", `${process.env.USERNAME}:(RD)`])
+      await runProgram([icacls, l.folder(key), "/deny", `${process.env.USERNAME}:(RA)`])
+    })
+  const openFolders = (l: Layout, key: string) =>
+    Effect.promise(async () => {
+      if (process.platform !== "win32") return fs.chmod(l.sessions, 0o700)
+      await runProgram([icacls, l.folder(key), "/remove:d", `${process.env.USERNAME}`])
+      await runProgram([icacls, l.sessions, "/remove:d", `${process.env.USERNAME}`])
+    })
+  describe.skipIf(process.platform !== "win32" && process.getuid?.() === 0)("a closed folder of sessions", () =>
     it.live(
       "a session's folder that cannot be looked at is not taken for a missing one",
       () =>
@@ -664,10 +679,10 @@ describe("removing the folder with its session", () => {
               const scratchpad = yield* SessionScratchpad.Service
               yield* scratchpad.ensure(lineage({ id: "ses_closed" }))
               const told = yield* Effect.gen(function* () {
-                yield* Effect.promise(() => fs.chmod(l.sessions, 0))
+                yield* closeFolders(l, "ses_closed")
                 yield* deleted(bus, "ses_closed")
                 return yield* eventually(Effect.sync(() => warnings(logged).length > 0))
-              }).pipe(Effect.ensuring(Effect.promise(() => fs.chmod(l.sessions, 0o700))))
+              }).pipe(Effect.ensuring(openFolders(l, "ses_closed")))
               expect(told).toBe(true)
               expect(warnings(logged)).toEqual(["session scratchpad not removed"])
               expect(yield* exists(l.folder("ses_closed"))).toBe(true)
