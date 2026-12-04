@@ -427,3 +427,23 @@ Bun 1.4.2's segfault of a long-lived Windows test worker (FU-M5-023) is fixed by
 the decoded reports are a FinalizationRegistry cleanup of a finished file's global, which oven-sh/bun#44279 cancels from
 Bun 1.4.3 on, and its reproduction crashed 10 of 10 runs on 1.4.2 and none of 10 on 1.4.5. Every ci-measure count in
 this section was taken on 1.4.2.
+
+## server-load-timeouts
+
+- server `plugin-managed.test.ts` 'refuses with a 403 to update or check a plugin package that managed settings block,
+  before any registry request' (36.9 s) and `trust-grant-install.test.ts` 'a revoke and a second grant while the first
+  grant's package install waits each answer and list the folder as it then stands' (36.7 s), both against their 30 s
+  limit, in the two workers of Windows server of run 47184432228 (branch perm5b-part3; the next commit was green): no
+  cause in the code. Both workers stopped running for about 35 s at the same time, from about 19:31:30.6 to 19:32:05.8.
+  Their 30 s timers fired 6.8 s late at the same moment (the tests ended 0.16 s apart), where bun reports a timed-out
+  row within 2 ms of its limit in a parallel run here. The revoke row (4 assertions: the revoke was in flight) carries a
+  10 s client abort that rejects in about 1 s here against a server that never answers, and it never fired. Run here
+  as CI runs them (2 workers, coverage on) the rows took 1.3 and 2.3 s (1.5 and 2.4 s in CI's next run), at most 5.2
+  and 7.5 s in 8 runs beside the core suite, and a traced copy of the revoke row held its install open in 30 rounds,
+  25 of them under that load, with a revoke of at most 1.24 s and an event-loop pause of at most 1.2 s. The run's bun
+  processes peaked at 2.9 GB, so the 16 GB runner did not page. A coordinator that stops reading freezes only a worker
+  that fills its pipe, and these two wrote about 2 KB and nothing. Twice the worst time, 15 s, is below the 30 s
+  limit, so no limit changes. The run kept nothing to tell a paused machine from a stopped disk (D: holds TEMP and
+  Bun), so each Windows test job now samples the processor, hard page faults and each volume every second and uploads
+  the samples as `trace-windows-<package>` when the job fails (`check.yml`, "Start the runner trace"); a recurrence
+  names its cause from them.
