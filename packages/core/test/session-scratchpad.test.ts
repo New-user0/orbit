@@ -593,6 +593,53 @@ describe("removing the folder with its session", () => {
     timeout,
   )
 
+  // A missing folder on the way to the scratchpads leaves nothing under it to remove, so it is no reason to warn; a link
+  // or a file there is.
+  it.live("a missing temporary or sessions folder is not taken for another user's", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+      yield* Effect.promise(() => fs.mkdir(l.tmp, { recursive: true }))
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+      // The controls: a file at the folder of sessions, then the folder itself, which is the user's own.
+      yield* Effect.promise(() => fs.writeFile(l.sessions, "not a folder"))
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBe(l.sessions)
+      yield* Effect.promise(async () => {
+        await fs.rm(l.sessions)
+        await fs.mkdir(l.sessions)
+      })
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+    }),
+  )
+
+  // A session that never made its folder leaves nothing to remove, so its deletion logs nothing. Deletions are handled
+  // in order, so the warning of a link deleted after it shows that it was handled, and it is the only warning.
+  it.live(
+    "deleting a session whose folder was never made logs nothing",
+    () =>
+      Effect.gen(function* () {
+        const logged: unknown[] = []
+        // The logger reaches the service's own fiber only when it is in place before the service is built.
+        yield* scenario((l) =>
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            yield* Effect.promise(async () => {
+              await fs.mkdir(l.elsewhere, { recursive: true })
+              await fs.mkdir(l.sessions, { recursive: true })
+              await fs.symlink(l.elsewhere, l.folder("ses_link"), linkType)
+            })
+            yield* deleted(bus, "ses_nofolder")
+            yield* deleted(bus, "ses_link")
+            expect(yield* eventually(Effect.sync(() => warnings(logged).length > 0))).toBe(true)
+          }),
+        ).pipe(logging(logged))
+        expect(warnings(logged)).toEqual([
+          "session scratchpad not removed: a link or not this user's folder stands on its path",
+        ])
+      }),
+    timeout,
+  )
+
   it.live(
     "removes a link inside the folder as a link, and not what it points to",
     () =>

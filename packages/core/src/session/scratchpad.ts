@@ -32,19 +32,16 @@ export const key = (session: Lineage): string | undefined => {
 
 /**
  * The first folder on the way to the scratchpads that is not this user's own: the temporary folder, then the folder of
- * sessions under it. Each is `lstat`ed, so a link there counts against it and is not followed, and off Windows it must
- * belong to this user, because the system's temporary folder is shared and another user can put either there (class
- * 4). Undefined when both are this user's folders, or when one is not there, which leaves nothing under it to remove.
+ * sessions under it. Each is `lstat`ed, which shows a link (a junction too) as a link and never as a folder, so a link
+ * there counts against it and is not followed. Off Windows it must also belong to this user, because the system's
+ * temporary folder is shared and another user can put either there (class 4). Undefined when both are this user's
+ * folders, or when one is not there, which leaves nothing under it to remove.
  */
 export const foreignFolder = async (tmp: string) => {
   for (const folder of [tmp, Agent.scratchpadRoot(tmp)]) {
     const found = await fs.lstat(folder).catch(missing)
     if (found === undefined) return undefined
-    const own =
-      found.isDirectory() &&
-      !found.isSymbolicLink() &&
-      (process.platform === "win32" || found.uid === process.getuid!())
-    if (!own) return folder
+    if (!found.isDirectory() || (process.platform !== "win32" && found.uid !== process.getuid!())) return folder
   }
   return undefined
 }
@@ -129,7 +126,7 @@ const layer = Layer.effect(
         if (above !== undefined) return above
         const found = await fs.lstat(directory).catch(missing)
         if (found === undefined) return undefined
-        if (!found.isDirectory() || found.isSymbolicLink()) return directory
+        if (!found.isDirectory()) return directory
         await fs.rm(directory, { recursive: true, force: true })
         return undefined
       })
