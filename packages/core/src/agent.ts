@@ -163,24 +163,72 @@ export const memory = (global: Pick<Global.Interface, "data">): Info["permission
  * the allow to decide (`memoryFolders`), so a link inside the folder cannot carry the allow out of it. The order of the
  * rules is kept.
  */
-export const placeMemory = (
-  rules: Info["permissions"],
-  folders: readonly { readonly folder: string; readonly real: string }[],
-) =>
-  rules.flatMap((rule) => {
-    if (!memoryAllows.has(rule)) return [rule]
-    return folders.flatMap((folder) =>
-      places(folder.folder, folder.real).map((place) => {
-        const placed = { ...rule, resource: path.join(place, "*") }
-        placedMemory.set(placed, [folder.real])
-        orbitOwn.add(placed)
-        return placed
-      }),
-    )
-  })
+export const placeMemory = (rules: Info["permissions"], folders: readonly Placed[]) =>
+  place(memoryAllows, placedMemory, rules, folders)
 
 /** The real memory folder that `rule` allows, when `placeMemory` made it. */
 export const memoryFolders = (rule: object) => placedMemory.get(rule)
+
+/** The allow that `workingDirectories` writes, which `placeWorkingDirectories` turns into the allows for each one. */
+const workingAllows = new WeakSet<object>()
+
+/** The allows that `placeWorkingDirectories` made, and the real working directory each is for. */
+const placedWorking = new WeakMap<object, readonly string[]>()
+
+/**
+ * The allow of Orbit's own for the session's working directories (`additional_directories`), which the file tools and
+ * the shell reach without the folder question. As written it names a folder under the data folder that holds nothing and
+ * decides nothing: `Permission` puts the working directories in its place (`placeWorkingDirectories`). It sits next to
+ * the allows of `folders`, after the default question and before the rules of the person, so a deny or an ask of theirs
+ * for a place in a working directory still decides. Being Orbit's own, it never decides a place that a link of an
+ * untrusted project leads out to, and an agent that keeps the `external_directory` allows, as Explore does, keeps it.
+ */
+export const workingDirectories = (global: Pick<Global.Interface, "data">): Info["permissions"] => {
+  const rule = {
+    action: "external_directory",
+    resource: path.join(global.data, "working", "*"),
+    effect: "allow" as const,
+  }
+  workingAllows.add(rule)
+  orbitOwn.add(rule)
+  return [rule]
+}
+
+/**
+ * `rules` with the allow that `workingDirectories` wrote replaced by allows for each working directory as it is named
+ * and as it really is. The real folder is the only one a call's real place may be in for the allow to decide
+ * (`workingFolders`), so a link inside a working directory that leads out of it is decided by the rules for where it
+ * leads (class 4). The order of the rules is kept.
+ */
+export const placeWorkingDirectories = (rules: Info["permissions"], folders: readonly Placed[]) =>
+  place(workingAllows, placedWorking, rules, folders)
+
+/** The real working directory that `rule` allows, when `placeWorkingDirectories` made it. */
+export const workingFolders = (rule: object) => placedWorking.get(rule)
+
+/** A folder an allow is placed for: as it is named, and where it really is. */
+interface Placed {
+  readonly folder: string
+  readonly real: string
+}
+
+const place = (
+  markers: WeakSet<object>,
+  placed: WeakMap<object, readonly string[]>,
+  rules: Info["permissions"],
+  folders: readonly Placed[],
+) =>
+  rules.flatMap((rule) => {
+    if (!markers.has(rule)) return [rule]
+    return folders.flatMap((folder) =>
+      places(folder.folder, folder.real).map((spelling) => {
+        const made = { ...rule, resource: path.join(spelling, "*") }
+        placed.set(made, [folder.real])
+        orbitOwn.add(made)
+        return made
+      }),
+    )
+  })
 
 /**
  * Marks a rule that a mode puts on an agent, such as Plan's deny of every edit, and returns it. The mode decides what the
@@ -266,7 +314,12 @@ const layer = Layer.effect(
       tmp: yield* lead(global.tmp),
       config: yield* lead(global.config),
     }
-    const permissions = [...folders(global, real), ...memory(global), ...scratchpad(global, real)]
+    const permissions = [
+      ...folders(global, real),
+      ...memory(global),
+      ...workingDirectories(global),
+      ...scratchpad(global, real),
+    ]
     const state = State.create<Data, Editor>({
       name: "agent",
       initial: () => ({ agents: new Map() }),

@@ -877,6 +877,24 @@ or `--settings` at it.
 
 **What to do:** Copy the file to a local drive and name that copy.
 
+### Working directories outside the project (`additional_directories`)
+
+A new key, `additional_directories`, lists folders outside the project that the file tools and the shell may work in
+without asking about the folder. Before, every place outside the session folder and the project asked an
+`external_directory` question. An entry is an absolute path, a path starting with `~`, or a path relative to the
+session folder; the lists of every config level are combined, and another product's settings file adds the
+`additionalDirectories` of its permissions block. Your own deny and ask rules for a place inside one still decide, and
+a link inside one that leads elsewhere, including one that leads nowhere, is asked about where it leads. A network
+share or device path, a name with `*` or `?`, a folder that is not there and a file are left out, each with one log
+line. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
+
+**Affects:** people who approve the same outside folder in every session, and code built on `@orbit/core` that counts
+the rules of an agent: each agent now has one more `external_directory` allow of Orbit's own, which decides nothing
+until a working directory is configured.
+
+**What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
+your own config.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.

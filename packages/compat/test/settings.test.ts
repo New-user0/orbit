@@ -328,10 +328,7 @@ describe("CompatSettings.read", () => {
 
       const result = yield* read(fixture, [root(home, "user"), root(repo, "project")])
 
-      // Until `Config.Info` declares the key (permissions-6-p1), it is read through this view.
-      const additional = (info: Info) =>
-        (info as Info & { readonly additional_directories?: ReadonlyArray<string> }).additional_directories
-      expect(result.documents.map((document) => [document.scope, additional(document.info)])).toEqual([
+      expect(result.documents.map((document) => [document.scope, document.info.additional_directories])).toEqual([
         ["user", ["~/user-dir"]],
         ["project", ["../shared-dir"]],
         ["local", ["~/local-dir"]],
@@ -343,6 +340,31 @@ describe("CompatSettings.read", () => {
           path: ["permissions", "additionalDirectories", "1"],
           message: "skipped malformed recognized value",
         },
+      ])
+    }),
+  )
+
+  // permissions-6-p1 (class 7): the working directories are read apart from the rule lists, so a rule list that cannot
+  // be read does not cost them, and a value that is not a list costs only itself, with one diagnostic at its place.
+  // Mutations: read them from the decoded rule lists (the first file's folder is lost); report nothing for a value that
+  // is not a list (the second diagnostic is gone).
+  live("keeps additionalDirectories beside a bad rule list and reports one that is not a list", () =>
+    Effect.gen(function* () {
+      const fixture = yield* tmpdirScoped()
+      const repo = path.join(fixture, "repo", CompatNames.vendor.directory)
+      yield* write([
+        [path.join(repo, shared), JSON.stringify({ permissions: { allow: 7, additionalDirectories: ["~/kept"] } })],
+        [path.join(repo, local), JSON.stringify({ permissions: { additionalDirectories: "~/not-a-list" } })],
+      ])
+
+      const result = yield* read(fixture, [root(repo, "project")])
+
+      expect(result.documents.map((document) => [document.scope, document.info.additional_directories])).toEqual([
+        ["project", ["~/kept"]],
+      ])
+      expect(result.diagnostics.map((diagnostic) => [diagnostic.source, diagnostic.path])).toEqual([
+        [path.join(repo, shared), ["permissions"]],
+        [path.join(repo, local), ["permissions", "additionalDirectories"]],
       ])
     }),
   )

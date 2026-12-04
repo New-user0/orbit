@@ -187,6 +187,23 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   withholds both (kind `settings`) from an untrusted project or local document, the person's value stays in force, and
   the project's applies after the folder is trusted. Proof: the `language` and `output_style` rows of
   `test/config/trust.test.ts`.
+- `additional_directories` in the config, read by `WorkingDirectories` (`packages/core/src/working-directories.ts`):
+  folders outside the project that the file tools and the shell reach without the folder question, so a clone that
+  could name one could add the home folder (class 8). Trust-first reads no document of an untrusted folder, and
+  `ConfigTrust` classifies the key `withhold("permissions")` for any document it sanitizes; a foreign settings file's
+  `additionalDirectories` arrives as the key in that file's own document, with its scope, which is what trust decides
+  on. Each entry's spelling is checked before the disk is read: a share or device spelling and
+  a name with `*` or `?` are refused; then the entry is followed with `ProjectTrust.leads`, and one whose links do not
+  end or lead to a share is refused unopened (class 4). A missing folder is skipped with a debug line, a file with a
+  warning, and one bad entry costs only itself (class 7). `Permission` places an allow for each working directory, as
+  named and as it really is, which decides a place only when every lead of it is in the real folder, so a link inside
+  one that points out is asked about where it leads; the allows are Orbit's own, so they never decide where a link of an
+  untrusted project leads out to, and they sit before the person's rules, so a deny or ask of theirs inside one still
+  decides. Proof: "additional_directories under workspace trust" in `test/config/config-trust.test.ts` (T1),
+  "maps additionalDirectories to additional_directories with the file's scope" in `packages/compat/test/settings.test.ts`
+  (T3), `test/working-directories.test.ts` (T4, T6, T8, T9, T18 and the builder rows),
+  `test/permission-working-directories.test.ts` (T7, T10), `test/shell-guard-working-directories.test.ts` (T11) and
+  "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
   each command, so none is started while the folder is untrusted. The provider answers an empty branch, status and
@@ -2207,6 +2224,12 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
+- A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
+  `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
+  only when every lead of the place is in the real folder (`Agent.workingFolders`, beside `narrowedFolders` and
+  `memoryFolders` in `decide.contained`). So a link inside a working directory that points out of it, a dangling one and
+  a file not yet made under an outward link are asked about where they lead, and the other case or the 8.3 name of the
+  folder is the folder (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that
@@ -2592,6 +2615,12 @@ runs" is a permission.
   in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
   is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
   top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+- The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
+  is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
+  folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in
+  `packages/core/test/config/config-trust.test.ts`). A foreign settings file's `additionalDirectories` is read into that
+  file's own document, with its project or local scope, which is what trust decides on
+  (`packages/compat/test/settings.test.ts`).
 - A field that picks a model, a provider or a budget is withheld too, as `providers`, so that an untrusted folder
   cannot choose the most expensive of the models that you configured, another provider that you configured, or a larger
   step allowance. The owner decided this: `model` (top-level, in every agent, so also `title`, which

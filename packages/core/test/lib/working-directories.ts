@@ -27,54 +27,6 @@ import { insertSession } from "./session-row"
 // permissions-6-p1: the working directories of a session (`additional_directories`). The shared pieces of the spec tests:
 // a project with a working directory beside it, the real Permission stack over a config that names it, and the folder
 // question a file tool asks.
-//
-// permissions-6-p1 adds `@orbit/core/working-directories` and the `additional_directories` key of `Config.Info`. Until
-// then the view below types what the tests call, so the package typechecks on the test branch while every test still
-// fails there. The builder replaces `loadWorkingDirectories` with a plain import of `WorkingDirectories` and
-// `additional` with the key itself, and deletes the view.
-
-/** One working directory, as `WorkingDirectories.current` gives it. */
-export interface WorkingDirectory {
-  readonly folder: string
-  readonly real: string
-  readonly source: "config" | "session"
-}
-
-/** What the Location-scoped `WorkingDirectories.Service` offers in part 1. */
-export interface Directories {
-  readonly current: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<WorkingDirectory>, unknown>
-  readonly contains: (
-    sessionID: SessionSchema.ID,
-    place: string,
-    leads: ReadonlyArray<string>,
-  ) => Effect.Effect<boolean, unknown>
-}
-
-/** Stands for the service in the requirements of an effect that uses it, until the module gives it its own tag. */
-export interface DirectoriesTag {
-  readonly _view: "WorkingDirectories"
-}
-
-interface Module {
-  readonly Service: {
-    readonly use: <A, E, R>(
-      f: (service: Directories) => Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A, E, R | DirectoriesTag>
-  }
-  readonly node: LayerNode.Graph<DirectoriesTag>
-}
-
-// A value, not a literal, so that the missing module is not a compile error.
-const specifier = "@orbit/core/working-directories"
-
-/** The `WorkingDirectories` namespace. On the base the module is missing, and the test that loads it fails there. */
-export const loadWorkingDirectories = Effect.promise(() => import(specifier)).pipe(
-  Effect.map((loaded: unknown) => (loaded as { readonly WorkingDirectories: Module }).WorkingDirectories),
-)
-
-/** A document's `additional_directories`, read through the view until `Config.Info` declares the key. */
-export const additional = (info: Info | undefined) =>
-  (info as (Info & { readonly additional_directories?: ReadonlyArray<string> }) | undefined)?.additional_directories
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 

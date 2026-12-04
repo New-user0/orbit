@@ -2616,6 +2616,7 @@ export type ConfigEntry =
         username?: string
         permissions?: PermissionRuleset
         permission_mode?: string
+        additional_directories?: Array<string>
         agents?: {
           [x: string]: {
             model?: string | { providerID: string; model: string; variant?: string } | string

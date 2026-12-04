@@ -119,6 +119,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     description:
       'The permission mode a new top-level session starts in when its client asks for none: "default", "accept-edits", "plan", "bypass", "dont-ask" or "auto". A value Orbit does not know reads as "default", and a mode that organization policy turns off starts the session in "default". Not read from a folder that is not trusted. Default "default"',
   }),
+  additional_directories: Schema.String.pipe(Schema.Array, optional).annotate({
+    description:
+      'Folders outside the project that the file tools and the shell may work in without asking about the folder. Each entry is an absolute path, a path starting with "~", or a path relative to the session folder. The lists of every config level are combined. Your own deny and ask rules for a place inside one still apply, and a link inside one that leads elsewhere is asked about where it leads. A network share, a device path or a name holding "*" or "?" is ignored, as is a folder that is not there. Not read from a folder that is not trusted. Default []',
+  }),
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
   }),

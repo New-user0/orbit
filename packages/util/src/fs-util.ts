@@ -328,6 +328,18 @@ export namespace FSUtil {
     )
   }
 
+  /**
+   * A folder or file that a request, a plugin or a config names, resolved once against the folder it is relative to, so
+   * that the folder a door checks and the folder it then acts in are one value (class 3). A name with a null byte, which
+   * no file system takes, gives undefined. Otherwise it is `resolveFrom`'s answer (an empty name is `base`, `~` and `~/`
+   * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
+   * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
+   * or a Location's, never the server process's own.
+   */
+  export function resolveNamed(base: string, input: string, home: string) {
+    return input.includes("\0") ? undefined : resolveFrom(base, input, home).normalize("NFC")
+  }
+
   export function overlaps(a: string, b: string) {
     return contains(a, b) || contains(b, a)
   }

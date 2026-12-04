@@ -28,6 +28,7 @@ import { Bom } from "@orbit/util/bom"
 import { fileDiff } from "./tool/plugin/file-diff.js"
 import { MemoryTeam } from "./memory/team.js"
 import { MemoryAgent } from "./memory/agent.js"
+import { WorkingDirectories } from "./working-directories.js"
 
 const PermissionEffect = Permission.Effect
 export { PermissionEffect as Effect }
@@ -319,6 +320,7 @@ const layer = Layer.effect(
     const teams = yield* MemoryTeam.Service
     const agentMemory = yield* MemoryAgent.Service
     const modes = yield* PermissionMode.Reader
+    const directories = yield* WorkingDirectories.Service
     // The session folder and the project's worktree as written and as the disk has them. A session reached through a link
     // gets real-path leads, so a lead is also written in the project's own spelling before rules are matched against it.
     const spelled = [location.directory, path.resolve(location.project.directory)]
@@ -416,14 +418,15 @@ const layer = Layer.effect(
       rules: Permission.Ruleset,
       approvals: Permission.Ruleset = [],
     ) => {
-      // The allows for a scratchpad, for saved tool results and for the memory folder are written for the spelling that a
-      // call gives, and a link inside the folder can lead out of it, so such an allow decides only a call whose real place
-      // is in the folder too. A link that points out is decided by the rules for the place it points to (class 4). The
-      // memory allow is for the file tools, so it never decides the folder question of a shell command (class 8).
+      // The allows for a scratchpad, for saved tool results, for the memory folder and for a working directory are written
+      // for the spelling that a call gives, and a link inside the folder can lead out of it, so such an allow decides only
+      // a call whose real place is in the folder too. A link that points out is decided by the rules for the place it
+      // points to (class 4). The memory allow is for the file tools, so it never decides the folder question of a shell
+      // command (class 8); a working directory's allow does, as the shell's paths are checked against them too.
       const contained = (rule: Permission.Rule) => {
         const memoryFolders = Agent.memoryFolders(rule)
         if (memoryFolders !== undefined && input.shell) return false
-        const folders = Agent.narrowedFolders(rule) ?? memoryFolders
+        const folders = Agent.narrowedFolders(rule) ?? memoryFolders ?? Agent.workingFolders(rule)
         return (
           folders === undefined ||
           (input.leads?.[resource] ?? []).every((lead) => folders.some((folder) => FSUtil.contains(folder, lead)))
@@ -508,13 +511,18 @@ const layer = Layer.effect(
           // The allow for editing in a scratchpad names the scratchpad of this session's lineage and no other, the allow for
           // saved tool results names this session's own folder and no other, and the allow for the memory folder names the
           // folder of this Location and the agent memory roots it accepted, so an agent that keeps Orbit's own folders
-          // after a deny of everything, as Explore does, can reach an agent's memory folder outside the project too.
-          Agent.placeMemory(
-            Agent.narrowToolOutput(
-              Agent.narrowScratchpad(agent?.permissions ?? missingAgentPermissions, SessionScratchpad.key(session)),
-              session.id,
+          // after a deny of everything, as Explore does, can reach an agent's memory folder outside the project too. The
+          // allow for the working directories names each working directory of this session, read once for this check, so
+          // a check that meets a change of the config is decided by one set, the old or the new.
+          Agent.placeWorkingDirectories(
+            Agent.placeMemory(
+              Agent.narrowToolOutput(
+                Agent.narrowScratchpad(agent?.permissions ?? missingAgentPermissions, SessionScratchpad.key(session)),
+                session.id,
+              ),
+              [memory, ...(yield* agentMemory.current())],
             ),
-            [memory, ...(yield* agentMemory.current())],
+            yield* directories.current(session.id),
           ),
           managed.current().restrictions.managed_permissions_only ? own.filter((rule) => rule.effect !== "allow") : own,
         ),
@@ -1134,5 +1142,6 @@ export const node = makeLocationNode({
     // of the config's own error (test/location-layer.test.ts, "retries after repairing config reference").
     MemoryAgent.node,
     MemoryTeam.node,
+    WorkingDirectories.node,
   ],
 })

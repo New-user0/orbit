@@ -33,7 +33,6 @@ import { runProgram } from "../fixture/run-program"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { additional } from "../lib/working-directories"
 
 const it = testEffect(Layer.empty)
 
@@ -1127,15 +1126,15 @@ describe("additional_directories under workspace trust", () => {
         ]),
       )
       const listed = (entries: readonly Entry[]) => ({
-        project: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.project))?.info),
-        local: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.local))?.info),
-        dot: additional(documents(entries).find((entry) => entry.path === AbsolutePath.make(files.dot))?.info),
+        project: documents(entries).find((entry) => entry.path === AbsolutePath.make(files.project))?.info.additional_directories,
+        local: documents(entries).find((entry) => entry.path === AbsolutePath.make(files.local))?.info.additional_directories,
+        dot: documents(entries).find((entry) => entry.path === AbsolutePath.make(files.dot))?.info.additional_directories,
       })
       yield* Effect.gen(function* () {
         const config = yield* Config.Service
         const before = yield* config.entries()
         expect(listed(before)).toEqual({ project: undefined, local: undefined, dot: undefined })
-        expect(documents(before).flatMap((entry) => additional(entry.info) ?? [])).toEqual([])
+        expect(documents(before).flatMap((entry) => entry.info.additional_directories ?? [])).toEqual([])
 
         // Control: the same files of a trusted folder each name their own.
         const granted = yield* nextUpdate
@@ -1154,7 +1153,7 @@ describe("additional_directories under workspace trust", () => {
         roots: [repo],
         directory: repo,
       })
-      expect({ kept: additional(result.info), withheld: result.withheld }).toEqual({
+      expect({ kept: result.info.additional_directories, withheld: result.withheld }).toEqual({
         kept: undefined,
         withheld: ["permissions"],
       })

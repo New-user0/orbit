@@ -63,6 +63,29 @@ describe("the allow of a working directory", () => {
     }),
   )
 
+  // Added by the builder of permissions-6-p1. With the built-in folder question, the lead of an outward link asks
+  // anyway, so the rows above pass with or without the real-folder check of the placed allow. Here the place the link
+  // leads to has an allow of the person's: it decides that place named as it is, and, as any allow written for where a
+  // link leads (permissions-23), it does not lift the link's spelling inside the working directory, so only the check
+  // keeps the working directory's allow from deciding it. Mutation: drop the `workingFolders` check in `decide.contained`
+  // (the link row allows).
+  it.live("an allow for where a link leads does not carry a working directory's allow out", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      yield* Effect.promise(() => link(l.outside, path.join(l.working, "out")))
+      const decided = yield* Effect.gen(function* () {
+        yield* seed(l, [{ action: "external_directory", resource: `${slash(l.outside)}/*`, effect: "allow" }])
+        return {
+          link: yield* answer(path.join(l.working, "out", "a.txt")),
+          // Control: the place itself, named as it is, is the person's to allow, and is.
+          place: yield* answer(path.join(l.outside, "a.txt")),
+          plain: yield* answer(path.join(l.working, "a.txt")),
+        }
+      }).pipe(provide(l, [directoriesDocument("user", [l.working])]))
+      expect(decided).toEqual({ link: "ask", place: "allow", plain: "allow" })
+    }),
+  )
+
   // Spec 2.3: the placed allows are Orbit's own, so they never decide a place that a link of an untrusted project leads
   // out to (`escaped`), even when it leads into a working directory. Trust-first keeps such a session from starting; this
   // row keeps the rule pinned. Control: the same link in a trusted project is decided by where it leads, the working

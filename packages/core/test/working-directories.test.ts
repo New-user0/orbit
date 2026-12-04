@@ -10,9 +10,14 @@ import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
+import { Location } from "@orbit/core/location"
+import { AbsolutePath } from "@orbit/core/schema"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { WorkingDirectories } from "@orbit/core/working-directories"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { shortName } from "./fixture/short-name"
+import { location } from "./fixture/location"
+import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
@@ -23,7 +28,6 @@ import {
   directoriesDocument,
   layout,
   link,
-  loadWorkingDirectories,
   nodes,
   provide,
   replacements,
@@ -47,13 +51,14 @@ const real = (folder: string) => Effect.promise(() => fs.realpath(folder)).pipe(
 /** What `WorkingDirectories.current` gives the session over a config of `entries`, with every log line it wrote. */
 const current = (l: Layout, entries: Entry[]) =>
   Effect.gen(function* () {
-    const module = yield* loadWorkingDirectories
     const lines: { readonly level: string; readonly text: string }[] = []
     const directories = yield* Effect.gen(function* () {
       yield* insertSession({ id: sessionID, directory: l.project, agent })
-      return yield* module.Service.use((service) => service.current(sessionID))
+      return yield* WorkingDirectories.Service.use((service) => service.current(sessionID))
     }).pipe(
-      Effect.provide(AppNodeBuilder.build(LayerNode.group([...nodes, module.node]), replacements(l, entries))),
+      Effect.provide(
+        AppNodeBuilder.build(LayerNode.group([...nodes, WorkingDirectories.node]), replacements(l, entries)),
+      ),
       Effect.provide(
         Logger.layer([
           Logger.make((entry) => void lines.push({ level: entry.logLevel, text: JSON.stringify(entry.message) })),
@@ -93,7 +98,7 @@ describe("WorkingDirectories.current", () => {
         ["remote", "user-a", "user-b", "project-dir", "local-dir", "managed"],
         (name) => real(folder(name)).pipe(Effect.map((resolved) => [folder(name), resolved, "config"])),
       )
-      expect(result.directories.map((item) => [item.folder, item.real, item.source])).toEqual(expected)
+      expect(result.directories.map((item): string[] => [item.folder, item.real, item.source])).toEqual(expected)
     }),
   )
 
@@ -112,7 +117,7 @@ describe("WorkingDirectories.current", () => {
         await link(loop, path.join(l.root, "loop-b"))
       })
       const result = yield* current(l, [directoriesDocument("user", [missing, file, loop, l.working])])
-      expect(result.directories.map((item) => [item.folder, item.real])).toEqual([[l.working, yield* real(l.working)]])
+      expect(result.directories.map((item): string[] => [item.folder, item.real])).toEqual([[l.working, yield* real(l.working)]])
       expect({
         missing: naming(result.lines, missing),
         file: naming(result.lines, file),
@@ -332,6 +337,185 @@ describe("a config change while a request is decided", () => {
         during: "ask",
         after: { a: "ask", b: "allow" },
       })
+    }),
+  )
+})
+
+// Rows the builder of permissions-6-p1 added for what the rows above leave open: the entries that add nothing, the set
+// kept for a reading of the config, a link to a share, and `contains`.
+describe("WorkingDirectories entries and contains", () => {
+  /**
+   * Runs `body` with the service over a config whose entries are `state.entries` at each reading, and gives back what it
+   * gave with every log line written.
+   */
+  const using = <A>(
+    l: Layout,
+    state: { entries: Entry[] },
+    body: (service: WorkingDirectories.Interface) => Effect.Effect<A>,
+    more: LayerNode.Replacements = [],
+  ) =>
+    Effect.gen(function* () {
+      const config = Layer.effect(
+        Config.Service,
+        Effect.gen(function* () {
+          const test = yield* Config.Test
+          return Config.Service.of({ ...test, entries: () => Effect.sync(() => state.entries) })
+        }),
+      ).pipe(Layer.provide(Config.testLayer()))
+      const lines: { readonly level: string; readonly text: string }[] = []
+      const value = yield* Effect.gen(function* () {
+        yield* insertSession({ id: sessionID, directory: l.project, agent })
+        return yield* WorkingDirectories.Service.use(body)
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([...nodes, WorkingDirectories.node]), [
+            ...replacements(l, [], config),
+            ...more,
+          ]),
+        ),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => void lines.push({ level: entry.logLevel, text: JSON.stringify(entry.message) })),
+          ]),
+        ),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+      )
+      return { value, lines }
+    })
+
+  // A place in the session folder or the project is never asked about, so an entry there adds nothing and says nothing;
+  // a name with a null byte names no folder and says so once. Mutations: drop the check of the project's folders (the
+  // project and its sub folder are listed); drop the null byte check (the set fails).
+  it.live("leaves out an entry in the project and one with a null byte", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const sub = path.join(l.project, "sub")
+      yield* Effect.promise(() => fs.mkdir(sub))
+      const result = yield* current(l, [directoriesDocument("user", [l.project, sub, "bad\0name", l.working])])
+      expect(result.directories.map((item): string[] => [item.folder, item.source])).toEqual([[l.working, "config"]])
+      expect({
+        project: naming(result.lines, l.project).length,
+        sub: naming(result.lines, sub),
+        nul: result.lines.filter((line) => line.text.includes("null byte")).map((line) => line.level),
+      }).toEqual({ project: 0, sub: [], nul: ["Warn"] })
+    }),
+  )
+
+  // An entry whose links do not end is refused for that reason, with a warning, and not taken for a folder that is not
+  // there. Mutation: drop the check of where the entry leads (the loop is logged at debug as missing).
+  it.live("refuses an entry whose links do not end with a warning", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const loop = path.join(l.root, "loop-a")
+      yield* Effect.promise(async () => {
+        await link(path.join(l.root, "loop-b"), loop)
+        await link(loop, path.join(l.root, "loop-b"))
+      })
+      const result = yield* current(l, [directoriesDocument("user", [loop, l.working])])
+      expect(result.directories.map((item): string => item.folder)).toEqual([l.working])
+      expect(
+        result.lines.filter((line) => line.text.includes("links do not end")).map((line) => line.level),
+      ).toEqual(["Warn"])
+    }),
+  )
+
+  /** The Location of a session in `directory` whose project is `projectDirectory`. */
+  const placed = (directory: string, projectDirectory: string) =>
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of(
+          location(
+            { directory: AbsolutePath.make(directory) },
+            { projectDirectory: AbsolutePath.make(projectDirectory) },
+          ),
+        ),
+      ),
+    )
+
+  // A worktree at the root of a drive is no folder of the project's for an entry: FileAccess asks about places outside
+  // the session folder there. Mutation: drop the root check (the entry is taken for the project's and left out).
+  it.live("keeps the working directories of a project at a drive root", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const result = yield* using(
+        l,
+        { entries: [directoriesDocument("user", [l.working])] },
+        (service) => service.current(sessionID),
+        [placed(l.project, path.parse(l.project).root)],
+      )
+      expect(result.value.map((item): string => item.folder)).toEqual([l.working])
+    }),
+  )
+
+
+  // The set is made once for a reading of the config, so a bad entry is logged once however many checks read it, and it
+  // is made again when the config's entries change. Mutation: make the set at every check (the file is logged three
+  // times, not twice).
+  it.live("makes the set once for each reading of the config", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "a-file")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const state = { entries: [directoriesDocument("user", [file, l.working])] }
+      const result = yield* using(l, state, (service) =>
+        Effect.gen(function* () {
+          const first = yield* service.current(sessionID)
+          const second = yield* service.current(sessionID)
+          state.entries = [directoriesDocument("user", [file, l.outside])]
+          const changed = yield* service.current(sessionID)
+          return [first, second, changed].map((set) => set.map((item): string => item.folder))
+        }),
+      )
+      expect(result.value).toEqual([[l.working], [l.working], [l.outside]])
+      expect(naming(result.lines, file)).toEqual(["Warn", "Warn"])
+    }),
+  )
+
+  // A folder whose path a link leads to a share is not a working directory, and the share is not touched: reading it
+  // connects (class 4). The link to a share needs the privilege to make a symbolic link. Mutation: drop the share check
+  // of where the entry leads (the share is statted).
+  describe.skipIf(!win || !canLinkFile)("a link to a share", () =>
+    it.live("refuses an entry that a link leads to a share", () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const linked = path.join(l.root, "to-share")
+        yield* Effect.promise(() => fs.symlink("\\\\127.0.0.1\\orbit-no-such-share$\\working", linked, "dir"))
+        const recorded = recordedFileSystem()
+        const result = yield* using(
+          l,
+          { entries: [directoriesDocument("user", [linked, l.working])] },
+          (service) => service.current(sessionID),
+          [FSUtil.node.replace(recorded.layer)],
+        )
+        expect(result.value.map((item): string => item.folder)).toEqual([l.working])
+        expect(sharesTouched(recorded.touched)).toEqual([])
+        expect(naming(result.lines, linked)).toEqual(["Warn"])
+      }),
+    ),
+  )
+
+  // `contains` is what accept-edits and the read-only allow will ask (permissions-7, permissions-8a): a place in a working
+  // directory by its name or its real path, with every lead in a real one. Mutations: drop the lead check (the outward
+  // row is true); compare only the folder as named (the real-path row is false); compare only the real folder (the named
+  // row is false).
+  it.live("contains a place by its folder or real folder, with every lead in a real folder", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const alias = path.join(l.root, "alias")
+      yield* Effect.promise(() => link(l.working, alias))
+      const inside = path.join(l.working, "a.txt")
+      const result = yield* using(l, { entries: [directoriesDocument("user", [alias])] }, (service) =>
+        Effect.gen(function* () {
+          return {
+            named: yield* service.contains(sessionID, path.join(alias, "a.txt"), [inside]),
+            real: yield* service.contains(sessionID, inside, []),
+            outward: yield* service.contains(sessionID, path.join(alias, "out", "x"), [path.join(l.outside, "x")]),
+            outside: yield* service.contains(sessionID, path.join(l.outside, "a.txt"), []),
+          }
+        }),
+      )
+      expect(result.value).toEqual({ named: true, real: true, outward: false, outside: false })
     }),
   )
 })
