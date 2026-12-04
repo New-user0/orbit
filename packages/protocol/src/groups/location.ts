@@ -204,7 +204,7 @@ export const makeLocationGroup = <LocationId extends HttpApiMiddleware.AnyId, Lo
         payload: Schema.Struct({
           directory: Schema.String.annotate({
             description:
-              "The folder as it is listed or as it was typed. It is matched by name, never looked up on disk, so a folder that was deleted can still be revoked; on a file system that ignores case, a different case matches.",
+              "The folder as it is listed, or another absolute spelling of it. It is matched by name, never looked up on disk, so a folder that was deleted can still be revoked; on a file system that ignores case, a different case matches. A name that is not absolute is refused with an invalid-request error for the field directory, as is one that Windows reads from the server's own drive or folder (\\x, C:x) and a \\\\?\\ or \\\\.\\ device form.",
           }),
         }),
         success: Schema.Array(AbsolutePath).annotate({

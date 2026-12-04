@@ -140,6 +140,7 @@
     "test/auth-form.test.ts": 111,
     "test/fixture/state-home-probe.test.ts": 109,
     "test/acp/content.test.ts": 86,
-    "test/vite-refresh.test.ts": 68
+    "test/vite-refresh.test.ts": 68,
+    "test/config-file-base.test.ts": 75543
   }
 }

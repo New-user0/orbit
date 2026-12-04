@@ -3,6 +3,7 @@ import os from "os"
 import path from "path"
 import { pathToFileURL } from "url"
 import { runProgram } from "../../core/test/fixture/run-program.js"
+import { ignoredXdg } from "./fixture/xdg-spellings.js"
 
 const module = pathToFileURL(path.join(import.meta.dir, "../src/global-roots.ts")).href
 
@@ -44,6 +45,29 @@ describe("global roots", () => {
       tmp: path.join(os.tmpdir(), "orbit"),
     })
   })
+
+  // Class 3: the service runs in the home folder and orb wherever the person started it, so a relative base folder read
+  // as typed was a different folder in each. The XDG Base Directory spec says to ignore one; the home default is used.
+  describe("an XDG base folder that is not fully absolute is ignored", () => {
+    test.each(ignoredXdg())("%p", async (spelling) => {
+      const home = path.join(os.tmpdir(), "orbit-xdg-home")
+      expect(
+        await run({
+          XDG_DATA_HOME: spelling,
+          XDG_CACHE_HOME: spelling,
+          XDG_CONFIG_HOME: spelling,
+          XDG_STATE_HOME: spelling,
+          ...(process.platform === "win32" ? { USERPROFILE: home } : { HOME: home }),
+        }),
+      ).toEqual({
+        data: path.join(home, ".local", "share", "orbit"),
+        cache: path.join(home, ".cache", "orbit"),
+        config: path.join(home, ".config", "orbit"),
+        state: path.join(home, ".local", "state", "orbit"),
+        tmp: path.join(os.tmpdir(), "orbit"),
+      })
+    })
+  })
 })
 
 async function run(env: Record<string, string>) {
@@ -53,7 +77,9 @@ async function run(env: Record<string, string>) {
       "-e",
       `const { roots } = await import(${JSON.stringify(module)}); console.log(JSON.stringify(roots("orbit")))`,
     ],
-    { env: { ...process.env, ...env } },
+    // Bun keeps its transpiler cache under XDG_CACHE_HOME, relative or not, so a child given a relative one would write
+    // it in the test's folder or on the root of a drive. It keeps none here.
+    { env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...env } },
   )
 
   expect(result.exitCode, result.stderr.toString()).toBe(0)

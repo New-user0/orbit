@@ -9,6 +9,7 @@ import { Session } from "@orbit/schema/session"
 import { Bus } from "../bus.js"
 import { Pty } from "@orbit/schema/pty"
 import { Global } from "@orbit/util/global"
+import { xdgBase } from "@orbit/util/path"
 import { ShellSelect } from "../shell/select.js"
 import {
   makeDaemonTransport,
@@ -382,14 +383,16 @@ const unexpected = (response: WireResponse) =>
 const unavailable = (error: unknown) =>
   new UnavailableError({ message: error instanceof Error ? error.message : String(error) })
 
-const runtimeDirectory = () => {
+/** A new folder for the terminal daemon's socket, under `ORBIT_PTY_RUNTIME_DIR`, `XDG_RUNTIME_DIR` (`xdgBase`) or tmp. */
+export const runtimeDirectory = (env = process.env) => {
+  const runtime = xdgBase(env.XDG_RUNTIME_DIR)
   const root =
-    process.env.ORBIT_PTY_RUNTIME_DIR ??
-    (process.env.XDG_RUNTIME_DIR
-      ? path.join(process.env.XDG_RUNTIME_DIR, "orbit-pty")
+    env.ORBIT_PTY_RUNTIME_DIR ??
+    (runtime
+      ? path.join(runtime, "orbit-pty")
       : path.join(
           os.tmpdir(),
-          `orbit-pty-${typeof process.getuid === "function" ? process.getuid() : process.env.USER || "unknown"}`,
+          `orbit-pty-${typeof process.getuid === "function" ? process.getuid() : env.USER || "unknown"}`,
         ))
   return path.join(root, crypto.randomUUID())
 }

@@ -171,10 +171,16 @@ export const resolvePath = (directory: string, input: string, home = Global.Path
  * no file system takes, gives undefined. Otherwise it is `resolvePath`'s answer (an empty name is `base`, `~` and `~/`
  * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
  * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
- * or a Location's, never the server process's own.
+ * or a Location's, never the server process's own. So on Windows a name relative to a drive (`D:x`, `D:`), which Windows
+ * reads from the reading process's own folder on that drive, is read from `base` only when `base` is on that drive, and
+ * gives undefined on any other.
  */
-export const resolveNamed = (base: string, input: string, home = Global.Path.home) =>
-  input.includes("\0") ? undefined : AbsolutePath.make(resolvePath(base, input, home).normalize("NFC"))
+export const resolveNamed = (base: string, input: string, home = Global.Path.home) => {
+  const drive = process.platform === "win32" ? /^[a-zA-Z]:(?![\\/])/.exec(FSUtil.windowsPath(input))?.[0] : undefined
+  if (input.includes("\0") || (drive !== undefined && drive.toUpperCase() !== base.slice(0, 2).toUpperCase()))
+    return undefined
+  return AbsolutePath.make(resolvePath(base, input, home).normalize("NFC"))
+}
 
 // A share or device path on Windows: `\\server\share`, `\\?\Volume{...}` or `\\.\...`. `resolvePath` already writes the
 // drive forms of a `\\?\` path as the drive.

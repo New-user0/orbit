@@ -754,17 +754,13 @@ it.live("configures workspace providers through the SDK facade", () =>
       expect(workspace.binding).toEqual({ externalID: workspace.id })
       expect(calls).toEqual([{ operation: "create", workspaceID: workspace.id }])
 
-      const workspaceLocation = fixture.sdk.Location.Ref.make({
-        directory: fixture.sdk.AbsolutePath.make("/"),
-        workspaceID: workspace.id,
-      })
+      // The root of the drive the fixture is on, as on Windows a bare `/` is read against the reader's own drive and is
+      // not a Location's folder.
+      const root = fixture.sdk.AbsolutePath.make(path.parse(fixture.directory).root)
+      const workspaceLocation = fixture.sdk.Location.Ref.make({ directory: root, workspaceID: workspace.id })
       // A filesystem root is trusted only by a grant until the host stops, never implicitly; `sessions.create` asks what
       // the `session.create` route asks (trust-first).
-      yield* orbit.location.trust.update({
-        location: { directory: fixture.sdk.AbsolutePath.make("/") },
-        trust: true,
-        persist: false,
-      })
+      yield* orbit.location.trust.update({ location: { directory: root }, trust: true, persist: false })
       const session = yield* orbit.sessions.create({ location: workspaceLocation })
       expect(session.location.workspaceID).toBe(workspace.id)
 
