@@ -192,6 +192,40 @@ describe("sessions under a reused stored row follow the grant", () => {
     SLOW,
   )
 
+  // An untrusted folder is named by the remote URL its `.git/config` holds, as written; trusted git applies
+  // `url.<base>.insteadOf` and names it by the rewritten URL. The sessions made under the written remote's ID follow the
+  // folder to the ID git gives it, with no row from before trust to lead there. Mutation: dropping the remote that the
+  // files name from the earlier ID (taking the row from before trust or the path hash) fails this row.
+  it.live(
+    "a remote that git rewrites: the sessions made under the remote the files name move to the ID git gives",
+    () =>
+      Effect.gen(function* () {
+        const root = path.join((yield* tmpdirScoped()).path, "clone")
+        yield* repository(root, "https://alias.test/owner/rewritten.git")
+        yield* Effect.promise(() => git(root, "config", "url.https://example.test/.insteadOf", "https://alias.test/"))
+        const project = yield* Project.Service
+        const trust = yield* WorkspaceTrust.Service
+        const database = yield* Database.Service
+        const directory = abs(realpathSync.native(root))
+
+        const before = yield* project.resolve(abs(root))
+        expect(before.id).not.toBe(Project.ID.make(Hash.fast(`directory:${directory}`)))
+        const id = SessionID.make("ses_before_trust_rewritten")
+        yield* database.db
+          .insert(SessionTable)
+          .values({ id, project_id: before.id, directory, slug: "before", version: "test" })
+          .run()
+        yield* trust.grant(root, { persist: false, via: "test" })
+        const after = yield* project.resolve(abs(root))
+        const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+
+        expect(after.id).not.toBe(before.id)
+        expect(after.previous).toBe(before.id)
+        expect(session?.project_id).toBe(after.id)
+      }),
+    SLOW,
+  )
+
   // With a path-hash row from before trust, the folder was named by that row while untrusted, not by the row trust made, so
   // the latter is not its previous ID either. Here the trusted folder keeps the path-hash row's name (no remote and no
   // commit), so nothing else would be chosen ahead of it. Mutation: making the stored row a candidate when a row from
