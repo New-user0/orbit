@@ -14786,6 +14786,39 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(yield* notices(s, sessionID)).toEqual([1])
   })
 
+  // A start releases the claim of a subagent that no running background job recovers: the resume count goes back to
+  // zero, but no idle marker follows, so the turn an earlier stop cut off is still the child's current one and the
+  // sequence an earlier counted resume stored stays. A later drain of the child, such as its parent continuing the
+  // task, was not resumed by a restart and gets no notice. Mutation: drop the check that a resume was counted.
+  scenario("a subagent whose claim a restart released is not told when it is next drained", function* (s) {
+    yield* insertSession(otherSessionID)
+    yield* s.db
+      .update(SessionTable)
+      .set({ parent_id: sessionID })
+      .where(eq(SessionTable.id, otherSessionID))
+      .run()
+      .pipe(Effect.orDie)
+    yield* s.session.prompt({ sessionID: otherSessionID, text: "Inspect the module", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+    yield* cutOff(s, otherSessionID)
+    yield* claim(s, otherSessionID)
+    // An earlier start counted a resume of the child, and the process stopped again before that drain settled.
+    const store = yield* SessionStore.Service
+    expect(yield* store.countResume(otherSessionID)).toBe(1)
+    const started = yield* restartOf
+    yield* started.restart.resumeSuspendedSessions
+    expect(yield* store.listSuspended()).toEqual([])
+    expect(s.requests).toHaveLength(0)
+
+    yield* s.llm.push(TestLLM.text("Continued", "after-released-child"))
+    yield* s.session.prompt({ sessionID: otherSessionID, text: "Continue the task", resume: false })
+    yield* s.session.resume(otherSessionID)
+    expect(s.requests).toHaveLength(1)
+    expect(JSON.stringify(s.requests[0]?.messages)).toContain("Continue the task")
+    expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(RESTARTED)
+    expect(yield* notices(s, otherSessionID)).toEqual([])
+  })
+
   // A restart tells only a turn its stop left mid-work, read from the turn's newest response or input up to the point
   // the start counted the resume; the runner's own notices and context, and the rows of a compaction or a move, decide
   // nothing. A turn whose newest such row is input not yet answered, or a response that finished the turn (it ended
