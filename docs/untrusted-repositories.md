@@ -437,8 +437,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   "a linked worktree reads .git/orbit by its main checkout's trust" and its control
   "a main checkout that is not trusted ignores .git/orbit, in it and in its linked worktree (control)" (no git starts
   and the shipped ID is not taken), and "a shipped .hg/orbit" and "a shipped .git/orbit" in
-  `test/project-hg-trust.test.ts`. Mutation: asking the linked worktree's own folder instead of the canonical one fails
-  the first row.
+  `test/project-hg-trust.test.ts`, where "a trusted folder keeps a 64-character ID" and the rows "a trusted folder
+  drops ..., with one log line" pin the two shapes kept and the one warning for each dropped ID. Mutations: asking the
+  linked worktree's own folder instead of the canonical one fails the first row; keeping only 40-character IDs fails the
+  64-character row; dropping an ID without the warning fails the "with one log line" rows.
 - The git snapshot of a session (`VcsInstructions`, `packages/core/src/vcs/instructions.ts`): `status --short`, `log
 --oneline`, `config user.name` and the refs of `origin` run in the session's folder, and git applies that folder's
   config to them (`core.fsmonitor`, `include.path`, `gpg.program` with `log.showSignature`), with no `-c` override of
