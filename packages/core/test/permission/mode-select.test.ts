@@ -407,6 +407,36 @@ describe("PermissionMode: select, resolve and state", () => {
       }),
     )
 
+  // clients-ux-18: a selection of the mode the session is in that gives or takes bypass writes only that, and one that
+  // changes nothing writes nothing. Mutation: leave a change of allow_bypass out of what decides a write (the first
+  // selection writes nothing), or write allow_bypass when it is unchanged (the repeat writes a second event).
+  it.live("a selection of the same mode that changes only allow_bypass writes it, and a repeat writes nothing", () =>
+    Effect.gen(function* () {
+      const setup = yield* server()
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const created = yield* sessions.create({ location: setup.location })
+        const service = yield* modes(created.id)
+        yield* service.select({ sessionID: created.id, mode: "default", source: "api", allowBypass: true })
+        expect(yield* service.state(created.id)).toMatchObject({ mode: "default", allow_bypass: true })
+        expect(yield* modeEvents(created.id)).toEqual([
+          { sessionID: created.id, mode: "default", source: "api", allow_bypass: true },
+        ])
+        yield* service.select({ sessionID: created.id, mode: "default", source: "api", allowBypass: true })
+        yield* service.select({ sessionID: created.id, mode: "default", source: "api" })
+        expect(yield* modeEvents(created.id)).toHaveLength(1)
+        yield* service.select({ sessionID: created.id, mode: "default", source: "api", allowBypass: false })
+        expect(yield* service.state(created.id)).toMatchObject({ mode: "default", allow_bypass: false })
+        expect((yield* modeEvents(created.id)).at(-1)).toEqual({
+          sessionID: created.id,
+          mode: "default",
+          source: "api",
+          allow_bypass: false,
+        })
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+
   it.live("a session deeper than the subagent depth limit reads as default", () =>
     Effect.gen(function* () {
       // The default limit admits a child and no grandchild.
