@@ -1,19 +1,26 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, type Types } from "effect"
+import { Agent } from "@orbit/core/agent"
+import { FileAccess } from "@orbit/core/file-access"
+import { AgentPlugin } from "@orbit/core/plugin/agent"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { it } from "./lib/effect"
+import { insertSession } from "./lib/session-row"
 import {
   answer,
+  ask,
   directoriesDocument,
   folderQuestion,
   layout,
   link,
   provide,
   seed,
+  sessionID,
   slash,
 } from "./lib/working-directories"
+import { agentHost, host } from "./plugin/host"
 
 // permissions-6-p1, class 4: the allow that a working directory places decides only a place whose every real place is in
 // the real folder, as the memory and scratchpad allows do, and it sits before the person's own rules, so their deny and
@@ -104,6 +111,53 @@ describe("the allow of a working directory", () => {
         }
       }).pipe(provide(l, [directoriesDocument("user", [alias])]))
       expect(decided).toEqual({ link: "allow", real: "allow", outside: "ask" })
+    }),
+  )
+
+  // Added by fix round 1 of permissions-6-p1 (spec 2.3). Explore keeps the `external_directory` allows of the agent it
+  // is made from, so it reads a file in a working directory with no question; a file outside it is asked about.
+  // Mutation: leave the copied `external_directory` allows out of Explore's rules (the working row asks).
+  it.live("Explore reads in a working directory with no question", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const explore = Agent.ID.make("explore")
+      const decided = yield* Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        // The plugin edits the agent itself, as the server's plugin host lets it, so the marks of Orbit's own rules stay
+        // on the rules it copies.
+        yield* AgentPlugin.Plugin.effect(
+          host({
+            agent: {
+              ...agentHost(agents),
+              transform: (callback) =>
+                agents.transform((editor) =>
+                  callback({
+                    list: () => editor.list() as Types.DeepMutable<Agent.Info>[],
+                    get: (id) => editor.get(Agent.ID.make(id)) as Types.DeepMutable<Agent.Info> | undefined,
+                    default: (id) => editor.default(id === undefined ? undefined : Agent.ID.make(id)),
+                    update: (id, update) => editor.update(Agent.ID.make(id), update),
+                    remove: (id) => editor.remove(Agent.ID.make(id)),
+                  }),
+                ),
+            },
+          }),
+        )
+        yield* insertSession({ id: sessionID, directory: l.project, agent: explore })
+        const access = yield* FileAccess.Service
+        const read = (file: string) =>
+          Effect.gen(function* () {
+            const request = access.externalRequest([yield* access.resolve({ path: file })], {
+              sessionID,
+              agent: explore,
+            })
+            return request === undefined ? "none" : yield* ask(request)
+          })
+        return {
+          working: yield* read(path.join(l.working, "a.txt")),
+          outside: yield* read(path.join(l.outside, "a.txt")),
+        }
+      }).pipe(provide(l, [directoriesDocument("user", [l.working])]))
+      expect(decided).toEqual({ working: "allow", outside: "ask" })
     }),
   )
 
