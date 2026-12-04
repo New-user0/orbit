@@ -281,20 +281,37 @@ describe("the folder question in a working directory", () => {
   // which the placed allow reads as wildcards or a separator, so the refusal reads the entry as it resolves from the
   // session folder and where it really leads, not only as written. Each row's folder is refused, and the folder beside
   // it that the misread allow would reach is still asked about; the control rows, with plain names, are allowed.
-  // Mutations: check only the entry as written (the relative rows' siblings allow); drop the check of the real folder
-  // (the link rows' siblings allow); drop the `\` (the backslash rows' siblings allow).
+  // Mutations: check only the entry as written and where it leads (the row whose session folder is a link named with
+  // `*` allows both); drop the check of where it leads (the rows of a session folder named with `*` or `\` and of a
+  // link to a folder named with one allow the sibling); drop the `\` (the backslash rows allow the sibling).
   it.live("refuses an entry that resolves or leads to a name the placed allow would misread", () =>
     Effect.gen(function* () {
       if (win) return
       const l = yield* layout
       const at = (...parts: string[]) => path.join(l.root, ...parts)
-      // How each entry is found: from a session folder, or through a link that `entry` names.
-      const rows = {
+      // Each row: the session folder, when it is not the project, the links made first, as [target, name], and the entry.
+      const rows: Record<
+        string,
+        {
+          readonly session?: string
+          readonly links?: readonly (readonly [string, string])[]
+          readonly entry: string
+          readonly folder: string
+          readonly sibling: string
+        }
+      > = {
         "relative, session folder with *": {
           session: at("p*", "proj"),
           entry: "../shared",
           folder: at("p*", "shared"),
           sibling: at("pX", "shared"),
+        },
+        "relative, session folder through a link named with *": {
+          links: [[at("lreal"), at("l*")]],
+          session: at("l*", "proj"),
+          entry: "../shared",
+          folder: at("lreal", "shared"),
+          sibling: at("lX", "shared"),
         },
         "relative, session folder with \\": {
           session: at("b\\c", "proj"),
@@ -302,9 +319,14 @@ describe("the folder question in a working directory", () => {
           folder: at("b\\c", "shared"),
           sibling: at("b", "c", "shared"),
         },
-        "link to a folder with ?": { link: at("to-wq"), entry: at("to-wq"), folder: at("w?"), sibling: at("wx") },
+        "link to a folder with ?": {
+          links: [[at("w?"), at("to-wq")]],
+          entry: at("to-wq"),
+          folder: at("w?"),
+          sibling: at("wx"),
+        },
         "link to a folder with \\": {
-          link: at("to-de"),
+          links: [[at("d\\e"), at("to-de")]],
           entry: at("to-de"),
           folder: at("d\\e"),
           sibling: at("d", "e"),
@@ -315,15 +337,20 @@ describe("the folder question in a working directory", () => {
           folder: at("plain", "shared"),
           sibling: at("plainX", "shared"),
         },
-        "control, link": { link: at("to-plain"), entry: at("to-plain"), folder: at("wplain"), sibling: at("wplainX") },
+        "control, link": {
+          links: [[at("wplain"), at("to-plain")]],
+          entry: at("to-plain"),
+          folder: at("wplain"),
+          sibling: at("wplainX"),
+        },
       }
       yield* Effect.promise(() =>
         Promise.all(
           Object.values(rows).map(async (row) => {
             await Promise.all([row.folder, row.sibling].map((folder) => fs.mkdir(folder, { recursive: true })))
             await Promise.all([row.folder, row.sibling].map((folder) => fs.writeFile(path.join(folder, "a.txt"), "a")))
-            if ("session" in row) await fs.mkdir(row.session, { recursive: true })
-            if ("link" in row) await link(row.folder, row.link)
+            await Promise.all((row.links ?? []).map(([target, name]) => link(target, name)))
+            if (row.session !== undefined) await fs.mkdir(row.session, { recursive: true })
           }),
         ),
       )
@@ -341,21 +368,22 @@ describe("the folder question in a working directory", () => {
           provide(
             l,
             [directoriesDocument("user", [row.entry])],
-            "session" in row
-              ? [
+            row.session === undefined
+              ? []
+              : [
                   Location.node.replace(
                     Layer.succeed(
                       Location.Service,
                       Location.Service.of(location({ directory: AbsolutePath.make(row.session) })),
                     ),
                   ),
-                ]
-              : [],
+                ],
           ),
         ),
       )
       expect(Object.fromEntries(decided)).toEqual({
         "relative, session folder with *": { folder: "ask", sibling: "ask" },
+        "relative, session folder through a link named with *": { folder: "ask", sibling: "ask" },
         "relative, session folder with \\": { folder: "ask", sibling: "ask" },
         "link to a folder with ?": { folder: "ask", sibling: "ask" },
         "link to a folder with \\": { folder: "ask", sibling: "ask" },
