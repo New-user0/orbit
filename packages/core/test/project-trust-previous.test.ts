@@ -555,3 +555,79 @@ describe("sessions under every earlier row follow the grant", () => {
       SLOW,
     )
 })
+
+// Class 3 (test gate of foundations-14 part 1): a folder's path hash is among the names it had before only while no row
+// from before trust names its canonical path. A trusted folder without version control is the project of its path hash;
+// once `git init` gives it a first commit, git names it otherwise, that path's project is `previous` and its sessions
+// follow. A folder that becomes a linked worktree of a checkout opened before trust is named by
+// that checkout's row from before trust, which leads `previous`; the project its path had as a plain folder is not an
+// earlier name, and its sessions come along only as a project without version control inside the folder (`adopted`).
+// Mutations: leaving the path hash out of the `previous` candidates fails the first row; taking the path hash ahead of the
+// row from before trust fails the second.
+describe("a folder's own path project, before git named it", () => {
+  it.live(
+    "stays trusted: a folder without version control gets a first commit, and its path's project leads previous",
+    () =>
+      Effect.gen(function* () {
+        const root = path.join((yield* tmpdirScoped()).path, "plain")
+        yield* Effect.promise(() => fs.mkdir(root, { recursive: true }))
+        const project = yield* Project.Service
+        const trust = yield* WorkspaceTrust.Service
+        const database = yield* Database.Service
+        const directory = abs(realpathSync.native(root))
+        yield* trust.grant(root, { persist: false, via: "test" })
+
+        const before = yield* project.resolve(abs(root))
+        expect(before.id).toBe(Project.ID.make(Hash.fast(`directory:${directory}`)))
+        const id = SessionID.make("ses_plain_folder")
+        yield* database.db
+          .insert(SessionTable)
+          .values({ id, project_id: before.id, directory, slug: "plain", version: "test" })
+          .run()
+        yield* repository(root)
+        const after = yield* project.resolve(abs(root))
+        const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+
+        expect(after.id).not.toBe(before.id)
+        expect(after.previous).toBe(before.id)
+        expect(session?.project_id).toBe(after.id)
+      }),
+    SLOW,
+  )
+
+  it.live(
+    "granted: a plain folder that became a linked worktree takes previous from the main checkout's row from before trust, not its path's project",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const main = path.join(root, "main")
+        const linked = path.join(root, "linked")
+        yield* Effect.promise(() => fs.mkdir(linked, { recursive: true }))
+        yield* repository(main)
+        const project = yield* Project.Service
+        const trust = yield* WorkspaceTrust.Service
+        const database = yield* Database.Service
+        const directory = abs(realpathSync.native(linked))
+
+        const plain = yield* project.resolve(abs(linked))
+        expect(plain.id).toBe(Project.ID.make(Hash.fast(`directory:${directory}`)))
+        const pretrust = yield* project.resolve(abs(main))
+        expect(pretrust.id).toBe(Project.ID.make(Hash.fast(`directory:${abs(realpathSync.native(main))}`)))
+        const id = SessionID.make("ses_plain_linked")
+        yield* database.db
+          .insert(SessionTable)
+          .values({ id, project_id: plain.id, directory, slug: "plain", version: "test" })
+          .run()
+        yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+        yield* trust.grant(main, { persist: false, via: "test" })
+        const after = yield* project.resolve(abs(linked))
+        const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
+
+        expect(after.id).not.toBe(pretrust.id)
+        expect(after.previous).toBe(pretrust.id)
+        expect(after.earlier ?? []).not.toContain(plain.id)
+        expect(session?.project_id).toBe(after.id)
+      }),
+    SLOW,
+  )
+})
