@@ -88,13 +88,23 @@ const layer = Layer.effect(
           id: plain(SessionAffinity.get(session)).slice(0, 100),
         })
       yield* Effect.tryPromise(async () => {
+        // Nothing is made below a temporary folder or a folder of sessions that is not this user's own, the same check
+        // a remove makes (`foreignFolder`): a link there would put the folder wherever it leads, and another user's
+        // folder would hold it where they can reach it (class 4).
+        const above = await foreignFolder(global.tmp)
+        if (above !== undefined) return above
         await fs.mkdir(directory, { recursive: true, mode: 0o700 })
         // `lstat` does not follow a link, so a link that stands where the folder should be is not taken for it: what
         // the model writes there would land wherever the link leads.
-        return (await fs.lstat(directory)).isDirectory()
+        return (await fs.lstat(directory)).isDirectory() ? undefined : directory
       }).pipe(
-        Effect.flatMap((made) =>
-          made ? Effect.void : Effect.logWarning("session scratchpad not used: the folder is a link", { directory }),
+        Effect.flatMap((refused) =>
+          refused === undefined
+            ? Effect.void
+            : Effect.logWarning(
+                "session scratchpad not used: a link or not this user's folder stands on its path",
+                { folder: refused },
+              ),
         ),
         Effect.catch((error) => Effect.logWarning("session scratchpad not created", { directory, error })),
       )

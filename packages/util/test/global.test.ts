@@ -129,18 +129,26 @@ describe("global", () => {
   // named for the user and closed to the others, and only the shared base is resolved through links. A link that another
   // user plants where Orbit's folder goes is not taken for it. Windows keeps `orbit`, under a temporary folder that is
   // the user's own.
-  const tmpOf = async (base: string) => {
+  // The service's tmp, built in a process whose temporary folder is `base`, and the warnings it logged.
+  const started = async (base: string, root = path.dirname(base)) => {
     const module = pathToFileURL(path.join(import.meta.dir, "../src/global.ts")).href
-    const root = path.dirname(base)
     const result = await runProgram(
       [
         process.execPath,
         "-e",
         `
-          import { Context, Effect, Layer } from "effect"
+          import { Context, Effect, Layer, Logger } from "effect"
           const { Global } = await import(${JSON.stringify(module)})
-          const context = await Effect.runPromise(Effect.scoped(Layer.build(Global.layerWith({}))))
-          process.stdout.write(Context.get(context, Global.Service).tmp)
+          const warned = []
+          const logger = Logger.make((entry) => {
+            if (entry.logLevel === "Warn") warned.push([entry.message].flat())
+          })
+          const context = await Effect.runPromise(
+            Effect.scoped(Layer.build(Global.layerWith({}))).pipe(
+              Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+            ),
+          )
+          process.stdout.write(JSON.stringify({ tmp: Context.get(context, Global.Service).tmp, warned }))
         `,
       ],
       {
@@ -158,8 +166,9 @@ describe("global", () => {
       },
     )
     expect(result.exitCode, result.stderr.toString()).toBe(0)
-    return result.stdout.toString()
+    return JSON.parse(result.stdout.toString()) as { tmp: string; warned: unknown[][] }
   }
+  const tmpOf = async (base: string) => (await started(base)).tmp
 
   test("the temp root is private to the user", async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-private-")))
@@ -195,6 +204,84 @@ describe("global", () => {
     const tmp = await tmpOf(base)
     expect(tmp).not.toBe(elsewhere)
     expect(tmp).toBe(path.join(base, `orbit-${process.getuid!()}`))
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  // FU-M4-070 (class 4), the start: the name of Orbit's temporary folder is known to every user of the shared temporary
+  // folder, so whatever another user puts there first (a file, a link to a folder, a file or nowhere, a link to itself)
+  // must cost only that folder, which every use refuses (`ownFolder`), and never stop Orbit from starting. So must a
+  // temporary folder that cannot be made at all, which also keeps its spelling, as its base cannot be resolved. Each row
+  // starts, keeps the per-user name, leaves what stands there as it is, and logs one warning that names the folder; the
+  // control, with nothing there, makes the folder and warns of nothing. Windows gives every user a temporary folder of
+  // their own, but the same rows hold there, with a junction for a link to a folder; a junction cannot lead to a file,
+  // so the links to a file and to itself are POSIX rows. Mutations: letting a failure to make or look at the folder end
+  // the layer, as before, fails the file and the folder that cannot be made; dropping the warning fails every row but
+  // the control; taking the folder for this user's own without `ownFolder` fails the links.
+  const name = process.platform === "win32" ? "orbit" : `orbit-${process.getuid!()}`
+  const linkType = process.platform === "win32" ? "junction" : "dir"
+  const plants = [
+    { name: "nothing", posix: false, plant: () => {} },
+    { name: "a file", posix: false, plant: (at: string) => fs.writeFileSync(at, "another user's") },
+    { name: "a link to a folder", posix: false, plant: (at: string, root: string) => fs.symlinkSync(root, at, linkType) },
+    {
+      name: "a link that leads nowhere",
+      posix: false,
+      plant: (at: string, root: string) => fs.symlinkSync(path.join(root, "missing"), at, linkType),
+    },
+    {
+      name: "a link to a file",
+      posix: true,
+      plant: (at: string, root: string) => {
+        fs.writeFileSync(path.join(root, "a-file"), "another user's")
+        fs.symlinkSync(path.join(root, "a-file"), at, "file")
+      },
+    },
+    { name: "a link to itself", posix: true, plant: (at: string) => fs.symlinkSync(at, at, "file") },
+  ]
+  for (const row of plants)
+    test.skipIf(row.posix && process.platform === "win32")(
+      `starts with ${row.name} at the temporary folder's name`,
+      async () => {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-start-")))
+        const base = path.join(root, "tmp")
+        fs.mkdirSync(base)
+        const at = path.join(base, name)
+        row.plant(at, root)
+        const before = row.name === "nothing" ? undefined : fs.lstatSync(at)
+        const result = await started(base)
+        expect(result.tmp).toBe(at)
+        if (before === undefined) {
+          expect(result.warned).toEqual([])
+          expect(fs.lstatSync(at).isDirectory()).toBe(true)
+          fs.rmSync(root, { recursive: true, force: true })
+          return
+        }
+        expect(result.warned).toHaveLength(1)
+        expect(JSON.stringify(result.warned)).toContain(JSON.stringify(at))
+        const after = fs.lstatSync(at)
+        expect([after.isFile(), after.isSymbolicLink(), after.ino]).toEqual([
+          before.isFile(),
+          before.isSymbolicLink(),
+          before.ino,
+        ])
+        expect(fs.readdirSync(root).toSorted()).toEqual(
+          ["a-file", "cache", "config", "data", "state", "tmp"].filter(
+            (entry) => entry !== "a-file" || row.name === "a link to a file",
+          ),
+        )
+        fs.rmSync(root, { recursive: true, force: true })
+      },
+    )
+
+  test("starts when the temporary folder cannot be made, keeping its spelling", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-global-unmade-")))
+    fs.writeFileSync(path.join(root, "in-the-way"), "not a folder")
+    const base = path.join(root, "in-the-way", "tmp")
+    const result = await started(base, root)
+    expect(result.tmp).toBe(path.join(base, name))
+    expect(result.warned).toHaveLength(1)
+    expect(JSON.stringify(result.warned)).toContain(JSON.stringify(path.join(base, name)))
+    expect(fs.readFileSync(path.join(root, "in-the-way"), "utf8")).toBe("not a folder")
     fs.rmSync(root, { recursive: true, force: true })
   })
 })

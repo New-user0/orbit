@@ -63,19 +63,35 @@ export function make(input: Partial<Interface> = {}): Interface {
 const acquire = (input: Partial<Interface>) =>
   Effect.gen(function* () {
     const service = Service.of(make(input))
+    // The temporary folder is made closed to other users, because the sessions' scratchpads live under it. Off Windows
+    // its name is known to every user of the shared temporary folder, so another user can put a file, a link (one that
+    // leads nowhere too) or a folder of their own there first. Whatever stands there, Orbit starts: every use of the
+    // folder asks `ownFolder` first and refuses anything but this user's own folder, so here it only says so, once.
     yield* Effect.promise(() =>
-      Promise.all([
-        ...[service.data, service.config, service.state, service.log, service.bin, service.repos].map((directory) =>
+      Promise.all(
+        [service.data, service.config, service.state, service.log, service.bin, service.repos].map((directory) =>
           fs.promises.mkdir(directory, { recursive: true }),
         ),
-        // Closed to other users, because the sessions' scratchpads live under it.
-        fs.promises.mkdir(service.tmp, { recursive: true, mode: 0o700 }),
-      ]),
+      ),
     )
+    const own = yield* Effect.promise(() =>
+      fs.promises
+        .mkdir(service.tmp, { recursive: true, mode: 0o700 })
+        .then(() => ownFolder(service.tmp))
+        // A folder that cannot be made, or looked at, is not this user's own either.
+        .catch(() => false),
+    )
+    if (own !== true)
+      yield* Effect.logWarning("Orbit's temporary folder is not this user's own folder, so nothing is kept there", {
+        folder: service.tmp,
+      })
     if (input.tmp !== undefined) return service
     // Only the shared base is resolved through links, as macOS reaches /tmp through one. Orbit's own folder under it is
-    // taken by its name, so a link that another user put at that name is not adopted as the folder (class 4).
-    const base = yield* Effect.promise(() => fs.promises.realpath(path.dirname(service.tmp)))
+    // taken by its name, so a link that another user put at that name is not adopted as the folder (class 4). A base
+    // that cannot be resolved keeps its spelling.
+    const base = yield* Effect.promise(() =>
+      fs.promises.realpath(path.dirname(service.tmp)).catch(() => path.dirname(service.tmp)),
+    )
     return Service.of({ ...service, tmp: path.join(base, path.basename(service.tmp)) })
   })
 

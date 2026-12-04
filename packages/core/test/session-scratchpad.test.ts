@@ -402,6 +402,52 @@ describe("making the folder", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4), the making side: off Windows the temporary folder is shared, and the name of Orbit's folder in it
+  // is known to every user, so what stands at the temporary folder or at the folder of sessions may be another user's.
+  // The folder is made only below this user's own folders, by the same check a remove makes (`foreignFolder`), whatever
+  // stands there: a link to a folder elsewhere, a link that leads nowhere, or a file. Each cell makes nothing anywhere,
+  // logs one warning that names the place, leaves what stands there as it is, and is what `foreignFolder` names. The
+  // control is the same layout with the user's own folders. Mutation: dropping the check before the mkdir fails the two
+  // cells of a link to a folder, whose target gets the folder.
+  for (const at of ["tmp", "sessions"] as const)
+    for (const planted of ["a link to a folder elsewhere", "a link that leads nowhere", "a file", "nothing"] as const)
+      it.live(
+        `makes no folder below ${planted} at the ${at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+        () =>
+          scenario((l) =>
+            Effect.gen(function* () {
+              const scratchpad = yield* SessionScratchpad.Service
+              const place = at === "tmp" ? l.tmp : l.sessions
+              const missing = path.join(l.root, "missing")
+              yield* Effect.promise(async () => {
+                await fs.mkdir(l.elsewhere, { recursive: true })
+                // The layer made the temporary folder; what is planted takes the place's place.
+                await fs.rm(place, { recursive: true, force: true })
+                await fs.mkdir(path.dirname(place), { recursive: true })
+                if (planted === "a link to a folder elsewhere") return fs.symlink(l.elsewhere, place, linkType)
+                if (planted === "a link that leads nowhere") return fs.symlink(missing, place, linkType)
+                if (planted === "a file") return fs.writeFile(place, "not a folder")
+              })
+              const logged: unknown[] = []
+              yield* scratchpad.ensure(lineage({ id: "ses_x" })).pipe(logging(logged))
+              if (planted === "nothing") {
+                expect(warnings(logged)).toEqual([])
+                expect((yield* Effect.promise(() => fs.lstat(l.folder("ses_x")))).isDirectory()).toBe(true)
+                expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+                return
+              }
+              expect(warnings(logged)).toHaveLength(1)
+              expect(JSON.stringify(logged)).toContain(JSON.stringify(place))
+              expect(yield* tree(l.elsewhere)).toEqual([])
+              expect(yield* exists(missing)).toBe(false)
+              const found = yield* Effect.promise(() => fs.lstat(place))
+              expect(planted === "a file" ? found.isFile() : found.isSymbolicLink()).toBe(true)
+              expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBe(place)
+            }),
+          ),
+        timeout,
+      )
+
   it.live(
     "logs one line and does not fail when the folder of sessions is a file",
     () =>
