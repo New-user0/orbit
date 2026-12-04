@@ -148,10 +148,15 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
-      const settled = yield* settleStaleSteps(sessionID, true)
-      yield* settleStaleDescendants(sessionID)
-      // The limit the cut-off reached ends the turn before any step, as its drain would have ended it.
-      if (settled) return yield* new StepFailedError({ error: settled })
+      const cut = yield* settleStaleSteps(sessionID, true)
+      const below = yield* settleStaleDescendants(sessionID)
+      // Every row a restart settles, at every depth, records its estimate before any limit check reads the turn's
+      // spend, as a live drain's subagents record theirs before its step ends. A subagent's limit only withholds its
+      // notice; the limit the Session's own cut-off reached ends the turn before any step, as its drain would end it.
+      for (const child of below)
+        yield* resumeCutOffs(child.id, child.cut).pipe(isolated(sessionID, child.id, "could not resume a subagent"))
+      const limit = yield* resumeCutOffs(sessionID, cut)
+      if (limit) return yield* new StepFailedError({ error: limit })
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -890,20 +895,47 @@ const layer = Layer.effect(
             )`,
         )
         .pipe(Effect.orDie)
-      for (const child of stale)
-        yield* Effect.gen(function* () {
+      const settled = yield* Effect.forEach(stale, (child) =>
+        Effect.gen(function* () {
           yield* settleStaleCompactions(child.id)
           yield* settleStaleToolCalls(child.id)
-          yield* settleStaleSteps(child.id, false)
-        }).pipe(
+          return { id: child.id, cut: yield* settleStaleSteps(child.id, false) }
+        }).pipe(isolated(sessionID, child.id, "could not settle a subagent")),
+      )
+      return settled.filter((child) => child !== undefined)
+    })
+
+    // What a restart does to one subagent costs only that subagent: a failure is one log line, and only an
+    // interruption of the drain itself ends the drain.
+    const isolated =
+      (sessionID: SessionSchema.ID, childID: SessionSchema.ID, message: string) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
-              : Effect.logWarning("could not settle a subagent cut off by a restart").pipe(
-                  Effect.annotateLogs({ sessionID, childID: child.id, cause: Cause.pretty(cause) }),
+              : Effect.logWarning(`${message} cut off by a restart`).pipe(
+                  Effect.annotateLogs({ sessionID, childID, cause: Cause.pretty(cause) }),
+                  Effect.as(undefined),
                 ),
           ),
         )
+
+    // What follows the cut-offs at the output limit that a restart ended, run once every row is settled: what their
+    // drain runs after such a cut-off (afterOutputLimit), so each counts as its drain counts it. A text-only one below
+    // the cap gets the resume notice and is one step with its resume, and a limit one reached is returned. Whether the
+    // request ran under the runner's lowered cap is not stored, so the reply is resumed, never escalated: both continue
+    // it in the same logical step.
+    const resumeCutOffs = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      cut: ReadonlyArray<SessionMessage.ID>,
+    ) {
+      const next = yield* Effect.forEach(cut, (id) =>
+        SessionTurn.current(db, sessionID).pipe(
+          Effect.flatMap((turn) => afterOutputLimit(sessionID, turn.options, id, false)),
+        ),
+      )
+      return next.flatMap((item) => (item._tag === "Limit" ? [item.limit] : [])).at(-1)
     })
 
     // A process death between a response's start and its end leaves a row with no completion time (an end or a failure
@@ -915,11 +947,10 @@ const layer = Layer.effect(
     // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier
     // when neither does. A response whose stream ended cleanly (the death came while its tools ran) recorded the finish
     // it ended with (`streamFinish`), so it is complete: its row ends with that finish and no error, which keeps its
-    // provider state for the next request, and it is a step. A response cut off at the output limit then goes through
-    // what its drain runs after such a cut-off (afterOutputLimit), so it counts as its drain counts it: a text-only one
-    // below the cap gets the resume notice and is one step with its resume, and a limit it reached is returned, for the
-    // drain to fail with before its first step. One the provider blocked recorded `content-filter`: its row fails as
-    // blocked with that finish, as its drain fails it, and it is a step too. Every other row fails as cut off and is
+    // provider state for the next request, and it is a step. A response cut off at the output limit ends the same way
+    // and is returned, so that what its drain runs after such a cut-off runs once every row is settled (resumeCutOffs).
+    // One the provider blocked recorded `content-filter`: its row fails as blocked with that finish, as its drain fails
+    // it, and it is a step too. Every other row fails as cut off and is
     // not a step: one cut off mid-stream, and one whose stream had ended but failed, was interrupted, reported a
     // provider error or gave no finish the runner goes on from, which its drain would have failed or continued after
     // its tools. A row stored before the finish was recorded fails too. One drain runs a Session at a time, so no row
@@ -938,10 +969,9 @@ const layer = Layer.effect(
           (row): row is SessionMessage.Assistant =>
             row.type === "assistant" && row.time.completed === undefined && row.retry === undefined,
         )
-      if (stale.length === 0) return undefined
+      if (stale.length === 0) return []
       const session = yield* store.get(sessionID)
-      if (!session) return undefined
-      let limit: { readonly type: string; readonly message: string } | undefined
+      if (!session) return []
       const stored = () => storedSize(messages, stale.at(-1)!.model, toolOutput.root)
       const size = {
         input: own
@@ -982,12 +1012,6 @@ const layer = Layer.effect(
             finish: message.streamFinish,
             ...spent,
           })
-          if (message.streamFinish !== "length") continue
-          // Whether the request ran under the runner's lowered cap is not stored, so the reply is resumed, never
-          // escalated: both continue it in the same logical step.
-          const turn = (yield* SessionTurn.current(db, sessionID)).options
-          const next = yield* afterOutputLimit(sessionID, turn, message.id, false)
-          if (next._tag === "Limit") limit = next.limit
           continue
         }
         yield* bus.publish(SessionEvent.Step.Failed, {
@@ -997,7 +1021,7 @@ const layer = Layer.effect(
           ...spent,
         })
       }
-      return limit
+      return stale.filter((message) => message.streamFinish === "length").map((message) => message.id)
     })
 
     return Service.of({ drain })

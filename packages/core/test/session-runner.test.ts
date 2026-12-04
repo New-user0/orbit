@@ -13045,13 +13045,14 @@ describe("clients-ux-26 part 1 restart settle", () => {
       })
       return assistantMessageID
     })
-  // The parent's Agent call, running its child when the process died.
-  const agentCall = (s: Scenario, assistantMessageID: SessionMessage.ID) =>
+  // An Agent call (the parent's, unless `session` names another), running its child when the process died.
+  const agentCall = (s: Scenario, assistantMessageID: SessionMessage.ID, session: Session.ID = sessionID) =>
     Effect.gen(function* () {
       const id = "restart-agent-call"
-      yield* s.bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id, name: "Agent" })
-      yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { sessionID, assistantMessageID, id, text: "{}" })
-      yield* s.bus.publish(SessionEvent.Tool.Called, { sessionID, assistantMessageID, id, input: {}, executed: false })
+      const at = { sessionID: session, assistantMessageID, id }
+      yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...at, name: "Agent" })
+      yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...at, text: "{}" })
+      yield* s.bus.publish(SessionEvent.Tool.Called, { ...at, input: {}, executed: false })
     })
   // The child: about 10,000 tokens of context, so its estimate alone is over the token limit, and its response is on
   // the expensive model, so its estimate alone is over the cost limit.
@@ -13842,6 +13843,113 @@ describe("clients-ux-26 part 1 restart settle", () => {
         },
       )
 
+  // A restart settles every row it takes, at every depth, before it runs what follows a cut-off at the output limit,
+  // so each limit check counts every estimate the restart records, as its drain counts what its subagents recorded
+  // before its step ended. A cut-off whose turn the settled spend has reached gets no resume notice, so none reaches the
+  // next prompt's request: the Session's own cut-off whose subagent was cut off too (its step, its compaction, or its
+  // own subagent's step), and a subagent's cut-off whose own subagent, or whose parent's response, was cut off. Control:
+  // a subagent that ended under the limit leaves the resume notice and the recovered turn resumes the reply.
+  const cost = { turn: { maxCost: Money.USD.make(1) }, limit: "limit.cost" } as const
+  const tokens = { turn: { maxTokens: 8_000 }, limit: "limit.tokens" } as const
+  // The settle takes the Sessions below in the order its query returns them, so the grandchild rows run with an ID
+  // that sorts before its parent's (`grandchild`) and one that sorts after it (`later grandchild`).
+  const settleFirst = [
+    { name: "its subagent cut off", cut: "parent", below: "child", ...cost },
+    { name: "its subagent cut off under a token limit", cut: "parent", below: "child", ...tokens },
+    { name: "its subagent's compaction cut off", cut: "parent", below: "compaction", ...tokens },
+    { name: "its subagent's own subagent cut off", cut: "parent", below: "grandchild", ...cost },
+    { name: "its subagent's own subagent cut off and listed after it", cut: "parent", below: "later grandchild", ...cost },
+    { name: "its subagent ended under the limit (control)", cut: "parent", below: "ended", ...cost, limit: undefined },
+    { name: "a subagent's, its own subagent cut off", cut: "child", below: "grandchild", ...cost },
+    { name: "a subagent's, its own subagent cut off and listed after it", cut: "child", below: "later grandchild", ...cost },
+    { name: "a subagent's, its parent's response cut off", cut: "child", below: "parent", ...cost },
+  ] as const
+  for (const tree of settleFirst)
+    scenario(`an output-limit cut-off before a restart is decided once every row is settled (${tree.name})`, function* (s) {
+      s.modelCost = [cheap]
+      s.modelCosts.set("replacement", [price])
+      yield* s.session.prompt({ sessionID, text: "Work", turn: tree.turn, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const parent = yield* started(s, sessionID, tree.below === "parent" ? expensive : sessionModel)
+      yield* agentCall(s, parent)
+      const finish = (session: Session.ID, id: SessionMessage.ID, cut: boolean) =>
+        s.bus.publish(SessionEvent.Step.Streamed, {
+          sessionID: session,
+          assistantMessageID: id,
+          finish: cut ? "length" : "tool-calls",
+        })
+      yield* finish(sessionID, parent, tree.cut === "parent")
+      yield* insertSession(otherSessionID)
+      yield* s.db
+        .update(SessionTable)
+        .set({ parent_id: sessionID })
+        .where(eq(SessionTable.id, otherSessionID))
+        .run()
+        .pipe(Effect.orDie)
+      // About 10,000 tokens of context, so the child's estimate alone is over the token limit.
+      const large = tree.below === "child" || tree.below === "compaction"
+      yield* s.session.prompt({ sessionID: otherSessionID, text: large ? "x".repeat(40_000) : "Subtask", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+      if (tree.below === "child") yield* started(s, otherSessionID, expensive)
+      if (tree.below === "compaction")
+        yield* s.bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: otherSessionID,
+          reason: "auto",
+          inputID: SessionMessage.ID.create(),
+          recent: "",
+        })
+      if (tree.below === "ended") {
+        const ended = yield* started(s, otherSessionID, sessionModel)
+        yield* s.bus.publish(SessionEvent.Step.Ended, {
+          sessionID: otherSessionID,
+          assistantMessageID: ended,
+          finish: "stop",
+          cost: Money.USD.make(0.01),
+          tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      }
+      const nested = tree.below === "grandchild" || tree.below === "later grandchild"
+      if (nested || tree.below === "parent") {
+        const child = yield* started(s, otherSessionID, sessionModel)
+        if (nested) yield* agentCall(s, child, otherSessionID)
+        yield* finish(otherSessionID, child, tree.cut === "child")
+      }
+      if (nested) {
+        const grandchild = tree.below === "grandchild" ? grandchildID : Session.ID.make("ses_runner_zz_grandchild")
+        yield* insertSession(grandchild)
+        yield* s.db
+          .update(SessionTable)
+          .set({ parent_id: otherSessionID })
+          .where(eq(SessionTable.id, grandchild))
+          .run()
+          .pipe(Effect.orDie)
+        yield* s.session.prompt({ sessionID: grandchild, text: "Grandchild work", resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, grandchild, "steer")
+        yield* started(s, grandchild, expensive)
+      }
+      // The process died here; the next drain starts from the durable rows alone.
+      yield* s.llm.push(TestLLM.text("Answered", "after-settle-first"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBe(tree.limit)
+      expect(s.requests).toHaveLength(tree.limit ? 0 : 1)
+      const target = tree.cut === "parent" ? sessionID : otherSessionID
+      expect(
+        (yield* s.session.context(target)).filter(
+          (message) => message.type === "synthetic" && message.metadata?.notice === "output-limit",
+        ),
+      ).toHaveLength(tree.limit ? 0 : 1)
+      if (!tree.limit) return expect(JSON.stringify(s.requests[0]?.messages)).toContain("Resume exactly where it stopped")
+      if (tree.cut !== "parent") return
+      // The next prompt's request carries no resume notice for the cut-off that the limit ended.
+      yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      yield* s.session.prompt({ sessionID, text: "Next", resume: false })
+      yield* s.llm.push(TestLLM.text("Answered next", "after-settle-first-next"))
+      yield* s.resume
+      expect(s.requests).toHaveLength(1)
+      expect(JSON.stringify(s.requests[0]?.messages)).not.toContain("Resume exactly where it stopped")
+    })
+
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.
   scenario("a subagent cut off by a restart after an earlier idle counts toward its parent's limit", function* (s) {
@@ -13920,6 +14028,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
 describe("clients-ux-26 part 1 restart settle reads", () => {
   // The coordinator forks the drain when the layer is built, so the logger joins the layer rather than the test body.
   const warnings: string[] = []
+  const resumeWarnings: string[] = []
   const compactionWarnings: string[] = []
   const readIt = testEffect(
     layer.pipe(
@@ -13928,6 +14037,8 @@ describe("clients-ux-26 part 1 restart settle reads", () => {
           Logger.make(({ message }) => {
             if (Array.isArray(message) && message[0] === "could not settle a subagent cut off by a restart")
               warnings.push(message[0])
+            if (Array.isArray(message) && message[0] === "could not resume a subagent cut off by a restart")
+              resumeWarnings.push(message[0])
             if (
               Array.isArray(message) &&
               message[0] === "could not estimate a compaction cut off by a restart: no model"
@@ -14007,6 +14118,80 @@ describe("clients-ux-26 part 1 restart settle reads", () => {
 
         expect(s.requests).toHaveLength(1)
         expect(warnings).toHaveLength(read ? 1 : 0)
+      }),
+    )
+
+  // What follows a subagent's cut-off at the output limit runs once every row is settled, and a subagent whose turn
+  // cannot be read then costs only itself: one log line, and the parent's drain sends its request. Its prompt, whose
+  // turn no longer decodes, sits behind a completed compaction, so its history from there settles. Control: a readable
+  // prompt gets the resume notice and logs nothing.
+  for (const broken of [true, false])
+    readIt.effect(
+      `the parent's drain ${broken ? "logs a subagent whose turn cannot be read" : "resumes a subagent's cut-off"} after a restart`,
+      Effect.gen(function* () {
+        warnings.length = 0
+        resumeWarnings.length = 0
+        const s = yield* setup
+        yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        yield* insertSession(otherSessionID)
+        yield* s.db
+          .update(SessionTable)
+          .set({ parent_id: sessionID })
+          .where(eq(SessionTable.id, otherSessionID))
+          .run()
+          .pipe(Effect.orDie)
+        const prompt = yield* s.session.prompt({
+          sessionID: otherSessionID,
+          text: "Child work",
+          turn: { maxSteps: 50 },
+          resume: false,
+        })
+        yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
+        if (broken)
+          yield* s.db
+            .update(SessionMessageTable)
+            .set({ data: sql`json_set(${SessionMessageTable.data}, '$.time', 'broken')` })
+            .where(eq(SessionMessageTable.id, prompt.id))
+            .run()
+            .pipe(Effect.orDie)
+        yield* s.bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: otherSessionID,
+          reason: "auto",
+          inputID: SessionMessage.ID.create(),
+          recent: "",
+        })
+        yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+          sessionID: otherSessionID,
+          reason: "auto",
+          text: "## Objective\n- Child work",
+          recent: "",
+        })
+        const response = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          sessionID: otherSessionID,
+          assistantMessageID: response,
+          agent: Agent.ID.make("build"),
+          model: sessionModel,
+          started: 0,
+        })
+        yield* s.bus.publish(SessionEvent.Step.Streamed, {
+          sessionID: otherSessionID,
+          assistantMessageID: response,
+          finish: "length",
+        })
+        yield* s.llm.push(TestLLM.text("Answered", "after-resume-restart"))
+        yield* s.resume
+
+        expect(s.requests).toHaveLength(1)
+        expect({ settle: warnings.length, resume: resumeWarnings.length }).toEqual({ settle: 0, resume: broken ? 1 : 0 })
+        const settled = (yield* s.session.context(otherSessionID)).find((message) => message.id === response)
+        expect(settled?.type === "assistant" ? settled.finish : "missing").toBe("length")
+        expect(
+          (yield* s.session.context(otherSessionID)).filter(
+            (message) => message.type === "synthetic" && message.metadata?.notice === "output-limit",
+          ),
+        ).toHaveLength(broken ? 0 : 1)
       }),
     )
 

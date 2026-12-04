@@ -4353,8 +4353,12 @@ count. A response whose stream had ended cleanly, when the process stopped while
 with the finish its stream ended with (`tool-calls`, `stop` or `length`), so the next request still sends its
 reasoning as it came, and it counts as a step under `--max-steps`. A response cut off at the output limit then goes on
 as its run goes on: one with no tool call is resumed, so the next request carries the note to resume it, and it counts
-as one step with its resume, unless three resumes came before it, which makes it a step and adds no note. When its own
-spend reached the turn's token limit, the turn fails with that limit and no note, as its run fails it. A response
+as one step with its resume, unless three resumes came before it, which makes it a step and adds no note. The run
+decides this only once it has ended every response and compaction the stop cut off, its subagents' at any depth
+included, as its run counts what its subagents spent before its step ended. When the turn's spend then reaches one of
+its limits (its own spend, its subagents', or both), the turn fails with that limit and no note, so no note reaches
+the next prompt's request, as its run fails it; a subagent's cut-off gets no note either once the turn it works for is
+spent. A response
 that the provider blocked ends as its run ends it, failed with "Provider blocked the response" and the
 `content-filter` finish, and counts as a step too, whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
 one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
@@ -4376,7 +4380,8 @@ streamed to its end before a restart keeps its provider state", "a response that
 call before a restart counts toward the step limit" with its other rows, "a stream that ... before a restart is
 settled from its record", which runs the real step to a process death while its tool runs, and "a text-only response
 cut off at the output limit ... before a restart counts as its drain counts it", which runs it to a process death while
-it records its end).
+it records its end, and "an output-limit cut-off before a restart is decided once every row is settled", with its
+subagent, subagent compaction and subagent's subagent rows and its control).
 
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
 the session and in its subagents.
