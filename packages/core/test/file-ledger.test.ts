@@ -156,6 +156,18 @@ describe("FileLedger", () => {
     }).pipe(Effect.provide(ledgerLayer)),
   )
 
+  // The permissive ledger of tests that do not check freshness never calls a read a repeat, so a read under it always
+  // shows the text.
+  it.live("the permissive ledger never calls a read a repeat, even after a mark", () =>
+    Effect.gen(function* () {
+      const ledger = yield* FileLedger.Service
+      const file = path.join("some", "permissive.ts")
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+      expect(yield* ledger.markRead(sessionID, file, "1:default", "a")).toBeUndefined()
+      expect(yield* ledger.repeat(sessionID, file, "1:default", "a")).toBe(false)
+    }).pipe(Effect.provide(FileLedger.permissiveLayer)),
+  )
+
   it.live("marks one slot per file: a read of another range replaces the first, so A, B, A is never a repeat", () =>
     Effect.gen(function* () {
       const ledger = yield* FileLedger.Service

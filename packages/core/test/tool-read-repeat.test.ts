@@ -162,6 +162,32 @@ describe("Read repeat stubs", () => {
     }),
   )
 
+  // A stub needs the same offset and limit and the same text: another limit that shows the same lines is a new range, and
+  // the same range of a changed file is new text. Each is checked right after a stub of that range, so nothing else
+  // decides it.
+  it.live("gives full content for another limit with the same lines, and for the same range of a changed file", () =>
+    Effect.gen(function* () {
+      const { file, sessionID, registry } = yield* setup
+      yield* executeTool(registry, readCall(sessionID, "a", "notes.txt", { limit: 3 }))
+      expect(yield* executeTool(registry, readCall(sessionID, "b", "notes.txt", { limit: 3 }))).toMatchObject({
+        content: unchanged,
+        metadata: { unchanged: true },
+      })
+      const wider = yield* executeTool(registry, readCall(sessionID, "c", "notes.txt", { limit: 10 }))
+      expect(text(wider)).toContain("3: three")
+      expect(wider).not.toHaveProperty("metadata.unchanged")
+      expect(yield* executeTool(registry, readCall(sessionID, "d", "notes.txt", { limit: 10 }))).toMatchObject({
+        content: unchanged,
+        metadata: { unchanged: true },
+      })
+
+      yield* Effect.promise(() => fs.writeFile(file, "one\nTWO\nthree\n"))
+      const changed = yield* executeTool(registry, readCall(sessionID, "e", "notes.txt", { limit: 10 }))
+      expect(text(changed)).toContain("2: TWO")
+      expect(changed).not.toHaveProperty("metadata.unchanged")
+    }),
+  )
+
   it.live("keeps the sessions apart", () =>
     Effect.gen(function* () {
       const { sessionID, registry } = yield* setup
