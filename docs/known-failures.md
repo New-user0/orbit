@@ -450,3 +450,22 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
+
+## runner-c-busy
+
+- Windows cli 5/6 of run 47346128474 (branch perm3-part1, head 62b147ac; its parent was green, and the head changes no
+  code these rows run): `settings-flag.test.ts` failed at load, as its 8.3 probe, a `powershell.exe` asking a COM object
+  for the root's short path, did not end within the 60 s of `run-program.ts`; two `standalone.test.ts` 'exits before it
+  is ready' rows met their 30 s limit, because the `bun -e` child that only exits with a code had not ended; and the
+  `server-process.test.ts` retention-switch row timed out at 96.6 s against its 60 s, so that worker's event loop had
+  stopped for about 36 s. The three files take 94, 5.3 and 5.0 s in `packages/cli/test/timings.windows.json`. All of it
+  happened in one spell of the runner's system disk: from 13:47:45 to 13:51:41 C: was at most 5 % idle in every sample,
+  with up to 13 requests queued and 1.4 GB moved, while the processor ran at 3 to 9 % for most of the last two minutes;
+  from 13:49:35 C: moved about 7 MB a second at 27 hard page reads a second, and D:, which holds the test folders and
+  Bun, stayed idle. It is the longest such spell in the eight Windows traces kept so far (the next lasted 23 s). The
+  samples do not say which process kept C: busy, so the trace now also keeps the processes still running at the end of
+  the job, with what each read and wrote, and Defender's state (`trace-processes.txt` in the same artifact, `check.yml`,
+  "Stop the runner trace"). The settings-flag probe now reads the root's short name from `cmd.exe`'s `dir /x` listing
+  (`packages/core/test/fixture/short-name.ts`), as the TUI plugin-door row does since a PowerShell probe outlasted its
+  30 s there; the 8.3 row still runs, with a real short spelling (`ORE346~1` here, which resolves to the root). The
+  standalone and server-process rows keep their limits.
