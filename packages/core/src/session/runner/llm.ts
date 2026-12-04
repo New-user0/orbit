@@ -5,7 +5,7 @@ import { Model } from "@orbit/schema/model"
 import { TokenUsage } from "@orbit/schema/token-usage"
 import { DEFAULT_OUTPUT_ATTEMPTS } from "@orbit/schema/session-turn"
 import { plain } from "@orbit/util/plain"
-import { and, desc, eq, gt, inArray, lt, lte, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
@@ -173,6 +173,16 @@ const layer = Layer.effect(
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
+      // Startup recovery enters where the stopped drain stood, at a step boundary: a turn that goes on continues (its
+      // boundary takes steers and steered controls, and queued input waits for the turn to end), and a finished turn
+      // or one not started reaches the idle boundary, so nothing pending sends nothing. It carries no continuation, so
+      // the agent's step allowance starts again at one, as a new prompt's would; the turn's limits keep counting from
+      // its prompt.
+      if (input.recover) {
+        continuing = yield* recoveredEntry(sessionID)
+        force = false
+        entering = false
+      }
 
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>
         Effect.uninterruptibleMask((restore) =>
@@ -314,8 +324,8 @@ const layer = Layer.effect(
         if (next._tag !== "Ready") return next
         const stopped = yield* runStep(next.context, next.selection, step, breaker)
         // A turn that stops at the agent's step allowance never reaches the turn-end checks, so it is checked here.
-        if (stopped === "limited") yield* requireOutput(next.context, yield* SessionTurn.current(db, sessionID))
-        continuing = stopped === "continue" || (stopped === "ended" && (yield* endTurn(next.context)))
+        if (stopped === "limited") yield* requireOutput(sessionID, yield* SessionTurn.current(db, sessionID))
+        continuing = stopped === "continue" || (stopped === "ended" && (yield* endTurn(sessionID)))
         step++
         force = false
         entering = false
@@ -325,8 +335,7 @@ const layer = Layer.effect(
     // The checks run only for a turn that ended on its own: not at a limit, and not while steered input waits, since
     // that would continue the turn itself. A queued prompt starts the next turn, so it does not skip them. A
     // continuation adds its notice and the drain takes another step, so the busy period still ends in one terminal.
-    const endTurn = Effect.fn("SessionRunner.endTurn")(function* (loaded: SessionContext.Loaded) {
-      const sessionID = loaded.session.id
+    const endTurn = Effect.fn("SessionRunner.endTurn")(function* (sessionID: SessionSchema.ID) {
       if (
         (yield* SessionInbox.list(db, sessionID)).some(
           (item) => item.delivery === "steer" && item.type !== "compaction" && item.type !== "move",
@@ -338,12 +347,12 @@ const layer = Layer.effect(
       // that still owes its structured answer fails with the limit instead of ending as if it had finished.
       const limit = yield* turnLimit(sessionID, current.options)
       if (limit) {
-        yield* requireOutput(loaded, current, limit)
+        yield* requireOutput(sessionID, current, limit)
         return false
       }
       const continuation = yield* turnEnd.run({ sessionID, turn: current })
       if (!continuation) {
-        yield* requireOutput(loaded, current)
+        yield* requireOutput(sessionID, current)
         return false
       }
       yield* bus.publish(SessionEvent.Synthetic, {
@@ -360,12 +369,12 @@ const layer = Layer.effect(
      * `output.missing` when it ended on its own. The failure is recorded, so every client reads the same terminal.
      */
     const requireOutput = Effect.fnUntraced(function* (
-      loaded: SessionContext.Loaded,
+      sessionID: SessionSchema.ID,
       current: SessionTurn.Current,
       limit?: { readonly type: string; readonly message: string },
     ) {
       if (!current.options?.output) return
-      if ((yield* SessionOutput.progress(db, loaded.session.id, current.options.seq)).latest === "accepted") return
+      if ((yield* SessionOutput.progress(db, sessionID, current.options.seq)).latest === "accepted") return
       return yield* new StepFailedError({
         error: limit ?? {
           type: "output.missing",
@@ -945,21 +954,16 @@ const layer = Layer.effect(
     // pending (a steer with limits of its own, a compaction, a move), the step's own limit check runs, and only a turn
     // it lets go on gets the notice, so the recovered drain takes the steps a drain without the restart takes. A turn
     // the check ends fails with that limit and no notice, so none reaches the next prompt's request. Only a turn the
-    // restart interrupted mid-work is told (interruptedMidWork). One notice per counted resume: a later step, or a
+    // restart interrupted mid-work is told (turnState). One notice per counted resume: a later step, or a
     // later drain of the same busy period (after a move or a reload), finds the one it left. Returns whether it
     // published one, so the step reloads its context to carry it.
     const continueAfterRestart = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       boundary: number | undefined,
     ) {
-      const resume = yield* db
-        .select({ attempts: SessionTable.resume_attempts, seq: SessionTable.resume_seq })
-        .from(SessionTable)
-        .where(eq(SessionTable.id, sessionID))
-        .get()
-        .pipe(Effect.orDie)
+      const resume = yield* resumeOf(sessionID)
       if (!resume || resume.attempts === 0) return false
-      if (!(yield* interruptedMidWork(sessionID, boundary, resume.seq))) return false
+      if ((yield* turnState(sessionID, boundary, resume.seq))._tag !== "MidWork") return false
       const attempts = resume.attempts
       const told = yield* db
         .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
@@ -989,20 +993,34 @@ const layer = Layer.effect(
       return true
     })
 
-    // Whether the turn (the rows after `boundary`, from SessionTurn.current) was mid-work when the start counted the
-    // resume, read from its newest row at or before that point (`until`, session_v2.resume_seq) that the model or a
-    // person wrote: a response, a prompt, or a client's synthetic message. The runner's own notices and context (a
-    // resume or continuation notice, a reminder, loaded instructions, files restored after a compaction) and the rows
-    // of a compaction, a move or a switch only follow one of those, so they decide nothing. A turn whose newest such
-    // row is input had not answered it: the recovered drain answers it as a drain without the restart would, with no
-    // notice, and so for a turn with no such row. A response that finished the turn (its drain went on to no other
-    // step) is not mid-work either, however long before the stop it ended: one that ended with `stop` and called no
-    // tool of Orbit's, one the provider blocked, and one cut off at the output limit after the resumes the drain allows
-    // (outputRecovery, read as it stood when that response ended). Every other response is: one with no end (cut off,
-    // or waiting for a retry), one that failed (its drain retries or continues it), one that called a tool of Orbit's,
-    // and one cut off at the output limit that its drain resumes. The settle has ended every response the stop cut off
-    // by then, as its drain would have. Rows after `until` are the recovered drain's own and are not read.
-    const interruptedMidWork = Effect.fnUntraced(function* (
+    // What the start counted for the Session's busy period: how many resumes (0 when no restart resumed it), and the
+    // sequence of its newest message when it counted the latest one, the restart point.
+    const resumeOf = (sessionID: SessionSchema.ID) =>
+      db
+        .select({ attempts: SessionTable.resume_attempts, seq: SessionTable.resume_seq })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+
+    // The state of the turn (the rows from `boundary`, from SessionTurn.current) at the restart point (`until`,
+    // session_v2.resume_seq), read from its newest row at or before that point that the model or a person wrote: a
+    // response, a prompt, or a client's synthetic message. The runner's own notices and context (a resume, continuation
+    // or turn-end notice, a reminder, loaded instructions, files restored after a compaction) and the rows of a
+    // compaction, a move or a switch only follow one of those, so they decide nothing. Input that is the newest such row
+    // is not answered yet (Answering), and a turn with no such row has not started (NotStarted). A response is decided
+    // by the rule its drain goes on by: the step's outcome continues only after a response that called a tool of
+    // Orbit's (a provider-hosted tool runs at the provider, so it does not count), whatever its finish, and resumes one
+    // cut off at the output limit below the cap (outputRecovery, read as it stood when that response ended). So a
+    // response finished the turn when it ended with no error and called no tool of Orbit's (with `stop`, `error` with no
+    // failure, or `tool-calls` for a provider's tools alone), when the provider blocked it, or when it was cut off at the
+    // output limit at the cap, however long before the stop it ended. Every other response is mid-work: one with no end
+    // (cut off, or waiting for a retry), one that failed (its drain retries or continues it), one whose finish is
+    // `unknown` (an incomplete stream, which its step continues), one that called a tool of Orbit's, and one cut off at
+    // the output limit below the cap.
+    // The settle has ended every response the stop cut off by then, as its drain would have. Rows after `until` are the
+    // recovered drain's own and are not read.
+    const turnState = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       boundary: number | undefined,
       until: number,
@@ -1013,7 +1031,8 @@ const layer = Layer.effect(
         .where(
           and(
             eq(SessionMessageTable.session_id, sessionID),
-            gt(SessionMessageTable.seq, boundary ?? -1),
+            // A queued input that began the turn is its boundary row, so it is read too; an idle marker is no such row.
+            gte(SessionMessageTable.seq, boundary ?? -1),
             lte(SessionMessageTable.seq, until),
             or(
               inArray(SessionMessageTable.type, ["user", "assistant"]),
@@ -1028,14 +1047,90 @@ const layer = Layer.effect(
         .limit(1)
         .get()
         .pipe(Effect.orDie)
-      if (!newest) return false
+      if (!newest) return { _tag: "NotStarted" as const }
       const message = (yield* store.message(newest.id))?.message
-      if (message?.type !== "assistant" || message.finish === "content-filter") return false
-      if (message.finish === "length")
-        return (yield* outputRecovery(db, sessionID, newest.seq)).streak < MAX_OUTPUT_RECOVERIES
-      // A response with no finish had no end or waits for a retry, and one that failed records `error`.
-      return message.finish !== "stop" || message.content.some((part) => part.type === "tool" && part.executed !== true)
+      if (message?.type !== "assistant") return { _tag: "Answering" as const }
+      const finished = { _tag: "Finished" as const, message, seq: newest.seq }
+      if (message.finish === "content-filter") return finished
+      // An `unknown` finish is an incomplete stream to the step, which continues it.
+      if (
+        message.time.completed === undefined ||
+        message.retry !== undefined ||
+        message.error !== undefined ||
+        message.finish === "unknown"
+      )
+        return { _tag: "MidWork" as const }
+      if (message.content.some((part) => part.type === "tool" && part.executed !== true))
+        return { _tag: "MidWork" as const }
+      if (
+        message.finish === "length" &&
+        (yield* outputRecovery(db, sessionID, newest.seq)).streak < MAX_OUTPUT_RECOVERIES
+      )
+        return { _tag: "MidWork" as const, cut: { id: message.id, seq: newest.seq } }
+      return finished
     })
+
+    // Where a drain that startup recovery starts enters (true: as a continuing drain), from the turn's state at the
+    // restart point. A turn left mid-work, or input not answered yet, goes on as its drain would have: the first
+    // boundary delivers steers and steered controls in the inbox's order, a compaction or a move there does not end the
+    // turn, and queued input waits until the turn ends. A turn not started enters as a wake. A finished turn runs what
+    // its drain runs after that step: a blocked one fails as its step failed; one cut off at the cap runs what follows
+    // a cut-off (its limit, or no resume at the cap) and then fails only a turn that owes an answer; any other ends
+    // (endTurn: a pending steer skips the checks, and a check may continue the turn), unless a turn-end notice already
+    // follows it, which says the stopped drain had decided to continue. A turn that does not continue reaches the idle
+    // boundary, where nothing pending ends the busy period with no request.
+    const recoveredEntry = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const current = yield* SessionTurn.current(db, sessionID)
+      const state = yield* turnState(sessionID, current.boundary, (yield* resumeOf(sessionID))?.seq ?? -1)
+      if (state._tag === "NotStarted") return false
+      if (state._tag === "Answering") return true
+      if (state._tag === "MidWork") {
+        // A cut-off at the output limit below the cap whose drain stopped before it ran what follows one (no resume
+        // or escalation notice after it) runs that now, as the settle runs it for a row it ends.
+        if (
+          state.cut !== undefined &&
+          !(yield* noticeAfter(sessionID, state.cut.seq, ["output-limit", "output-escalation"]))
+        ) {
+          const next = yield* afterOutputLimit(sessionID, current.options, state.cut.id, false)
+          if (next._tag === "Limit") return yield* new StepFailedError({ error: next.limit })
+        }
+        return true
+      }
+      const message = state.message
+      if (message.finish === "content-filter")
+        return yield* new StepFailedError({
+          error: message.error ?? { type: "provider.content-filter", message: "Provider blocked the response" },
+        })
+      if (message.finish === "length") {
+        const next = yield* afterOutputLimit(sessionID, current.options, message.id, false)
+        if (next._tag === "Limit") return yield* new StepFailedError({ error: next.limit })
+        yield* requireOutput(sessionID, current)
+        return false
+      }
+      if (yield* noticeAfter(sessionID, state.seq, [SessionTurnEnd.NOTICE])) return true
+      return yield* endTurn(sessionID)
+    })
+
+    // Whether the runner wrote a notice of one of these kinds after the row at `seq`.
+    const noticeAfter = (sessionID: SessionSchema.ID, seq: number, kinds: ReadonlyArray<string>) =>
+      db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "synthetic"),
+            gt(SessionMessageTable.seq, seq),
+            inArray(sql<string>`json_extract(${SessionMessageTable.data}, '$.metadata.notice')`, kinds),
+            sql`json_extract(${SessionMessageTable.data}, '$.delivery') IS NULL`,
+          ),
+        )
+        .limit(1)
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => row !== undefined),
+        )
 
     // What follows the cut-offs at the output limit that a restart ended, run once every row is settled: what their
     // drain runs after such a cut-off (afterOutputLimit), so each counts as its drain counts it. A text-only one below

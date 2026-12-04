@@ -23,8 +23,14 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
-  /** Starts execution while idle or joins the active execution. */
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
+  /**
+   * Starts execution while idle or joins the active execution. `recover` is startup recovery's: the drain it starts
+   * enters where the stopped drain stood (`SessionRunner` `recover`) instead of forcing a step.
+   */
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly recover?: boolean },
+  ) => Effect.Effect<void, SessionRunner.RunError>
   /** Registers newly recorded work. Repeated wakeups may coalesce. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
@@ -134,6 +140,7 @@ export const layer = Layer.effect(
       force: boolean,
       continuation?: SessionRunner.Continuation,
       promotable: SessionInbox.Promotable = "input",
+      recover = false,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
@@ -143,7 +150,7 @@ export const layer = Layer.effect(
         // check runs in the Location the runner uses, so a wake-up waits for nothing more than it did.
         if (!(yield* permitted(session))) return yield* Effect.interrupt
         const runner = yield* SessionRunner.Service
-        return yield* runner.drain({ sessionID, force, continuation, promotable })
+        return yield* runner.drain({ sessionID, force, continuation, promotable, recover })
       }).pipe(
         instances.provide(session),
         Effect.tapCause((cause) =>
@@ -175,7 +182,7 @@ export const layer = Layer.effect(
             ),
           ),
         ),
-      drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
+      drain: (sessionID, force, promotable, recover) => drain(sessionID, force, undefined, promotable, recover),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(

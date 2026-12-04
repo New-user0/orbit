@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Context, Effect, Layer } from "effect"
+import { Cause, Context, Effect, Exit, Layer } from "effect"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
@@ -12,6 +12,7 @@ import { PermissionMode } from "../../permission/mode.js"
 import { Session } from "../../session.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { ShellResult } from "../../shell/result.js"
@@ -99,6 +100,23 @@ export const layer = (options?: Options) =>
       const instances = yield* Instance.Service
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+
+      // The recovered busy period, then one wake for the input it leaves pending when it fails: the wake that admitted
+      // that input died with the stopped process, so a turn the recovered drain ends at a limit, or as blocked, would
+      // otherwise leave a queued prompt unanswered until something else woke the Session. The successor busy period
+      // answers it, as the live doorbell would have. A busy period that succeeded left nothing it could deliver, and one
+      // that was interrupted leaves its input parked, as an interruption does.
+      const recover = (sessionID: SessionSchema.ID) =>
+        execution.resume(sessionID, { recover: true }).pipe(
+          Effect.exit,
+          Effect.flatMap((exit) =>
+            Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)
+              ? SessionInbox.has(undo.db, sessionID, "input").pipe(
+                  Effect.flatMap((pending) => (pending ? execution.wake(sessionID) : Effect.void)),
+                )
+              : Effect.void,
+          ),
+        )
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // A Session whose folder is no longer trusted is not resumed, and its claim and its count of attempts stay as
@@ -202,7 +220,7 @@ export const layer = (options?: Options) =>
           title: recovery.description,
           notificationID: background.notificationID,
           recovery,
-          run: execution.resume(recovery.childSessionID).pipe(
+          run: execution.resume(recovery.childSessionID, { recover: true }).pipe(
             Effect.andThen(store.context(recovery.childSessionID)),
             Effect.map((messages) => {
               const assistant = messages.findLast(
@@ -258,9 +276,7 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID)),
             (sessionID) =>
-              execution
-                .resume(sessionID)
-                .pipe(Effect.ignore, Effect.forkIn(scope), Effect.when(prepareResume(sessionID))),
+              recover(sessionID).pipe(Effect.forkIn(scope), Effect.when(prepareResume(sessionID))),
             { concurrency: "unbounded", discard: true },
           )
           // Async observers consult this set at delivery; later completions wake parents normally.
