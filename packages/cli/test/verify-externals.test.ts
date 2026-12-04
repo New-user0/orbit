@@ -1353,6 +1353,11 @@ const runtimeLookups: [string, string, string | undefined, string?][] = [
     `console.log(createRequire.main, Worker.cache)`,
     undefined,
   ],
+  // `requireSurface.members` is judged by its own keys only: `constructor`, which every object inherits, is not one of
+  // them, and on `require` it is `Function`, which builds code from a string.
+  ["the constructor of require", `require.constructor("return 1")()`, undefined],
+  ["the constructor of require bound to a name", `const make = require.constructor\nmake("return 1")()`, undefined],
+  ["a test of the constructor of require", `console.log(typeof require.constructor)`, undefined],
   [
     "_compile of the main module",
     `require.main?._compile(fs.readFileSync("./compile.js", "utf8"), "compile.js")`,
