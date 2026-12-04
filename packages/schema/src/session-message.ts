@@ -244,6 +244,15 @@ export const AssistantRetry = Schema.Struct({
   error: SessionError.Error,
 }).annotate({ identifier: "Session.Message.Assistant.Retry" })
 
+/**
+ * How a provider response ended when its stream ran to its end with a finish the runner goes on from: no failure, no
+ * interruption, no provider error, and a finish that is not `content-filter`, `error` or `unknown`.
+ */
+export const StreamFinish = Schema.Literals(["stop", "length", "tool-calls"]).annotate({
+  identifier: "Session.Message.Assistant.StreamFinish",
+})
+export type StreamFinish = typeof StreamFinish.Type
+
 export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
 export const Assistant = Schema.Struct({
   ...Base,
@@ -257,6 +266,11 @@ export const Assistant = Schema.Struct({
     files: Schema.Array(RelativePath).pipe(optional),
   }).pipe(optional),
   finish: FinishReason.pipe(optional),
+  /**
+   * Set when the response body ended cleanly, before its tools settle: the finish a restart ends the response with if
+   * the process stops while its tools run. Absent while it streams, and for a stream that did not end cleanly.
+   */
+  streamFinish: StreamFinish.pipe(optional),
   rawFinish: Schema.String.pipe(optional),
   providerState: ProviderState.pipe(optional),
   cost: Money.USD.pipe(optional),

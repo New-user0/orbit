@@ -250,6 +250,8 @@ export type ToolFileContent = { type: "file"; uri: string; mime: string; name?: 
 
 export type SessionStructuredError = { type: string; message: string; status?: number; response?: { body: string } }
 
+export type SessionMessageAssistantStreamFinish = "stop" | "length" | "tool-calls"
+
 export type SessionMessageCompactionRunning = {
   type: "compaction"
   id: string
@@ -1083,7 +1085,7 @@ export type SessionStepStreamed = {
   type: "session.step.streamed"
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
-  data: { sessionID: string; assistantMessageID: string }
+  data: { sessionID: string; assistantMessageID: string; finish?: SessionMessageAssistantStreamFinish }
 }
 
 export type SessionTextStarted = {
@@ -2946,6 +2948,7 @@ export type SessionMessageAssistant = {
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
   snapshot?: { start?: string; end?: string; files?: Array<string> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  streamFinish?: SessionMessageAssistantStreamFinish
   rawFinish?: string
   providerState?: SessionMessageProviderState
   cost?: MoneyUSD
@@ -4052,6 +4055,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+          readonly streamFinish?: "stop" | "length" | "tool-calls"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number
@@ -4426,6 +4430,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+          readonly streamFinish?: "stop" | "length" | "tool-calls"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number
@@ -4800,6 +4805,7 @@ export type SessionImportInput = {
           >
           readonly snapshot?: { readonly start?: string; readonly end?: string; readonly files?: ReadonlyArray<string> }
           readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+          readonly streamFinish?: "stop" | "length" | "tool-calls"
           readonly rawFinish?: string
           readonly providerState?: { readonly [x: string]: JsonValue }
           readonly cost?: number

@@ -1290,7 +1290,11 @@ export type SessionLogOutput =
                 readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
               }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly assistantMessageID: SessionMessage.ID }
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly finish?: SessionMessage.StreamFinish | undefined
+          }
         }
       | {
           readonly id: Event.ID

@@ -457,6 +457,8 @@ export namespace Step {
     schema: {
       ...Base,
       assistantMessageID: SessionMessage.ID,
+      /** How the response ended, only when its stream ended cleanly (see `SessionMessage.StreamFinish`). */
+      finish: SessionMessage.StreamFinish.pipe(optional),
     },
   })
   export type Streamed = typeof Streamed.Type

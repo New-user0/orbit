@@ -3,7 +3,7 @@ import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
 import type { RelativePath } from "@orbit/schema/schema"
 import type { Snapshot } from "@orbit/schema/snapshot"
-import { Effect, Fiber, Iterable } from "effect"
+import { Effect, Fiber, Iterable, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
 import { SessionEvent } from "../event.js"
@@ -125,10 +125,14 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   })
   const currentAssistantMessageID = () =>
     stepStarted ? Effect.succeed(assistantMessageID) : Effect.die(new Error("Tool event before assistant step start"))
-  const streamed = Effect.fnUntraced(function* () {
+  // `ended`: the stream ran to its end, with no failure and no interruption. Only such a stream, with no provider error
+  // and a finish the runner goes on from, records its finish, which a restart reads to end the response as a step.
+  const streamed = Effect.fnUntraced(function* (ended: boolean) {
+    const finish = stepSettlement?.finish
     yield* bus.publish(SessionEvent.Step.Streamed, {
       sessionID: input.sessionID,
       assistantMessageID: yield* startAssistant(),
+      finish: ended && !providerFailed && Schema.is(SessionMessage.StreamFinish)(finish) ? finish : undefined,
     })
   })
   const providerState = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]

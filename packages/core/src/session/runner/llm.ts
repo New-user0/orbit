@@ -885,10 +885,12 @@ const layer = Layer.effect(
     // reply. A subagent's context is not loaded (see settleStaleDescendants), and a drain's own context may no longer
     // load: those take the size of their stored history alone. Each row is priced at its own model (the turn's fallback
     // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier when
-    // neither does. A response that streamed to its end (the death came while its tools ran) is complete, so its row
-    // ends with no error, which keeps its provider state for the next request, and it is a step: it ends with
-    // `tool-calls` when it holds a tool part, whose results the next request sends, and with `stop` otherwise. A row
-    // cut off mid-stream fails. One drain runs a Session at a time, so no row of this Session is streaming
+    // neither does. A response whose stream ended cleanly (the death came while its tools ran) recorded the finish it
+    // ended with (`streamFinish`), so it is complete: its row ends with that finish and no error, which keeps its
+    // provider state for the next request, and it is a step. Every other row fails as cut off and is not a step: one cut
+    // off mid-stream, and one whose stream had ended but failed, was interrupted, reported a provider error or gave no
+    // finish the runner goes on from, which its drain would have failed or continued after its tools. A row stored before
+    // the finish was recorded fails too. One drain runs a Session at a time, so no row of this Session is streaming
     // as its drain starts. Three unfinished rows are left as they are, since nothing of theirs is in flight: one in front
     // of an idle marker (an interruption ends its busy period with one), one that a later response closed (the draft a
     // fallback switch leaves), and one that waits for a retry, whose failed attempt recorded its own spend.
@@ -929,11 +931,11 @@ const layer = Layer.effect(
           ),
           size,
         )
-        if (message.time.streamed !== undefined) {
+        if (message.streamFinish) {
           yield* bus.publish(SessionEvent.Step.Ended, {
             sessionID,
             assistantMessageID: message.id,
-            finish: message.content.some((part) => part.type === "tool") ? "tool-calls" : "stop",
+            finish: message.streamFinish,
             ...spent,
           })
           continue

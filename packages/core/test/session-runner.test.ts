@@ -13397,7 +13397,8 @@ describe("clients-ux-26 part 1 restart settle", () => {
           input: { text: "x" },
           executed: false,
         })
-        if (streamed) yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID })
+        if (streamed)
+          yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID, finish: "tool-calls" })
         yield* s.llm.push(TestLLM.text("Answered", "after-streamed-restart"))
         yield* s.resume
 
@@ -13416,14 +13417,18 @@ describe("clients-ux-26 part 1 restart settle", () => {
       },
     )
 
-  // A response that streamed to its end before a restart is a step: its tool calls ran, and the next request sends their
-  // results, so a recovered turn at its step limit sends no other request. One that holds a tool part ends with
-  // `tool-calls`, and one with text alone with `stop`. Control: a response cut off mid-stream is not a step, and the
+  // A response whose stream ended cleanly before a restart is a step: its tool calls ran, and the next request sends
+  // their results, so a recovered turn at its step limit sends no other request. It ends with the finish its stream
+  // recorded. Controls: a response cut off mid-stream, one whose stream ended before the finish was recorded (a row
+  // stored by an earlier version), and one whose attempt started again after a clean end are not steps, and the
   // recovered turn sends one request.
   for (const [name, tool, streamed, finish] of [
-    ["streamed to its end with a tool call", true, true, "tool-calls"],
-    ["streamed to its end with text alone", false, true, "stop"],
-    ["was cut off mid-stream", true, false, "error"],
+    ["streamed to its end with a tool call", true, "tool-calls", "tool-calls"],
+    ["streamed to its end with text alone", false, "stop", "stop"],
+    ["streamed to an output limit", false, "length", "length"],
+    ["was cut off mid-stream", true, undefined, "error"],
+    ["streamed before the finish was recorded", true, "unrecorded", "error"],
+    ["started again after it streamed to its end", true, "started again", "error"],
   ] as const)
     scenario(`a response that ${name} before a restart counts toward the step limit`, function* (s) {
       s.modelCost = [cheap]
@@ -13444,15 +13449,141 @@ describe("clients-ux-26 part 1 restart settle", () => {
           executed: false,
         })
       }
-      if (streamed) yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID })
+      if (streamed)
+        yield* s.bus.publish(SessionEvent.Step.Streamed, {
+          sessionID,
+          assistantMessageID,
+          finish: streamed === "unrecorded" ? undefined : streamed === "started again" ? "tool-calls" : streamed,
+        })
+      if (streamed === "started again")
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID,
+          agent: Agent.ID.make("build"),
+          model: sessionModel,
+          started: DateTime.toEpochMillis(yield* DateTime.now),
+        })
       yield* s.llm.push(TestLLM.text("Answered", "after-step-restart"))
       const exit = yield* s.resume.pipe(Effect.exit)
 
       const settled = yield* row(s, sessionID, assistantMessageID)
       expect(settled?.type === "assistant" ? settled.finish : "missing").toBe(finish)
-      expect(limitOf(exit)).toBe(streamed ? "limit.steps" : undefined)
-      expect(s.requests).toHaveLength(streamed ? 0 : 1)
+      expect(limitOf(exit)).toBe(finish === "error" ? undefined : "limit.steps")
+      expect(s.requests).toHaveLength(finish === "error" ? 1 : 0)
     })
+
+  // How the real step's stream ended decides how a restart settles its row. Each row runs the real step to the point a
+  // process death would hit: the stream has stopped and the step waits on a tool that is still running. A new drain then
+  // settles what is stored, as the next start would: the drain of the same Session, or the parent's drain for a
+  // subagent. Only a stream that ended cleanly, with a finish the runner goes on from, ends as a step with that finish
+  // and no error; every other one fails as cut off and is not a step.
+  const heldCall = (text: string) => LLMEvent.toolCall({ id: `call-${text}`, name: "held", input: { text } })
+  const begin = LLMEvent.stepStart({ index: 0 })
+  const deaths = [
+    { name: "ended with tool-calls", finish: "tool-calls", response: (text: string) => TestLLM.toolCalls(heldCall(text)) },
+    {
+      name: "ended with stop",
+      finish: "stop",
+      response: (text: string) => TestLLM.complete({ reason: { normalized: "stop" } }, heldCall(text)),
+    },
+    {
+      name: "ended at the output limit",
+      finish: "length",
+      response: (text: string) => TestLLM.complete({ reason: { normalized: "length" } }, heldCall(text)),
+    },
+    {
+      name: "failed after a tool call",
+      finish: "error",
+      response: (text: string) => TestLLM.failAfter(streamDisconnected(), begin, heldCall(text)),
+    },
+    {
+      name: "failed after its finish",
+      finish: "error",
+      response: (text: string) =>
+        TestLLM.failAfter(
+          streamDisconnected(),
+          begin,
+          heldCall(text),
+          LLMEvent.stepFinish({ index: 0, reason: { normalized: "tool-calls" } }),
+        ),
+    },
+    {
+      name: "reported a provider error after its finish",
+      finish: "error",
+      response: (text: string) => [
+        begin,
+        heldCall(text),
+        LLMEvent.stepFinish({ index: 0, reason: { normalized: "tool-calls" } }),
+        LLMEvent.providerError({ message: "Provider failed" }),
+      ],
+    },
+    {
+      name: "was blocked by a content filter",
+      finish: "error",
+      response: (text: string) => TestLLM.complete({ reason: { normalized: "content-filter" } }, heldCall(text)),
+    },
+    {
+      name: "ended with an unknown finish",
+      finish: "error",
+      response: (text: string) => TestLLM.complete({ reason: { normalized: "unknown" } }, heldCall(text)),
+    },
+    {
+      name: "ended with an error finish",
+      finish: "error",
+      response: (text: string) => TestLLM.complete({ reason: { normalized: "error" } }, heldCall(text)),
+    },
+    { name: "ended with no finish", finish: "error", response: (text: string) => [begin, heldCall(text)] },
+  ] as const
+  for (const owner of ["own drain", "subagent"] as const)
+    for (const death of deaths)
+      scenario(`a stream that ${death.name} before a restart is settled from its record (${owner})`, function* (s) {
+        s.modelCost = [cheap]
+        const runner = yield* SessionRunner.Service
+        const target = owner === "own drain" ? sessionID : otherSessionID
+        if (owner === "subagent") {
+          yield* insertSession(otherSessionID)
+          yield* s.db
+            .update(SessionTable)
+            .set({ parent_id: sessionID })
+            .where(eq(SessionTable.id, otherSessionID))
+            .run()
+            .pipe(Effect.orDie)
+        }
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
+        if (owner === "subagent") yield* s.session.prompt({ sessionID: otherSessionID, text: "Subtask", resume: false })
+        const streamed = yield* Deferred.make<SessionMessage.ID>()
+        yield* s.bus.subscribe(SessionEvent.Step.Streamed).pipe(
+          Stream.filter((event) => event.data.sessionID === target),
+          Stream.runForEach((event) => Deferred.succeed(streamed, event.data.assistantMessageID)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const text = `death-${owner}-${death.name}`
+        yield* s.llm.push(death.response(text))
+        // The process that dies: its drain is never joined, so nothing it would publish after this point counts.
+        const dead = yield* runner.drain({ sessionID: target, force: true }).pipe(Effect.forkChild)
+        const assistantMessageID = yield* Deferred.await(streamed)
+        yield* Deferred.await(s.hold(text).started)
+        const before = yield* row(s, target, assistantMessageID)
+        expect(before?.type === "assistant" ? before.time.completed : "missing").toBeUndefined()
+
+        yield* s.llm.push(TestLLM.text("Answered", "after-death"))
+        const exit = yield* runner.drain({ sessionID, force: true }).pipe(Effect.exit)
+        const settled = yield* row(s, target, assistantMessageID)
+        yield* Fiber.interrupt(dead)
+
+        expect(settled?.type).toBe("assistant")
+        if (settled?.type !== "assistant") return
+        expect({ finish: settled.finish, error: settled.error?.type, priced: (settled.cost ?? 0) > 0 }).toEqual({
+          finish: death.finish,
+          error: death.finish === "error" ? "aborted" : undefined,
+          priced: true,
+        })
+        // The Session's own response is a step under its limit only when it ended cleanly; a subagent's is not the
+        // parent's step, so the parent's drain sends its request either way.
+        const counted = owner === "own drain" && death.finish !== "error"
+        expect(limitOf(exit)).toBe(counted ? "limit.steps" : undefined)
+        expect(s.requests).toHaveLength(counted ? 1 : 2)
+      })
 
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.
