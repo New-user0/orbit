@@ -5,7 +5,7 @@ import { Bus } from "@orbit/core/bus"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
-import { agentRules, inSession } from "../lib/permission-mode-transform"
+import { agentRules, inSession, select } from "../lib/permission-mode-transform"
 import {
   build,
   check,
@@ -254,6 +254,55 @@ describe("permissions-3 test 6: denied and allowed agree with check", () => {
           expected[row.name] = { denied: row.effect === "deny", allowed: row.effect === "allow", check: row.effect }
         }
         expect(actual).toEqual(expected)
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+})
+
+describe("permissions-3-p1: the stage of an answer that a lift or a mode gave", () => {
+  // `check` names what lifted the question nobody wrote: a managed allow (stage managed, with that rule), or the mode in
+  // force (stage mode), and don't-ask's refusal is the mode's too, which `denied` does not count as a deny of the rules.
+  // Mutation: stage a managed allow's lift as the rules' default, or a mode's lift as the rules' (the first two rows then
+  // read default); let `denied` count don't-ask's refusal (the last row then reads true).
+  it.live("a managed allow, a mode's lift and don't-ask each name their stage", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ managed: { permissions: [rule("Edit", "lift/managed.txt", "allow")] } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        // An agent with no rules: every edit is the question nobody wrote.
+        yield* agentRules(session.id, { "t-plain": [] })
+        const traits = { readOnly: false, requiresUserInteraction: false, mcp: false }
+        const input = (resource: string): Permission.AssertInput => ({
+          sessionID: session.id,
+          agent: Agent.ID.make("t-plain"),
+          action: "Edit",
+          resources: [resource],
+          traits,
+        })
+        const managed = yield* check(input("lift/managed.txt"))
+        yield* select(session.id, "accept-edits")
+        const lifted = yield* check(input("lift/mode.txt"))
+        yield* select(session.id, "dont-ask")
+        const refused = yield* check(input("lift/refused.txt"))
+        const denied = yield* inSession(
+          session.id,
+          Effect.gen(function* () {
+            const permission = yield* Permission.Service
+            return yield* permission.denied(input("lift/refused.txt"))
+          }),
+        )
+        expect({
+          managed: { effect: managed.effect, stage: managed.stage, origin: originOf(managed.rule) },
+          lifted: { effect: lifted.effect, stage: lifted.stage },
+          refused: { effect: refused.effect, stage: refused.stage },
+          denied,
+        }).toEqual({
+          managed: { effect: "allow", stage: "managed", origin: { source: "managed" } },
+          lifted: { effect: "allow", stage: "mode" },
+          refused: { effect: "deny", stage: "mode" },
+          denied: false,
+        })
       }).pipe(Effect.provide(made.stack))
     }),
   )

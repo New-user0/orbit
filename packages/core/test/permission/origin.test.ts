@@ -6,7 +6,7 @@ import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { SessionTransfer } from "@orbit/core/session/transfer"
 import { testEffect } from "../lib/effect"
-import { inSession } from "../lib/permission-mode-transform"
+import { agentsKnown, inSession } from "../lib/permission-mode-transform"
 import { build, check, type Decision, documents, loaded, originOf, rule } from "../lib/permission-floor"
 
 // permissions-3-p1 4.3: no door accepts an origin (class 8). A rule's origin says where it came from and carries Orbit's
@@ -186,6 +186,49 @@ describe("permissions-3 test 7: no door accepts an origin (4.3)", () => {
         expect(stored.map((item) => originOf(item)?.mark)).toEqual(stored.map(() => undefined))
         expect(stored.some((item) => originOf(item)?.source === "builtin")).toBe(false)
         expect((yield* sessions.get(ids.imported)).permissions ?? []).toEqual([])
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+})
+
+describe("permissions-3-p1: a session's update is a door too (4.3, class 8)", () => {
+  // The rules a client gives a session it updates (the API, a plugin host) keep none of the origins they claim, as the
+  // rules it creates the session with keep none: the session stores only what they are, and each decides as a rule of
+  // the session's. Mutation: store the rules of an update as given (the stored marks then read back).
+  it.live("stores none of the origins an update's rules claim, and each decides as the session's", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ beside: ["elsewhere"] })
+      const elsewhere = path.join(made.root, "elsewhere")
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        // Until the built-in agents exist, a check as one of them reads the rules of an agent that is missing.
+        yield* agentsKnown(session.id, ["build"])
+        yield* sessions.setPermissions({
+          sessionID: session.id,
+          permissions: forgedAll("session", elsewhere) as unknown as Permission.Ruleset,
+        })
+        const stored = (yield* sessions.get(session.id)).permissions ?? []
+        expect(stored.map((item) => item.resource)).toEqual(MARKS.map((mark) => `o/session/${mark}.txt`))
+        expect(stored.map((item) => originOf(item))).toEqual(stored.map(() => undefined))
+        const actual: Record<string, unknown> = {}
+        for (const mark of MARKS) {
+          const result = yield* check({
+            sessionID: session.id,
+            agent: build,
+            action: "Read",
+            resources: [`o/session/${mark}.txt`],
+          })
+          actual[mark] = { effect: result.effect, origin: originOf(result.rule) }
+        }
+        expect(actual).toEqual(
+          Object.fromEntries(
+            MARKS.map((mark) => [
+              mark,
+              { effect: mark === "default-ask" ? "ask" : "deny", origin: { source: "session" } },
+            ]),
+          ),
+        )
       }).pipe(Effect.provide(made.stack))
     }),
   )

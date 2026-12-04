@@ -155,12 +155,16 @@ describe("plan plugin mutations", () => {
       }),
     )
 
-  it.effect("marks only its own deny of edits as the mode's, which shell probes skip", () =>
+  // Its ask for every command is the mode's too, so an allow of the person's still lifts it (permissions-3 D9).
+  it.effect("marks only its own deny of edits and its ask for every command as the mode's", () =>
     Effect.gen(function* () {
       const { planAgent } = yield* run()
       expect(
         planAgent.permissions.filter(Agent.isModeRule).map((rule) => [rule.action, rule.resource, rule.effect]),
-      ).toEqual([["Edit", "*", "deny"]])
+      ).toEqual([
+        ["Edit", "*", "deny"],
+        ["Bash", "*", "ask"],
+      ])
     }),
   )
 

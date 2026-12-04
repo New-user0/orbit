@@ -145,8 +145,16 @@ describe("Agent", () => {
       yield* agent.transform((editor) => editor.update(id, () => {}))
       const info = yield* agent.get(id)
       expect(info?.mode).toBe("primary")
+      // Orbit's built-in rules, each with the origin that says so; the default question for a place outside the project
+      // is marked as the one nobody wrote.
       expect(info?.permissions.slice(0, Agent.Info.default(id).permissions.length)).toEqual(
-        Agent.Info.default(id).permissions,
+        Agent.Info.default(id).permissions.map((rule) => ({
+          ...rule,
+          origin:
+            rule.action === "external_directory" && rule.effect === "ask"
+              ? { source: "builtin", mark: "default-ask" }
+              : { source: "builtin" },
+        })),
       )
       expect(
         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), info?.permissions ?? [])
@@ -164,13 +172,17 @@ describe("Agent", () => {
       ).toBe("allow")
 
       // Orbit's own folder allows keep their mark in the agent, so that `Permission` leaves them out for a place a link
-      // leads to; a rule of the person's with the same value has none (permissions-23).
+      // leads to (permissions-23). The mark is in the rule's origin, so a copy keeps it (FU-M1-027), while a rule of the
+      // person's with the same value has none.
       const folders = (info?.permissions ?? []).filter(
         (rule) => rule.action === "external_directory" && rule.effect === "allow",
       )
       expect(folders).toHaveLength(5)
       expect(folders.map(Agent.isOwnFolder)).toEqual([true, true, true, true, true])
-      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([false, false, false, false, false])
+      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([true, true, true, true, true])
+      expect(
+        folders.map((rule) => Agent.isOwnFolder({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+      ).toEqual([false, false, false, false, false])
 
       yield* agent.transform((editor) => editor.remove(id))
       expect(yield* agent.get(id)).toBeUndefined()
@@ -328,12 +340,16 @@ describe("Agent.scratchpad", () => {
     expect(Agent.narrowScratchpad([person, first!, second!], undefined)).toEqual([person])
   })
 
-  test("is not made by copying a rule: a copy is the person's", () => {
+  // A copy keeps the mark (FU-M1-027): the mark is in the rule's origin, not in the object. A rule of the same value that
+  // nobody marked is the person's.
+  test("is cut from a copy of the rule as from the rule, and never from a rule of the same value", () => {
     const [first] = Agent.scratchpad(spelled)
     const copy = { ...first! }
-    expect(Agent.narrowScratchpad([copy], "ses_a")).toEqual([copy])
-    expect(Agent.narrowScratchpad([copy], "ses_a")[0]).toBe(copy)
-    expect(Agent.isOwnFolder(copy)).toBe(false)
+    expect(Agent.narrowScratchpad([copy], "ses_a")).toEqual(Agent.narrowScratchpad([first!], "ses_a"))
+    expect(Agent.isOwnFolder(copy)).toBe(true)
+    const person = { action: first!.action, resource: first!.resource, effect: first!.effect }
+    expect(Agent.narrowScratchpad([person], "ses_a")[0]).toBe(person)
+    expect(Agent.isOwnFolder(person)).toBe(false)
   })
 
   it.effect("is in every agent, before the rules that a mode or a plugin adds", () =>

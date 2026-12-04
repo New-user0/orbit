@@ -77,6 +77,24 @@ export type AgentColor = string
 
 export type PermissionEffect = "allow" | "deny" | "ask"
 
+export type PermissionOrigin = {
+  source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+  scope?: string
+  document?: string
+  syntax?: "legacy" | "native"
+  mark?:
+    | "own-folder"
+    | "mode"
+    | "default-ask"
+    | "scratchpad"
+    | "tool-output"
+    | "memory"
+    | "plan-folder"
+    | "posture"
+    | "working"
+  folders?: Array<string>
+}
+
 export type AgentModelTier = "inherit" | "small" | "large"
 
 export type PermissionMode = "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
@@ -704,7 +722,7 @@ export type ConfigProviderSettings = {
   transport?: ProviderTransport
 } & { [x: string]: JsonValue | null }
 
-export type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
+export type PermissionRule = { action: string; resource: string; effect: PermissionEffect; origin?: PermissionOrigin }
 
 export type AgentMcpServer =
   | string
@@ -3692,6 +3710,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["id"]
   readonly parentID?: {
@@ -3706,6 +3741,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["parentID"]
   readonly title?: {
@@ -3720,6 +3772,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["title"]
   readonly agent?: {
@@ -3734,6 +3803,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["agent"]
   readonly model?: {
@@ -3748,6 +3834,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["model"]
   readonly location?: {
@@ -3762,6 +3865,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["location"]
   readonly metadata?: {
@@ -3776,6 +3896,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["metadata"]
   readonly permissions?: {
@@ -3790,6 +3927,23 @@ export type SessionCreateInput = {
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
     }> | null
   }["permissions"]
 }
@@ -3832,6 +3986,23 @@ export type SessionImportInput = {
         readonly action: string
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
+        readonly origin?: {
+          readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+          readonly scope?: string
+          readonly document?: string
+          readonly syntax?: "legacy" | "native"
+          readonly mark?:
+            | "own-folder"
+            | "mode"
+            | "default-ask"
+            | "scratchpad"
+            | "tool-output"
+            | "memory"
+            | "plan-folder"
+            | "posture"
+            | "working"
+          readonly folders?: ReadonlyArray<string>
+        }
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
@@ -4206,6 +4377,23 @@ export type SessionImportInput = {
         readonly action: string
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
+        readonly origin?: {
+          readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+          readonly scope?: string
+          readonly document?: string
+          readonly syntax?: "legacy" | "native"
+          readonly mark?:
+            | "own-folder"
+            | "mode"
+            | "default-ask"
+            | "scratchpad"
+            | "tool-output"
+            | "memory"
+            | "plan-folder"
+            | "posture"
+            | "working"
+          readonly folders?: ReadonlyArray<string>
+        }
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
@@ -4580,6 +4768,23 @@ export type SessionImportInput = {
         readonly action: string
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
+        readonly origin?: {
+          readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+          readonly scope?: string
+          readonly document?: string
+          readonly syntax?: "legacy" | "native"
+          readonly mark?:
+            | "own-folder"
+            | "mode"
+            | "default-ask"
+            | "scratchpad"
+            | "tool-output"
+            | "memory"
+            | "plan-folder"
+            | "posture"
+            | "working"
+          readonly folders?: ReadonlyArray<string>
+        }
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
@@ -4966,25 +5171,82 @@ export type SessionSwitchModelOutput = void
 export type SessionUpdateInput = {
   readonly sessionID: { readonly sessionID: string }["sessionID"]
   readonly title?: {
-    readonly title?: string | undefined
-    readonly metadata?: { readonly [x: string]: JsonValue } | undefined
-    readonly permissions?:
-      | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
-      | undefined
+    readonly title?: string | null
+    readonly metadata?: { readonly [x: string]: JsonValue } | null
+    readonly permissions?: ReadonlyArray<{
+      readonly action: string
+      readonly resource: string
+      readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
+    }> | null
   }["title"]
   readonly metadata?: {
-    readonly title?: string | undefined
-    readonly metadata?: { readonly [x: string]: JsonValue } | undefined
-    readonly permissions?:
-      | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
-      | undefined
+    readonly title?: string | null
+    readonly metadata?: { readonly [x: string]: JsonValue } | null
+    readonly permissions?: ReadonlyArray<{
+      readonly action: string
+      readonly resource: string
+      readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
+    }> | null
   }["metadata"]
   readonly permissions?: {
-    readonly title?: string | undefined
-    readonly metadata?: { readonly [x: string]: JsonValue } | undefined
-    readonly permissions?:
-      | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
-      | undefined
+    readonly title?: string | null
+    readonly metadata?: { readonly [x: string]: JsonValue } | null
+    readonly permissions?: ReadonlyArray<{
+      readonly action: string
+      readonly resource: string
+      readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
+    }> | null
   }["permissions"]
 }
 

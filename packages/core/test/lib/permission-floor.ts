@@ -15,7 +15,6 @@ import { PermissionSaved } from "@orbit/core/permission/saved"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
-import { SessionErrors } from "@orbit/core/session/error"
 import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionStore } from "@orbit/core/session/store"
@@ -27,60 +26,32 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { inSession, until } from "./permission-mode-transform"
 
-// permissions-3-p1 adds `Permission.Rule.origin` (where a rule came from, with Orbit's marks as data) and
-// `Permission.Interface.check` (a decision that asks nobody, with the stage that decided it). Until then these views type
-// what the tests use, so that the package typechecks on the test branch while every test still fails there for want of
-// the behaviour. The builder replaces them with direct calls and plain fields, and deletes the views (keep the stack and
-// the helpers below them).
-
 /** Where a rule came from, as Orbit's own loaders stamp it (permissions-3 2.1). */
-export interface Origin {
-  readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
-  readonly scope?: string
-  readonly document?: string
-  readonly syntax?: "legacy" | "native"
-  readonly mark?: string
-  readonly folders?: ReadonlyArray<string>
-}
+export type Origin = Permission.Origin
 
 /** The stage of the evaluation that decided a check (permissions-3 2.3). */
-export type Stage = "closed" | "floor" | "policy" | "network" | "managed" | "explicit-ask" | "allow" | "default"
+export type Stage = Permission.Stage
 
 export type Decision = typeof Permission.Effect.Type
 
 /** What `Permission.check` answers: the effect, the stage that decided it and, when a rule decided, that rule. */
-export interface CheckResult {
-  readonly effect: Decision
-  readonly stage: Stage
-  readonly rule?: Permission.Rule
-}
+export type CheckResult = Permission.Check
 
-/** The origin a rule carries, undefined on the base, where no rule carries one. */
-export const originOf = (rule: Permission.Rule | undefined) =>
-  (rule as (Permission.Rule & { readonly origin?: Origin }) | undefined)?.origin
+/** The origin a rule carries. */
+export const originOf = (rule: Permission.Rule | undefined) => rule?.origin
 
-type CheckView = {
-  readonly check?: (input: Permission.AssertInput) => Effect.Effect<CheckResult, SessionErrors.NotFoundError>
-}
-
-/** `Permission.check` on the session's Location. On the base it does not exist, and the test fails here saying so. */
+/** `Permission.check` on the session's Location. */
 export const check = (input: Permission.AssertInput) =>
   inSession(
     input.sessionID,
     Effect.gen(function* () {
-      const permission = (yield* Permission.Service) as Permission.Interface & CheckView
-      if (permission.check === undefined)
-        return yield* Effect.die(new Error("Permission.check does not exist yet (permissions-3-p1)"))
+      const permission = yield* Permission.Service
       return yield* permission.check(input)
     }),
   )
 
 /** `check` on a Permission service in hand, for a test that closed it or holds it across sessions. */
-export const checkWith = (permission: Permission.Interface, input: Permission.AssertInput) => {
-  const view = permission as Permission.Interface & CheckView
-  if (view.check === undefined) return Effect.die(new Error("Permission.check does not exist yet (permissions-3-p1)"))
-  return view.check(input)
-}
+export const checkWith = (permission: Permission.Interface, input: Permission.AssertInput) => permission.check(input)
 
 // The stack.
 

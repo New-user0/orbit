@@ -84,11 +84,14 @@ export const Plugin = define({
       // managed document adds none. Under managed_permissions_only no document adds any: the agents keep only their
       // built-in rules.
       const only = managed.current().restrictions.managed_permissions_only === true
-      const permissions = ConfigPermissionExpand.expandPermissions(
-        loaded.documents.flatMap((document) =>
-          document.scope === "managed" || only ? [] : (document.info.permissions ?? []),
-        ),
-        global.home,
+      // Each document's rules carry where they were read from, so `Permission` decides them as one list per document.
+      const permissions = loaded.documents.flatMap((document) =>
+        document.scope === "managed" || only
+          ? []
+          : Permission.stamp(
+              ConfigPermissionExpand.expandPermissions(document.info.permissions ?? [], global.home),
+              origin("config", document),
+            ),
       )
       const configuredDefault = Config.latest(loaded.documents, "default_agent")
       if (configuredDefault !== undefined) editor.default(Agent.ID.make(configuredDefault))
@@ -210,7 +213,12 @@ export const Plugin = define({
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined || item.max_turns !== undefined) agent.steps = item.steps ?? item.max_turns
             if (item.permissions !== undefined && document.scope !== "managed" && !only) {
-              agent.permissions.push(...ConfigPermissionExpand.expandPermissions(item.permissions, global.home))
+              agent.permissions.push(
+                ...Permission.stamp(
+                  ConfigPermissionExpand.expandPermissions(item.permissions, global.home),
+                  origin("agent", document),
+                ),
+              )
             }
           })
         }
@@ -232,6 +240,15 @@ export const Plugin = define({
     })
   }),
 })
+
+// Where a document's rules came from. Whatever origin a rule of the document claims is dropped for this one (class 8).
+function origin(source: "config" | "agent", document: Document): Permission.Origin {
+  return {
+    source,
+    scope: document.scope ?? "user",
+    ...(document.path === undefined ? {} : { document: document.path }),
+  }
+}
 
 // A copy the transform may edit: the document it came from stays as it was read.
 function mutable<A>(value: A) {

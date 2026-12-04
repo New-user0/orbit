@@ -30,8 +30,9 @@ export const Plugin = define({
         item.mode = "primary"
         item.permissions.push({ action: "AskUserQuestion", resource: "*", effect: "allow" })
         item.permissions.push(Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }))
-        // Shell commands can change files too, so in Plan mode each one needs the user's approval.
-        item.permissions.push({ action: "Bash", resource: "*", effect: "ask" })
+        // Shell commands can change files too, so in Plan mode each one needs the user's approval. The ask is the mode's,
+        // so an allow of the person's or a saved approval still lifts it, and its question still offers to save one.
+        item.permissions.push(Agent.modeRule({ action: "Bash", resource: "*", effect: "ask" as const }))
         folders.forEach((folder) => {
           item.permissions.push({ action: "Edit", resource: path.join(folder, "*"), effect: "allow" })
           item.permissions.push({ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" })
