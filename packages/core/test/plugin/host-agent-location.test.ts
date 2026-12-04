@@ -41,6 +41,8 @@ it.live("a plugin's agent.get refuses a Location that is not absolute, and its d
     })
     // Naming none asks the plugin's own Location, which this fixture gives no agents.
     expect((yield* context.agent.list({})).location.directory).toBe(own.directory)
+    // A Location named without a folder is the plugin's own folder, so there is no name to check.
+    expect((yield* context.agent.list({ location: {} })).location.directory).toBe(own.directory)
     expect(yield* Effect.flip(context.agent.get({ agentID }))).toMatchObject({ message: `Agent not found: ${agentID}` })
     expect((yield* context.mcp.list({})).location.directory).toBe(own.directory)
   }),

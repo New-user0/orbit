@@ -276,6 +276,8 @@ describe("WorkspaceTrust", () => {
           "grant for this process": trust.grant(long, { persist: false, via: "test" }),
           revoke: trust.revoke(long),
           "status after the grants": trust.status(long),
+          // Another spelling of the same name is answered with the folder's normalised path.
+          "status by another spelling": trust.status([folders.root, "x", "..", "a".repeat(40_000)].join(path.sep)),
         }
         for (const [call, effect] of Object.entries(calls)) {
           const before = lines.length
