@@ -335,9 +335,9 @@ jobs:
       # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4
       # minutes while D: stayed idle (docs/known-failures.md, server-load-timeouts). Every 5 s this sampler writes the
       # eight processes that read and wrote the most bytes over those 5 s, with their PIDs. A process's IO counters count
-      # every read and write it asks for (files, network, devices), not the disk alone, and Windows does not count disk
-      # time per process; reading the kernel's disk events (ETW, wpr) would, but costs far more and needs a viewer. Each
-      # Get-Counter call lists the processes again, so one that starts during the tests is seen. It runs in the
+      # every read and write it asks for (files, network, devices), not the disk alone, and no performance counter gives
+      # a process's disk use; the kernel's disk events (ETW, recorded by wpr) do, but cost far more and need a viewer.
+      # Each Get-Counter call lists the processes again, so one that starts during the tests is seen. It runs in the
       # background (Start-Process), like typeperf, and appends each sample, so stopping it loses none.
       - name: Start the process trace
         shell: pwsh
