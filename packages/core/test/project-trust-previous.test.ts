@@ -303,3 +303,106 @@ describe("sessions under a reused stored row follow the grant", () => {
     SLOW,
   )
 })
+
+// Class 3 (fix round 2 of foundations-14 part 1): a git folder can hold sessions under two earlier rows at once, the row
+// its files or Orbit's stored row name it by while untrusted and the path-hash row from before trust, and after the grant
+// the sessions under both follow it, in the folder that is resolved and in its main checkout. A linked worktree opened
+// before the first grant keeps its sessions under the row from before trust while its main checkout moved on to a row
+// trust made; a remote that git rewrites names the folder by the written URL while untrusted, which leaves the sessions
+// made before the remote came under the path hash. Mutation: publishing the sessions' move from the first earlier row
+// only (dropping `earlier` from the resolve or the events it publishes) fails every row.
+describe("sessions under every earlier row follow the grant", () => {
+  // Resolves `folder` and makes a session there under the ID it gets, as opening it does.
+  const opened = (folder: string, name: string) =>
+    Effect.gen(function* () {
+      const project = yield* Project.Service
+      const database = yield* Database.Service
+      const resolved = yield* project.resolve(abs(folder))
+      yield* database.db
+        .insert(SessionTable)
+        .values({
+          id: SessionID.make(`ses_${name}`),
+          project_id: resolved.id,
+          directory: abs(realpathSync.native(folder)),
+          slug: name,
+          version: "test",
+        })
+        .run()
+    })
+
+  const rewritten = (main: string) =>
+    Effect.promise(async () => {
+      await git(main, "remote", "add", "origin", "https://alias.test/owner/rewritten.git")
+      await git(main, "config", "url.https://example.test/.insteadOf", "https://alias.test/")
+    })
+
+  // Each row makes the folders and their sessions, grants the main checkout and returns the folder resolved after it.
+  const rows = [
+    {
+      name: "a linked worktree opened before the first grant, after a remote came and went",
+      make: (main: string, linked: string) =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* opened(linked, "pretrust_linked")
+          yield* Effect.promise(() => git(main, "remote", "add", "origin", "https://example.test/owner/came.git"))
+          yield* trust.grant(main, { persist: false, via: "test" })
+          yield* opened(main, "remote_main")
+          yield* Effect.promise(() => git(main, "remote", "remove", "origin"))
+          return linked
+        }),
+    },
+    {
+      name: "a linked worktree opened before a remote that git rewrites",
+      make: (main: string, linked: string) =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* opened(linked, "pretrust_linked")
+          yield* rewritten(main)
+          yield* opened(main, "written_main")
+          yield* trust.grant(main, { persist: false, via: "test" })
+          return linked
+        }),
+    },
+    {
+      name: "a main checkout opened before a remote that git rewrites",
+      make: (main: string) =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          yield* repository(main)
+          yield* opened(main, "pretrust_main")
+          yield* rewritten(main)
+          yield* opened(main, "written_main")
+          yield* trust.grant(main, { persist: false, via: "test" })
+          return main
+        }),
+    },
+  ]
+
+  for (const row of rows)
+    it.live(
+      `${row.name}: the sessions under both earlier rows move to the trusted ID`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const target = yield* row.make(path.join(root, "main"), path.join(root, "linked"))
+          const project = yield* Project.Service
+          const database = yield* Database.Service
+          const before = yield* database.db.select().from(SessionTable).all()
+
+          const after = yield* project.resolve(abs(target))
+          yield* project.resolve(abs(path.join(root, "main")))
+          const sessions = yield* database.db.select().from(SessionTable).all()
+
+          expect(new Set(before.map((session) => session.project_id)).size).toBe(2)
+          expect(before.map((session) => session.project_id)).not.toContain(after.id)
+          expect(sessions.map((session) => [session.id, session.project_id])).toEqual(
+            before.map((session) => [session.id, after.id]),
+          )
+        }),
+      SLOW,
+    )
+})

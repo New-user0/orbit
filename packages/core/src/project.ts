@@ -41,6 +41,8 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.
 
 export interface Resolved {
   readonly previous?: ID
+  // Other IDs the folder had before, whose sessions in it follow it as well as those under `previous`.
+  readonly earlier?: ReadonlyArray<ID>
   readonly id: ID
   readonly directory: AbsolutePath
   // This checkout's main directory; the stored project canonical may be another clone.
@@ -183,24 +185,31 @@ const layer = Layer.effect(
               return (yield* fs.resolve(path.dirname(found[0]))) === directory
             }),
           )
-          yield* bus.publish(
-            Worktree.Event.Resolved,
-            {
-              projectID: item.projectID,
-              directory: item.directory,
-              previous: project.previous ?? ID.global,
-              ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
-            },
-            {
-              commit: () =>
-                db
-                  .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                  .onConflictDoNothing()
-                  .run()
-                  .pipe(Effect.orDie, Effect.asVoid),
-            },
-          )
+          // One event for each ID the folder had before, in one transaction, so the sessions under every one of them follow.
+          yield* bus.publishAll([
+            [
+              Worktree.Event.Resolved,
+              {
+                projectID: item.projectID,
+                directory: item.directory,
+                previous: project.previous ?? ID.global,
+                ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
+              },
+              {
+                commit: () =>
+                  db
+                    .insert(WorktreeTable)
+                    .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                    .onConflictDoNothing()
+                    .run()
+                    .pipe(Effect.orDie, Effect.asVoid),
+              },
+            ],
+            ...(project.earlier ?? []).map(
+              (previous) =>
+                [Worktree.Event.Resolved, { projectID: item.projectID, directory: item.directory, previous }] as const,
+            ),
+          ])
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
       return project
@@ -486,18 +495,20 @@ const layer = Layer.effect(
         // A repository that git cannot name, with no remote and no commit yet, keeps the name it had before the grant and is
         // never put in `global`, the project that every such folder would share with its sessions and memory.
         const named = id ?? earlier ?? ID.global
-        // The sessions follow the repository from the ID it had before (above), or from the row from before trust, which
-        // holds the sessions made while the folder had no remote, when a remote added since then names it otherwise. A
-        // shipped `.git/orbit` names the ID but does not drop the sessions made before trust.
-        const [moved] = yield* Effect.filter(
+        // The sessions follow the repository from the ID it had before (above), and from the row from before trust, which
+        // holds the sessions made while the folder had no remote, when a remote added since then names it otherwise. Both
+        // can hold sessions: a linked worktree opened before the first grant keeps its sessions under the row from before
+        // trust while the main checkout's moved on to a row trust made. A shipped `.git/orbit` names the ID but does not
+        // drop the sessions made before trust.
+        const [moved, ...also] = yield* Effect.filter(
           [...new Set([earlier, rows?.pretrust])].filter(
             (candidate): candidate is ID => candidate !== undefined && candidate !== named,
           ),
           known,
         )
-        const previous = moved ?? cachedID
         return yield* persist({
-          previous,
+          previous: moved ?? cachedID,
+          earlier: also,
           id: named,
           directory: repo.worktree,
           canonical,
