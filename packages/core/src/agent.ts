@@ -2,7 +2,8 @@ export * as Agent from "./agent.js"
 
 import path from "path"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
-import { Array, Context, Effect, Layer, Types } from "effect"
+import type { EditableAgent } from "@orbit/plugin/effect/agent"
+import { Array, Context, Effect, Layer } from "effect"
 import { Agent } from "@orbit/schema/agent"
 import { Permission } from "@orbit/schema/permission"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -195,7 +196,7 @@ export interface Selection {
 }
 
 type Data = {
-  agents: Map<ID, Types.DeepMutable<Info>>
+  agents: Map<ID, EditableAgent>
   default?: ID
 }
 
@@ -203,7 +204,7 @@ export type Editor = {
   list: () => readonly Info[]
   get: (id: ID) => Info | undefined
   default: (id: ID | undefined) => void
-  update: (id: ID, fn: (agent: Types.DeepMutable<Info>) => void) => void
+  update: (id: ID, fn: (agent: EditableAgent) => void) => void
   remove: (id: ID) => void
 }
 
@@ -258,7 +259,7 @@ const layer = Layer.effect(
                 ),
                 ...permissions,
               ],
-            } as Types.DeepMutable<Info>)
+            } as EditableAgent)
           if (!editor.agents.has(id)) editor.agents.set(id, current)
           fn(current)
           current.id = id

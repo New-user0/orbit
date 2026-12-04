@@ -134,7 +134,7 @@ export const Origin = Schema.Struct({
    * The folders a marked allow is held to: those a scratchpad or tool-output allow may be cut to, and those that a cut
    * allow or a memory allow names, each as spelled and as the disk has it.
    */
-  folders: Schema.mutable(Schema.Array(Schema.String)).pipe(optional),
+  folders: Schema.Array(Schema.String).pipe(optional),
 }).annotate({ identifier: "Permission.Origin" })
 export interface Origin extends Schema.Schema.Type<typeof Origin> {}
 

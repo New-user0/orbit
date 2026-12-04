@@ -3530,9 +3530,15 @@ that decided (`floor`, `policy`, `network`, `managed`, `explicit-ask`, `allow`, 
 rule (`permission/check.test.ts`). `allowed` is true when it allows, and `denied` when it denies by a rule, a policy or
 a managed setting, not by don't-ask's refusal.
 
-**Affects:** clients and SDK callers that compare rules they read back; code built on `@orbit/core`.
+A plugin's agent `transform` gets each agent as an `EditableAgent` (`packages/plugin/src/effect/agent.ts` and
+`promise/agent.ts`): its fields stay editable, while its `permissions` list holds whole rules, read-only to the type
+checker, which a transform adds, removes or replaces and never edits in place, so each keeps the origin Orbit gave it.
 
-**What to do:** Nothing. A client that sends `origin` with a rule sees it dropped.
+**Affects:** clients and SDK callers that compare rules they read back; code built on `@orbit/core`; a plugin that
+edited a field of a rule in an agent's `permissions` in place.
+
+**What to do:** Nothing, except in such a plugin: replace the rule with an edited copy instead. A client that sends
+`origin` with a rule sees it dropped.
 
 ## Plugins and SDK
 
