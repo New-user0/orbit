@@ -120,7 +120,7 @@ import {
   Stream,
 } from "effect"
 import { TestClock } from "effect/testing"
-import { and, asc, desc, eq, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
@@ -14745,6 +14745,41 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(yield* notices(s, otherSessionID)).toEqual([])
   })
 
+  // §2a step 5, §5a L10 (a blocked turn): the recovered drain fails a turn its stop left blocked with the failure that
+  // turn's step recorded, as the stopped drain failed it, so every client reads the same terminal: the provider's
+  // category and explanation stay. A blocked response recorded with no failure (a step that ended with finish
+  // `content-filter`) fails as blocked. Mutations: fail with the generic message whatever the step recorded (the first
+  // row loses the category), or drop the fallback's type (the second row's failure changes).
+  for (const recorded of ["the failure its step recorded", "no recorded failure"] as const)
+    scenario(`a restart fails a turn the provider blocked with ${recorded}`, function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      const assistantMessageID = SessionMessage.ID.create()
+      const base = { sessionID, assistantMessageID }
+      yield* s.bus.publish(SessionEvent.Step.Started, {
+        ...base,
+        agent: Agent.ID.make("build"),
+        model: fakeModel,
+        started: DateTime.toEpochMillis(yield* DateTime.now),
+      })
+      const blocked = { type: "provider.content-filter", message: "Provider blocked the response (violence): explained" }
+      if (recorded === "the failure its step recorded")
+        yield* s.bus.publish(SessionEvent.Step.Failed, { ...base, error: blocked, finish: "content-filter", ...spend })
+      else yield* s.bus.publish(SessionEvent.Step.Ended, { ...base, finish: "content-filter", ...spend })
+
+      const exits = yield* restarted(s)
+
+      expect(s.requests).toHaveLength(0)
+      expect(exits).toHaveLength(1)
+      const error = Exit.isFailure(exits[0]!) ? Cause.squash(exits[0].cause) : undefined
+      expect(error).toBeInstanceOf(StepFailedError)
+      expect(error instanceof StepFailedError ? error.error : error).toEqual(
+        recorded === "the failure its step recorded"
+          ? blocked
+          : { type: "provider.content-filter", message: "Provider blocked the response" },
+      )
+    })
+
   // §2a steps 4 and 5, §5a rows L1, L3, L6, L9 to L12 and P1 to P10, against the oracle K2: the same inputs through a
   // live drain that no restart stops. Each cell writes the history a stopped process left (the restart side), resumes
   // it through the real start, and compares with its oracle: the requests (how many, which input each carries), the
@@ -15531,6 +15566,89 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(JSON.stringify(s.requests.at(-1)?.messages)).toContain("Check the work again")
     // The checks ran once more only at the end of the step the notice asked for.
     expect(asked.count - checked).toBe(1)
+  })
+
+  // §2a step 5: only a turn-end notice after the finished response says the stopped drain had decided to continue. One
+  // that an earlier step of the turn answered is history, so the restart asks the checks again, which let the turn end,
+  // and sends nothing. Mutation: read a turn-end notice anywhere in the Session (the restart sends a request).
+  scenario("a restart asks the turn-end checks again when an earlier step answered the turn-end notice", function* (s) {
+    yield* s.llm.always(TestLLM.text("Answered", "after-restart-earlier-turn-end"))
+    const asked = { count: 0 }
+    s.turnEnd = () =>
+      Effect.sync(() => {
+        asked.count++
+        return undefined
+      })
+    yield* work(s, sessionID, undefined)
+    yield* response(s, sessionID, { ended: "stop" })
+    yield* s.bus.publish(SessionEvent.Synthetic, {
+      sessionID,
+      text: "Check the work again",
+      metadata: { notice: SessionTurnEnd.NOTICE, check: "test" },
+    })
+    yield* response(s, sessionID, { ended: "stop" })
+
+    expect((yield* restarted(s)).map(limitOf)).toEqual([undefined])
+    expect(s.requests).toHaveLength(0)
+    expect(asked.count).toBe(1)
+  })
+
+  // §2a step 5: a step cut off at the output limit whose drain had escalated it (the escalation notice follows the
+  // cut-off) goes on with the escalated request, as its drain would, and the restart adds no resume notice of its own.
+  // Mutation: read only a resume notice after the cut-off (the restart adds one).
+  scenario("a restart continues a cut-off its drain had escalated with no resume notice", function* (s) {
+    yield* s.llm.always(TestLLM.text("Answered", "after-restart-escalated"))
+    yield* work(s, sessionID, undefined)
+    const assistantMessageID = SessionMessage.ID.create()
+    const base = { sessionID, assistantMessageID }
+    yield* s.bus.publish(SessionEvent.Step.Started, {
+      ...base,
+      agent: Agent.ID.make("build"),
+      model: fakeModel,
+      started: DateTime.toEpochMillis(yield* DateTime.now),
+    })
+    yield* s.bus.publish(SessionEvent.Step.Ended, { ...base, finish: "length", ...spend })
+    yield* s.bus.publish(SessionEvent.Synthetic, {
+      sessionID,
+      text: "Answer again with more room.",
+      metadata: { notice: "output-escalation", replaces: assistantMessageID },
+    })
+
+    expect((yield* restarted(s)).map(limitOf)).toEqual([undefined])
+    expect(s.requests).toHaveLength(1)
+    const kinds = yield* s.db
+      .select({ notice: sql<string>`json_extract(${SessionMessageTable.data}, '$.metadata.notice')` })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          eq(SessionMessageTable.session_id, sessionID),
+          eq(SessionMessageTable.type, "synthetic"),
+          inArray(sql<string>`json_extract(${SessionMessageTable.data}, '$.metadata.notice')`, [
+            "output-limit",
+            "output-escalation",
+          ]),
+        ),
+      )
+      .orderBy(asc(SessionMessageTable.seq))
+      .all()
+      .pipe(Effect.orDie)
+    expect(kinds.map((row) => row.notice)).toEqual(["output-escalation"])
+  })
+
+  // §2a step 5 under a spent cost limit: a cut-off below the cap whose drain stopped before it ran what follows one runs
+  // that first, and fails at the limit it reaches before the recovered drain's first boundary, as its drain failed the
+  // step. The steer pending at the restart is left to the one wake after that terminal (P11), whose busy period
+  // delivers it, as the live doorbell that admitted it would have, and fails at the same spent limit. Mutation: go on
+  // past that limit (the recovered drain delivers the steer itself and fails, and no second busy period runs).
+  scenario("a restart fails a cut-off its drain had not resumed at the limit it reached before delivering a steer", function* (s) {
+    yield* s.llm.always(TestLLM.text("Answered", "after-restart-cut-limit"))
+    yield* work(s, sessionID, { maxCost: Money.USD.make(0.01) })
+    yield* response(s, sessionID, { ended: "length" })
+    yield* s.session.prompt({ sessionID, text: "Steered", resume: false })
+
+    expect((yield* restarted(s)).map(limitOf)).toEqual(["limit.cost", "limit.cost"])
+    expect(s.requests).toHaveLength(0)
+    expect(yield* SessionInbox.list(s.db, sessionID)).toEqual([])
   })
 
   // §5a L8: a background subagent that the start resumes enters where its own stopped drain stood, so one whose turn

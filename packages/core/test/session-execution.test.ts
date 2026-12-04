@@ -1207,9 +1207,11 @@ describe("SessionRestart background recovery", () => {
   // lost the wake that admitted it, with the stopped process; the start wakes the Session once after that terminal, so
   // a successor busy period answers it. Forced: the queued prompt is admitted inside the terminal's own commit, the
   // transaction that releases the claim, so it is pending the moment the terminal is visible and no doorbell of the
-  // recovered busy period can see it. Mutation: drop the wake after the terminal (the successor never drains). Control:
-  // a recovered busy period that a person interrupts leaves its input parked, as any interruption does.
-  for (const ending of ["fails at its limit", "is interrupted by a person"] as const)
+  // recovered busy period can see it. Mutation: drop the wake after the terminal (the successor never drains). Controls:
+  // a recovered busy period that a person interrupts leaves its input parked, as any interruption does; one that
+  // succeeds leaves it parked too (mutation: wake after any terminal that is not an interruption); and one that fails
+  // with nothing pending is not woken (mutation: wake after a failure whatever is pending).
+  for (const ending of ["fails at its limit", "is interrupted by a person", "succeeds", "fails with nothing pending"] as const)
     it.effect(`input pending after a recovered busy period that ${ending} ${ending === "fails at its limit" ? "is woken once" : "stays parked"}`, () =>
       Effect.gen(function* () {
         const database = yield* Database.Service
@@ -1224,7 +1226,10 @@ describe("SessionRestart background recovery", () => {
         // The terminal's commit releases the claim; the prompt is admitted in that same transaction.
         const admitting = SessionStore.Service.of({
           ...store,
-          release: (id) => store.release(id).pipe(Effect.andThen(seedInbox(database, id, ["queue"]))),
+          release: (id) =>
+            store
+              .release(id)
+              .pipe(Effect.andThen(ending === "fails with nothing pending" ? Effect.void : seedInbox(database, id, ["queue"]))),
         })
         const context = yield* buildExecution(
           scope,
@@ -1236,6 +1241,7 @@ describe("SessionRestart background recovery", () => {
                 yield* Deferred.succeed(running, undefined)
                 return yield* Effect.never
               }
+              if (ending === "succeeds") return
               return yield* new StepFailedError({ error: { type: "limit.steps", message: "The turn reached its limit." } })
             }),
           undefined,
@@ -1254,11 +1260,18 @@ describe("SessionRestart background recovery", () => {
           ])
           return
         }
-        yield* Deferred.await(running)
-        yield* execution.interrupt(sessionID, { reason: "user", awaitSettlement: true })
+        if (ending === "is interrupted by a person") {
+          yield* Deferred.await(running)
+          yield* execution.interrupt(sessionID, { reason: "user", awaitSettlement: true })
+        }
+        while (drained.length === 0) yield* Effect.yieldNow
+        yield* execution.awaitIdle(sessionID)
+        // The start's fiber resumes with this one when the busy period ends: one yield lets it decide, and a wake it
+        // rang starts a busy period that the second wait waits out.
+        yield* Effect.yieldNow
         yield* execution.awaitIdle(sessionID)
         expect(drained).toEqual([{ force: true, recover: true }])
-        expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(1)
+        expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(ending === "fails with nothing pending" ? 0 : 1)
       }),
     )
 

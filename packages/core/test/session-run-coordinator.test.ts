@@ -473,6 +473,51 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  // clients-ux-26 §2a step 5: a recovery that meets a stopping execution waits out its cleanup and starts the fresh
+  // execution as a recovery, while a recovery that joins a running execution tells none of its drains. Forced: the
+  // recovery is asked while the first execution's interruption cleanup is held open. Mutation: retry the stopping
+  // execution's run without its options (the fresh drain reads `recover: false`).
+  it.effect("a recovery asked during interruption cleanup starts its execution as a recovery", () =>
+    Effect.gen(function* () {
+      const firstStarted = yield* Deferred.make<void>()
+      const cleanupStarted = yield* Deferred.make<void>()
+      const cleanupGate = yield* Deferred.make<void>()
+      const drains: Array<{ readonly force: boolean; readonly recover: boolean }> = []
+      const coordinator = yield* SessionRunCoordinator.make<string, never>({
+        drain: (_key, force, _scope, recover) => {
+          drains.push({ force, recover })
+          return drains.length === 1
+            ? Deferred.succeed(firstStarted, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(cleanupGate))),
+                ),
+              )
+            : Effect.void
+        },
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(firstStarted)
+      // The control: joining the running execution tells it nothing.
+      const joined = yield* coordinator.run("session", { recover: true }).pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      const interrupt = yield* coordinator.interrupt("session").pipe(Effect.forkChild)
+      yield* Deferred.await(cleanupStarted)
+      const recovered = yield* coordinator.run("session", { recover: true }).pipe(Effect.forkChild)
+      // The recovery meets the stopping execution before its cleanup ends.
+      yield* Effect.yieldNow
+      expect(yield* coordinator.isActive("session")).toBeTrue()
+      yield* Deferred.succeed(cleanupGate, undefined)
+      yield* Effect.all([Fiber.join(interrupt), Fiber.join(recovered), Fiber.await(joined)])
+
+      expect(drains).toEqual([
+        { force: false, recover: false },
+        { force: true, recover: true },
+      ])
+    }),
+  )
+
   it.effect("starts one follow-up when a wake races with failure", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>()
