@@ -96,9 +96,8 @@ describe("WorkingDirectories.current", () => {
         directoriesDocument("flag", [folder("user-a"), folder("link-to-b"), folder("flag-dir")]),
         directoriesDocument("managed", [folder("managed")]),
       ])
-      const expected = yield* Effect.forEach(
-        names,
-        (name) => real(folder(name)).pipe(Effect.map((resolved) => [folder(name), resolved, "config"])),
+      const expected = yield* Effect.forEach(names, (name) =>
+        real(folder(name)).pipe(Effect.map((resolved) => [folder(name), resolved, "config"])),
       )
       expect(result.directories.map((item): string[] => [item.folder, item.real, item.source])).toEqual(expected)
     }),
@@ -119,7 +118,9 @@ describe("WorkingDirectories.current", () => {
         await link(loop, path.join(l.root, "loop-b"))
       })
       const result = yield* current(l, [directoriesDocument("user", [missing, file, loop, l.working])])
-      expect(result.directories.map((item): string[] => [item.folder, item.real])).toEqual([[l.working, yield* real(l.working)]])
+      expect(result.directories.map((item): string[] => [item.folder, item.real])).toEqual([
+        [l.working, yield* real(l.working)],
+      ])
       expect({
         missing: naming(result.lines, missing),
         file: naming(result.lines, file),
@@ -160,9 +161,9 @@ describe("the folder question in a working directory", () => {
         sibling: "ask",
       })
 
-      // The working directory itself written as `~/...`, relative to the session folder, and as Git Bash writes it, each
-      // spelling in a config of its own, so no other entry names the folder for it. Mutation: read a relative entry from
-      // the server process's folder (the relative row asks).
+      // The working directory itself written as `~/...`, relative to the session folder, and as Git Bash and WSL write
+      // it, each spelling in a config of its own, so no other entry names the folder for it. Mutation: read a relative
+      // entry from the server process's folder (the relative row asks).
       const decide = (entry: string) =>
         Effect.gen(function* () {
           yield* seed(l)
@@ -175,11 +176,16 @@ describe("the folder question in a working directory", () => {
       expect({
         tilde: yield* decide(tilde(home)),
         relative: yield* decide(path.join("..", "working")),
-        ...(win ? { gitBash: yield* decide(gitBash(l.working)) } : {}),
+        ...(win ? { gitBash: yield* decide(gitBash(l.working)), wsl: yield* decide(wsl(l.working)) } : {}),
       }).toEqual({
         tilde: { home: "allow", working: "ask", sibling: "ask" },
         relative: { home: "ask", working: "allow", sibling: "ask" },
-        ...(win ? { gitBash: { home: "ask", working: "allow", sibling: "ask" } } : {}),
+        ...(win
+          ? {
+              gitBash: { home: "ask", working: "allow", sibling: "ask" },
+              wsl: { home: "ask", working: "allow", sibling: "ask" },
+            }
+          : {}),
       })
     }),
   )
@@ -270,6 +276,94 @@ describe("the folder question in a working directory", () => {
       expect(plain).toEqual({ working: "allow", wx: "allow" })
     }),
   )
+
+  // T9, added by fix round 1 of permissions-6-p1 (class 4). Outside Windows a folder's name may hold `*`, `?` or `\`,
+  // which the placed allow reads as wildcards or a separator, so the refusal reads the entry as it resolves from the
+  // session folder and where it really leads, not only as written. Each row's folder is refused, and the folder beside
+  // it that the misread allow would reach is still asked about; the control rows, with plain names, are allowed.
+  // Mutations: check only the entry as written (the relative rows' siblings allow); drop the check of the real folder
+  // (the link rows' siblings allow); drop the `\` (the backslash rows' siblings allow).
+  it.live("refuses an entry that resolves or leads to a name the placed allow would misread", () =>
+    Effect.gen(function* () {
+      if (win) return
+      const l = yield* layout
+      const at = (...parts: string[]) => path.join(l.root, ...parts)
+      // How each entry is found: from a session folder, or through a link that `entry` names.
+      const rows = {
+        "relative, session folder with *": {
+          session: at("p*", "proj"),
+          entry: "../shared",
+          folder: at("p*", "shared"),
+          sibling: at("pX", "shared"),
+        },
+        "relative, session folder with \\": {
+          session: at("b\\c", "proj"),
+          entry: "../shared",
+          folder: at("b\\c", "shared"),
+          sibling: at("b", "c", "shared"),
+        },
+        "link to a folder with ?": { link: at("to-wq"), entry: at("to-wq"), folder: at("w?"), sibling: at("wx") },
+        "link to a folder with \\": {
+          link: at("to-de"),
+          entry: at("to-de"),
+          folder: at("d\\e"),
+          sibling: at("d", "e"),
+        },
+        "control, relative": {
+          session: at("plain", "proj"),
+          entry: "../shared",
+          folder: at("plain", "shared"),
+          sibling: at("plainX", "shared"),
+        },
+        "control, link": { link: at("to-plain"), entry: at("to-plain"), folder: at("wplain"), sibling: at("wplainX") },
+      }
+      yield* Effect.promise(() =>
+        Promise.all(
+          Object.values(rows).map(async (row) => {
+            await Promise.all([row.folder, row.sibling].map((folder) => fs.mkdir(folder, { recursive: true })))
+            await Promise.all([row.folder, row.sibling].map((folder) => fs.writeFile(path.join(folder, "a.txt"), "a")))
+            if ("session" in row) await fs.mkdir(row.session, { recursive: true })
+            if ("link" in row) await link(row.folder, row.link)
+          }),
+        ),
+      )
+      const decided = yield* Effect.forEach(Object.entries(rows), ([name, row]) =>
+        Effect.gen(function* () {
+          yield* seed(l)
+          return [
+            name,
+            {
+              folder: yield* answer(path.join(row.folder, "a.txt")),
+              sibling: yield* answer(path.join(row.sibling, "a.txt")),
+            },
+          ] as const
+        }).pipe(
+          provide(
+            l,
+            [directoriesDocument("user", [row.entry])],
+            "session" in row
+              ? [
+                  Location.node.replace(
+                    Layer.succeed(
+                      Location.Service,
+                      Location.Service.of(location({ directory: AbsolutePath.make(row.session) })),
+                    ),
+                  ),
+                ]
+              : [],
+          ),
+        ),
+      )
+      expect(Object.fromEntries(decided)).toEqual({
+        "relative, session folder with *": { folder: "ask", sibling: "ask" },
+        "relative, session folder with \\": { folder: "ask", sibling: "ask" },
+        "link to a folder with ?": { folder: "ask", sibling: "ask" },
+        "link to a folder with \\": { folder: "ask", sibling: "ask" },
+        "control, relative": { folder: "allow", sibling: "ask" },
+        "control, link": { folder: "allow", sibling: "ask" },
+      })
+    }),
+  )
 })
 
 // T4's forced row: a config change that lands while a request is being decided. The request is held where Permission
@@ -289,7 +383,10 @@ describe("a config change while a request is decided", () => {
           await fs.writeFile(path.join(folder, "x.txt"), "x")
         }
       })
-      const state: { entries: Entry[]; hold?: { readonly entered: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> } } = {
+      const state: {
+        entries: Entry[]
+        hold?: { readonly entered: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+      } = {
         entries: [directoriesDocument("user", [a])],
       }
       const config = Layer.effect(
@@ -339,11 +436,7 @@ describe("a config change while a request is decided", () => {
         const during = yield* Fiber.join(held)
         const after = { a: yield* answer(path.join(a, "x.txt")), b: yield* answer(path.join(b, "x.txt")) }
         return { before, during, after }
-      }).pipe(
-        Effect.provide(
-          AppNodeBuilder.build(LayerNode.group(nodes), [...replacements(l, [], config), reader]),
-        ),
-      )
+      }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group(nodes), [...replacements(l, [], config), reader])))
       expect(decided).toEqual({
         before: { a: "allow", b: "ask" },
         during: "ask",
@@ -431,9 +524,9 @@ describe("WorkingDirectories entries and contains", () => {
       })
       const result = yield* current(l, [directoriesDocument("user", [loop, l.working])])
       expect(result.directories.map((item): string => item.folder)).toEqual([l.working])
-      expect(
-        result.lines.filter((line) => line.text.includes("links do not end")).map((line) => line.level),
-      ).toEqual(["Warn"])
+      expect(result.lines.filter((line) => line.text.includes("links do not end")).map((line) => line.level)).toEqual([
+        "Warn",
+      ])
     }),
   )
 
@@ -465,7 +558,6 @@ describe("WorkingDirectories entries and contains", () => {
       expect(result.value.map((item): string => item.folder)).toEqual([l.working])
     }),
   )
-
 
   // The set is made once for a reading of the config, so a bad entry is logged once however many checks read it, and it
   // is made again when the config's entries change. Mutation: make the set at every check (the file is logged three

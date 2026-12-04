@@ -192,18 +192,20 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   could name one could add the home folder (class 8). Trust-first reads no document of an untrusted folder, and
   `ConfigTrust` classifies the key `withhold("permissions")` for any document it sanitizes; a foreign settings file's
   `additionalDirectories` arrives as the key in that file's own document, with its scope, which is what trust decides
-  on. Each entry's spelling is checked before the disk is read: a share or device spelling and
-  a name with `*` or `?` are refused; then the entry is followed with `ProjectTrust.leads`, and one whose links do not
-  end or lead to a share is refused unopened (class 4). A missing folder is skipped with a debug line, a file with a
-  warning, and one bad entry costs only itself (class 7). `Permission` places an allow for each working directory, as
+  on. Each entry's spelling, as written and as it resolves from the session folder, is checked before the disk is read:
+  a share or device spelling and a name with `*` or `?` (outside Windows also `\`, which the placed allow reads as a
+  separator) are refused; then the entry is followed with `ProjectTrust.leads`, and one whose links do not end, lead to a
+  share or lead to a folder whose name holds one of those characters is refused (class 4). A missing folder is skipped
+  with a debug line, a file with a warning, and one bad entry costs only itself (class 7). `Permission` places an allow for each working directory, as
   named and as it really is, which decides a place only when every lead of it is in the real folder, so a link inside
   one that points out is asked about where it leads; the allows are Orbit's own, so they never decide where a link of an
   untrusted project leads out to, and they sit before the person's rules, so a deny or ask of theirs inside one still
   decides. Proof: "additional_directories under workspace trust" in `test/config/config-trust.test.ts` (T1),
   "maps additionalDirectories to additional_directories with the file's scope" in `packages/compat/test/settings.test.ts`
   (T3), `test/working-directories.test.ts` (T4, T6, T8, T9, T18 and the builder rows),
-  `test/permission-working-directories.test.ts` (T7, T10), `test/shell-guard-working-directories.test.ts` (T11) and
-  "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
+  `test/permission-working-directories.test.ts` (T7, T10, the linked entry and the Explore row),
+  `test/shell-guard-working-directories.test.ts` (T11), "recovers list items for additional_directories" in
+  `test/config/normalization.test.ts` and "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
   each command, so none is started while the folder is untrusted. The provider answers an empty branch, status and

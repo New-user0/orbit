@@ -33,20 +33,17 @@ export interface Interface {
    * The working directories of `sessionID`: every scope's entries, in the config's order, each real folder once with
    * the first spelling that names it. The set is made once for each reading of the config, and again after it changes,
    * so one bad entry is logged once, not at every check. An entry is skipped, with one log line, when it is a share or
-   * device spelling or holds `*` or `?` (both before anything reads the disk), when its links do not end or lead to a
-   * share, when it is not there (a debug line), or when it is not a folder; one inside the session folder or the
-   * project's worktree is left out with no line, since it adds nothing (class 7).
+   * device spelling or its name holds `*` or `?` (outside Windows also `\`), as written or as it resolves from the
+   * session folder (both before anything reads the disk), when its links do not end or lead to a share or to a folder
+   * whose name holds one of those, when it is not there (a debug line), or when it is not a folder; one inside the
+   * session folder or the project's worktree is left out with no line, since it adds nothing (class 7).
    */
   readonly current: (sessionID: SessionSchema.ID) => Effect.Effect<readonly Directory[]>
   /**
    * Whether `place` is in a working directory of `sessionID`, by the folder's name or where it really is, and every
    * place in `leads` (where `place` really leads, as `ProjectTrust.leads` gives it) is in a real working directory.
    */
-  readonly contains: (
-    sessionID: SessionSchema.ID,
-    place: string,
-    leads: readonly string[],
-  ) => Effect.Effect<boolean>
+  readonly contains: (sessionID: SessionSchema.ID, place: string, leads: readonly string[]) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/WorkingDirectories") {}
@@ -70,20 +67,21 @@ const layer = Layer.effect(
     const lock = Semaphore.makeUnsafe(1)
     const made: { last?: { readonly entries: readonly Entry[]; readonly set: readonly Directory[] } } = {}
 
-    // One entry as a working directory, or none. Its spelling is checked before anything reads the disk: a share or a
-    // device path connects when it is read (class 4), and a name with `*` or `?` would be a wildcard in the placed allow.
+    // One entry as a working directory, or none. Its spelling, as written and as it resolves from the session folder or
+    // the home folder, is checked before anything reads the disk (`unplaceable`), and where it really is after.
     const directory = Effect.fnUntraced(function* (entry: string) {
-      if (process.platform === "win32" && LinkShare.isShare(entry))
-        return yield* skip("warning", "it is a network share or device path", { entry })
-      if (/[*?]/.test(entry)) return yield* skip("warning", 'its name holds "*" or "?"', { entry })
       const folder = FSUtil.resolveNamed(location.directory, entry, Global.Path.home)
       if (folder === undefined)
         return yield* skip("warning", "its name holds a null byte or is relative to another drive", { entry })
+      const named = unplaceable(entry) ?? unplaceable(folder)
+      if (named !== undefined) return yield* skip("warning", `it is ${named}`, { entry, folder })
       const leads = yield* trust.leads(folder)
       if (LinkShare.isUnresolved(leads)) return yield* skip("warning", "its links do not end", { entry, folder })
       if (process.platform === "win32" && LinkShare.isShare(leads))
         return yield* skip("warning", "it leads to a network share", { entry, folder })
       const real = FSUtil.normalizePath(leads)
+      const led = unplaceable(real)
+      if (led !== undefined) return yield* skip("warning", `it leads to ${led}`, { entry, folder, real })
       const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => undefined))
       if (info === undefined) return yield* skip("debug", "it is not there", { entry, folder })
       if (info.type !== "Directory") return yield* skip("warning", "it is not a folder", { entry, folder })
@@ -142,6 +140,16 @@ const skip = (level: "debug" | "warning", reason: string, detail: Record<string,
   (level === "debug" ? Effect.logDebug : Effect.logWarning)(`working directory skipped: ${reason}`, detail).pipe(
     Effect.as([]),
   )
+
+// Why a spelling of a working directory cannot be placed, or undefined. A share or a device path connects when it is
+// read (class 4). The placed allow is a wildcard rule (`Wildcard.match`), which reads `*` and `?` as wildcards and,
+// outside Windows, a `\` as a separator, so a folder named with one would allow folders beside it.
+const unplaceable = (name: string) => {
+  if (process.platform === "win32" && LinkShare.isShare(name)) return "a network share or device path"
+  if (/[*?]/.test(name) || (process.platform !== "win32" && name.includes("\\")))
+    return 'a name holding "*", "?" or, outside Windows, "\\"'
+  return undefined
+}
 
 // Two real paths name the same place, as the platform compares them (case on Windows).
 const same = (a: string, b: string) => FSUtil.contains(a, b) && FSUtil.contains(b, a)

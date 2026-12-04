@@ -953,8 +953,8 @@ without asking about the folder. Before, every place outside the session folder 
 session folder; the lists of every config level are combined, and another product's settings file adds the
 `additionalDirectories` of its permissions block. Your own deny and ask rules for a place inside one still decide, and
 a link inside one that leads elsewhere, including one that leads nowhere, is asked about where it leads. A network
-share or device path, a name with `*` or `?`, a folder that is not there and a file are left out, each with one log
-line. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
+share or device path, a name with `*` or `?` (outside Windows also `\`), as written, as it resolves or where its links
+lead, a folder that is not there and a file are left out, each with one log line. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
 
 **Affects:** people who approve the same outside folder in every session, and code built on `@orbit/core` that counts
 the rules of an agent: each agent now has one more `external_directory` allow of Orbit's own, which decides nothing
