@@ -442,9 +442,37 @@ describe("ManagedSettings.read", () => {
 })
 
 const secured = process.platform !== "win32" && process.getuid?.() !== 0
-// icacls by its full path: a bare name is looked for in the working folder first on Windows (class 10).
-const icacls = (...args: string[]) =>
-  runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), ...args])
+// Replaces the access list of `file` with the one that `sddl` describes, through advapi32 in this process. It is not
+// set by an icacls child: on a loaded Windows runner (run 47176724257, core 1/3) the row's two icacls children and its
+// whoami took it past its 5 s limit with one of them still running.
+const accessList = (file: string, sddl: string) =>
+  Effect.sync(() => {
+    const advapi32 = dlopen("advapi32.dll", {
+      ConvertStringSecurityDescriptorToSecurityDescriptorW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      SetFileSecurityW: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+    })
+    const kernel32 = dlopen("kernel32.dll", { LocalFree: { args: [FFIType.ptr], returns: FFIType.ptr } })
+    const descriptor = new BigUint64Array(1)
+    // SDDL_REVISION_1; the descriptor is allocated with LocalAlloc.
+    const converted =
+      advapi32.symbols.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        Buffer.from(`${sddl}\0`, "utf16le"),
+        1,
+        descriptor,
+        null,
+      ) !== 0
+    // DACL_SECURITY_INFORMATION
+    const set =
+      converted &&
+      advapi32.symbols.SetFileSecurityW(Buffer.from(`${file}\0`, "utf16le"), 4, descriptor[0]) !== 0
+    if (converted) kernel32.symbols.LocalFree(descriptor[0])
+    advapi32.close()
+    kernel32.close()
+    if (!set) throw new Error(`Could not set the access list of ${file} to ${sddl}`)
+  })
 // Locks the whole of `file` through a handle of this process until the scope ends. Windows checks a byte-range lock on
 // every read through any other handle, this process's own included, whatever the account and however the reader opened
 // the file, so no reader gets the file's bytes while it is held. It is taken in this process, not by a PowerShell child
@@ -486,8 +514,10 @@ const lock = (file: string) =>
       }),
   )
 // Whether this account's backup privilege is enabled, which lets it open a file past an access list that denies it.
-// The GitHub Windows runner's account has it enabled; a developer's account does not.
-const backup = async () =>
+// The GitHub Windows runner's account has it enabled; a developer's account does not. It is read once, as the file
+// loads, so that whoami starts outside the limit of the row.
+const privileged =
+  process.platform === "win32" &&
   (await runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), "/priv"])).stdout
     .toString()
     .split(/\r?\n/)
@@ -550,15 +580,17 @@ describe("ManagedSettings.read unreadable input", () => {
               Effect.map((outcome) => expect(outcome).toBe("EBUSY read")),
             ),
           ),
+          // Everyone is denied reading the file, ahead of an entry that allows them everything; the release allows
+          // everything again, so that the temporary folder can be removed.
           Effect.andThen(
             Effect.acquireRelease(
-              Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/deny", "*S-1-1-0:(R)")),
-              () => Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/remove:d", "*S-1-1-0")),
+              accessList(path.join(directory, "managed-settings.json"), "D:(D;;FR;;;WD)(A;;FA;;;WD)"),
+              () => accessList(path.join(directory, "managed-settings.json"), "D:(A;;FA;;;WD)"),
             ),
           ),
           Effect.andThen(
-            Effect.all([attempt(path.join(directory, "managed-settings.json")), Effect.promise(backup)]).pipe(
-              Effect.map(([outcome, privileged]) =>
+            attempt(path.join(directory, "managed-settings.json")).pipe(
+              Effect.map((outcome) =>
                 // The access list refuses the open where it binds. An account with the backup privilege opens past it
                 // and meets the lock.
                 expect({ privileged, outcome }).toEqual({
@@ -606,8 +638,8 @@ describe("ManagedSettings.read unreadable input", () => {
           )
           expect(snapshot.sources.includes(row.at(tmp.path))).toBe(row.listed)
         }),
-        // The Windows row locks the file in this process and runs icacls twice and whoami before the read: at most
-        // 0.11 s in 40 local runs beside six busy loops and two test workers, so the default 5 s limit holds it.
+        // The Windows row locks the file and sets its access list in this process and starts no program: at most
+        // 0.016 s in 100 local runs beside six busy loops and two test workers, so the default 5 s limit holds it.
       ),
     )
 

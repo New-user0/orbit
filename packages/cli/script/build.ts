@@ -4,13 +4,13 @@ import { $ } from "bun"
 import { chmod, mkdir, rm } from "fs/promises"
 import path from "path"
 import { Script } from "@orbit/script"
-import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
-import type { BunPlugin } from "bun"
 import pkg from "../package.json"
 import { autoload } from "./autoload"
+import { buildExternal, buildPlugins } from "./build-plugins"
 import { managedDefine } from "./managed-define"
-import { runtimeRequires, verifyRuntimeRequires } from "./runtime-requires"
-import { verifyArtifact, verifySimulationGraph } from "./verify-artifact"
+import { verifyRuntimeRequires } from "./runtime-requires"
+import { verifyRuntimeLookups } from "./runtime-lookups"
+import { verifyArtifact, verifyExternals, verifySimulationGraph } from "./verify-artifact"
 
 const dir = path.resolve(import.meta.dirname, "..")
 const binary = "orb"
@@ -27,7 +27,6 @@ const singleFlag = process.argv.includes("--single")
 const baselineFlag = process.argv.includes("--baseline")
 const requestedTarget = process.argv.find((arg) => arg.startsWith("--target="))?.slice("--target=".length)
 const skipInstall = process.argv.includes("--skip-install")
-const solidPlugin = createSolidTransformPlugin()
 const releaseAssets = new Map<string, Promise<Map<string, string>>>()
 
 const allTargets: {
@@ -64,27 +63,7 @@ if (!targets.length) throw new Error(`Unknown build target: ${requestedTarget}`)
 
 if (!skipInstall) await $`bun install --os="*" --cpu="*" @opentui/core@${pkg.dependencies["@opentui/core"]}`
 for (const item of targets) {
-  const simulationInputs = new Set<string>()
-  const replacedRuntimeRequires = new Set<string>()
-  const simulationGraphPlugin: BunPlugin = {
-    name: "orbit-simulation-graph",
-    setup(build) {
-      build.onLoad(
-        { filter: /packages[/\\]simulation[/\\]src[/\\](frontend[/\\](simulation|server)|control-server)\.ts$/ },
-        (args) => void simulationInputs.add(args.path),
-      )
-    },
-  }
-  const parcelWatcherPackage = `@parcel/watcher-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi ?? "glibc"}` : ""}`
-  const parcelWatcherPlugin: BunPlugin = {
-    name: "parcel-watcher-binding",
-    setup(build) {
-      build.onLoad({ filter: /filesystem[/\\]watcher-binding\.ts$/ }, () => ({
-        contents: `export default () => require(${JSON.stringify(parcelWatcherPackage)})`,
-        loader: "js",
-      }))
-    },
-  }
+  const graph = buildPlugins(item)
   const target = targetName(item)
   const name = target.replace(binary, "cli")
   const executablePath = await brandRuntime(item, await compileExecutable(item))
@@ -92,13 +71,14 @@ for (const item of targets) {
   const result = await Bun.build({
     entrypoints: ["./src/index.ts"],
     tsconfig: "./tsconfig.json",
-    plugins: [solidPlugin, parcelWatcherPlugin, simulationGraphPlugin, runtimeRequires(replacedRuntimeRequires)],
-    external: ["node-gyp"],
+    plugins: graph.plugins,
+    external: buildExternal,
     format: "esm",
     minify: true,
     bytecode: true,
     sourcemap: Script.channel === "dev" || Script.channel === "local" ? "inline" : "none",
     splitting: true,
+    metafile: true,
     compile: {
       ...autoload,
       target: target.replace(binary, "bun") as Bun.Build.CompileTarget,
@@ -130,8 +110,10 @@ for (const item of targets) {
     for (const log of result.logs) console.error(log)
     process.exit(1)
   }
-  verifySimulationGraph(simulationInputs)
-  verifyRuntimeRequires(replacedRuntimeRequires)
+  verifyExternals(result.metafile!, buildExternal)
+  await verifyRuntimeLookups(result.metafile!)
+  verifySimulationGraph(graph.simulationInputs)
+  verifyRuntimeRequires(graph.replacedRuntimeRequires)
 
   await Bun.write(
     path.join(outdir, name, "package.json"),
