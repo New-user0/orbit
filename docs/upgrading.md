@@ -4692,15 +4692,17 @@ from its newest response or input (the runner's own notes and context, and a com
 
 - A turn the stop left mid-work goes on as its run would have. That is a turn whose newest response was cut off, waits
   for a retry, failed, ended with an `unknown` finish, called a tool of Orbit's, or was cut off at the output limit
-  before three resumes. Its first step delivers the steered prompts, compactions and moves that were waiting, in the
-  order they came, and the turn goes on after a compaction or a move. A queued prompt, queued synthetic message or
-  queued compaction waits until the turn ends. A reply cut off at the output limit whose note to resume it was never
-  written gets that note now, unless the turn's limit is reached.
+  before three resumes, whether or not it called a tool. Its first step delivers the steered prompts, compactions and
+  moves that were waiting, in the order they came, and the turn goes on after a compaction or a move. A queued prompt,
+  queued synthetic message or queued compaction waits until the turn ends. A reply cut off at the output limit whose
+  note to resume it was never written gets that note now, also when it called a tool, unless the turn's limit is
+  reached.
 - A prompt or a client's synthetic message not yet answered is answered, with the steered prompts that were waiting
   delivered before that request.
 - A turn whose newest response finished it gets no request for it. That is a response that ended with `stop` or an
   `error` finish and called no tool of Orbit's (a tool the provider runs does not count, also with a `tool-calls`
-  finish), one cut off at the output limit after three resumes, and one the provider blocked. The run ends the turn as
+  finish), one cut off at the output limit after three resumes (whatever tools it called), and one the provider blocked.
+  The run ends the turn as
   its run would have: it runs the checks at the end of a turn, so a turn that owes a structured answer is asked for it,
   or fails with its limit when that is spent; a turn cut off at the cap fails with its spent limit, or with
   `output.missing` when it owes an answer; and a blocked turn fails with "Provider blocked the response". A turn-end

@@ -1009,15 +1009,16 @@ const layer = Layer.effect(
     // or turn-end notice, a reminder, loaded instructions, files restored after a compaction) and the rows of a
     // compaction, a move or a switch only follow one of those, so they decide nothing. Input that is the newest such row
     // is not answered yet (Answering), and a turn with no such row has not started (NotStarted). A response is decided
-    // by the rule its drain goes on by: the step's outcome continues only after a response that called a tool of
-    // Orbit's (a provider-hosted tool runs at the provider, so it does not count), whatever its finish, and resumes one
-    // cut off at the output limit below the cap (outputRecovery, read as it stood when that response ended). So a
-    // response finished the turn when it ended with no error and called no tool of Orbit's (with `stop`, `error` with no
+    // by the rule its drain goes on by: a cut-off at the output limit is decided by the cap alone (outputRecovery, read
+    // as it stood when that response ended), as afterOutputLimit decides it: below the cap the reply is resumed, and at
+    // the cap the turn ends, whatever tools it called. Any other response continues only after it called a tool of
+    // Orbit's (a provider-hosted tool runs at the provider, so it does not count), whatever its finish. So a response
+    // finished the turn when it ended with no error and called no tool of Orbit's (with `stop`, `error` with no
     // failure, or `tool-calls` for a provider's tools alone), when the provider blocked it, or when it was cut off at the
-    // output limit at the cap, however long before the stop it ended. Every other response is mid-work: one with no end
-    // (cut off, or waiting for a retry), one that failed (its drain retries or continues it), one whose finish is
-    // `unknown` (an incomplete stream, which its step continues), one that called a tool of Orbit's, and one cut off at
-    // the output limit below the cap.
+    // output limit at the cap, with or without a tool part, however long before the stop it ended. Every other response
+    // is mid-work: one with no end (cut off, or waiting for a retry), one that failed (its drain retries or continues
+    // it), one whose finish is `unknown` (an incomplete stream, which its step continues), one that called a tool of
+    // Orbit's, and one cut off at the output limit below the cap (`cut`, with or without a tool part).
     // The settle has ended every response the stop cut off by then, as its drain would have. Rows after `until` are the
     // recovered drain's own and are not read.
     const turnState = Effect.fnUntraced(function* (
@@ -1060,13 +1061,14 @@ const layer = Layer.effect(
         message.finish === "unknown"
       )
         return { _tag: "MidWork" as const }
+      // The cap is read before the tool rule: at the cap the drain ends the turn whatever the response called
+      // (afterOutputLimit), and below it the drain resumes the reply whether or not it called a tool.
+      if (message.finish === "length")
+        return (yield* outputRecovery(db, sessionID, newest.seq)).streak < MAX_OUTPUT_RECOVERIES
+          ? { _tag: "MidWork" as const, cut: { id: message.id, seq: newest.seq } }
+          : finished
       if (message.content.some((part) => part.type === "tool" && part.executed !== true))
         return { _tag: "MidWork" as const }
-      if (
-        message.finish === "length" &&
-        (yield* outputRecovery(db, sessionID, newest.seq)).streak < MAX_OUTPUT_RECOVERIES
-      )
-        return { _tag: "MidWork" as const, cut: { id: message.id, seq: newest.seq } }
       return finished
     })
 

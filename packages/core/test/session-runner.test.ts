@@ -14967,6 +14967,7 @@ describe("clients-ux-26 part 1 the restart notice", () => {
       ...events,
     )
   const orbitCall = TestLLM.tool("call-live", "echo", { text: "x" })
+  const liveCall = LLMEvent.toolCall({ id: "call-live", name: "echo", input: { text: "x" } })
   const providerCall = hostedCall("hosted-live", "query")
   // A turn left mid-work after a step: the live drain whose response called a tool of Orbit's goes on with the turn.
   const midWork = (before: History = work): Oracle => ({ live: { before, last: orbitCall } })
@@ -15027,6 +15028,8 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     readonly every?: true
     // The history holds a step of the turn, so a limit of one step is spent at the restart point.
     readonly stepped?: true
+    // The resume notices the restarted Session holds once its busy periods end, by expectation (as `nothing` keys it).
+    readonly resumes?: Record<"spent" | "free", number>
     readonly history: History
     readonly oracle: Oracle | ((items: Pending) => Oracle)
   }> = [
@@ -15191,13 +15194,44 @@ describe("clients-ux-26 part 1 the restart notice", () => {
         work(s, session, turn).pipe(Effect.andThen(response(s, session, { streamed: "content-filter" }))),
       oracle: { live: { before: work, last: text("content-filter") } },
     },
+    // A cut-off at the output limit is decided by the cap alone, as the drain decides it: at the cap the turn ends
+    // whatever the response called, ended or ended by the settle (streamed), and below it the reply is resumed, tool
+    // part or not, with the resume notice the stopped drain had not written yet.
     {
       name: "a step cut off at the output limit after three resumes",
       stepped: true,
       kind: "cap",
+      resumes: { spent: 3, free: 3 },
       history: (s, session, turn) =>
         resumes(3)(s, session, turn).pipe(Effect.andThen(response(s, session, { ended: "length" }))),
       oracle: { live: { before: resumes(3), last: text("length") } },
+    },
+    {
+      name: "a step whose stream ended at the output limit after three resumes",
+      stepped: true,
+      kind: "cap",
+      resumes: { spent: 3, free: 3 },
+      history: (s, session, turn) =>
+        resumes(3)(s, session, turn).pipe(Effect.andThen(response(s, session, { streamed: "length" }))),
+      oracle: { live: { before: resumes(3), last: text("length") } },
+    },
+    {
+      name: "a step that called a tool of Orbit's, cut off at the output limit after three resumes",
+      stepped: true,
+      kind: "cap",
+      resumes: { spent: 3, free: 3 },
+      history: (s, session, turn) =>
+        resumes(3)(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", ended: "length" }))),
+      oracle: { live: { before: resumes(3), last: text("length", liveCall) } },
+    },
+    {
+      name: "a step that called a tool of Orbit's whose stream ended at the output limit after three resumes",
+      stepped: true,
+      kind: "cap",
+      resumes: { spent: 3, free: 3 },
+      history: (s, session, turn) =>
+        resumes(3)(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", streamed: "length" }))),
+      oracle: { live: { before: resumes(3), last: text("length", liveCall) } },
     },
     {
       name: "a step cut off mid-stream",
@@ -15239,8 +15273,36 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     {
       name: "a step cut off at the output limit before its resume notice",
       kind: "mid",
+      resumes: { spent: 1, free: 1 },
       history: (s, session, turn) => work(s, session, turn).pipe(Effect.andThen(response(s, session, { ended: "length" }))),
       oracle: { wake: pendingWork },
+    },
+    {
+      name: "a step whose stream ended at the output limit",
+      kind: "mid",
+      resumes: { spent: 1, free: 1 },
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { streamed: "length" }))),
+      oracle: { wake: pendingWork },
+    },
+    // A cut-off with a tool part is a step, so a spent step limit ends its turn before the resume notice.
+    {
+      name: "a step that called a tool of Orbit's, cut off at the output limit before its resume notice",
+      stepped: true,
+      kind: "mid",
+      resumes: { spent: 0, free: 1 },
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", ended: "length" }))),
+      oracle: { live: { before: work, last: text("length", liveCall) } },
+    },
+    {
+      name: "a step that called a tool of Orbit's whose stream ended at the output limit",
+      stepped: true,
+      kind: "mid",
+      resumes: { spent: 0, free: 1 },
+      history: (s, session, turn) =>
+        work(s, session, turn).pipe(Effect.andThen(response(s, session, { tool: "orbit", streamed: "length" }))),
+      oracle: { live: { before: work, last: text("length", liveCall) } },
     },
     {
       name: "a step cut off at the output limit after two resumes, with its resume notice",
@@ -15311,6 +15373,23 @@ describe("clients-ux-26 part 1 the restart notice", () => {
   ]
   const some: ReadonlyArray<Pending> = [[], ["steer"], ["fresh"]]
   const named = (items: Pending) => (items.length === 0 ? "nothing" : items.join(" then "))
+  // The resume notices of the Session's output-limit cut-offs, a client's synthetic message aside.
+  const resumeNotices = (s: Scenario, session: Session.ID) =>
+    s.db
+      .select({ seq: SessionMessageTable.seq })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          eq(SessionMessageTable.session_id, session),
+          eq(SessionMessageTable.type, "synthetic"),
+          sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice') = 'output-limit'`,
+        ),
+      )
+      .all()
+      .pipe(
+        Effect.orDie,
+        Effect.map((rows) => rows.length),
+      )
 
   for (const state of states)
     for (const items of state.every ? every : some)
@@ -15336,11 +15415,13 @@ describe("clients-ux-26 part 1 the restart notice", () => {
               told: undefined,
               notices: undefined,
             })
+            const key = turn.expected === "spent" && state.stepped ? "spent" : "free"
             if (items.length === 0) {
-              const expected = nothing[state.kind][turn.expected === "spent" && state.stepped ? "spent" : "free"]
+              const expected = nothing[state.kind][key]
               expect(restart.requests).toHaveLength(expected.requests)
               expect(restart.failures).toEqual([...expected.failures])
             }
+            if (state.resumes) expect(yield* resumeNotices(s, sessionID)).toBe(state.resumes[key])
             // A told turn carries the notice on every request; the others on none.
             const told = state.kind === "mid"
             expect(restart.told).toEqual(restart.told.map(() => told))
