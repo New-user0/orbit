@@ -5553,15 +5553,18 @@ Other files in those folders, such as `trace`, still read.
 
 **What to do:** Read them with a bounded shell command instead, such as `timeout 5 cat /sys/kernel/tracing/trace_pipe`.
 
-### A Read that is stopped before it returns does not count for the "unchanged" note
+### A Read whose result is dropped does not count for the "unchanged" note
 
 A repeat read of an unchanged range is answered with a short "unchanged since your last read" note. A read now
-remembers what it showed only as its last step, after the instruction files near the file are loaded. A read that was
-stopped before that point, for example because you sent a message while it was loading them, gave the model nothing,
-and it used to leave the note armed, so the next identical read got the note instead of the text. That read now returns
-the text.
+remembers what it showed only as its last step, after the instruction files near the file are loaded, and that memory
+is taken back when the read's result never reaches the model. A read stopped while it loads those files, because you
+sent a message, remembers nothing. A read that finished but whose result was dropped while an `execute.after` hook ran
+after it (a configured PostToolUse command, for example), because you sent a message, a call beside it failed and
+cancelled it, or you stopped the turn, has its memory taken back. Either way the read gave the model nothing, and it
+used to leave the note armed, so the next identical read got the note instead of the text. That read now returns the
+text.
 
-**Affects:** people who steer a running turn while it reads files.
+**Affects:** people who steer or stop a running turn while it reads files, most often with hooks that run after Read.
 
 **What to do:** Nothing.
 
