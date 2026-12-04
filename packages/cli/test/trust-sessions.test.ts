@@ -819,6 +819,25 @@ test("the refusal for the folder that holds the file names that folder to trust 
   expect(hidden).toContain(`${path.join("flows", "a")}\\x1b[8m.ts`)
 })
 
+// FU-M2-089 (classes 3 and 9), in this process: a refused folder that is not the one the command started in gets the
+// command that names it, and a name no quoting makes safe gets the words to type, in both refusals that name a folder.
+test("the advice for a refused folder elsewhere names it, or says what to type when no quoting makes its name safe", () => {
+  const status = { directory: outer, trusted: false, persistent: true, withheld: [] } satisfies TrustStatus
+  expect(refusal(status, undefined, undefined, undefined, repo)).toContain(`for good with \`orb trust ${quoted(outer)}\`,`)
+  // The control: the folder the command started in keeps the bare command.
+  expect(refusal(status, undefined, undefined, undefined, outer)).toContain("for good with `orb trust`,")
+
+  const unsafe = path.join(outer, process.platform === "win32" ? "a-$(whoami)-%USERNAME%" : "a-\u001b]0;owned\u0007")
+  expect(quoted(unsafe)).toBeUndefined()
+  const words = "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
+  const refused = refusal({ ...status, directory: unsafe }, undefined, undefined, undefined, repo)
+  expect(refused).toContain(`for good ${words},`)
+  expect(refused).not.toMatch(/`orb trust [^`]+`/)
+  const held = holderRefusal({ ...status, directory: unsafe }, path.join(unsafe, "plan.ts"))
+  expect(held).toContain(`for good ${words},`)
+  expect(held).not.toMatch(/`orb trust [^`]+`/)
+})
+
 // trust-first: a command that would only start work in the folder, such as `orb run` with no file of its own, stops in a
 // folder that is not trusted, or that an older server cannot answer for, and says why the folder itself is what matters.
 test("a command that brings nothing of its own is stopped by the folder itself, and says that nothing there is read until it is trusted", () => {

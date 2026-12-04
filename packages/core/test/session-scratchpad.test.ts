@@ -629,6 +629,24 @@ describe("removing the folder with its session", () => {
     }),
   )
 
+  // Class 7: a folder on the way that cannot be looked at is not taken for a missing one. With a file where a folder on
+  // the way to the temporary folder should be, POSIX says so with ENOTDIR and the check fails; Windows reports the path
+  // missing, which leaves nothing under it to remove.
+  it.live("a folder on the way that cannot be looked at is not taken for a missing one", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "in-the-way")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const checked = yield* Effect.promise(() =>
+        SessionScratchpad.foreignFolder(path.join(file, "tmp")).then(
+          (folder) => ({ folder }),
+          (error: NodeJS.ErrnoException) => ({ code: error.code }),
+        ),
+      )
+      expect(checked).toEqual(process.platform === "win32" ? { folder: undefined } : { code: "ENOTDIR" })
+    }),
+  )
+
   // A session that never made its folder leaves nothing to remove, so its deletion logs nothing. Deletions are handled
   // in order, so the warning of a link deleted after it shows that it was handled, and it is the only warning.
   it.live(
