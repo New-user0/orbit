@@ -487,9 +487,10 @@ which enforces them (see "Managed permission rules, hook limits and the bypass s
 ### Managed permission rules, hook limits and the bypass switch are enforced
 
 Managed settings now take effect. Permission checks end in a managed layer that runs in core after the plugin hooks, so
-no plugin can override it. In order of precedence: a configured deny (agent rules, session rules and every non-managed
-config) first, then the last managed rule that matches each resource, then plugin hooks, then grants and config rules,
-then the default ask. A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
+no plugin can override it. In order of precedence: a configured deny (from the agent's rules, any non-managed config
+document or the session's rules) first, then the last managed rule that matches each resource, then plugin hooks, then
+an ask that a configured rule wrote, then grants and config allows, then the default ask (see "Deny and ask rules hold
+across documents, sessions and saved approvals" under Permissions). A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
 `managed.organization` is unset); a managed `ask` downgrades a config allow, a grant or a hook allow; a managed `allow`
 upgrades only the default asks: the one no rule spoke to and every agent's built-in `external_directory` ask for a place outside the project, also when it reaches a link's folder through the real place the link leads to and your own allow or an "Always" covers that folder (`external-leads.test.ts`). It never lifts an ask that your own rule (an `external_directory` one included), an agent's built-in `.env` ask, Plan's `Bash` ask or a plugin hook gave, and never lifts a deny (a hook's included, also against a managed `ask`) or a place that a link in an untrusted folder leads out to. Managed `Read`, `Edit` and `external_directory` rules expand `~` and `$HOME` (and `~\` on Windows), and a `Read` or `Edit` rule, managed or your own (agent, user, project or session), also decides a file inside the session's folder by its absolute place, so a deny or an ask on `~/.ssh/*` holds when Orbit runs in the home folder (the rows "under the person's ... rule" in `permission.test.ts`). The same expansion now applies to user and project config rules: `~\` works on Windows, and a rule whose action is a pattern such as `*` or `Read*` gets one expanded copy for each of `Read`, `Edit` and `external_directory` that it names (Bash text is still matched as written). The rules that a
 managed `agents.<name>.permissions` gives an agent now apply to that agent too; they took effect nowhere before.
@@ -1222,7 +1223,8 @@ of a team member and of a `judge`, which in a suite is the `judge` of a task. Th
 agent's own rules are added after the user's global rules, with the last match winning. A user who gave one agent wider
 rules than the rest, say `edit: allow` on one agent where the global rules say `ask`, therefore has a file that names
 it get those actions done without a question, and the run's rejection of them never comes into play. With the default
-rules every agent allows the same and nothing changes.
+rules every agent allows the same and nothing changes. (Since then an ask of the global rules holds over an agent's own
+allow; see "Deny and ask rules hold across documents, sessions and saved approvals" under Permissions.)
 
 `orb flow run`, `orb flow resume` and `orb eval` stopped for an untrusted folder only when its project config held
 something back (see "The headless commands stop in an untrusted folder, and `orb trust` trusts one" above), so a fresh
@@ -3431,6 +3433,56 @@ now true only for the command lists above, and true for an in-place `sed` substi
 
 **What to do:** Nothing for most setups. A plugin that relied on its hook's allow to lift your own ask rule should ask
 you to remove or narrow that rule instead.
+
+### Deny and ask rules hold across documents, sessions and saved approvals
+
+Rules are no longer one list where the last match wins. Each list is decided on its own: an agent's own rules (Orbit's
+built-in ones and its `agents.<id>.permissions` entries), each config document's top-level `permissions`, the
+session's rules and your saved "Always" approvals. Inside one list the last rule that matches still decides, so a
+document can still carve out of its own deny (`Edit carve/* deny`, then `Edit carve/open.txt allow`), and an
+`agents.<id>.permissions` allow still widens that agent's own deny. Across lists, a deny from any of them denies, an
+ask that a rule wrote asks over every allow, and only the question nobody wrote is lifted by an allow from another
+list. That question is the one no rule speaks to, every agent's default question for a folder outside the project,
+and Plan's ask before each shell command, which a mode puts on that agent.
+
+Before, a later document, a session or a saved approval could lift an earlier deny or ask: a project's
+`Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
+a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
+built-in agent such as Explore denies (`permission/floor.test.ts`, "every deny and every written ask holds against what
+comes below it (F1 to F24)", "the .env ask survives read *" and "a saved always lifts only the default ask").
+
+A question that a rule wrote no longer offers "Always": an approval saved from it could never lift it. The `.env` ask
+and a configured ask such as `Bash git push * ask` therefore carry no `save`, so the terminal UI, Mini, ACP and the VS
+Code card offer no "Always" for them, and the `permission_request` line of `orb run --format stream-json` has nothing
+to save. The question for a folder outside the project still offers "Always" (`permission/always.test.ts` and the
+client rows it names).
+
+**Affects:** setups whose documents, session rules or saved approvals relied on a later allow to undo a deny or an ask
+of another list, and anyone who answered an `.env` or a configured ask with "Always".
+
+**What to do:** To allow what one list denies or asks about, change that list: remove or narrow the deny or the ask in
+the document that has it, or for one agent add the allow to its `agents.<id>.permissions`.
+
+### Rules say where they came from
+
+Every permission rule that the server holds now has an optional `origin`: where it was read from (`builtin`, `agent`,
+`config` with the document's scope and path, `managed`, `session` or `saved`) and, for a rule Orbit makes for its own
+purposes, its mark (its own folders, a mode's rule, the default question, and the folders a scratchpad, saved-output
+or memory allow is held to). The protocol's `Permission.Rule` has the new optional field, and an agent's rules carry
+it. The server sets it itself: every place that reads rules from outside
+(a config document, an agent file, a managed file, a session's create or update, a session file's import) drops the
+`origin` a rule brings and sets its own, and a session keeps none in what it stores
+(`permission/origin.test.ts`). Because the mark is a field and no longer the rule object, a copy of one of Orbit's
+rules keeps it (`agent.test.ts`, "each mark reads the same on a clone as on the rule it was made on").
+
+`@orbit/core` code can decide a check without asking anyone through `Permission.Service.check`, which names the stage
+that decided (`floor`, `policy`, `network`, `managed`, `explicit-ask`, `allow`, `mode`, `default`, or `closed`) and the
+rule (`permission/check.test.ts`). `allowed` is true when it allows, and `denied` when it denies by a rule, a policy or
+a managed setting, not by don't-ask's refusal.
+
+**Affects:** clients and SDK callers that compare rules they read back; code built on `@orbit/core`.
+
+**What to do:** Nothing. A client that sends `origin` with a rule sees it dropped.
 
 ## Plugins and SDK
 

@@ -4273,18 +4273,16 @@ The program-wide register of every follow-up, these gaps included, with each one
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
-- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23`).** A place a link
-  leads to is decided without Orbit's own allows (`Agent.folders`). They are now marked where they are made (the rule
-  objects are kept in a `WeakSet`, so the mark is not a field that a config file, stored rule or decoded value can
-  carry), and `Permission` leaves out the marked rules instead of comparing values, so a rule of the person's with the
-  same action, folder and effect decides that place, as an allow, an ask or a deny (`permission.test.ts`, "lets the
-  person's rule with the value of one of Orbit's own allows decide a folder a link leads to"; `agent.test.ts` pins the
-  mark on a new agent). What remains: the mark follows the object, so a copy of a rule (a spread, a structured clone, a
-  JSON round trip or a schema decode) counts as the person's, which is the looser reading. The production plugin host
-  hands the agent editor over without copying, so Explore's rules keep the mark by reference; `agent.test.ts` ("keeps
-  the mark of Orbit's own folder allows in every built-in agent, Explore among them") builds the agents through the
-  real `orbit.agent` plugin with an editor that does not copy and fails when Explore copies its rules. The copying
-  `agentHost` of the test fixtures does not keep the mark.
+- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
+  `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
+  where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the
+  person's with the same action, folder and effect decides that place, as an allow, an ask or a deny
+  (`permission.test.ts`, "lets the person's rule with the value of one of Orbit's own allows decide a folder a link
+  leads to"; `agent.test.ts` pins the mark on a new agent). The mark is the rule's `origin` (class 8), so a copy of the
+  rule (a spread or a structured clone) keeps it (`agent.test.ts`, "each mark reads the same on a clone as on the rule it
+  was made on"). No rule from outside the server can carry one: every door that reads rules (a config document, an
+  agent file, a managed file, a session's create and update, a session file's import) drops the `origin` a rule brings
+  and sets its own, and a session stores none (`permission/origin.test.ts`, O1 to O36 and the update row).
 - **An ACP tool call's diff still comes from its input's text.** The approval and the updates after it name the places
   the server put on the request or that the tool reported in its progress, and the settled record keeps those places
   (`places` in the metadata of a completed or failed call), so a replay on `session/load` names them too and names none
