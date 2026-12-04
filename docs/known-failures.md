@@ -452,19 +452,38 @@ this section was taken on 1.4.2.
   trace"); a recurrence names its cause from them.
 - The runner's C: disk, throttled with no process of the job behind it. Red Windows jobs in runs 47323726818,
   47346128474, 47350782541, 47361694167, 47362911299 and 47373225092 waited on C:. The traces of the runner show C:
-  at 0-5% idle with 1-8 requests queued at only 5-10 MB/s for 2 to 9 minutes at a time, while D: stayed idle. In the
-  per-process trace of run 47373225092 (`trace-windows-cli-5of6`, `trace-processes.csv`), the runner's provisioning
-  agent (provjobd) read C: at 37 MB/s at 16:21:47, and Defender's signature update (MpSigStub, which Windows Update
-  starts) and its engine (MsMpEng) read up to 36 MB/s and wrote up to 44 MB/s from 16:23:32 to 16:24:27. C: was then
-  idle for about two minutes, and from 16:26:13 to 16:29:15 it ran at 0-5% idle with 1-4 requests queued at 4-9 MB/s,
-  while all the traced processes together moved a median of 0.17 MB/s. The trace shows that the load came first and
-  the throttle after it; it does not show that the one caused the other. Each Windows test job now starts by turning
-  off Defender's real-time monitoring and its signature updates (on startup, scheduled and through Windows Update) and
-  by ending an MpSigStub that is running (`check.yml`, "Turn off Defender's real-time monitoring and signature
-  updates"). The step prints in one line what it did and what Windows refused, and never fails the job. The
-  provisioning agent is the runner's own and is left alone. Whether this ends the throttle is open until the traces of
-  later red jobs, if any, show it. The tests' own 8.3 short-name lookups no longer start PowerShell or cmd.exe, which
-  are read from C:; they ask kernel32 in the test's process (`packages/core/test/fixture/short-name.ts`).
+  at 0-5% idle with 1-8 requests queued at only 5-10 MB/s for 2 to 9 minutes at a time, while D: stayed idle. The
+  per-process trace of run 47373225092 (`trace-windows-cli-5of6`, `trace-processes.csv`) counts each process's I/O
+  on every disk, so only timing ties a process to C:. From 16:23:42 to 16:24:00 MpSigStub, a Defender signature update,
+  read 11-18 MB/s while C: was 0-1% idle at 10-16 MB/s and D: was idle; at 16:24:17 Defender's engine (MsMpEng) wrote
+  44 MB/s while C: moved 41-59 MB/s from 16:24:14 to 16:24:18. The runner's provisioning agent (provjobd) read 37 MB/s
+  at 16:21:47 and MsMpEng read 36 MB/s at 16:24:07, but C: was idle then, so that I/O was not on C:. C: was then idle
+  for about two minutes, and from 16:26:13 to 16:29:15 it was at most 5% idle, mostly (94% of the samples) with 1-4
+  requests queued at 2-10 MB/s, while all the traced processes together moved a median of 0.17 MB/s. The trace shows
+  that the load came first and the throttle after it; it does not show that the one caused the other. Each Windows test
+  job now starts by turning off Defender's real-time monitoring and its scheduled signature update, setting that no
+  update starts at startup when no engine is present (`SignatureDisableUpdateOnStartupWithoutEngine`), disabling and
+  stopping Windows Update, through which Defender's security intelligence updates are delivered (Microsoft Learn,
+  "Manage how and where Microsoft Defender Antivirus receives updates"), and ending an MpSigStub that is running
+  (`check.yml`, "Turn off Defender's real-time monitoring and signature updates"). The step prints in one line what it
+  did and what Windows refused, and never fails the job; in run 47393571582 every part was done and real-time
+  monitoring read as off. That run, the first with the step, was green and no faster: its Windows jobs took 8904 s
+  (longest 894 s) and their Test steps 6131 s (longest 790 s), against 9016 s (766 s) and 5949 s (636 s) in the green
+  run 47374121642 before it, and the step itself took 3 to 11 s. Whether this ends the throttle is open until the
+  traces of later red jobs, if any, show it. The provisioning agent is the runner's own and is left alone.
+- The tests' own 8.3 short-name lookups ask kernel32 (`GetShortPathNameW`) in the test's process through
+  `packages/core/test/fixture/short-name.ts` and start no PowerShell or `cmd.exe`, which a runner reads from C:. They
+  are the fixture's `shortName` and `shortPath` and the lookups in core `config/config-trust.test.ts`,
+  `file-access-spelling.test.ts` and `shell-guard.test.ts`, cli `settings-flag.test.ts`, `acp/spelling-rows.ts` and
+  `acp/permission-files.subprocess.test.ts`, flow `git.test.ts`, and vscode `diff-review.test.ts` and
+  `ide-bridge.test.ts`. One remains: core `plugin/supervisor.test.ts` still starts PowerShell for a folder's short
+  name, which #222 moves into the process. The other programs the tests start only to look something up stay, as none
+  is a lookup kernel32 answers as simply: cli `acp/server-ends.subprocess.test.ts` lists a process's children with
+  their command lines through PowerShell, and `fixture/remove-tree.ts` lists what holds a folder only after a removal
+  has already failed. `fixture/pwsh-started.ts` starts the PowerShell the product itself uses. The 8.3 rows in
+  `acp/permission-files.subprocess.test.ts` are all untrusted, so the session is refused before the model asks for the
+  file and the lookup's answer is never used (a lookup naming the wrong file still passes); giving those rows a trusted
+  control is a follow-up.
 
 ## runner-c-busy
 

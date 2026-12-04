@@ -120,10 +120,13 @@ describe("CI is green on every run", () => {
     expect(upload.with?.["retention-days"]).toBe(7)
   })
 
-  // In the per-process trace of run 47373225092, Defender (MsMpEng, and MpSigStub, its signature update) loaded C: just
-  // before C: was throttled for three minutes (check.yml). Each Windows test job first turns off its real-time monitoring
-  // and every signature update, and ends a running MpSigStub. The step can never fail the job, and it does so without
-  // continue-on-error (the control above): each part is caught and reported in one line, and the script ends with 0.
+  // In the per-process trace of run 47373225092, MpSigStub (a Defender signature update) read while C: was 0-1% idle, and
+  // Defender's engine wrote while C: moved 41-59 MB/s, about two minutes before C: was throttled for three (check.yml).
+  // Each Windows test job first turns off Defender's real-time monitoring and scheduled signature update, sets that no
+  // update starts at startup without an engine, disables and stops Windows Update, and ends a running MpSigStub. The step
+  // can never fail the job, and it does so without continue-on-error (the control above): every Defender and Windows
+  // Update command is an entry of one table whose entries are each caught and reported in one line, nothing of the kind
+  // runs outside it, and the script ends with 0.
   test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
       jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
@@ -133,14 +136,23 @@ describe("CI is green on every run", () => {
     expect(first.shell).toBe("powershell")
     expect(first.if).toBeUndefined()
     const run = first.run ?? ""
+    // The table: one entry a line, a label and its commands in braces.
+    const table = run.match(/^\$parts = \[ordered\]@\{\n((?: {2}'[^'\n]+' = \{ [^\n]* \}\n)+)\}\n/m)
+    expect(table).not.toBeNull()
     for (const part of [
       "Set-MpPreference -DisableRealtimeMonitoring $true",
       "Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true",
       "Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0",
-      "Stop-Service wuauserv",
+      "Set-Service wuauserv -StartupType Disabled",
+      "Stop-Service wuauserv -Force -NoWait",
       "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
     ])
-      expect(run).toContain(part)
+      expect(table?.[1]).toContain(part)
+    // Outside the table a refusal would fail the job: nothing there changes Defender, a service or a process, and
+    // Defender's state is only read inside a try.
+    const outside = run.replace(table?.[0] ?? "", "")
+    expect(outside).not.toMatch(/-MpPreference|-Service\b|wuauserv|MpSigStub|-Process\b|MpCmdRun/i)
+    expect(outside.match(/Get-MpComputerStatus/g)?.length ?? 0).toBe(outside.match(/try \{[^}\n]*Get-MpComputerStatus/g)?.length ?? 0)
     expect(run).toMatch(/foreach \(\$part in \$parts\.GetEnumerator\(\)\) \{\s*try \{[^\n]*\} catch \{/)
     expect(run).toContain("refused:")
     expect(run.trimEnd().split(/\r?\n/).at(-1)).toBe("exit 0")
