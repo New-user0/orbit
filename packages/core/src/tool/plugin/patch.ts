@@ -249,17 +249,18 @@ export const Plugin = {
                           )
                       const content =
                         hunk.contents.endsWith("\n") || hunk.contents === "" ? hunk.contents : `${hunk.contents}\n`
+                      // Like Write, a replacing Add File keeps the BOM the file already has; a later hunk applies to this.
+                      const written = existing?.bom ? Bom.join(Bom.split(content).text, true) : content
                       prepared.push({
                         ...hunk,
                         target,
-                        // Like Write, a replacing Add File keeps the BOM the file already has.
-                        content: existing?.bom ? Bom.join(Bom.split(content).text, true) : content,
+                        content: written,
                         // A file that already exists is replaced, so its text is what the approval shows as removed.
                         before: existing?.text ?? "",
                         after: Bom.split(content).text,
                         existed: existing !== undefined,
                       })
-                      pending.set(id, content)
+                      pending.set(id, written)
                       return
                     }
                     if (pending.has(id) && pending.get(id) === undefined)

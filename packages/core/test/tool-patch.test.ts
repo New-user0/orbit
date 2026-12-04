@@ -1764,6 +1764,14 @@ describe("PatchTool hunk order", () => {
       before: ["", "a1\na2\n"],
     },
     {
+      // The add keeps the BOM the file has, so the update applies to, and writes, the text with it.
+      name: "an add over a file with a BOM, then an update of it, keeps the BOM",
+      files: { "t.txt": "﻿keep me\n" },
+      patch: patch("*** Add File: t.txt\n+keep me\n+two", "*** Update File: t.txt\n@@\n-two\n+TWO"),
+      expected: { "t.txt": "﻿keep me\nTWO\n" },
+      before: ["keep me\n", "keep me\ntwo\n"],
+    },
+    {
       name: "a delete of a, then an update of a, is refused",
       files: { "a.txt": "a1\na2\n" },
       patch: patch("*** Delete File: a.txt", "*** Update File: a.txt\n@@\n-a2\n+A2"),
