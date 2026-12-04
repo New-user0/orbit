@@ -184,6 +184,26 @@ describe("the prompt-free read of saved results", () => {
       file: (l) => l.saved(ids.own),
       effect: "ask",
     },
+    // Outside Windows `\` is a character of a name, so `<session>\x` is a folder beside the session's folder, which the
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Named as it is, and through the linked
+    // data folder. Mutation: check only the leads in `Permission`'s `decide.contained` (the first row allows), or slash a
+    // resource outside Windows in `FileAccess` (both rows allow).
+    ...(process.platform === "win32"
+      ? []
+      : [
+          {
+            name: "a file in a folder beside the session's whose name is the session's and a backslash",
+            session: ids.own,
+            file: (l: Layout) => path.join(l.data, "tool-output", `${ids.own}\\x`, "a.txt"),
+            effect: "ask" as const,
+          },
+          {
+            name: "that file named through the linked data folder",
+            session: ids.own,
+            file: (l: Layout) => path.join(l.dataLink, "tool-output", `${ids.own}\\x`, "a.txt"),
+            effect: "ask" as const,
+          },
+        ]),
   ]
   for (const row of rows)
     it.live(
