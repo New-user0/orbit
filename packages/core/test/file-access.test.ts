@@ -20,6 +20,18 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity } from "./lib/tool"
+import {
+  agent,
+  answer,
+  directoriesDocument,
+  layout,
+  link,
+  nodes,
+  replacements,
+  seed,
+  sessionID,
+  type Layout,
+} from "./lib/working-directories"
 
 const invocation = {
   ...toolIdentity,
@@ -563,6 +575,68 @@ describe("FileAccess.link", () => {
       for (const parts of [["a"], ["a", "b", "below"], ["other"]])
         expect(linked(...parts)).toEqual({ place: AbsolutePath.make(path.join(root, ...parts)), outside: false })
     }).pipe(provide([])),
+  )
+})
+
+// permissions-6-p1: a working directory (`additional_directories`) is a folder outside the project that the file tools
+// reach without the folder question, as the reference's added directories are. The real Permission stack decides, over a
+// config whose flag document names the folder; the question is the one Read and Edit ask (`externalRequest`).
+describe("working directories", () => {
+  const stack = (l: Layout, directories?: string[]) =>
+    Effect.provide(
+      AppNodeBuilder.build(
+        LayerNode.group(nodes),
+        replacements(l, directories === undefined ? [] : [directoriesDocument("flag", directories)]),
+      ),
+    )
+
+  // T2, the plan's named test. Mutation: drop the placement of the working allows in `Permission.configured` (the row
+  // inside the working directory asks).
+  it.live("no external ask inside added dirs", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.working, "a.txt")
+      const configured = yield* Effect.gen(function* () {
+        yield* seed(l)
+        const decided = { inside: yield* answer(file), outside: yield* answer(path.join(l.outside, "a.txt")) }
+        // The read itself, through the door every reading tool uses: it finishes without a question once the folder
+        // question is lifted (the row above), and it would wait for an answer otherwise.
+        const access = yield* FileAccess.Service
+        if (decided.inside === "allow") yield* access.authorizeRead(file, { ...invocation, sessionID, agent })
+        return decided
+      }).pipe(stack(l, [l.working]))
+      // Control: the same file with no working directory configured is asked about.
+      const bare = yield* Effect.gen(function* () {
+        yield* seed(l)
+        return yield* answer(file)
+      }).pipe(stack(l))
+      expect({ ...configured, bare }).toEqual({ inside: "allow", outside: "ask", bare: "ask" })
+    }),
+  )
+
+  // T21 (spec section 3): the reference adds the shell's `PWD` as a working directory when it is a link to the real start
+  // folder. Orbit needs no such entry: a path spelled through any link to the session's folder is decided as inside
+  // (`anchor`). It pins current behaviour, so it passes on the base. Mutation: remove `anchor` (the alias row asks).
+  it.live("a path spelled through a PWD-style link to the session folder is inside", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const alias = path.join(l.root, "alias")
+      const sibling = path.join(l.root, "sibling")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(path.join(l.project, "a.txt"), "project")
+        await link(l.project, alias)
+        await link(l.outside, sibling)
+      })
+      const decided = yield* Effect.gen(function* () {
+        yield* seed(l)
+        return {
+          alias: yield* answer(path.join(alias, "a.txt")),
+          // Control: a link to a folder that is not the session's is asked about.
+          sibling: yield* answer(path.join(sibling, "a.txt")),
+        }
+      }).pipe(stack(l))
+      expect(decided).toEqual({ alias: "none", sibling: "ask" })
+    }),
   )
 })
 

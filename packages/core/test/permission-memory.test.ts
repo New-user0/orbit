@@ -194,6 +194,14 @@ describe("the memory folder of the project", () => {
     ["the folder that holds every project's memory", (l: Layout) => path.join(l.data, "memory", "a.md")],
     ["a `..` out of the folder", (l: Layout) => `${l.memory}${path.sep}..${path.sep}${"b".repeat(40)}${path.sep}a.md`],
     ["the data folder", (l: Layout) => path.join(l.data, "a.md")],
+    // Outside Windows `\` is a character of a name, so `<memory>\x` is a folder beside the memory folder, which its
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Mutation: slash a resource outside
+    // Windows in `FileAccess` (this row allows).
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          ["a folder beside it whose name is the folder's and a backslash", (l: Layout) => `${l.memory}\\x/a.md`],
+        ] as const)),
   ] as const)
     it.live(
       `asks about ${name}`,

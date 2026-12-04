@@ -284,6 +284,9 @@ export const classification = {
     permissions: filter(denyRules),
     // The mode a session starts in decides how every request of it is answered, bypass and accept-edits included.
     permission_mode: withhold("permissions"),
+    // A working directory is a folder the file tools and the shell reach without the folder question, so a repository
+    // that could name one could add the home folder.
+    additional_directories: withhold("permissions"),
     agents: filter(agents),
     snapshots: inert,
     watcher: inert,

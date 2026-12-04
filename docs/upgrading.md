@@ -946,6 +946,29 @@ or `--settings` at it.
 
 **What to do:** Copy the file to a local drive and name that copy.
 
+### Working directories outside the project (`additional_directories`)
+
+A new key, `additional_directories`, lists folders outside the project that the file tools and the shell may work in
+without asking about the folder. Before, every place outside the session folder and the project asked an
+`external_directory` question. An entry is an absolute path, a path starting with `~`, or a path relative to the
+session folder; the lists of every config level are combined, and another product's settings file adds the
+`additionalDirectories` of its permissions block. Your own deny and ask rules for a place inside one still decide, and
+a link inside one that leads elsewhere, including one that leads nowhere, is asked about where it leads. A network
+share or device path, a name with `*` or `?` (outside Windows also `\`), as written, as it resolves or where its links
+lead, a folder that is not there and a file are left out, each with one log line. Outside Windows a folder beside a
+working directory whose name is the working directory's followed by `\` (such as `wd\x` beside `wd`) is asked about,
+and so is one beside the scratchpad, the saved tool results, the memory folder, Orbit's temporary, config or
+shell-output folder, or the Plan agent's plan folder (where an edit is then refused, as outside the plan folder), which
+before were reached as if inside them; the folder question now names such a place with its `\` instead of a `/`. A project's `orbit.json`, `orbit.local.json` or `.orbit/orbit.json` sets it only once the folder is trusted.
+
+**Affects:** people who approve the same outside folder in every session, and code built on `@orbit/core` that counts
+the rules of an agent: each agent now has one more `external_directory` allow of Orbit's own, which decides nothing
+until a working directory is configured. `Agent.narrowedFolders` and `Agent.memoryFolders` are replaced by
+`Agent.heldFolders`, which gives the folders of every allow Orbit writes for a folder, and `Agent.isMemoryAllow`.
+
+**What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
+your own config.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -3517,8 +3540,8 @@ the document that has it, or for one agent add the allow to its `agents.<id>.per
 
 Every permission rule that the server holds now has an optional `origin`: where it was read from (`builtin`, `agent`,
 `config` with the document's scope and path, `managed`, `session` or `saved`) and, for a rule Orbit makes for its own
-purposes, its mark (its own folders, a mode's rule, the default question, and the folders a scratchpad, saved-output
-or memory allow is held to). The protocol's `Permission.Rule` has the new optional field, and an agent's rules carry
+purposes, its mark (its own folders, a mode's rule, the default question, the Plan agent's folder) and the folders an
+allow Orbit writes for a folder is held to (`Agent.heldFolders`). The protocol's `Permission.Rule` has the new optional field, and an agent's rules carry
 it. The server sets it itself: every place that reads rules from outside
 (a config document, an agent file, a managed file, a session's create or update, a session file's import) drops the
 `origin` a rule brings and sets its own, and a session keeps none in what it stores

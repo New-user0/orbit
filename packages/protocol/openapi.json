@@ -16061,6 +16061,12 @@
           "permission_mode": {
             "type": "string"
           },
+          "additional_directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "agents": {
             "type": "object",
             "additionalProperties": {

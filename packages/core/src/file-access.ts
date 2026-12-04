@@ -165,21 +165,10 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/FileA
 export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
   FSUtil.resolveFrom(directory, input, home)
 
-/**
- * A folder or file that a request, a plugin or a config names, resolved once against the folder it is relative to, so
- * that the folder a door checks and the folder it then acts in are one value (class 3). A name with a null byte, which
- * no file system takes, gives undefined. Otherwise it is `resolvePath`'s answer (an empty name is `base`, `~` and `~/`
- * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
- * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
- * or a Location's, never the server process's own. So on Windows a name relative to a drive (`D:x`, `D:`), which Windows
- * reads from the reading process's own folder on that drive, is read from `base` only when `base` is on that drive, and
- * gives undefined on any other.
- */
+/** `FSUtil.resolveNamed`, as an absolute path: the one resolution every door that takes a named folder or file uses. */
 export const resolveNamed = (base: string, input: string, home = Global.Path.home) => {
-  const drive = process.platform === "win32" ? /^[a-zA-Z]:(?![\\/])/.exec(FSUtil.windowsPath(input))?.[0] : undefined
-  if (input.includes("\0") || (drive !== undefined && drive.toUpperCase() !== base.slice(0, 2).toUpperCase()))
-    return undefined
-  return AbsolutePath.make(resolvePath(base, input, home).normalize("NFC"))
+  const named = FSUtil.resolveNamed(base, input, home)
+  return named === undefined ? undefined : AbsolutePath.make(named)
 }
 
 // A share or device path on Windows: `\\server\share`, `\\?\Volume{...}` or `\\.\...`. `resolvePath` already writes the
@@ -221,7 +210,9 @@ export const leadsOf = (targets: readonly Target[]) => {
 }
 /** Where a target really is once its links, and the links of every folder above it, are followed. */
 export const realPlace = (target: Pick<Target, "place" | "leads">) => target.leads ?? target.place
-const slash = (value: string) => value.replaceAll("\\", "/")
+// A resource is written with `/` between its parts. Outside Windows `\` is a character of a name, not a separator, so it
+// stays: `wd\x` beside a working directory `wd` must not read as the folder `wd/x` inside it (class 4).
+const slash = (value: string) => (process.platform === "win32" ? value.replaceAll("\\", "/") : value)
 const invocation = (context: Invocation) => ({
   sessionID: context.sessionID,
   agent: context.agent,

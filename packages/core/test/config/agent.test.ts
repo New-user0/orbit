@@ -41,6 +41,8 @@ const defaultPermissions = (global: Global.Interface): Permission.Ruleset => [
   { action: "external_directory", resource: path.join(global.config, "*"), effect: "allow" },
   // The allow for the folder that holds every project's memory, written for every Location until `Permission` places it.
   { action: "external_directory", resource: path.join(global.data, "memory", "*"), effect: "allow" },
+  // The allow for the working directories, written for every Location until `Permission` places it.
+  { action: "external_directory", resource: path.join(global.data, "working", "*"), effect: "allow" },
   // The allow for editing in the scratchpad of the session that asks, written for every session until `Permission` cuts it.
   { action: "Edit", resource: path.join(global.tmp, "sessions", "*"), effect: "allow" },
 ]

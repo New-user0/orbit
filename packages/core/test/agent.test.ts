@@ -177,12 +177,12 @@ describe("Agent", () => {
       const folders = (info?.permissions ?? []).filter(
         (rule) => rule.action === "external_directory" && rule.effect === "allow",
       )
-      expect(folders).toHaveLength(5)
-      expect(folders.map(Agent.isOwnFolder)).toEqual([true, true, true, true, true])
-      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([true, true, true, true, true])
+      expect(folders).toHaveLength(6)
+      expect(folders.map(Agent.isOwnFolder)).toEqual([true, true, true, true, true, true])
+      expect(folders.map((rule) => Agent.isOwnFolder({ ...rule }))).toEqual([true, true, true, true, true, true])
       expect(
         folders.map((rule) => Agent.isOwnFolder({ action: rule.action, resource: rule.resource, effect: rule.effect })),
-      ).toEqual([false, false, false, false, false])
+      ).toEqual([false, false, false, false, false, false])
 
       yield* agent.transform((editor) => editor.remove(id))
       expect(yield* agent.get(id)).toBeUndefined()
@@ -327,12 +327,11 @@ describe("Agent.scratchpad", () => {
     expect([cut[1], cut[3]].every((rule) => Agent.isOwnFolder(rule!))).toBe(true)
     expect(first!.resource).toBe(path.join("/tmp/orbit", "sessions", "*"))
     // Each names its folder for both spellings, so a call through a link is held to the real place.
-    expect(Agent.narrowedFolders(cut[1]!)).toEqual([
+    expect(Agent.heldFolders(cut[1]!)).toEqual([
       path.join("/tmp/orbit", "sessions", "ses_a"),
       path.join("/real/tmp", "sessions", "ses_a"),
     ])
-    expect(Agent.narrowedFolders(first!)).toBeUndefined()
-    expect(Agent.narrowedFolders(person)).toBeUndefined()
+    expect(Agent.heldFolders(person)).toBeUndefined()
   })
 
   test("leaves a session that has no scratchpad with none of them", () => {
@@ -368,9 +367,82 @@ describe("Agent.scratchpad", () => {
       expect(at).toBeGreaterThan(-1)
       expect(Agent.isOwnFolder(rules[at]!)).toBe(true)
       // The plugin's deny comes later, so for this agent it decides the folder, as the person's rules do for every agent.
-      expect(rules.findIndex((rule) => rule.action === "Edit" && rule.resource === "*" && rule.effect === "deny")).toBeGreaterThan(at)
+      expect(
+        rules.findIndex((rule) => rule.action === "Edit" && rule.resource === "*" && rule.effect === "deny"),
+      ).toBeGreaterThan(at)
     }),
   )
+})
+
+// Added by re-plan round 3 of permissions-6-p1 (class 4, the place side). Every allow Orbit writes for a folder is a
+// wildcard, which reads a `\` as a separator, so it is held to its folder (`Agent.heldFolders`) and `Permission` lets it
+// decide only a place in that folder. Each row is one writer, with the folders each of its rules must be held to: the
+// folder its resource names, in each spelling, or the real folder for a placed one. Mutation: write Orbit's own allows
+// with no folders in their origin (every row but Plan's fails; Plan's is in `plugin/plan.test.ts`).
+describe("every allow Orbit writes for a folder", () => {
+  const spelled = Global.make({ data: "/data", config: "/config", tmp: "/tmp/orbit" })
+  const real = Global.make({ data: "/real/data", config: "/real/config", tmp: "/real/tmp" })
+  const both = (folder: (global: Global.Interface) => string) => [folder(spelled), folder(real)]
+  const placed = [{ folder: "/home/me/wd", real: "/real/wd" }]
+  const sessions = both((global) => path.join(global.tmp, "sessions"))
+  const outputs = both((global) => path.join(global.data, "tool-output"))
+  const rows = [
+    {
+      writer: "folders",
+      rules: Agent.folders(spelled, real),
+      held: [
+        both((global) => path.join(global.data, "shell")),
+        outputs,
+        both((global) => path.join(global.data, "shell")),
+        outputs,
+        both((global) => global.tmp),
+        both((global) => global.tmp),
+        both((global) => global.config),
+        both((global) => global.config),
+      ],
+    },
+    { writer: "scratchpad", rules: Agent.scratchpad(spelled, real), held: [sessions, sessions] },
+    {
+      writer: "narrowScratchpad",
+      rules: Agent.narrowScratchpad(Agent.scratchpad(spelled, real), "ses_a"),
+      held: [sessions.map((root) => path.join(root, "ses_a")), sessions.map((root) => path.join(root, "ses_a"))],
+    },
+    {
+      writer: "narrowToolOutput",
+      rules: Agent.narrowToolOutput(Agent.folders(spelled, real), "ses_a").filter((rule) =>
+        rule.resource.includes("tool-output"),
+      ),
+      held: [outputs.map((root) => path.join(root, "ses_a")), outputs.map((root) => path.join(root, "ses_a"))],
+    },
+    { writer: "memory", rules: Agent.memory(spelled), held: [[path.join("/data", "memory")]] },
+    {
+      writer: "placeMemory",
+      rules: Agent.placeMemory(Agent.memory(spelled), placed),
+      held: [["/real/wd"], ["/real/wd"]],
+    },
+    { writer: "workingDirectories", rules: Agent.workingDirectories(spelled), held: [[path.join("/data", "working")]] },
+    {
+      writer: "placeWorkingDirectories",
+      rules: Agent.placeWorkingDirectories(Agent.workingDirectories(spelled), placed),
+      held: [["/real/wd"], ["/real/wd"]],
+    },
+  ]
+  for (const row of rows)
+    test(`is held to its folder: ${row.writer}`, () => {
+      expect(row.rules.map((rule) => [rule.effect, Agent.isOwnFolder(rule), Agent.heldFolders(rule)])).toEqual(
+        row.held.map((folders) => ["allow", true, folders]),
+      )
+    })
+
+  // The folders are in the rule's origin with its mark, so a copy keeps them (FU-M1-027), while a rule of the same value
+  // that nobody marked is the person's and is held to nothing.
+  test("a copy of one keeps its folders, and a rule of the same value is the person's and is held to nothing", () => {
+    const rules = Agent.folders(spelled, real)
+    expect(rules.map((rule) => Agent.heldFolders({ ...rule }))).toEqual(rules.map((rule) => Agent.heldFolders(rule)))
+    expect(
+      rules.map((rule) => Agent.heldFolders({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+    ).toEqual(Array(8).fill(undefined))
+  })
 })
 
 describe("Agent.folders", () => {
@@ -382,7 +454,9 @@ describe("Agent.folders", () => {
   for (const root of ["data", "config", "tmp"] as const) {
     test(`also allows the real path of the ${root} folder`, () => {
       const rules = Agent.folders(spelled, { ...spelled, [root]: leads[root] })
-      const wanted = resources(Agent.folders(leads)).filter((resource) => resource.startsWith(path.normalize(leads[root])))
+      const wanted = resources(Agent.folders(leads)).filter((resource) =>
+        resource.startsWith(path.normalize(leads[root])),
+      )
       expect(wanted.length).toBeGreaterThan(0)
       expect(resources(rules)).toEqual(expect.arrayContaining(wanted))
       expect(resources(rules)).toEqual(expect.arrayContaining(resources(Agent.folders(spelled))))
@@ -462,7 +536,7 @@ describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)",
     {
       mark: "scratchpad, cut",
       make: () => Agent.narrowScratchpad(Agent.scratchpad(global), "ses_a")[0]!,
-      read: (rule) => Agent.narrowedFolders(rule),
+      read: (rule) => Agent.heldFolders(rule),
     },
     {
       mark: "tool-output",
@@ -472,7 +546,7 @@ describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)",
     {
       mark: "tool-output, cut",
       make: () => Agent.narrowToolOutput([outputOf()], "ses_a")[0]!,
-      read: (rule) => Agent.narrowedFolders(rule),
+      read: (rule) => Agent.heldFolders(rule),
     },
     // The memory allow as written is put in the place of each memory folder, and the placed allow names its real folder.
     {
@@ -483,7 +557,7 @@ describe("permissions-3 test 8: a structured clone keeps each mark (FU-M1-027)",
     {
       mark: "memory, placed",
       make: () => Agent.placeMemory(Agent.memory(global), [memoryFolder])[0]!,
-      read: (rule) => Agent.memoryFolders(rule),
+      read: (rule) => Agent.heldFolders(rule),
     },
   ]
 

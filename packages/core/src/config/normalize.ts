@@ -351,8 +351,9 @@ export function normalize(input: unknown): Result {
     delete encoded.system_prompt_file
   }
 
-  const instructionLists = ["instructions", "instructions_exclude"] as const
-  instructionLists.forEach((key) => {
+  // Lists of names, decoded entry by entry, so one entry that is not a string costs only itself (class 7).
+  const lists = ["instructions", "instructions_exclude", "additional_directories"] as const
+  lists.forEach((key) => {
     const items = decodeList(input[key], Schema.String, [key], diagnostics, decodeEncoded)
     if (items.length || Array.isArray(input[key])) encoded[key] = items
   })
