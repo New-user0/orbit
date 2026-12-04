@@ -24,6 +24,7 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { calls, done, rule, runner, slashed } from "./lib/permission-runner"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
 
 const globToolNode = makeLocationNode({
@@ -1064,3 +1065,31 @@ function readRuleForGlob(resource: string, effect: "deny" | "ask"): Permission.R
     { action: "Read", resource, effect },
   ]
 }
+
+// permissions-3-p2 test 16, §4.0 G10 (FU-M2-129, class 8 approval display): the question Glob puts to the person names
+// the folder it searches as resolved, in `metadata.root` as in `metadata.path`, never the call's spelling. Driven
+// through the runner: a prompt admitted through `Session.prompt`, the real `SessionRunner`, registry and `Permission`, and
+// a scripted model that calls Glob with a spelling that climbs out and back in. The person's `Glob * ask` makes the call
+// ask. Mutation: restore `root: searchPath ?? "."` (the question then names `./src/../src`).
+describe("permissions-3-p2: Glob's question names the resolved folder", () => {
+  it.live(
+    "Glob metadata root is the resolved place",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          files: { "repo/src/a.ts": "a\n" },
+          user: { permissions: [rule("Glob", "*", "ask")] },
+        })
+        yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "./src/../src", pattern: "*.ts" } }), done())
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "list" })
+        const request = yield* s.asked
+        expect(request.action).toBe("Glob")
+        expect(request.metadata?.root).not.toBe("./src/../src")
+        expect(request.metadata?.root).toBe(request.metadata?.path)
+        expect(slashed(String(request.metadata?.path))).toEndWith("src")
+        yield* s.permission.reply({ requestID: request.id, reply: "reject" })
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("60 seconds"))
+      }),
+    120_000,
+  )
+})

@@ -50,6 +50,7 @@ import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { calls, done, requestText, resultOf, rule, runner } from "./lib/permission-runner"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin } from "./lib/tool"
 
@@ -2483,5 +2484,76 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
       const injected = yield* synthetics(sessionID)
       expect(injected.map((message) => message.metadata)).toEqual([{ instruction: { paths: [user] } }])
     }),
+  )
+})
+
+// permissions-3-p2 test 18, §2.7 D8, §4.0 I1 (FU-M4-093, FU-M4-095): instruction files and the files they import are
+// read with no Read rule check, as the reference reads memory files, their includes and nested memory files; an import
+// inside the folder the session started in is read. Driven through the runner: a prompt admitted through
+// `Session.prompt`, the real `SessionRunner`, registry, `Permission`, config loader and instruction loaders, and a scripted
+// model whose Read of a file in a folder below loads that folder's instruction file. The marker is read into the model
+// request. Control: a Read of the denied file itself is refused. Mutation: add a Read deny check to imports (the markers
+// then never reach the request).
+describe("permissions-3-p2: instruction imports and Read rules (D8)", () => {
+  const live = testEffect(Layer.empty)
+
+  live.live(
+    "an import of a file under a Read deny is read",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          files: {
+            "repo/AGENTS.md": "top rules @./top-secret.md\n",
+            "repo/top-secret.md": "TOP IMPORT MARKER\n",
+            "repo/sub/AGENTS.md": "sub rules @./secret.md\n",
+            "repo/sub/secret.md": "NESTED IMPORT MARKER\n",
+            "repo/sub/file.txt": "file\n",
+          },
+          user: { permissions: [rule("Read", "*secret.md", "deny")] },
+        })
+        yield* s.push(
+          calls(
+            { id: "file", name: "Read", input: { file_path: "sub/file.txt" } },
+            { id: "secret", name: "Read", input: { file_path: "sub/secret.md" } },
+          ),
+          done(),
+        )
+        yield* s.prompt("read it")
+        const requests = yield* s.requests
+        expect(requestText(requests[0])).toContain("TOP IMPORT MARKER")
+        expect(requestText(requests[1])).toContain("NESTED IMPORT MARKER")
+        expect(resultOf(requests[1], "secret")).toMatch(/"type":"permission\.rejected"/)
+      }),
+    120_000,
+  )
+
+  // FU-M4-095: with the session started at home and home trusted for the session, a nested instruction file's import of
+  // `~/.ssh/config` is inside the folder the session started in, so it is read, as the reference reads an include inside
+  // its original working folder.
+  live.live(
+    "a nested file's import of a file in a home session is read",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          home: "home",
+          directory: "home",
+          files: {
+            "home/.ssh/config": "SSH CONFIG MARKER\n",
+            "home/proj/AGENTS.md": "proj rules @~/.ssh/config\n",
+            "home/proj/file.txt": "file\n",
+          },
+        })
+        yield* s.inLocation(
+          Effect.gen(function* () {
+            const trust = yield* ProjectTrust.Service
+            yield* trust.grant({ persist: false, via: "test" })
+            expect(yield* trust.trusted()).toBe(true)
+          }),
+        )
+        yield* s.push(calls({ id: "file", name: "Read", input: { file_path: "proj/file.txt" } }), done())
+        yield* s.prompt("read it")
+        expect(requestText((yield* s.requests)[1])).toContain("SSH CONFIG MARKER")
+      }),
+    120_000,
   )
 })
