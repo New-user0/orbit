@@ -100,6 +100,22 @@ const places = (spelled: string, leads: string) => (spelled === leads ? [spelled
 export const scratchpadRoot = (tmp: string) => path.join(tmp, "sessions")
 
 /**
+ * The first folder on the way to the scratchpads that is not this user's own (`Global.ownFolder`): the temporary folder,
+ * then the folder of sessions under it. A link at either counts against it and is not followed (class 4). Undefined
+ * when both are this user's folders, or when one is not there, which leaves nothing under it to use or remove. It is the
+ * one check for every use of the folder: the allows below, the scratchpad's instruction, making and removing a
+ * scratchpad, and retention.
+ */
+export const foreignFolder = async (tmp: string) => {
+  for (const folder of [tmp, scratchpadRoot(tmp)]) {
+    const own = await Global.ownFolder(folder)
+    if (own === undefined) return undefined
+    if (!own) return folder
+  }
+  return undefined
+}
+
+/**
  * The allow that lets an agent edit in its session's scratchpad without a question, written for each spelling of the
  * temporary folder. It sits next to the allows of `folders`, before the rules of the person, so a deny of theirs still
  * wins. As written it names every session's scratchpad, and it holds every spelling of the folder above them (the same
@@ -276,14 +292,21 @@ const layer = Layer.effect(
       )
     const real = {
       data: yield* lead(global.data),
-      tmp: yield* lead(global.tmp),
+      // The temporary folder is taken by its name. `Global` resolves only the shared base above it, so following a link
+      // at the folder itself would adopt what another user planted there, and write these allows for its target
+      // (class 4).
+      tmp: global.tmp,
       config: yield* lead(global.config),
     }
+    // Decided once, as the agents' rules are: a temporary folder or folder of sessions that is not this user's own gets
+    // neither the allow for the temporary folder nor the scratchpad's, so a file there is asked about like any other
+    // place outside the project (class 4). One that cannot be looked at is not this user's own either.
+    const own = (yield* Effect.promise(() => foreignFolder(global.tmp).catch(() => global.tmp))) === undefined
     const permissions = [
-      ...folders(global, real),
+      ...folders(global, real).filter((rule) => own || rule.resource !== path.join(global.tmp, "*")),
       ...memory(global),
       ...workingDirectories(global),
-      ...scratchpad(global, real),
+      ...(own ? scratchpad(global, real) : []),
     ]
     const state = State.create<Data, Editor>({
       name: "agent",

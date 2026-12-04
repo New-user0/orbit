@@ -16,6 +16,7 @@ import { Session } from "../session.js"
 import { ToolOutput } from "../tool-output.js"
 import { SessionExecution } from "./execution.js"
 import { SessionFolder } from "./folder.js"
+import { SessionScratchpad } from "./scratchpad.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStats } from "./stats.js"
 import {
@@ -428,7 +429,11 @@ const layer = Layer.effect(
         ),
       )
       const outputsLeft = yield* sweepRoot(outputs, new Set([...ids, ...named]), removed)
-      const scratchLeft = yield* sweepRoot(scratch, new Set([...ids, ...keys]), removed)
+      // The scratchpads are under the temporary folder, which other users share off Windows, so the folders above them
+      // are checked too before anything under them goes.
+      const scratchLeft = yield* sweepRoot(scratch, new Set([...ids, ...keys]), removed, () =>
+        SessionScratchpad.foreignFolder(global.tmp),
+      )
       yield* ToolOutput.cleanup(outputs, cutoff)
       // A root that was not read may still hold a removed session's folder, so every record waits for a later pass.
       if (outputsLeft === undefined || scratchLeft === undefined) return
@@ -442,19 +447,27 @@ const layer = Layer.effect(
       ).pipe(Effect.orDie)
     })
 
-    // The root is Orbit's own folder, checked with `lstat` and left alone when it is a link or not a folder. Each entry
+    // The root is Orbit's own folder, checked with `lstat` and left alone when it is a link or not a folder, and so is
+    // every root when `above` names a folder on the way to it that is not the user's own. Each entry
     // is `lstat`ed and removed at the joined path that was checked: a link goes as a link, and nothing is followed or
     // resolved before the decision, so a link to a share is never opened (class 4). Only a name a session ID can take is
     // a session's folder (class 5). Gives the lower-case names of the session folders still in the root, or undefined
     // when the root was not read.
-    const sweepRoot = (root: string, keep: ReadonlySet<string>, removed: ReadonlySet<string>) =>
+    const sweepRoot = (
+      root: string,
+      keep: ReadonlySet<string>,
+      removed: ReadonlySet<string>,
+      above = (): Promise<string | undefined> => Promise.resolve(undefined),
+    ) =>
       Effect.tryPromise(async () => {
+        const refused = await above()
+        if (refused !== undefined) return { refused, outcomes: [] }
         const info = await fs.lstat(root).catch((error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return undefined
           throw error
         })
-        if (info === undefined) return { link: false, outcomes: [] }
-        if (!info.isDirectory()) return { link: true, outcomes: [] }
+        if (info === undefined) return { refused: undefined, outcomes: [] }
+        if (!info.isDirectory()) return { refused: root, outcomes: [] }
         const outcomes = await Promise.all(
           (await fs.readdir(root))
             .filter((name) => SessionFolder.KEY.test(name))
@@ -472,14 +485,14 @@ const layer = Layer.effect(
                 .catch(() => ({ key, state: "failed" as const }))
             }),
         )
-        return { link: false, outcomes }
+        return { refused: undefined, outcomes }
       }).pipe(
         Effect.flatMap((result) => {
           const left = new Set(result.outcomes.flatMap((outcome) => (outcome.state === "removed" ? [] : [outcome.key])))
           const failed = result.outcomes.filter((outcome) => outcome.state === "failed").length
-          if (result.link)
-            return Effect.logWarning("session retention left a folder alone: it is a link or not a folder", {
-              root,
+          if (result.refused !== undefined)
+            return Effect.logWarning("session retention left a folder alone: it is a link, not a folder, or another user's", {
+              root: result.refused,
             }).pipe(Effect.as(undefined))
           if (failed > 0)
             return Effect.logWarning("session retention could not remove some entries", { root, failed }).pipe(

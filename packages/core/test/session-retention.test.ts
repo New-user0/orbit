@@ -798,9 +798,33 @@ describe("SessionRetention.prune: the folders that sessions name", () => {
     ),
   )
 
-  // Class 7: a root that cannot be read costs only itself. With a file where the temporary folder was, the scratchpad
-  // root cannot be looked at (POSIX says so, with one line; Windows reports it missing, which is no error), and the
-  // saved-results root is still swept in the same pass.
+  // FU-M4-070 (class 4): the temporary folder is shared by every user where the system has users, so the folder of
+  // sessions under it is swept only when the temporary folder itself is a folder and not a link. The tool-output root
+  // beside it is swept in the same pass, which shows the pass ran.
+  it.live("removes nothing under a temporary folder that is a link", () =>
+    scenario((l) =>
+      Effect.gen(function* () {
+        const elsewhere = path.join(l.outside, "elsewhere")
+        yield* folder(path.join(elsewhere, "sessions", "ses_ret_gone"))
+        // The layer made the temporary folder; a link takes its place.
+        yield* Effect.promise(() => fs.rm(l.tmp, { recursive: true, force: true }))
+        yield* link(elsewhere, l.tmp)
+        yield* folder(path.join(l.outputs, "ses_ret_gone"))
+        yield* row({ id: "ses_ret_gone", updated: Date.now() })
+
+        yield* prune({ days: 30, now: later() })
+
+        expect(yield* exists(path.join(elsewhere, "sessions", "ses_ret_gone", "keep.txt"))).toBe(true)
+        expect((yield* Effect.promise(() => fs.lstat(l.tmp))).isSymbolicLink()).toBe(true)
+        expect(yield* exists(path.join(l.outputs, "ses_ret_gone"))).toBe(false)
+        expect(yield* records).toEqual(["ses_ret_gone"])
+      }),
+    ),
+  )
+
+  // Class 7: a root that is not swept costs only itself. With a file where the temporary folder was, the folder above
+  // the scratchpads is not a folder, so that root is left alone with one line on every platform, and the saved-results
+  // root is still swept in the same pass.
   it.live("sweeps the other root when one cannot be read", () =>
     scenario((l) =>
       Effect.gen(function* () {
@@ -812,10 +836,25 @@ describe("SessionRetention.prune: the folders that sessions name", () => {
           await fs.writeFile(l.tmp, "not a folder")
         })
 
-        yield* prune({ days: 30, now: later() }).pipe(logging(logged))
+        // The line names the folder that was refused, the temporary folder, and not the root under it.
+        const fields: unknown[] = []
+        yield* prune({ days: 30, now: later() }).pipe(
+          Effect.provideService(
+            Logger.CurrentLoggers,
+            new Set([
+              Logger.make((entry) => {
+                const message = [entry.message].flat()
+                if (typeof message[0] !== "string" || !message[0].startsWith("session retention")) return
+                logged.push(message[0])
+                fields.push(message[1])
+              }),
+            ]),
+          ),
+        )
 
         expect(yield* exists(path.join(l.outputs, "ses_ret_unread"))).toBe(false)
-        expect(logged).toEqual(process.platform === "win32" ? [] : ["session retention could not read a folder"])
+        expect(logged).toEqual(["session retention left a folder alone: it is a link, not a folder, or another user's"])
+        expect(fields).toEqual([{ root: l.tmp }])
       }),
     ),
   )

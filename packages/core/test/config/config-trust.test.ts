@@ -29,7 +29,7 @@ import { grantFolder } from "../fixture/grant"
 import { location } from "../fixture/location"
 import { canMapDrive, mapDrive } from "../fixture/mapped-drive"
 import { recordedFileSystem, sharesTouched } from "../fixture/recorded-fs"
-import { runProgram } from "../fixture/run-program"
+import { shortName } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -651,19 +651,7 @@ describe("Config under workspace trust", () => {
 // Class 4 spellings of the project's own file that are not its lexical path: the 8.3 short name (Windows) and a link.
 // Each must still count as the file discovery loaded. The short folder is the CLI end-to-end row.
 const shortOf = async (target: string) =>
-  (
-    await runProgram(
-      [
-        "powershell.exe",
-        "-NoProfile",
-        "-Command",
-        "(New-Object -ComObject Scripting.FileSystemObject).GetFile($env:SHORT_OF).ShortPath",
-      ],
-      { env: { ...process.env, SHORT_OF: target } },
-    )
-  ).stdout
-    .toString()
-    .trim()
+  path.join(path.dirname(target), (await shortName(path.dirname(target), path.basename(target))) ?? path.basename(target))
 // Decided once at load, so a row that cannot run is reported as skipped and not as a pass.
 const probe = nodeFs.mkdtempSync(path.join(os.tmpdir(), "orbit-probe-"))
 const probeFile = path.join(probe, "a-long-file-name-for-probe.json")

@@ -47,7 +47,7 @@ import { Money } from "@orbit/schema/money"
 import { SessionEvent as SessionEventSchema } from "@orbit/schema/session-event"
 import { eq } from "drizzle-orm"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Context, DateTime, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Context, DateTime, Duration, Effect, Exit, Fiber, Layer, Logger, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { noMemory } from "./lib/memory"
@@ -410,6 +410,35 @@ it.effect("a response that never arrives yields TimeoutError", () =>
     const error = yield* Fiber.join(fiber)
 
     expect(error._tag).toBe("SideQuery.TimeoutError")
+  }),
+)
+
+// FU-M2-019: the deadline is the one failure the caller cannot tell apart from a slow provider, so it is logged once,
+// with the purpose of the query, and a query that answers in time logs nothing.
+it.effect("a timed-out side query logs one warning with its purpose", () =>
+  Effect.gen(function* () {
+    const warned: unknown[][] = []
+    const logger = Logger.make((entry) => {
+      if (entry.logLevel === "Warn") warned.push([entry.message].flat())
+    })
+    yield* Effect.gen(function* () {
+      const { sideQuery } = yield* setup()
+      const test = yield* TestLLM.Test
+      // The control: a quick answer logs nothing.
+      yield* test.push(answer("pear"))
+      expect((yield* sideQuery.text(base)).text).toBe("pear")
+      expect(warned).toEqual([])
+
+      yield* test.push(answer("late"))
+      const gate = yield* test.gate()
+      const fiber = yield* sideQuery.text({ ...base, timeout: Duration.seconds(5) }).pipe(Effect.flip, Effect.forkChild)
+      yield* gate.started
+      yield* TestClock.adjust("6 seconds")
+      expect((yield* Fiber.join(fiber))._tag).toBe("SideQuery.TimeoutError")
+    }).pipe(Effect.provide(Logger.layer([logger])))
+
+    expect(warned).toHaveLength(1)
+    expect(warned[0]).toContainEqual(expect.objectContaining({ purpose: base.purpose }))
   }),
 )
 

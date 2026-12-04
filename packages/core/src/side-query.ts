@@ -199,11 +199,20 @@ export const layer = Layer.effect(
         // The deadline covers everything the caller waits for, not only the provider call.
         Effect.timeoutOrElse({
           duration: timeout,
+          // The caller sees a slow provider and a missed deadline alike, so the deadline is logged here, once; the
+          // `tapError` below leaves TimeoutError out.
           orElse: () =>
-            Effect.fail(
-              new TimeoutError({
-                message: `Side query ${input.purpose} timed out after ${Duration.format(timeout)}`,
-              }),
+            Effect.logWarning("side query timed out", {
+              purpose: input.purpose,
+              timeout: Duration.format(timeout),
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new TimeoutError({
+                    message: `Side query ${input.purpose} timed out after ${Duration.format(timeout)}`,
+                  }),
+                ),
+              ),
             ),
         }),
         // A throwing plugin hook or an incompatible provider context is a defect, and still only costs the caller its answer.

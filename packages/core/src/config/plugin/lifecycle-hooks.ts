@@ -7,6 +7,7 @@ import { ConfigHooks } from "@orbit/schema/config/hooks"
 import type { SessionEvent } from "@orbit/schema/session-event"
 import { Tool } from "@orbit/schema/tool"
 import { AppProcess } from "@orbit/util/process"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Duration, Effect, Option, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { Config } from "../../config.js"
@@ -85,8 +86,10 @@ interface Outcome {
 
 const NOTHING: Outcome = { context: "" }
 
-const UNTRUSTED_GUARD =
-  "a hook is configured for this call, and hooks wait for the project folder to be trusted; trust the folder (`/trust`, `orb trust` or `--trust`) to run it"
+// The session's project folder need not be the one a person's shell is in, so the advice names it (class 3) through the
+// one text every refusal shares, which writes the name out (class 9).
+const untrustedGuard = (status: { readonly directory: string; readonly persistent: boolean }) =>
+  `a hook is configured for this call, and hooks wait for the project folder to be trusted. ${untrustedMessage(status)} \`/trust\` in a session there and \`--trust\` trust it too.`
 
 export const Plugin = define({
   id: "orbit.config.lifecycle-hooks",
@@ -214,7 +217,7 @@ export const Plugin = define({
       if (configured.length === 0) return NOTHING
       // A guard that cannot run is not the same as no guard. PreToolUse is the one event whose hook can stop a call,
       // so a call that a hook would have judged is refused until the folder is trusted, never let through unjudged.
-      if (!trusted) return { block: UNTRUSTED_GUARD, context: "" }
+      if (!trusted) return { block: untrustedGuard(yield* trust.status()), context: "" }
       const shell = yield* shells.resolve({ priority: "compat" })
       const compat = yield* config.compatEnabled()
       const settingsEnv = location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {}

@@ -969,6 +969,35 @@ until a working directory is configured. `Agent.narrowedFolders` and `Agent.memo
 **What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
 your own config.
 
+### Orbit's temporary folder is named for your user on Linux and macOS
+
+On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
+system's temporary folder, where `<uid>` is your user ID, and Orbit creates it readable by you only. When a folder of
+yours is already there and other users may list or enter it, Orbit closes it to them when it starts and logs one warning
+that names it. Before, it was `orbit`, which every user of the machine shared. Only the system's temporary folder is
+resolved through links, so the path Orbit reports is the per-user name. When something other than your own folder
+stands at that name, such as a file, a link or another user's folder, or when the folder cannot be made, Orbit still
+starts and logs one warning that names the folder. Before, a file or a link that leads nowhere there stopped every
+`orb` command, the server and the terminal UI at startup. Orbit then keeps no scratchpad there: a session's scratchpad
+is made only when the temporary folder and its `sessions` folder are real folders, not links, and on Linux and macOS
+yours; otherwise the server logs one warning that names the folder, and the model is told of no scratchpad. When Orbit
+starts with such a temporary folder or `sessions` folder, its agents get no allow for the temporary folder or for the
+scratchpads, so a file there is asked about like any other place outside your project. A session's scratchpad is
+removed with the session only when the temporary folder, its `sessions` folder and the scratchpad itself are real
+folders, not links, and on Linux and macOS the first two are yours; otherwise the scratchpad stays and the server logs
+one warning that names the folder. The idle-session cleanup checks the temporary folder and its `sessions` folder the
+same way before it removes any scratchpad. Windows keeps `orbit` under your own temporary folder.
+
+Orbit's own allows for that folder, which let an agent reach it and edit in a session's scratchpad without a question,
+are written for the folder as it is named and no longer for wherever a link at that name leads, and a rule you write for
+the folder no longer reaches where such a link leads either. A file a client stages there with `fs.write` needs no grant
+only while the folder is a real folder and, on Linux and macOS, yours; otherwise the write is decided by the folder it
+lands in, as any other write is.
+
+**Affects:** Linux and macOS users, and scripts that look for scratchpads under `<tmp>/orbit`.
+
+**What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -2567,6 +2596,39 @@ configuration, plugins included, and answers "Configuration reloaded". Before, t
 commands" for it. It does not say how many plugins, skills, agents, hooks or MCP servers it loaded.
 
 **Affects:** people who use the terminal UI.
+
+**What to do:** Nothing.
+
+### A refusal for a folder other than the start folder names that folder
+
+When a headless command stops because a folder that is not the one it started in is not trusted, the advice now gives
+`orb trust` with that folder, quoted for a shell. That folder is the one of the session that `orb run --session` or
+`orb loop -s` names, or the one that `orb session import --directory` names. Before, the advice said a bare
+`orb trust`, which trusts the folder the command started in, not the one that was refused. When no quoting makes the
+folder's name safe to paste, the advice says to type `orb trust` and the folder, and prints the name only with its
+control characters written out. A refusal for the folder the command started in, even when the shell spells it with
+`.` or `..` segments, still says a bare `orb trust`. The start folder is compared as the shell spells it, with only those
+segments resolved, so a start folder reached through a link, or spelled in another letter case, may get the command that
+names the folder instead, which trusts the same folder.
+
+The refusals that every client shows for a folder the server checks now name the folder in the same way: work refused
+in a folder that is not trusted, such as a session created in or moved to another folder, a folder an editor opens
+through ACP, and the session move tool's refusal of its destination. So do the VS Code chat's notes when its folder,
+which is the editor's, is not trusted, and the refusal of a tool call that a PreToolUse hook would judge while the
+session's project folder is not trusted, which also still names `/trust` and `--trust`. Before, each said a bare
+`orb trust`, which trusts the folder your shell is in. A home directory or a filesystem root that an editor opens
+through ACP now gets the refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of
+`orb trust`.
+
+A refusal from a server older than workspace trust, and the error when Orbit cannot check whether a folder is trusted,
+now write out the control and format characters of the folder's name, as the refusal of a folder that is not trusted
+already did. Under `orb run --format json`, `stream-json` or `result` and `orb eval --resume --format json` the error
+message holds the name as written out. Before, it held the name with those characters, so a program that printed the
+message passed them to the terminal.
+
+**Affects:** people who run a session from a folder other than its own, or import one into another folder, editors
+that open a folder through ACP, VS Code users with more than one folder open, clients that show the server's refusal
+text, and programs that print the error message of `orb run` or `orb eval` in a JSON format.
 
 **What to do:** Nothing.
 
