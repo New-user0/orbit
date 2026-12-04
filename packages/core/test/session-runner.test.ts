@@ -13240,10 +13240,10 @@ describe("clients-ux-26 part 1 restart settle", () => {
   })
 
   // A subagent's cut-off request is sized from its stored history: what its latest measured response counted
-  // (10,001, across its input, cache, output and reasoning tokens), plus what was sent after it, which is that
-  // response's own tool result (about 10,000). The prompt before the
-  // measured response and that response's own text are inside its count, so neither is counted again; each mistake moves
-  // the size by about 10,000 tokens.
+  // (10,000: 2,000 each of its input, cache read, cache write, output and reasoning tokens), plus what was sent after
+  // it, which is that response's own tool result (about 10,000). The prompt before the measured response and that
+  // response's own text are inside its count, so neither is counted again; each mistake moves the size by about 10,000
+  // tokens, and leaving out any one part of the count moves it by 2,000.
   scenario("a subagent's cut-off request is sized from its latest measured response and what followed it", function* (s) {
     s.modelCost = [cheap]
     yield* s.session.prompt({ sessionID, text: "Work", resume: false })
@@ -13281,7 +13281,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
       assistantMessageID: measured,
       finish: "tool-calls",
       cost: Money.USD.make(0.01),
-      tokens: { input: 2_000, output: 1, reasoning: 2_000, cache: { read: 4_000, write: 2_000 } },
+      tokens: { input: 2_000, output: 2_000, reasoning: 2_000, cache: { read: 2_000, write: 2_000 } },
     })
     yield* s.bus.publish(SessionEvent.Tool.Success, {
       sessionID: otherSessionID,
