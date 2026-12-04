@@ -459,6 +459,16 @@ this section was taken on 1.4.2.
   them, the processor fell below 10% in 93 (lowest 1.6%), and more than 12 GB stayed available. The three rows ended
   inside that window, at 13:50:33, 13:51:03 and 13:51:43, and the lookup started in it. The trace does not say which
   process kept C: busy. Each Windows test job now also writes, every 5 s, the eight processes that read and wrote the
-  most bytes in those 5 s, with their PIDs (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process
-  trace"), to name that process next time. A process's IO counters count every read and write it asks for (files,
-  network and devices), not the disk alone; Windows Defender's scanner shows under its own name, MsMpEng.
+  most bytes in those 5 s and the eight that took the most hard page faults (pages read from disk), with their PIDs
+  (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process trace"), to name that process next time.
+  A process's IO counts every read and write it asks for (files, network and devices), not the disk alone, and leaves
+  out the pages it reads in a hard fault; Windows Defender's scanner shows under its own name, MsMpEng.exe.
+- The first run of that sampler's pull request (run 47356261638, #221) failed three Windows jobs, each while C: was
+  saturated and D: idle: core 2/3 `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the
+  real path' (10.0 s against its 10 s limit, 14:54:31 to 14:54:41, with C: under 5% idle from 14:54:33 to 14:54:38 at
+  34 to 42 MB/s), the same row that failed core 2/3 of run 47350782541; cli 5/6's `settings-flag.test.ts` short-path
+  lookup again (started about 14:54:27, inside a C: stall from 14:54:19 to 14:55:28); and server
+  `trust-grant-install.test.ts` 'a revoke and a second grant ...', whose client requests timed out (27.4 s, ending
+  15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's
+  sampler read the Process performance counters, which never listed a bun process, so it named nothing; the sampler
+  now reads every process's totals directly.

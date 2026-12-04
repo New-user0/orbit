@@ -113,7 +113,8 @@ describe("CI is green on every run", () => {
   })
 
   // Run 47346128474's trace showed C: busy for about 4 minutes and could not say which process loaded it. A second
-  // background sampler records the processes that read and wrote the most every 5 s, and the same failure-or-cancelled
+  // background sampler records the processes that read and wrote the most every 5 s, and those that took the most hard
+  // page faults (pages read from disk, which no process's IO counts include), and the same failure-or-cancelled
   // upload keeps its samples. Its stop ends only the sampler (a PID that ended can be reused, by another pwsh among
   // others) and never fails the job.
   test("each Windows test job samples the busiest processes around its tests and uploads them when it fails", async () => {
@@ -132,14 +133,15 @@ describe("CI is green on every run", () => {
     expect(start).toMatch(/Start-Process pwsh\b[^\n]*-PassThru/)
     expect(start).toContain("trace-processes.ps1")
     expect(start).toContain("PROCESS_TRACE_PID=")
-    for (const counter of [
-      "\\Process(*)\\ID Process",
-      "\\Process(*)\\IO Read Bytes/sec",
-      "\\Process(*)\\IO Write Bytes/sec",
-    ])
-      expect(start).toContain(counter)
-    expect(start).toMatch(/Get-Counter \$counters -SampleInterval 5 -MaxSamples 1\b/)
-    expect(start).toContain("Select-Object -First 8")
+    // Every process's totals from one call, keyed by PID and start time, so no process lends its counts to another.
+    expect(start).toContain("NtQuerySystemInformation(5, buffer, length, out needed)")
+    expect(start).toContain('row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32)')
+    for (const field of ["row.Read =", "row.Write =", "row.HardFaults ="]) expect(start).toContain(field)
+    expect(start).toContain("hard_faults_per_sec")
+    expect(start).toMatch(/^ *Start-Sleep -Seconds 5\r?$/m)
+    expect(start).toMatch(/Sort-Object \{ \$_\.Read \+ \$_\.Write \} -Descending \| Select-Object -First 8\b/)
+    expect(start).toMatch(/Sort-Object HardFaults -Descending \| Select-Object -First 8\b/)
+    expect(start).toContain("$bytes + $faults | ForEach-Object")
     expect(start).toContain("Add-Content -Encoding ascii $out")
     const stop = steps[index("Stop the process trace")]!
     expect(stop.if).toContain("always()")

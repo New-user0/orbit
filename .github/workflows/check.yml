@@ -334,42 +334,96 @@ jobs:
           "TRACE_PID=$($trace.Id)" >> $env:GITHUB_ENV
       # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4
       # minutes while D: stayed idle (docs/known-failures.md, server-load-timeouts). Every 5 s this sampler writes the
-      # eight processes that read and wrote the most bytes over those 5 s, with their PIDs. A process's IO counters count
-      # every read and write it asks for (files, network, devices), not the disk alone, and no performance counter gives
-      # a process's disk use; the kernel's disk events (ETW, recorded by wpr) do, but cost far more and need a viewer.
-      # Each Get-Counter call lists the processes again, so one that starts during the tests is seen. It runs in the
+      # eight processes that read and wrote the most bytes in those 5 s, and the eight that took the most hard page
+      # faults (pages read from disk, which no process's IO counts include), with their PIDs. One NtQuerySystemInformation
+      # call reads every process's running totals, keyed by PID and start time. The Process performance counters cannot:
+      # their name#n instances move when a process of the same name exits, and in run 47356261638 they never once named
+      # a bun process. Process V2 keys by PID but took 5 to 9 s of processor time per sample. A process's IO counts every
+      # read and write it asks for (files, network, devices), not the disk alone; only the kernel's disk events (ETW,
+      # recorded by wpr) give a process's disk use, at far greater cost and with a viewer to read them. It runs in the
       # background (Start-Process), like typeperf, and appends each sample, so stopping it loses none.
       - name: Start the process trace
         shell: pwsh
         run: |
           @'
-          $out = "$env:RUNNER_TEMP\trace-processes.csv"
-          'time,process,pid,read_bytes_per_sec,write_bytes_per_sec,data_operations_per_sec' | Set-Content -Encoding ascii $out
-          $counters = '\Process(*)\ID Process', '\Process(*)\IO Read Bytes/sec', '\Process(*)\IO Write Bytes/sec',
-            '\Process(*)\IO Data Operations/sec'
-          while ($true) {
-            # Reads the counters, waits 5 s and reads them again, so each value is the rate over those 5 s.
-            $sample = Get-Counter $counters -SampleInterval 5 -MaxSamples 1 -ErrorAction SilentlyContinue
-            if (-not $sample) { Start-Sleep 5; continue }
-            # Counter instances are lower-cased names with #n suffixes; the PID gives the process's own name.
-            $names = @{}
-            Get-Process | ForEach-Object { $names[$_.Id] = $_.ProcessName }
-            $time = $sample.Timestamp.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            $sample.CounterSamples | Where-Object { $_.Status -eq 0 -and $_.InstanceName -notin '_total', 'idle' } |
-              Group-Object InstanceName | ForEach-Object {
-                $value = @{}
-                foreach ($item in $_.Group) { $value[$item.Path.Split('\')[-1]] = $item.CookedValue }
-                $id = [int]$value['id process']
-                [pscustomobject]@{
-                  Name = if ($names.ContainsKey($id)) { $names[$id] } else { $_.Name }
-                  Id = $id
-                  Read = [long]$value['io read bytes/sec']
-                  Write = [long]$value['io write bytes/sec']
-                  Operations = [long]$value['io data operations/sec']
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class ProcessTrace {
+            [DllImport("ntdll.dll")]
+            static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int needed);
+            public sealed class Totals {
+              public string Key; public string Name; public long Id;
+              public long Read; public long Write; public long Operations; public long HardFaults;
+            }
+            // SystemProcessInformation (5): one SYSTEM_PROCESS_INFORMATION per process, at the 64-bit offsets read here.
+            public static List<Totals> Read() {
+              int length = 1 << 21;
+              while (true) {
+                IntPtr buffer = Marshal.AllocHGlobal(length);
+                try {
+                  int needed;
+                  int status = NtQuerySystemInformation(5, buffer, length, out needed);
+                  if (status == unchecked((int)0xC0000004)) { length = Math.Max(needed + (1 << 16), length * 2); continue; }
+                  if (status != 0) throw new InvalidOperationException("NtQuerySystemInformation: 0x" + status.ToString("X8"));
+                  List<Totals> rows = new List<Totals>();
+                  int offset = 0;
+                  while (true) {
+                    IntPtr entry = IntPtr.Add(buffer, offset);
+                    IntPtr name = Marshal.ReadIntPtr(entry, 64);
+                    Totals row = new Totals();
+                    row.Id = Marshal.ReadInt64(entry, 80);
+                    row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32);
+                    row.Name = name == IntPtr.Zero ? "Idle" : Marshal.PtrToStringUni(name, Marshal.ReadInt16(entry, 56) / 2);
+                    row.HardFaults = (uint)Marshal.ReadInt32(entry, 16);
+                    row.Operations = Marshal.ReadInt64(entry, 208) + Marshal.ReadInt64(entry, 216);
+                    row.Read = Marshal.ReadInt64(entry, 232);
+                    row.Write = Marshal.ReadInt64(entry, 240);
+                    rows.Add(row);
+                    int next = Marshal.ReadInt32(entry, 0);
+                    if (next == 0) return rows;
+                    offset += next;
+                  }
+                } finally {
+                  Marshal.FreeHGlobal(buffer);
                 }
-              } | Sort-Object { $_.Read + $_.Write } -Descending | Select-Object -First 8 |
-              ForEach-Object { "$time,`"$($_.Name)`",$($_.Id),$($_.Read),$($_.Write),$($_.Operations)" } |
-              Add-Content -Encoding ascii $out
+              }
+            }
+          }
+          "@
+          $out = "$env:RUNNER_TEMP\trace-processes.csv"
+          'time,process,pid,read_bytes_per_sec,write_bytes_per_sec,io_operations_per_sec,hard_faults_per_sec' |
+            Set-Content -Encoding ascii $out
+          $last = @{}
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ($true) {
+            $seconds = $clock.Elapsed.TotalSeconds
+            $clock.Restart()
+            $time = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $now = [ProcessTrace]::Read()
+            $rates = foreach ($row in $now) {
+              $before = $last[$row.Key]
+              if ($before -and $row.Id -ne 0) {
+                [pscustomobject]@{
+                  Name = $row.Name
+                  Id = $row.Id
+                  Read = [long](($row.Read - $before.Read) / $seconds)
+                  Write = [long](($row.Write - $before.Write) / $seconds)
+                  Operations = [long](($row.Operations - $before.Operations) / $seconds)
+                  HardFaults = [long](($row.HardFaults - $before.HardFaults) / $seconds)
+                }
+              }
+            }
+            $last = @{}
+            foreach ($row in $now) { $last[$row.Key] = $row }
+            $bytes = @($rates | Sort-Object { $_.Read + $_.Write } -Descending | Select-Object -First 8)
+            $faults = @($rates | Where-Object HardFaults -gt 0 | Sort-Object HardFaults -Descending | Select-Object -First 8 |
+              Where-Object { $bytes -notcontains $_ })
+            $bytes + $faults | ForEach-Object {
+              "$time,`"$($_.Name)`",$($_.Id),$($_.Read),$($_.Write),$($_.Operations),$($_.HardFaults)"
+            } | Add-Content -Encoding ascii $out
+            Start-Sleep -Seconds 5
           }
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.ps1"
           $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
