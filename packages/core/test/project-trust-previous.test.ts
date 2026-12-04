@@ -367,7 +367,12 @@ describe("sessions under a reused stored row follow the grant", () => {
             .get()
 
           if (row.moves) expect(after.id).not.toBe(before.id)
-          expect(after.previous).toBe(row.moves ? before.id : undefined)
+          if (row.moves) expect([after.previous, ...(after.earlier ?? [])]).toContain(before.id)
+          if (!row.moves) expect(after.previous).toBeUndefined()
+          // `previous` takes the folder's memory notes along as well, so it is the earlier name only when that name was the
+          // folder's own path; a stored row trust made can be the project of another clone, and only sessions leave it.
+          if (row.before === "path") expect(after.previous).toBe(before.id)
+          if (row.before !== "path") expect(after.previous).not.toBe(before.id)
           expect(session?.project_id).toBe(row.moves ? after.id : before.id)
           expect(bystander?.project_id).toBe(made.bystander)
         }),

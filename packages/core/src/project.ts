@@ -366,17 +366,13 @@ const layer = Layer.effect(
     })
 
     // The ID Orbit names a git folder by while it is not trusted, from its files and Orbit's own rows: the remote its config
-    // names, else the row Orbit holds for its canonical path (`preferred`), else its path. The trusted branch takes the
-    // same answer as the ID whose sessions follow the folder, with `pretrust`, the row from before trust at that path.
+    // names, else the row Orbit holds for its canonical path (`preferred`), else its path. The trusted branch reads the
+    // same parts to find the IDs whose sessions follow the folder, with `pretrust`, the row from before trust at that path.
     const untrusted = Effect.fnUntraced(function* (layout: GitLayout.Layout) {
       const rows = yield* stored(layout.canonical)
-      return {
-        id:
-          remoteID(yield* GitLayout.remote(fs, layout)) ??
-          rows.preferred ??
-          ID.make(Hash.fast(`directory:${layout.worktree}`)),
-        pretrust: rows.pretrust,
-      }
+      const remote = remoteID(yield* GitLayout.remote(fs, layout))
+      const own = ID.make(Hash.fast(`directory:${layout.worktree}`))
+      return { id: remote ?? rows.preferred ?? own, remote, own, pretrust: rows.pretrust }
     })
 
     const known = Effect.fnUntraced(function* (id: ID) {
@@ -505,15 +501,22 @@ const layer = Layer.effect(
         // while the main checkout's moved on to a row trust made. Each move takes only the sessions inside this folder, so
         // another clone that shares a remote's ID keeps its own. A shipped `.git/orbit` names the ID but does not drop the
         // sessions made before trust.
+        // `previous` also takes the folder's memory notes along (`Location.previousProjectID`), so it is never the stored row
+        // trust made (`preferred`), which names the folder while its config names no remote: it is the remote that config
+        // names when git rewrites the URL, the row from before trust, or the folder's path. The stored row can be the project
+        // of every clone of a remote, or of the repository that was at this path before, whose other clones still read their
+        // notes under it: only the sessions inside this folder leave it, through `earlier`.
+        const sole = [before?.remote ?? before?.pretrust ?? before?.own, before?.pretrust]
         const [moved, ...also] = yield* Effect.filter(
-          [...new Set([before?.id, before?.pretrust])].filter(
+          [...new Set([...sole, before?.id])].filter(
             (candidate): candidate is ID => candidate !== undefined && candidate !== named,
           ),
           known,
         )
+        const solely = moved !== undefined && sole.includes(moved)
         return yield* persist({
-          previous: moved ?? cachedID,
-          earlier: also,
+          previous: solely ? moved : cachedID,
+          earlier: solely ? also : [moved, ...also].filter((candidate) => candidate !== undefined),
           id: named,
           directory: repo.worktree,
           canonical,
