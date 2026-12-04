@@ -317,6 +317,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     scratchpads: new Array<{ readonly sessionID: Session.ID; readonly requests: number }>(),
     // Busy periods the coordinator started and settled; one continuation must stay inside one of them.
     drains: { started: 0, settled: 0 },
+    // How each Session's latest busy period ended, which the real execution records as its terminal.
+    outcomes: new Map<Session.ID, Exit.Exit<void, SessionRunner.RunError>>(),
     turnEnd: ((_input: SessionTurnEnd.Input) => Effect.succeed(undefined)) as SessionTurnEnd.Check["run"],
     holds: new Map<string, { readonly started: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }>(),
     hold(text: string) {
@@ -748,6 +750,7 @@ const makeLayer = (persist: boolean, real = false) =>
           drain: (sessionID, force) =>
             Effect.sync(() => void state.drains.started++).pipe(
               Effect.andThen(drain(sessionID, force)),
+              Effect.onExit((exit) => Effect.sync(() => void state.outcomes.set(sessionID, exit))),
               Effect.ensuring(Effect.sync(() => void state.drains.settled++)),
             ),
         })
@@ -14518,6 +14521,156 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(yield* notices(s, sessionID)).toEqual([1, 1, 2])
     expect(s.requests).toHaveLength(5)
   })
+
+  // Every step boundary decides the notice after its limit check, so the steps that follow the first find the one it
+  // left and add none.
+  scenario("a recovered turn's later steps carry its one notice", function* (s) {
+    yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+    yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+    yield* cutOff(s, sessionID)
+    yield* claim(s, sessionID)
+    yield* s.llm.push(
+      TestLLM.tool("call-after-restart", "echo", { text: "again" }),
+      TestLLM.text("Recovered", "after-restart-steps"),
+    )
+    const started = yield* restartOf
+    yield* resumed(s, started.restart.resumeSuspendedSessions)
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests.map((request) => JSON.stringify(request.messages).split(RESTARTED).length - 1)).toEqual([1, 1])
+    expect(yield* notices(s, sessionID)).toEqual([1])
+  })
+
+  // The notice is decided at the recovered drain's first step boundary, once that boundary has delivered what was
+  // pending: a steer that brings limits of its own starts a fresh count, and a steered compaction or move is delivered
+  // ahead of the step's limit check, as a live drain delivers them. Each row drains the same history twice: once with
+  // the cut-off step ended (the oracle, no restart) and once with the row a stopped process left, resumed by the real
+  // restart start. Both must send the same requests, deliver the same controls, leave the same inbox and end the same
+  // way; the restart adds its notice only to a step it lets go on.
+  const STEERED = "Steered with more room"
+  const pendings: ReadonlyArray<{
+    readonly name: string
+    readonly items: ReadonlyArray<"fresh" | "steer" | "compaction" | "move">
+  }> = [
+    { name: "a steer with limits of its own", items: ["fresh"] },
+    { name: "a steer without limits of its own", items: ["steer"] },
+    { name: "a steered compaction", items: ["compaction"] },
+    { name: "a steered compaction, then a steer with limits of its own", items: ["compaction", "fresh"] },
+    { name: "a steered move", items: ["move"] },
+    { name: "a steered move, then a steer with limits of its own", items: ["move", "fresh"] },
+  ]
+  const turns = [
+    { name: "a spent step limit", turn: { maxSteps: 1 } },
+    { name: "no limit", turn: undefined },
+  ] as const
+  const admitPending = (s: Scenario, session: Session.ID, item: (typeof pendings)[number]["items"][number]) =>
+    Effect.gen(function* () {
+      if (item === "compaction") {
+        yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID: session, delivery: "steer" })
+        return
+      }
+      if (item === "move") {
+        yield* s.sessionInbox.admit({
+          id: SessionMessage.ID.create(),
+          sessionID: session,
+          item: {
+            type: "move",
+            payload: {
+              location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+              projectID: Project.ID.global,
+            },
+            delivery: "steer",
+          },
+        })
+        return
+      }
+      yield* s.session.prompt({
+        sessionID: session,
+        text: STEERED,
+        turn: item === "fresh" ? { maxSteps: 5 } : undefined,
+        resume: false,
+      })
+    })
+  const boundaryHistory = (
+    s: Scenario,
+    session: Session.ID,
+    row: { readonly pending: (typeof pendings)[number]; readonly turn: (typeof turns)[number] },
+    ended: boolean,
+  ) =>
+    Effect.gen(function* () {
+      yield* s.session.prompt({ sessionID: session, text: "Work", turn: row.turn.turn, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, session, "steer")
+      yield* cutOff(s, session)
+      if (ended) {
+        const assistant = (yield* s.session.context(session)).findLast((message) => message.type === "assistant")
+        if (assistant?.type !== "assistant") throw new Error("Expected the cut-off response")
+        yield* s.bus.publish(SessionEvent.Step.Ended, {
+          sessionID: session,
+          assistantMessageID: assistant.id,
+          finish: "tool-calls",
+          cost: Money.USD.make(0.01),
+          tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      }
+      yield* Effect.forEach(row.pending.items, (item) => admitPending(s, session, item), { discard: true })
+    })
+  const boundaryOutcome = (s: Scenario, session: Session.ID, requests: ReadonlyArray<LLMRequest>) =>
+    Effect.gen(function* () {
+      const outcome = s.outcomes.get(session)
+      return {
+        requests: requests.map((request) => JSON.stringify(request.messages).includes(STEERED)),
+        restarted: requests.map((request) => JSON.stringify(request.messages).includes(RESTARTED)),
+        controls: (yield* recordedEventTypes(session)).filter(
+          (type) => type === "session.moved.1" || type === "session.compaction.ended.1",
+        ),
+        inbox: (yield* SessionInbox.list(s.db, session)).length,
+        limit: outcome ? limitOf(outcome) : "no busy period",
+        notices: yield* notices(s, session),
+      }
+    })
+
+  for (const pending of pendings)
+    for (const turn of turns)
+      scenario(
+        `a recovered drain decides the notice after its boundary delivers ${pending.name} (${turn.name})`,
+        function* (s) {
+          const goesOn = pending.items.includes("fresh") || (pending.items.includes("steer") && !turn.turn)
+          yield* s.llm.always(TestLLM.text("## Objective\n- Recovered", "after-restart-boundary"))
+          yield* insertSession(otherSessionID)
+          yield* boundaryHistory(s, otherSessionID, { pending, turn }, true)
+          yield* s.session.resume(otherSessionID).pipe(Effect.exit)
+          const oracle = yield* boundaryOutcome(s, otherSessionID, s.requests)
+          const sentBefore = s.requests.length
+
+          yield* boundaryHistory(s, sessionID, { pending, turn }, false)
+          yield* claim(s, sessionID)
+          const started = yield* restartOf
+          yield* resumed(s, started.restart.resumeSuspendedSessions)
+          const restarted = yield* boundaryOutcome(s, sessionID, s.requests.slice(sentBefore))
+
+          expect(oracle.restarted.every((item) => !item)).toBe(true)
+          expect(oracle.notices).toEqual([])
+          expect({ ...restarted, restarted: undefined, notices: undefined }).toEqual({
+            ...oracle,
+            restarted: undefined,
+            notices: undefined,
+          })
+          expect(oracle.limit).toBe(pending.items.includes("steer") && turn.turn ? "limit.steps" : undefined)
+          expect(oracle.inbox).toBe(0)
+          expect(oracle.controls.length).toBe(
+            pending.items.filter((item) => item !== "steer" && item !== "fresh").length,
+          )
+          // Only the step the restart lets go on carries the notice; a compaction's summary request does not.
+          expect(restarted.restarted).toEqual(
+            restarted.requests.map((_, index, all) => goesOn && index === all.length - 1),
+          )
+          expect(restarted.notices).toEqual(goesOn ? [1] : [])
+          // A compaction's summary request, then the step's when the turn goes on, which carries the delivered steer.
+          expect(oracle.requests).toEqual([
+            ...pending.items.filter((item) => item === "compaction").map(() => false),
+            ...(goesOn ? [true] : []),
+          ])
+        },
+      )
 })
 
 // clients-ux-26 part 1, round 9 (class 7, restart settle): the side query row kind. A title, a side query or a

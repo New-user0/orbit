@@ -4614,17 +4614,24 @@ the mark of a call still in flight" and "... of a subagent that holds a claim"; 
 leaves the mark of a side query in flight ..." and "a side query whose request left records ..."; "a title cut off
 records the estimate its mark carries ..." and "a generation cut off records the estimate its mark carries ...").
 
-The note that tells a recovered turn that the server restarted is now added by the run, once it has ended what the stop
-cut off and checked the turn's limits, and only when the turn goes on. A turn that the check ends fails with that limit
-and gets no note, so no note reaches the next prompt's request; this holds for a session that restart recovery resumes
-and for a background subagent it resumes. Each resume adds one note, and a later run of the same busy period adds none
-(`session-runner.test.ts`, "a claimed Session's restart tells the turn only once its limits let it go on" and "a
-recovered background subagent is told only once its limits let it go on", each with cost, token and step limits and a
-control with no limit, and "a restart's notice is published once per counted resume").
+The note that tells a recovered turn that the server restarted is now added by the run at its first step, once it has
+ended what the stop cut off, delivered what was waiting (a steered prompt, a compaction or a move) and run the step's
+own limit check, and only when that check lets the turn go on. A steered prompt that brings limits of its own counts
+from those, as it does in a run without a restart, so the recovered turn takes the steps, delivers the input and ends
+the way the same history does without a restart. A turn that the check ends fails with that limit and gets no note,
+and a run that delivers a compaction or a move and then has nothing more to do adds none, so no note reaches the next
+prompt's request; this holds for a session that restart recovery resumes and for a background subagent it resumes.
+Each resume adds one note, and a later step or run of the same busy period adds none (`session-runner.test.ts`, "a
+claimed Session's restart tells the turn only once its limits let it go on" and "a recovered background subagent is
+told only once its limits let it go on", each with cost, token and step limits and a control with no limit, "a
+restart's notice is published once per counted resume", "a recovered turn's later steps carry its one notice", and "a
+recovered drain decides the notice after its boundary delivers ...", with a steer with and without limits of its own,
+a steered compaction and a steered move, alone and before a steer, each under a spent step limit and with no limit,
+compared with the same history run without a restart).
 
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
 the session and in its subagents. The note that the server restarted comes after any note to resume a reply that the
-stop cut off at the output limit, where it came before it.
+stop cut off at the output limit, and after a steered prompt or compaction that was waiting, where it came before them.
 
 **What to do:** Nothing.
 

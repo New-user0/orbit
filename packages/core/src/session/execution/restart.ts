@@ -120,7 +120,8 @@ export const layer = (options?: Options) =>
           )
           return false
         }
-        // The resumed drain tells the turn it continues, once its rows are settled and its limits let it go on.
+        // The resumed drain tells the turn it continues at its first step boundary, once its rows are settled, what was
+        // pending is delivered and the step's limit check lets it go on.
         return true
       })
 

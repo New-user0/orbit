@@ -162,7 +162,6 @@ const layer = Layer.effect(
         yield* resumeCutOffs(child.id, child.cut).pipe(isolated(sessionID, child.id, "could not resume a subagent"))
       const limit = yield* resumeCutOffs(sessionID, cut)
       if (limit) return yield* new StepFailedError({ error: limit })
-      yield* continueAfterRestart(sessionID)
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -536,6 +535,8 @@ const layer = Layer.effect(
         // Before compaction, so no compaction or request starts once the turn is over a limit it set.
         const limit = yield* turnLimit(sessionID, current.options)
         if (limit) return yield* new StepFailedError({ error: limit })
+        // A restart's notice, once the check lets the recovered turn go on, so that this request carries it.
+        if (yield* continueAfterRestart(sessionID)) before = yield* loadSelected(selection, current.fallback)
         const output = yield* outputFor(before, current)
         // Old tool results go before the automatic check, so the check measures what the request will carry and a
         // clearing that frees enough spares the compaction. Only a main session clears (a subagent's work is short and
@@ -930,11 +931,13 @@ const layer = Layer.effect(
           ),
         )
 
-    // A restart counts each resume of a busy period (SessionRestart.prepareResume) and leaves the telling to the drain:
-    // once every row is settled and the cut-offs are decided, the turn's limits are evaluated as its next step evaluates
-    // them, and only a turn they let go on gets the notice. A turn they end fails with that limit and no notice, so none
-    // reaches the next prompt's request. One notice per counted resume: a later drain of the same busy period (after a
-    // move or a reload) finds the one it left.
+    // A restart counts each resume of a busy period (SessionRestart.prepareResume) and leaves the telling to the drain's
+    // first step: once every row is settled, the cut-offs are decided and the step boundary has delivered what was
+    // pending (a steer with limits of its own, a compaction, a move), the step's own limit check runs, and only a turn
+    // it lets go on gets the notice, so the recovered drain takes the steps a drain without the restart takes. A turn
+    // the check ends fails with that limit and no notice, so none reaches the next prompt's request. One notice per
+    // counted resume: a later step, or a later drain of the same busy period (after a move or a reload), finds the one
+    // it left. Returns whether it published one, so the step reloads its context to carry it.
     const continueAfterRestart = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const attempts =
         (yield* db
@@ -943,7 +946,7 @@ const layer = Layer.effect(
           .where(eq(SessionTable.id, sessionID))
           .get()
           .pipe(Effect.orDie))?.attempts ?? 0
-      if (attempts === 0) return
+      if (attempts === 0) return false
       const told = yield* db
         .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
         .from(SessionMessageTable)
@@ -962,15 +965,14 @@ const layer = Layer.effect(
         .limit(1)
         .get()
         .pipe(Effect.orDie)
-      if (told?.attempt === attempts) return
-      const limit = yield* turnLimit(sessionID, (yield* SessionTurn.current(db, sessionID)).options)
-      if (limit) return yield* new StepFailedError({ error: limit })
+      if (told?.attempt === attempts) return false
       yield* bus.publish(SessionEvent.Synthetic, {
         sessionID,
         text: CONTINUE_AFTER_SERVER_RESTART,
         description: "Continuing after restart",
         metadata: { notice: "restart", attempt: attempts },
       })
+      return true
     })
 
     // What follows the cut-offs at the output limit that a restart ended, run once every row is settled: what their
