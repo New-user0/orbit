@@ -429,6 +429,13 @@ jobs:
           $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
             '-File', "`"$env:RUNNER_TEMP\trace-processes.ps1`""
           "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV
+          # The sampler writes its header once Add-Type has compiled the reader. Started beside the tests, it wrote no
+          # sample in ai's 24 s of tests (run 47362911299), so the step waits for the header here, before they start.
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while (-not (Test-Path "$env:RUNNER_TEMP\trace-processes.csv") -and -not $sampler.HasExited -and $clock.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 100
+          }
+          "Process trace: ready after $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
       # The full suite, as on Linux: Windows semantics (path.win32, .exe heads, UNC paths, junctions, program lookup in
       # the working folder) are only exercised here. Git Bash runs it, as the core tests expect.
       - name: Test

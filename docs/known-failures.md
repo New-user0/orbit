@@ -472,3 +472,11 @@ this section was taken on 1.4.2.
   15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's
   sampler read the Process performance counters, which never listed a bun process, so it named nothing; the sampler
   now reads every process's totals directly.
+- Its next run (47362911299) failed cli 3/6 `serializes migration and updates across processes` (30 s limit), the row
+  that failed cli 3/6 of run 47352319948, and cli 2/6 'the start gate > the workers of one run share its slots ...'
+  (60 s limit), each inside a C: stall. In cli 3/6's, from 15:29:25 to 15:30:48 (12.1 MB/s, a queue of up to 17, D:
+  idle, the processor down to 0.5%, 100 page reads a second), the processes the sampler listed (the eight with the
+  most bytes and the eight with the most hard faults) together read and wrote 0.5 MB/s and took 5 hard faults a second:
+  no process's own reads, writes or hard faults account for that C: traffic. In cli 2/6's, from 15:34:58 to 15:37:04,
+  two bun test processes read and wrote about 11 and 8 MB/s and MsMpEng.exe read 2.1 MB/s, while D: moved 5.3 MB/s, so
+  the trace does not say which of those bytes went to C:.

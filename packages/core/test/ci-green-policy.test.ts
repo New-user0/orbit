@@ -133,6 +133,10 @@ describe("CI is green on every run", () => {
     expect(start).toMatch(/Start-Process pwsh\b[^\n]*-PassThru/)
     expect(start).toContain("trace-processes.ps1")
     expect(start).toContain("PROCESS_TRACE_PID=")
+    // The tests start only once the sampler has compiled its reader and written its header, or has failed.
+    expect(start).toMatch(
+      /while \(-not \(Test-Path "\$env:RUNNER_TEMP\\trace-processes\.csv"\) -and -not \$sampler\.HasExited/,
+    )
     // Every process's totals from one call, keyed by PID and start time, so no process lends its counts to another.
     expect(start).toContain("NtQuerySystemInformation(5, buffer, length, out needed)")
     expect(start).toContain('row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32)')
