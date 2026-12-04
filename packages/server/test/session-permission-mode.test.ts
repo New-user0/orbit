@@ -420,7 +420,8 @@ test("expected guards a restore", async () => {
     expect(given.status).toBe(200)
     expect(given.body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
     // A request that would leave the session in bypass without it is refused and changes nothing.
-    const events = feed.modes(sessionID).length
+    // Counted once the stream has caught up with every selection made so far.
+    const events = (await noModeEvent(server, feed, sessionID, barrier)).length
     const inUse = await selectMode(server, sessionID, { mode: "bypass", allow_bypass: false })
     expect(inUse.status).toBe(400)
     expect(inUse.body).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use" })
@@ -502,6 +503,8 @@ test("a run-scoped selection is reverted by the server: a restart mid busy perio
   const after = await startModeServer(tmp.path, { llm: second })
   ready.resolve(after)
   try {
+    // Recovery resumes the execution after the server starts serving, so a wait sent first could find it not started.
+    await Effect.runPromise(second.wait(1))
     await idle(after, sessionID)
     const state = (await modeOf(after, sessionID)).body.data
     expect(state).toMatchObject({ mode: "accept-edits", allow_bypass: false })
