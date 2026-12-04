@@ -13849,8 +13849,14 @@ describe("clients-ux-26 part 1 restart settle", () => {
   // next prompt's request: the Session's own cut-off whose subagent was cut off too (its step, its compaction, or its
   // own subagent's step), and a subagent's cut-off whose own subagent, or whose parent's response, was cut off. Control:
   // a subagent that ended under the limit leaves the resume notice and the recovered turn resumes the reply.
+  // The subagents' cut-offs are decided before the Session's own limit ends the turn, as their drains decided them
+  // before the parent's step ended. A parent's turn limits its subagents by cost and tokens only, so when the parent's
+  // own cut-off (its Agent call makes it a step) spends its step limit, its subagent's text-only cut-off below the cost
+  // limit still gets the resume notice its drain would have left (`text`). Control: a subagent whose own turn is spent
+  // (its cut-off holds a tool part at its own step limit) gets none (`spent`).
   const cost = { turn: { maxCost: Money.USD.make(1) }, limit: "limit.cost" } as const
   const tokens = { turn: { maxTokens: 8_000 }, limit: "limit.tokens" } as const
+  const steps = { turn: { maxSteps: 1, maxCost: Money.USD.make(100) }, limit: "limit.steps" } as const
   // The settle takes the Sessions below in the order its query returns them, so the grandchild rows run with an ID
   // that sorts before its parent's (`grandchild`) and one that sorts after it (`later grandchild`).
   const settleFirst = [
@@ -13863,6 +13869,8 @@ describe("clients-ux-26 part 1 restart settle", () => {
     { name: "a subagent's, its own subagent cut off", cut: "child", below: "grandchild", ...cost },
     { name: "a subagent's, its own subagent cut off and listed after it", cut: "child", below: "later grandchild", ...cost },
     { name: "a subagent's, its parent's response cut off", cut: "child", below: "parent", ...cost },
+    { name: "its own step limit spent, its subagent's under the cost limit", cut: "both", below: "text", ...steps },
+    { name: "its own step limit spent, its subagent's own turn spent (control)", cut: "both", below: "spent", ...steps },
   ] as const
   for (const tree of settleFirst)
     scenario(`an output-limit cut-off before a restart is decided once every row is settled (${tree.name})`, function* (s) {
@@ -13878,7 +13886,7 @@ describe("clients-ux-26 part 1 restart settle", () => {
           assistantMessageID: id,
           finish: cut ? "length" : "tool-calls",
         })
-      yield* finish(sessionID, parent, tree.cut === "parent")
+      yield* finish(sessionID, parent, tree.cut !== "child")
       yield* insertSession(otherSessionID)
       yield* s.db
         .update(SessionTable)
@@ -13888,7 +13896,12 @@ describe("clients-ux-26 part 1 restart settle", () => {
         .pipe(Effect.orDie)
       // About 10,000 tokens of context, so the child's estimate alone is over the token limit.
       const large = tree.below === "child" || tree.below === "compaction"
-      yield* s.session.prompt({ sessionID: otherSessionID, text: large ? "x".repeat(40_000) : "Subtask", resume: false })
+      yield* s.session.prompt({
+        sessionID: otherSessionID,
+        text: large ? "x".repeat(40_000) : "Subtask",
+        turn: tree.below === "spent" ? { maxSteps: 1 } : undefined,
+        resume: false,
+      })
       yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
       if (tree.below === "child") yield* started(s, otherSessionID, expensive)
       if (tree.below === "compaction")
@@ -13909,10 +13922,10 @@ describe("clients-ux-26 part 1 restart settle", () => {
         })
       }
       const nested = tree.below === "grandchild" || tree.below === "later grandchild"
-      if (nested || tree.below === "parent") {
+      if (nested || tree.below === "parent" || tree.cut === "both") {
         const child = yield* started(s, otherSessionID, sessionModel)
-        if (nested) yield* agentCall(s, child, otherSessionID)
-        yield* finish(otherSessionID, child, tree.cut === "child")
+        if (nested || tree.below === "spent") yield* agentCall(s, child, otherSessionID)
+        yield* finish(otherSessionID, child, tree.cut !== "parent")
       }
       if (nested) {
         const grandchild = tree.below === "grandchild" ? grandchildID : Session.ID.make("ses_runner_zz_grandchild")
@@ -13933,58 +13946,6 @@ describe("clients-ux-26 part 1 restart settle", () => {
 
       expect(limitOf(exit)).toBe(tree.limit)
       expect(s.requests).toHaveLength(tree.limit ? 0 : 1)
-      const target = tree.cut === "parent" ? sessionID : otherSessionID
-      expect(
-        (yield* s.session.context(target)).filter(
-          (message) => message.type === "synthetic" && message.metadata?.notice === "output-limit",
-        ),
-      ).toHaveLength(tree.limit ? 0 : 1)
-      if (!tree.limit) return expect(JSON.stringify(s.requests[0]?.messages)).toContain("Resume exactly where it stopped")
-      if (tree.cut !== "parent") return
-      // The next prompt's request carries no resume notice for the cut-off that the limit ended.
-      yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
-      yield* s.session.prompt({ sessionID, text: "Next", resume: false })
-      yield* s.llm.push(TestLLM.text("Answered next", "after-settle-first-next"))
-      yield* s.resume
-      expect(s.requests).toHaveLength(1)
-      expect(JSON.stringify(s.requests[0]?.messages)).not.toContain("Resume exactly where it stopped")
-    })
-
-  // The subagents' cut-offs are decided before the Session's own limit ends the turn, as their drains decided them
-  // before the parent's step ended. A parent's turn limits its subagents by cost and tokens only, so when the parent's
-  // own cut-off (its Agent call makes it a step) spends its step limit, the subagent's text-only cut-off below the cap
-  // still gets the resume notice its drain would have left, and the parent's turn then fails with its step limit before
-  // any request.
-  scenario(
-    "a subagent's output-limit cut-off before a restart is decided when its parent's spends the step limit",
-    function* (s) {
-      s.modelCost = [cheap]
-      yield* s.session.prompt({ sessionID, text: "Work", turn: { maxSteps: 1 }, resume: false })
-      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
-      const parent = yield* started(s, sessionID, sessionModel)
-      yield* agentCall(s, parent)
-      yield* s.bus.publish(SessionEvent.Step.Streamed, { sessionID, assistantMessageID: parent, finish: "length" })
-      yield* insertSession(otherSessionID)
-      yield* s.db
-        .update(SessionTable)
-        .set({ parent_id: sessionID })
-        .where(eq(SessionTable.id, otherSessionID))
-        .run()
-        .pipe(Effect.orDie)
-      yield* s.session.prompt({ sessionID: otherSessionID, text: "Subtask", resume: false })
-      yield* SessionInbox.promote(s.db, s.bus, otherSessionID, "steer")
-      const child = yield* started(s, otherSessionID, sessionModel)
-      yield* s.bus.publish(SessionEvent.Step.Streamed, {
-        sessionID: otherSessionID,
-        assistantMessageID: child,
-        finish: "length",
-      })
-      // The process died here; the next drain starts from the durable rows alone.
-      yield* s.llm.push(TestLLM.text("Answered", "after-decide-children-first"))
-      const exit = yield* s.resume.pipe(Effect.exit)
-
-      expect(limitOf(exit)).toBe("limit.steps")
-      expect(s.requests).toHaveLength(0)
       const notices = (target: Session.ID) =>
         s.session
           .context(target)
@@ -13996,17 +13957,21 @@ describe("clients-ux-26 part 1 restart settle", () => {
                 ).length,
             ),
           )
+      const own = tree.limit ? 0 : 1
       expect({ parent: yield* notices(sessionID), child: yield* notices(otherSessionID) }).toEqual({
-        parent: 0,
-        child: 1,
+        parent: tree.cut === "parent" ? own : 0,
+        child: tree.cut === "child" ? own : tree.below === "text" ? 1 : 0,
       })
-      const settled = yield* row(s, otherSessionID, child)
-      expect(settled?.type === "assistant" ? [settled.finish, settled.error] : "missing").toEqual([
-        "length",
-        undefined,
-      ])
-    },
-  )
+      if (!tree.limit) return expect(JSON.stringify(s.requests[0]?.messages)).toContain("Resume exactly where it stopped")
+      if (tree.cut === "child") return
+      // The next prompt's request carries no resume notice for the cut-off that the limit ended.
+      yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      yield* s.session.prompt({ sessionID, text: "Next", resume: false })
+      yield* s.llm.push(TestLLM.text("Answered next", "after-settle-first-next"))
+      yield* s.resume
+      expect(s.requests).toHaveLength(1)
+      expect(JSON.stringify(s.requests[0]?.messages)).not.toContain("Resume exactly where it stopped")
+    })
 
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.
