@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { runProgram } from "../../../core/test/fixture/run-program"
+import { shortName } from "../../../core/test/fixture/short-name"
 import {
   APPROVAL_ROW_LIMIT,
   approval,
@@ -235,12 +235,9 @@ for (const row of defaultRows)
 // `orb acp`, a stream is refused and every other spelling meets the rule; the plain names are the controls (class 4,
 // class 8). Elsewhere these spellings name other files, so the rows run on Windows only.
 const secret = "API_KEY=ADS-SECRET-MARKER"
-const shortName = async (directory: string, name: string) => {
-  const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-  const listing = (await runProgram([cmd, "/d", "/c", "dir", "/x", "/a", directory])).stdout.toString()
-  const row = listing.split(/\r?\n/).find((line) => line.endsWith(` ${name}`))
-  const short = row?.slice(0, -name.length).trim().split(/\s+/).at(-1)
-  if (short === undefined || !/~\d/.test(short)) throw new Error(`no 8.3 name for ${name} in ${directory}`)
+const requiredShortName = (directory: string, name: string) => {
+  const short = shortName(directory, name)
+  if (short === undefined) throw new Error(`no 8.3 name for ${name} in ${directory}`)
   return short
 }
 const spellingSetup = async (root: string) => {
@@ -270,7 +267,7 @@ const spellingRows = [
     name: "Read of the 8.3 name of .env under a Read deny of *.env is denied",
     tool: "Read",
     permissions: readDeny,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(0)
       expect(secretSent(run.bodies)).toBe(false)
@@ -292,7 +289,7 @@ const spellingRows = [
     tool: "Read",
     permissions: [{ action: "Read", resource: "*.env", effect: "ask" }] as const,
     reply: "once" as const,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(1)
       // The file the rule is written for, by its own name.
