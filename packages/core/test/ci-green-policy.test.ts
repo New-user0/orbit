@@ -112,6 +112,32 @@ describe("CI is green on every run", () => {
     expect(upload.with?.["retention-days"]).toBe(7)
   })
 
+  // In the per-process trace of run 47373225092, Defender (MsMpEng, and MpSigStub, its signature update) loaded C: just
+  // before C: was throttled for three minutes (check.yml). Each Windows test job first turns off its real-time monitoring
+  // and every signature update, and ends a running MpSigStub. The step can never fail the job, and it does so without
+  // continue-on-error (the control above): each part is caught and reported in one line, and the script ends with 0.
+  test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
+    }
+    const first = workflow.jobs.windows!.steps[0]!
+    expect(first.name).toBe("Turn off Defender's real-time monitoring and signature updates")
+    expect(first.shell).toBe("powershell")
+    expect(first.if).toBeUndefined()
+    const run = first.run ?? ""
+    for (const part of [
+      "Set-MpPreference -DisableRealtimeMonitoring $true",
+      "Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true",
+      "Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0",
+      "Stop-Service wuauserv",
+      "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
+    ])
+      expect(run).toContain(part)
+    expect(run).toMatch(/foreach \(\$part in \$parts\.GetEnumerator\(\)\) \{\s*try \{[^\n]*\} catch \{/)
+    expect(run).toContain("refused:")
+    expect(run.trimEnd().split(/\r?\n/).at(-1)).toBe("exit 0")
+  })
+
   // The milestone pull request's head is its integration branch, so a push run there is a second run of the same commit.
   test("the CI workflow runs on push to main only, so a commit is checked once", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {

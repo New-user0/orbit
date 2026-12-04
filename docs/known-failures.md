@@ -448,3 +448,18 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
+- The runner's C: disk, throttled with no process of the job behind it. Red Windows jobs in runs 47323726818,
+  47346128474, 47350782541, 47361694167, 47362911299 and 47373225092 waited on C:. The traces of the runner show C:
+  at 0-5% idle with 1-8 requests queued at only 5-10 MB/s for 2 to 9 minutes at a time, while D: stayed idle. In the
+  per-process trace of run 47373225092 (`trace-windows-cli-5of6`, `trace-processes.csv`), the runner's provisioning
+  agent (provjobd) read C: at 37 MB/s at 16:21:47, and Defender's signature update (MpSigStub, which Windows Update
+  starts) and its engine (MsMpEng) read up to 36 MB/s and wrote up to 44 MB/s from 16:23:32 to 16:24:27. C: was then
+  idle for about two minutes, and from 16:26:13 to 16:29:15 it ran at 0-5% idle with 1-4 requests queued at 4-9 MB/s,
+  while all the traced processes together moved a median of 0.17 MB/s. The trace shows that the load came first and
+  the throttle after it; it does not show that the one caused the other. Each Windows test job now starts by turning
+  off Defender's real-time monitoring and its signature updates (on startup, scheduled and through Windows Update) and
+  by ending an MpSigStub that is running (`check.yml`, "Turn off Defender's real-time monitoring and signature
+  updates"). The step prints in one line what it did and what Windows refused, and never fails the job. The
+  provisioning agent is the runner's own and is left alone. Whether this ends the throttle is open until the traces of
+  later red jobs, if any, show it. The tests' own 8.3 short-name lookups no longer start PowerShell or cmd.exe, which
+  are read from C:; they ask kernel32 in the test's process (`packages/core/test/fixture/short-name.ts`).

@@ -205,6 +205,32 @@ jobs:
           - { package: http-recorder }
           - { package: simulation }
     steps:
+      # The runner's C: disk is throttled for minutes at a time, and every test step that touches it then waits. In the
+      # per-process trace of run 47373225092 (cli 5/6), Defender's engine (MsMpEng) and its signature update (MpSigStub,
+      # which Windows Update starts), with the runner's provisioning agent (provjobd), read and wrote C: at up to 44 MB/s
+      # from 16:21:47 to 16:24:27; from 16:26:13 to 16:29:15 C: was 0-5% idle with 1-4 requests queued at 4-9 MB/s, while
+      # the traced processes together moved a median 0.17 MB/s. The tests need no scanning and no new signatures, so
+      # each Windows test job first turns off real-time monitoring and every signature update (on startup, scheduled and
+      # through Windows Update) and ends an MpSigStub that is running. The provisioning agent is the runner's own and
+      # stays. No part may fail the job (a step with continue-on-error would let CI pass red, ci-green-policy.test.ts):
+      # each part is caught, the step prints one line saying what it did and what Windows refused, and ends with 0.
+      - name: Turn off Defender's real-time monitoring and signature updates
+        shell: powershell
+        run: |
+          $parts = [ordered]@{
+            'real-time monitoring off' = { Set-MpPreference -DisableRealtimeMonitoring $true }
+            'signature update on startup off' = { Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true }
+            'scheduled signature update off' = { Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0 }
+            'Windows Update stopped' = { Set-Service wuauserv -StartupType Disabled; Stop-Service wuauserv -Force -NoWait }
+            'running MpSigStub ended' = { Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force }
+          }
+          $done = @(); $refused = @()
+          foreach ($part in $parts.GetEnumerator()) {
+            try { $null = & $part.Value; $done += $part.Key } catch { $refused += "$($part.Key) ($($_.Exception.Message))" }
+          }
+          $realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }
+          "Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"
+          exit 0
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - uses: ./.github/actions/setup-bun
       # The tests compare file contents byte for byte, so checkouts keep the line endings agents wrote.
