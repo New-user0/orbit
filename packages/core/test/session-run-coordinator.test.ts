@@ -610,6 +610,29 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  // Holding a key that is already held keeps the first hold: the wake it kept and the plain run waiting on it both
+  // survive, and one release frees them. Mutation: let a second hold replace the first (the kept steer is lost, and the
+  // waiting run never returns, so the row times out).
+  it.effect("a key held twice keeps its first hold", () =>
+    Effect.gen(function* () {
+      const drains: Array<{ readonly force: boolean; readonly scope: string }> = []
+      const coordinator = yield* SessionRunCoordinator.make<string, never>({
+        drain: (_key, force, scope) => Effect.sync(() => void drains.push({ force, scope })),
+      })
+
+      yield* coordinator.hold(["session"])
+      yield* coordinator.wake("session", "steer")
+      const plain = yield* coordinator.run("session").pipe(Effect.forkChild)
+      yield* Effect.yieldNow
+      yield* coordinator.hold(["session"])
+      yield* coordinator.release("session")
+      yield* Fiber.join(plain)
+      yield* coordinator.awaitIdle("session")
+
+      expect(drains).toContainEqual({ force: false, scope: "steer" })
+    }),
+  )
+
   it.effect("starts one follow-up when a wake races with failure", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>()

@@ -14802,6 +14802,48 @@ describe("clients-ux-26 part 1 the restart notice", () => {
       expect(yield* SessionInbox.list(s.db, sessionID)).toEqual([])
     })
 
+  // A sweep that dies before it reaches a held Session still releases it, and the wake it kept answers the prompt, so a
+  // failed recovery never leaves a Session that no prompt can start. Forced: a background shell's notice reuses the ID
+  // of another Session's prompt, so admitting it fails and the sweep dies before it resumes anything. Mutation: release
+  // the held Sessions only when the sweep succeeds (nothing answers the queued prompt).
+  scenario("a startup recovery that fails releases the Sessions it held", function* (s) {
+    yield* s.llm.always(TestLLM.text("Answered", "after-failed-sweep"))
+    yield* work(s, sessionID, undefined)
+    yield* cutOff(s, sessionID)
+    yield* claim(s, sessionID)
+    yield* insertSession(otherSessionID)
+    const reused = SessionMessage.ID.create()
+    yield* s.session.prompt({ id: reused, sessionID: otherSessionID, text: "Elsewhere", resume: false })
+    // The job record the stopped process left: a background shell whose notice reuses that prompt's ID.
+    const stopped = yield* jobsOf
+    yield* stopped.start({
+      id: "call-reused-notice",
+      type: "shell",
+      notificationID: reused,
+      recovery: { kind: "shell", sessionID, shellID: "sh_reused", command: "sleep 1" },
+      run: Effect.never,
+    })
+    yield* stopped.background("call-reused-notice")
+    const started = yield* restartOf
+    yield* started.restart.revertRuns
+    const base = s.drains.started
+    yield* s.session.prompt({ sessionID, text: QUEUED, delivery: "queue" })
+    for (let tick = 0; tick < 10; tick++) yield* Effect.yieldNow
+    expect(s.drains.started).toBe(base)
+
+    expect(Exit.isFailure(yield* Effect.exit(started.restart.resumeSuspendedSessions))).toBeTrue()
+    const execution = yield* SessionExecution.Service
+    const busy = Effect.gen(function* () {
+      return s.drains.started > base || (yield* execution.isActive(sessionID))
+    })
+    for (let tick = 0; tick < 100 && !(yield* busy); tick++) yield* Effect.yieldNow
+    expect(yield* busy).toBeTrue()
+    yield* execution.awaitIdle(sessionID)
+
+    expect(s.requests.map((request) => JSON.stringify(request.messages).includes(QUEUED))).toEqual([true])
+    expect(yield* notices(s, sessionID)).toEqual([])
+  })
+
   // §2a step 5, §5a L10 (a blocked turn): the recovered drain fails a turn its stop left blocked with the failure that
   // turn's step recorded, as the stopped drain failed it, so every client reads the same terminal: the provider's
   // category and explanation stay. A blocked response recorded with no failure (a step that ended with finish
