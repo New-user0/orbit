@@ -177,7 +177,7 @@ export function refusal(
         : "the file and those files"
   return [
     ...lead(
-      `Orbit stopped before doing any work: ${plain(status.directory)} is not trusted`,
+      (folder) => `Orbit stopped before doing any work: ${folder} is not trusted`,
       status.directory,
       imports,
       defines,
@@ -214,7 +214,8 @@ export function refusal(
 export function unanswered(directory: string, imports?: string, defines?: Defined, strict?: boolean | "recorded") {
   return [
     ...lead(
-      `Orbit stopped before doing any work: the server is older than workspace trust, so it cannot say whether ${directory} is trusted`,
+      (folder) =>
+        `Orbit stopped before doing any work: the server is older than workspace trust, so it cannot say whether ${folder} is trusted`,
       directory,
       imports,
       defines,
@@ -240,7 +241,7 @@ export function unanswered(directory: string, imports?: string, defines?: Define
 export function holderRefusal(status: TrustStatus, imports?: string, defines?: Defined) {
   return [
     ...lead(
-      `Orbit stopped before doing any work: ${plain(status.directory)} is not trusted`,
+      (folder) => `Orbit stopped before doing any work: ${folder} is not trusted`,
       status.directory,
       imports,
       defines,
@@ -277,9 +278,11 @@ export const unsupported = (cause: unknown) =>
 export const call = <A>(request: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({ try: request, catch: (cause) => cause })
 
-// A folder that cannot be opened, or a server that does not answer, would otherwise surface as a bare status code.
+// A folder that cannot be opened, or a server that does not answer, would otherwise surface as a bare status code. The
+// folder is written through `plain` (class 9), because `orb run --format json` carries the message as a value, which a
+// program reads back with every character it held.
 const unchecked = (directory: string) => (cause: unknown) =>
-  new Error(`Could not check whether ${directory} is trusted: ${errorMessage(cause)}`, { cause })
+  new Error(`Could not check whether ${plain(directory)} is trusted: ${errorMessage(cause)}`, { cause })
 
 function held(directory: string, items: ReadonlyArray<Withheld>) {
   return items.map((item) => ({ name: plain(fromFolder(directory, item.path)), kinds: item.kinds.join(", ") }))
@@ -296,14 +299,17 @@ function fromFolder(directory: string, file: string) {
 // (shell commands, nodes that approve what their agents ask permission for, and nodes that run as an agent the file
 // names), the run store that a command goes on from (`recorded`), the model that a strict command sends the folder to
 // (`prompt`), the folder itself when the command would only start work there (`folder`), or else the config it finds.
-// `heading` is what comes before: why the folder is not enough as it stands.
+// `title` gives what comes before: why the folder is not enough as it stands. It is handed the folder as `plain` writes
+// it, the one spelling a heading names it in (class 9): the name can come from a session's stored folder or from
+// `--directory`, and `orb run --format json` carries the text as a value that a program reads back as it was.
 function lead(
-  heading: string,
+  title: (folder: string) => string,
   directory: string,
   imports: string | undefined,
   defines: Defined | undefined,
   reason?: "prompt" | "recorded" | "folder",
 ) {
+  const heading = title(plain(directory))
   if (imports !== undefined)
     return [
       `${heading}, and this command runs code from the folder: it imports ${plain(fromFolder(directory, imports))}, and importing a TypeScript or JavaScript file runs the code in it.`,
