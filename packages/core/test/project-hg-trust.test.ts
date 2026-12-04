@@ -128,7 +128,8 @@ describe("a shipped .hg/orbit", () => {
         Effect.gen(function* () {
           const found = yield* fakeHg
           yield* plantId(found.project, id)
-          const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.project))
+          const projects = yield* Project.Service
+          const result = yield* projects.resolve(AbsolutePath.make(found.project))
           expect(result.id).not.toBe(Project.ID.make(id))
           expect(result.id).toMatch(/^[0-9a-f]{40}$/)
         }),
@@ -143,9 +144,8 @@ describe("a shipped .hg/orbit", () => {
         const message = Array.isArray(entry.message) ? entry.message.join(" ") : String(entry.message)
         if (message.includes("ignored a project ID")) lines.push(entry.logLevel + " " + message)
       })
-      const result = yield* (yield* Project.Service)
-        .resolve(AbsolutePath.make(project))
-        .pipe(Effect.provide(Logger.layer([logger])))
+      const projects = yield* Project.Service
+      const result = yield* projects.resolve(AbsolutePath.make(project)).pipe(Effect.provide(Logger.layer([logger])))
       return { id: result.id, lines }
     })
 
@@ -206,7 +206,8 @@ describe("a shipped .git/orbit", () => {
     () =>
       Effect.gen(function* () {
         const found = yield* git
-        const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.dir))
+        const projects = yield* Project.Service
+        const result = yield* projects.resolve(AbsolutePath.make(found.dir))
         expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${realpathSync.native(found.dir)}`)))
         expect(result.id).not.toBe(Project.ID.make(other))
         expect(result.previous).toBeUndefined()
@@ -219,7 +220,8 @@ describe("a shipped .git/orbit", () => {
     () =>
       Effect.gen(function* () {
         const found = yield* git
-        const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.dir))
+        const projects = yield* Project.Service
+        const result = yield* projects.resolve(AbsolutePath.make(found.dir))
         expect(result.previous).toBe(Project.ID.make(other))
       }),
     60_000,
