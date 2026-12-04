@@ -498,12 +498,9 @@ export const Plugin = {
                   { discard: true },
                 )
                 // What was read back is what the last hunk writing each path left, so only that hunk's entry shows it; an
-                // earlier hunk on the path shows the text it wrote itself.
-                const lastWrite = new Map(
-                  prepared.flatMap((change, index) =>
-                    change.type === "delete" ? [] : [[writtenPath(change), index] as const],
-                  ),
-                )
+                // earlier hunk on the path shows the text it wrote itself. A path whose last hunk deletes it was not read
+                // back, so every entry for it shows its own text.
+                const lastWrite = new Map(prepared.map((change, index) => [writtenPath(change), index] as const))
                 const files = prepared.flatMap((change, index) => {
                   if (change.type === "delete") return [patchFile(change)]
                   const target = writtenPath(change)
@@ -596,7 +593,7 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
   }
 }
 
-// The path a hunk other than a delete writes: a move's destination, or its own file.
+// The path a hunk writes, or a delete removes: a move's destination, or its own file.
 function writtenPath(change: Prepared) {
   return change.type === "update" && change.moveTarget ? change.moveTarget.absolute : change.target.absolute
 }
