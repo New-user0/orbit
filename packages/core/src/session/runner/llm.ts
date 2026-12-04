@@ -42,6 +42,7 @@ import { SessionStep } from "./step.js"
 import { SessionMessageBudget } from "./message-budget.js"
 import { SessionMicrocompaction } from "../microcompaction.js"
 import { ToolOutput } from "../../tool-output.js"
+import { FileLedger } from "../../file-ledger.js"
 import { Plugin } from "../../plugin.js"
 import { ToolNames } from "../../tool/names.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
@@ -822,5 +823,6 @@ export const node = makeLocationNode({
     Snapshot.node,
     ToolOutput.node,
     Database.node,
+    FileLedger.node,
   ],
 })

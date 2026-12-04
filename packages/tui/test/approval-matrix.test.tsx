@@ -109,6 +109,7 @@ test("the matrix has every tool, every spelling and both trust states", () => {
     "Patch",
     "Patch (add over)",
     "Patch (move onto)",
+    "Patch (move then update)",
     "Patch (move)",
     "Read",
     "Write",
@@ -318,7 +319,16 @@ test("the compact prompt writes out the editor name it is given", async () => {
 
 test("the link rows of the matrix name where the link leads", () => {
   // Without these the link checks above would be vacuous.
-  const changes = ["Edit", "Write", "NotebookEdit", "Patch", "Patch (add over)", "Patch (move onto)", "Patch (move)"]
+  const changes = [
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Patch",
+    "Patch (add over)",
+    "Patch (move onto)",
+    "Patch (move then update)",
+    "Patch (move)",
+  ]
   for (const tool of changes)
     for (const spelling of ["link", "link inside"]) {
       const linked = golden.filter((row) => row.id.startsWith(`${tool}/${spelling}/`))

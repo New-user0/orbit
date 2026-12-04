@@ -17,6 +17,7 @@ import { Money } from "@orbit/schema/money"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Database } from "../../database/database.js"
+import { FileLedger } from "../../file-ledger.js"
 import { ConfigToolExecution } from "@orbit/schema/config/tool-execution"
 import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
@@ -120,6 +121,7 @@ export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const config = yield* Config.Service
   const db = (yield* Database.Service).db
+  const ledger = yield* FileLedger.Service
   const llm = yield* LLMClient.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
@@ -231,6 +233,8 @@ export const make = Effect.gen(function* () {
           if (event.type !== "tool-call" || event.providerExecuted) return
           // Registering in the same uninterruptible block as the fork keeps provider order, and no call is left
           // registered without a fiber that releases it. The scheduler starts the call once its traits allow.
+          // A call whose result is not published leaves no repeat-read mark: the model never saw what it read.
+          const dropped = ledger.dropped(input.sessionID, { messageID: input.assistantMessageID, callID: event.id })
           toolRuns.push({
             call: event,
             fiber: yield* Effect.uninterruptibleMask((restore) => {
@@ -268,7 +272,7 @@ export const make = Effect.gen(function* () {
                     ).pipe(
                       Effect.flatMap((result) =>
                         result._tag === "Cancelled"
-                          ? publisher.failTool(event.id, result.error).pipe(Effect.asVoid)
+                          ? dropped.pipe(Effect.andThen(publisher.failTool(event.id, result.error)), Effect.asVoid)
                           : toolOutput
                               .settle({
                                 sessionID: input.sessionID,
@@ -298,6 +302,8 @@ export const make = Effect.gen(function* () {
                       Effect.asVoid,
                     )
                   }),
+                  // Interrupted (the turn was stopped, or the stream failed) or declined: nothing was published.
+                  Effect.onError(() => dropped),
                   Effect.ensuring(scheduler.release(entry)),
                 ),
                 { uninterruptible: "inherit" },
