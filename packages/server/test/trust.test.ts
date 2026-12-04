@@ -204,6 +204,19 @@ it.live("revokes a stored grant by the folder's name", () =>
       const granted = await api.location.trust.update({ location, trust: true })
       expect(granted).toMatchObject({ directory: folders.repo, trusted: true, source: "saved" })
 
+      // A name that is not absolute is refused before any grant is matched, so the server's own folder is never its
+      // base, and the grant stays (class 3, FU-M4-376).
+      const refused = await fetch(new URL("/api/trust/revoke", server.base), {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ directory: path.basename(folders.repo) }),
+      })
+      expect({ status: refused.status, body: await refused.json() }).toMatchObject({
+        status: 400,
+        body: { _tag: "InvalidRequestError", field: "directory" },
+      })
+      expect(await api.location.trust.list()).toMatchObject([{ directory: folders.repo }])
+
       // By name: the folder is deleted, and the grant goes with it.
       await fs.rm(folders.repo, { recursive: true, force: true })
       expect(await api.location.trust.revoke({ directory: folders.repo })).toEqual([folders.repo])
