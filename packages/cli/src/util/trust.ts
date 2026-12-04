@@ -56,19 +56,19 @@ type Options = {
  * and can belong to another project, so that folder has to be trusted as well. It is asked after the folder of the run,
  * so it is left out when the file is in that very folder. With `grant` (the `--trust` flag) an untrusted folder is first
  * trusted for as long as the serving process lives, which callers make a private one that ends with the run, and so is
- * the folder that holds the file. The folder is the one the run happens in: `directory` unless `session` names a
+ * the folder that holds the file. The folder is the one the run happens in: `folder` unless `session` names a
  * session that exists, which runs in its own folder wherever the command was started. A server older than workspace
  * trust cannot say whether the folder is trusted, so the command stops, and the text names the ways to get an answer
  * (class 7).
  */
 export const trustRefusal = Effect.fn("cli.trust.refusal")(function* (
   client: OrbitClient,
-  directory: string,
+  folder: string,
   options: Options = {},
 ) {
   const named = options.session
   const existing = named === undefined ? undefined : yield* call((signal) => findSession(client, named, signal))
-  const location = { directory: existing?.location.directory ?? directory }
+  const location = { directory: existing?.location.directory ?? folder }
   // A file that defines nothing a run carries out holds nothing up, as a folder that holds nothing back does not.
   const defined =
     options.defines &&
@@ -85,7 +85,9 @@ export const trustRefusal = Effect.fn("cli.trust.refusal")(function* (
   )
   if (current === undefined) return unanswered(location.directory, options.imports, defined, options.strict)
   const status = options.grant && blocked(current) ? yield* grant(client, location) : current
-  if (blocked(status)) return refusal(status, options.imports, defined, options.strict, directory)
+  // The advice names the refused folder unless it is the one a bare `orb trust` trusts, the folder the command started
+  // in, which neither a session's folder nor the folder `orb session import --directory` names need be (class 3).
+  if (blocked(status)) return refusal(status, options.imports, defined, options.strict, path.resolve(directory()))
   // The folder that holds the file is the run's own unless the command was given a path elsewhere, and another project
   // can own that folder: the run takes nothing from it but the file, and the file is what its trust is for. Getting here
   // with a file means that the project of the run is trusted, so a folder of the same project is trusted as well.
@@ -99,13 +101,21 @@ export const trustRefusal = Effect.fn("cli.trust.refusal")(function* (
   return decided.trusted ? undefined : holderRefusal(decided, options.imports, defined)
 })
 
+/**
+ * The folder the command started in, which a bare `orb trust` trusts. The dev script runs from packages/cli, so like
+ * `orb run` it comes from PWD.
+ */
+export function directory() {
+  return process.env.PWD ?? process.cwd()
+}
+
 /** Prints the refusal, if there is one, the way `orb run` prints an error, and exits 1: for a command with nothing of its own to report it through. */
 export const requireTrust = Effect.fn("cli.trust.require")(function* (
   client: OrbitClient,
-  directory: string,
+  folder: string,
   options: Options = {},
 ) {
-  const text = yield* trustRefusal(client, directory, options)
+  const text = yield* trustRefusal(client, folder, options)
   if (text === undefined) return
   yield* Effect.sync(() => {
     UI.error(text)
@@ -136,8 +146,9 @@ export const trustedProject = Effect.fn("cli.trust.project")(function* (client: 
  * holds something back, and, when the command loads a file from the folder, what running that file does: the code
  * it imports (`imports`), or what it defines (`defines`), which is listed: shell commands, nodes that approve what
  * their agents ask permission for, and nodes that run as an agent the file names. `start` is the folder the command
- * started in: a refused folder that is another one, as a session's that lives elsewhere is, gets the command that names
- * it, because a bare `orb trust` would trust the folder the command started in (class 3).
+ * started in: a refused folder that is another one, as a session's that lives elsewhere or the one
+ * `orb session import --directory` names is, gets the command that names it, because a bare `orb trust` would trust
+ * the folder the command started in (class 3).
  */
 export function refusal(
   status: TrustStatus,

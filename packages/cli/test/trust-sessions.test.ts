@@ -25,7 +25,7 @@ import {
   layered,
   orb,
   spawned,
-  succeeded
+  succeeded,
 } from "./fixture/trust-harness"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -114,6 +114,42 @@ test("the refusal in the start folder keeps orb trust", async () => {
   expect(refused.stderr).toContain("with `orb trust`,")
   expect(refused.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
   for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
+}, 240_000)
+
+// FU-M2-089 (class 3), every door whose refused folder need not be the one the command started in: the folder of the
+// session `run --session` and `loop -s` name, and the folder `orb session import --directory` names. Started in `away`,
+// each refusal names the repository, because a bare `orb trust` would trust `away`; started in the repository itself,
+// the same door keeps the bare command, which trusts that very folder, however the start folder is spelled.
+test("every door names the refused folder in its advice only when it is not the start folder", async () => {
+  const repository = await hooked("advice-doors")
+  const away = await quiet("advice-doors-away")
+  const session = SessionID.create()
+  succeeded(await orb(repository, ["run", "--trust", "--standalone", "--model", model, "--session", session, "say ok"]))
+  const exported = await orb(repository, ["session", "export", session, "--standalone"])
+  succeeded(exported)
+  const file = path.join(root, "work", "advice-doors-export.json")
+  await Bun.write(file, exported.stdout)
+  expect(quoted(repository)).toBeDefined()
+  const doors = [
+    ["run", "--standalone", "--model", model, "--session", session, "say ok"],
+    ["loop", "10s", "check", "--times", "1", "--standalone", "--model", model, "-s", session],
+    ["session", "import", file, "--directory", repository, "--standalone"],
+  ]
+  for (const args of doors) {
+    const elsewhere = await orb(away, args)
+    expect([args[0], elsewhere.code]).toEqual([args[0], 1])
+    expect(elsewhere.stderr).toContain(`${repository} is not trusted`)
+    expect(elsewhere.stderr).toContain(`\`orb trust ${quoted(repository)}\``)
+    expect(elsewhere.stderr).not.toContain("with `orb trust`,")
+    // The start folder as a shell can spell it, which `orb trust` resolves before it trusts the folder.
+    const start = await orb(repository, args, { PWD: `${repository}${path.sep}.${path.sep}` })
+    expect([args[0], start.code]).toEqual([args[0], 1])
+    expect(start.stderr).toContain(`${repository} is not trusted`)
+    expect(start.stderr).toContain("with `orb trust`,")
+    expect(start.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
+    for (const line of [...adviceLines(elsewhere.stderr), ...adviceLines(start.stderr)])
+      expect(line).not.toMatch(/\p{C}/u)
+  }
 }, 240_000)
 
 test("a session in a trusted folder is not refused for the repository the command starts in", async () => {
@@ -823,13 +859,16 @@ test("the refusal for the folder that holds the file names that folder to trust 
 // command that names it, and a name no quoting makes safe gets the words to type, in both refusals that name a folder.
 test("the advice for a refused folder elsewhere names it, or says what to type when no quoting makes its name safe", () => {
   const status = { directory: outer, trusted: false, persistent: true, withheld: [] } satisfies TrustStatus
-  expect(refusal(status, undefined, undefined, undefined, repo)).toContain(`for good with \`orb trust ${quoted(outer)}\`,`)
+  expect(refusal(status, undefined, undefined, undefined, repo)).toContain(
+    `for good with \`orb trust ${quoted(outer)}\`,`,
+  )
   // The control: the folder the command started in keeps the bare command.
   expect(refusal(status, undefined, undefined, undefined, outer)).toContain("for good with `orb trust`,")
 
   const unsafe = path.join(outer, process.platform === "win32" ? "a-$(whoami)-%USERNAME%" : "a-\u001b]0;owned\u0007")
   expect(quoted(unsafe)).toBeUndefined()
-  const words = "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
+  const words =
+    "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
   const refused = refusal({ ...status, directory: unsafe }, undefined, undefined, undefined, repo)
   expect(refused).toContain(`for good ${words},`)
   expect(refused).not.toMatch(/`orb trust [^`]+`/)
