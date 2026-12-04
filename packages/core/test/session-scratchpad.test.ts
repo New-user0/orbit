@@ -647,6 +647,41 @@ describe("removing the folder with its session", () => {
     }),
   )
 
+  // Class 7: a session's folder that cannot be looked at is not taken for a missing one either. With the folder of
+  // sessions closed to its owner, POSIX answers EACCES for the session's folder: the remove fails with one warning and
+  // removes nothing, and once the folder of sessions opens again the same deletion removes it (the control). Root may
+  // look into any folder, and Windows has no such mode, so the row runs as a user who is not root, off Windows.
+  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a closed folder of sessions", () =>
+    it.live(
+      "a session's folder that cannot be looked at is not taken for a missing one",
+      () =>
+        Effect.gen(function* () {
+          const logged: unknown[] = []
+          // The logger reaches the service's own fiber only when it is in place before the service is built.
+          yield* scenario((l) =>
+            Effect.gen(function* () {
+              const bus = yield* Bus.Service
+              const scratchpad = yield* SessionScratchpad.Service
+              yield* scratchpad.ensure(lineage({ id: "ses_closed" }))
+              const told = yield* Effect.gen(function* () {
+                yield* Effect.promise(() => fs.chmod(l.sessions, 0))
+                yield* deleted(bus, "ses_closed")
+                return yield* eventually(Effect.sync(() => warnings(logged).length > 0))
+              }).pipe(Effect.ensuring(Effect.promise(() => fs.chmod(l.sessions, 0o700))))
+              expect(told).toBe(true)
+              expect(warnings(logged)).toEqual(["session scratchpad not removed"])
+              expect(yield* exists(l.folder("ses_closed"))).toBe(true)
+              yield* deleted(bus, "ses_closed")
+              expect(yield* eventually(exists(l.folder("ses_closed")).pipe(Effect.map((there) => !there)))).toBe(
+                true,
+              )
+            }),
+          ).pipe(logging(logged))
+        }),
+      timeout,
+    ),
+  )
+
   // A session that never made its folder leaves nothing to remove, so its deletion logs nothing. Deletions are handled
   // in order, so the warning of a link deleted after it shows that it was handled, and it is the only warning.
   it.live(
