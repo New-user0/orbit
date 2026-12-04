@@ -79,6 +79,21 @@ const acquire = (input: Partial<Interface>) =>
     return Service.of({ ...service, tmp: path.join(base, path.basename(service.tmp)) })
   })
 
+/**
+ * Whether `folder` is this user's own folder. `lstat` shows a link (a junction too) as a link and never as a folder, so a
+ * link there is not followed and counts against it. Off Windows the folder must also belong to this user, because every
+ * user shares the system's temporary folder and another user can put a folder there first (class 4). Undefined when it
+ * is not there.
+ */
+export const ownFolder = (folder: string) =>
+  fs.promises.lstat(folder).then(
+    (found) => found.isDirectory() && (process.platform === "win32" || found.uid === process.getuid!()),
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined
+      throw error
+    },
+  )
+
 const layer = Layer.effect(
   Service,
   Effect.suspend(() => acquire({ config: process.env.ORBIT_CONFIG_DIR ?? Path.config })),

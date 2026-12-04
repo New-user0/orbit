@@ -316,7 +316,10 @@ const layer = Layer.effect(
       )
     const real = {
       data: yield* lead(global.data),
-      tmp: yield* lead(global.tmp),
+      // The temporary folder is taken by its name. `Global` resolves only the shared base above it, so following a link
+      // at the folder itself would adopt what another user planted there, and write these allows for its target
+      // (class 4).
+      tmp: global.tmp,
       config: yield* lead(global.config),
     }
     const permissions = [

@@ -337,7 +337,9 @@ const layer = Layer.effect(
     const working = workingDirectories([...spelled, ...real])
     // Orbit's own folders as spelled and as the disk has them. An allow of Orbit's own is written for both, so a rule the
     // person wrote for the spelling (a deny on the linked config folder) must also decide a place named by its real path.
-    const orbitSpelled = [global.data, global.tmp, global.config].map((folder) => path.resolve(folder))
+    // The temporary folder is not one of them: it is taken by its name (`Agent`), so a link another user planted at it
+    // does not make the place it leads to a place in it, for the person's rules either (class 4).
+    const orbitSpelled = [global.data, global.config].map((folder) => path.resolve(folder))
     const orbitReal = yield* Effect.forEach(orbitSpelled, realOf)
     const respelled = (action: string, resource: string) => {
       const canonical = ToolNames.canonical(action)
