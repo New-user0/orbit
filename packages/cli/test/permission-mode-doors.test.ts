@@ -8,6 +8,7 @@ import { AbsolutePath } from "@orbit/schema/schema"
 import { Effect } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { tmpdir, tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { promiseModes } from "../../client/test/fixture/permission-mode"
 import { embeddedServer } from "../../server/test/fixture/embedded"
 import {
   createSession,
@@ -290,17 +291,20 @@ describe("every door that sets a mode refuses an unavailable one", () => {
     await withModeServer({}, { platform: "linux", uid: 0, env: {} }, async (server) => {
       const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
       const refused = await client.session
-        .create({ location: { directory: server.repo }, permission_mode: "bypass" })
+        .create({ location: { directory: server.repo }, permission_mode: "bypass" } as Parameters<
+          typeof client.session.create
+        >[0])
         .then(
           () => undefined,
           (cause: unknown) => cause,
         )
       expect(refused).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "bypass", reason: "environment" })
       const session = await client.session.create({ location: { directory: server.repo } })
-      const set = await client.session.permissionMode.set({ sessionID: session.id, mode: "accept-edits" })
+      const set = await promiseModes(client.session).set({ sessionID: session.id, mode: "accept-edits" })
       expect(set).toMatchObject({ mode: "accept-edits", root: session.id })
     })
   })
+
   test.todo("orb, orb -p, orb run and orb loop with --auto, --yolo or --dangerously-skip-permissions (clients-ux-19)")
   test.todo("ACP session/set_mode (clients-ux-19)")
   test.todo("the TUI mode ring (clients-ux-20)")

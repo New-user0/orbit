@@ -4,6 +4,7 @@ import path from "node:path"
 import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { Orbit } from "../src"
+import { effectModes, promiseModes } from "../../client/test/fixture/permission-mode"
 
 // clients-ux-18, the SDK door (class 12) and T7 against a real server (class 13): an SDK host reaches the permission-mode
 // routes through the generated clients, and the server's refusals reach it under their tags with the core's reason. The
@@ -39,27 +40,34 @@ test("the promise host sets and reads the mode, and gets each refusal under its 
   await using orbit = await Orbit.create(setup.options)
   const location = { directory: setup.project }
 
-  expect(await rejection(orbit.sessions.create({ location, permission_mode: "bypass" }))).toMatchObject({
+  const modes = promiseModes(orbit.sessions)
+  expect(
+    await rejection(
+      orbit.sessions.create({ location, permission_mode: "bypass" } as Parameters<typeof orbit.sessions.create>[0]),
+    ),
+  ).toMatchObject({
     _tag: "PermissionModeForbiddenError",
     mode: "bypass",
     reason: "managed",
   })
   const session = await orbit.sessions.create({ location })
-  expect(
-    await rejection(orbit.sessions.permissionMode.set({ sessionID: session.id, mode: "bypass", allow_bypass: true })),
-  ).toMatchObject({ _tag: "PermissionModeForbiddenError", mode: "bypass", reason: "managed" })
-  expect(await rejection(orbit.sessions.permissionMode.set({ sessionID: session.id, mode: "auto" }))).toMatchObject({
+  expect(await rejection(modes.set({ sessionID: session.id, mode: "bypass", allow_bypass: true }))).toMatchObject({
+    _tag: "PermissionModeForbiddenError",
+    mode: "bypass",
+    reason: "managed",
+  })
+  expect(await rejection(modes.set({ sessionID: session.id, mode: "auto" }))).toMatchObject({
     _tag: "PermissionModeUnavailableError",
     mode: "auto",
     reason: "unsupported",
   })
   // Control (class 14): a mode policy leaves alone is set, and the state says so.
-  expect(await orbit.sessions.permissionMode.set({ sessionID: session.id, mode: "accept-edits" })).toMatchObject({
+  expect(await modes.set({ sessionID: session.id, mode: "accept-edits" })).toMatchObject({
     mode: "accept-edits",
     root: session.id,
     allow_bypass: false,
   })
-  expect(await orbit.sessions.permissionMode.get({ sessionID: session.id })).toMatchObject({ mode: "accept-edits" })
+  expect(await modes.get({ sessionID: session.id })).toMatchObject({ mode: "accept-edits" })
 }, 30_000)
 
 test("the effect host's sessions.permissionMode sets the mode and fails a refusal under its tag", async () => {
@@ -71,9 +79,10 @@ test("the effect host's sessions.permissionMode sets the mode and fails a refusa
     const session = yield* orbit.sessions.create({
       location: sdk.Location.Ref.make({ directory: sdk.AbsolutePath.make(setup.project) }),
     })
-    const set = yield* orbit.sessions.permissionMode.set({ sessionID: session.id, mode: "accept-edits" })
+    const modes = effectModes(orbit.sessions)
+    const set = yield* modes.set({ sessionID: session.id, mode: "accept-edits" })
     expect(set).toMatchObject({ mode: "accept-edits", root: session.id })
-    const refused = yield* orbit.sessions.permissionMode.set({ sessionID: session.id, mode: "auto" }).pipe(Effect.flip)
+    const refused = yield* modes.set({ sessionID: session.id, mode: "auto" }).pipe(Effect.flip)
     expect(refused).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "auto", reason: "unsupported" })
   }).pipe(Effect.scoped, Effect.runPromise)
 }, 30_000)

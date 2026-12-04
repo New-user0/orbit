@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Orbit } from "../src/promise/index"
-import { forbidden, sessionID, state, unavailable } from "./fixture/permission-mode"
+import { forbidden, promiseModes, sessionID, state, unavailable } from "./fixture/permission-mode"
 
 // clients-ux-18 T7 (class 13), the promise client: the server refuses an unavailable permission mode with one of two
 // tagged errors, 403 `PermissionModeForbiddenError` when policy forbids it and 400 `PermissionModeUnavailableError` when it
@@ -25,22 +25,22 @@ test.each([
   "the promise client hands a refusal of a set to the caller under its tag (row %#)",
   async (refusal, status) => {
     const client = Orbit.make({ baseUrl: "http://localhost:3000", fetch: answering(refusal, status) })
-    expect(await rejection(client.session.permissionMode.set({ sessionID, mode: refusal.mode }))).toMatchObject(refusal)
+    expect(await rejection(promiseModes(client.session).set({ sessionID, mode: refusal.mode }))).toMatchObject(refusal)
   },
 )
 
 // Control (class 14): an answer decodes to the state, with the modes a set would accept.
 test("the promise client reads the state the server answers", async () => {
   const client = Orbit.make({ baseUrl: "http://localhost:3000", fetch: answering({ data: state }, 200) })
-  expect(await client.session.permissionMode.get({ sessionID })).toEqual(state)
-  expect(await client.session.permissionMode.set({ sessionID, mode: "accept-edits" })).toEqual(state)
+  expect(await promiseModes(client.session).get({ sessionID })).toEqual(state)
+  expect(await promiseModes(client.session).set({ sessionID, mode: "accept-edits" })).toEqual(state)
 })
 
 // Class 7, an older server without the route: its bare 404 is a failure the caller sees, never a state that reads as
 // default and allowed.
 test("a server without the route fails the read rather than answer a mode", async () => {
   const client = Orbit.make({ baseUrl: "http://localhost:3000", fetch: answering(undefined, 404) })
-  const error = await rejection(client.session.permissionMode.get({ sessionID }))
+  const error = await rejection(promiseModes(client.session).get({ sessionID }))
   expect(error).toBeDefined()
   expect(error).not.toHaveProperty("mode")
 })
