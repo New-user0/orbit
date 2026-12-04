@@ -2232,15 +2232,24 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   "FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
   drive-relative cwd only from the session's folder, never the server's own on that drive" (Windows: the session is on a
   `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
-- The advice of a refusal names the folder it refuses. A session that lives in another folder than the one the command
-  started in gets `orb trust` with that folder, quoted by `shellArgument`, because a bare `orb trust` trusts the start
-  folder; a name no quoting makes safe gets no command to paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts`
-  'the refusal for a session elsewhere names that folder in its advice', 'a folder no quoting makes safe gets no
-  command' and the control 'the refusal in the start folder keeps orb trust'.
-- Orbit's temporary folder is one user's: the system's temporary folder is shared off Windows, so Orbit's folder there is
-  `orbit-<uid>`, made with mode 0700, and only the shared base is resolved through links, so a link that another user
-  put at that name is never adopted as the folder (`packages/util/src/global.ts`; proof: `packages/util/test/global.test.ts`
-  'the temp root is private to the user' and 'a link at the per-user root is not adopted as the root').
+- The advice of a refusal names the folder it refuses unless that folder is the one a bare `orb trust` trusts: the
+  folder the command started in, resolved (`directory()` in `packages/cli/src/util/trust.ts`). A refused folder that is
+  another one, such as the folder of a session that lives elsewhere or the folder `orb session import --directory`
+  names, gets `orb trust` with that folder, quoted by `shellArgument`; a name no quoting makes safe gets no command to
+  paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts` 'every door names the refused folder in its advice
+  only when it is not the start folder' (`run --session`, `loop -s` and `session import --directory`, each from another
+  folder and from the start folder as PWD spells it), 'the refusal for a session elsewhere names that folder in its
+  advice', 'a folder no quoting makes safe gets no command' and the control 'the refusal in the start folder keeps orb
+  trust'.
+- Orbit's temporary folder is named for one user: the system's temporary folder is shared off Windows, so Orbit's folder
+  there is `orbit-<uid>`, made with mode 0700 when Orbit creates it, and only the shared base is resolved through links,
+  so the path Orbit reports is the per-user name (`packages/util/src/global.ts`; proof:
+  `packages/util/test/global.test.ts` 'the temp root is private to the user' and 'a link at the per-user root is not
+  adopted as the root', which checks the reported path). Orbit still creates and writes under that name, as the
+  reference does, when a link or another user's folder is already there; such a folder is refused before any recursive
+  removal (`SessionScratchpad.foreignFolder`, proof: `packages/core/test/session-scratchpad.test.ts` 'a scratchpad
+  remove does not follow a link at the sessions folder or at a session folder' and, off Windows, 'a folder on the way
+  that is another user's is refused').
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**
