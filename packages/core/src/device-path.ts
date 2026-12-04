@@ -18,9 +18,9 @@ const UNIX_DEVICES = new Set([
 ])
 // `self`, `thread-self` or a process id, directly or through one of its tasks.
 const PROC_FD = /^\/proc\/(self|thread-self|[0-9]+)\/(task\/[0-9]+\/)?fd\//
-// The tracing pipes, whole or per CPU, under either mount. Like `/proc/kmsg`, `stat` calls them regular files, but a
-// read waits for the kernel to write.
-const TRACE_PIPE = /^\/sys\/kernel\/(debug\/)?tracing\/(per_cpu\/cpu[0-9]+\/)?trace_pipe(_raw)?$/
+// The tracing pipes, whole or per CPU, under either mount, at the top or in an instance (a folder made under
+// `instances/`). Like `/proc/kmsg`, `stat` calls them regular files, but a read waits for the kernel to write.
+const TRACE_PIPE = /^\/sys\/kernel\/(debug\/)?tracing\/(instances\/[^/]+\/)?(per_cpu\/cpu[0-9]+\/)?trace_pipe(_raw)?$/
 const UNIX_PREFIXES = ["/dev/tty", "/dev/pts/", "/dev/fd/", "/dev/cu."]
 
 /**

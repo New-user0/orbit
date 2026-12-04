@@ -89,10 +89,19 @@ const cases: ReadonlyArray<readonly [NodeJS.Platform, string, boolean]> = [
   ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace_pipe", true],
   ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace_pipe_raw", true],
   ["linux", "/sys/kernel/debug/tracing/per_cpu/cpu12/trace_pipe_raw", true],
+  // A tracing instance has its own pipes, whole and per CPU, under either mount.
+  ["linux", "/sys/kernel/tracing/instances/foo/trace_pipe", true],
+  ["linux", "/sys/kernel/debug/tracing/instances/foo/trace_pipe", true],
+  ["linux", "/sys/kernel/tracing/instances/foo/per_cpu/cpu0/trace_pipe_raw", true],
+  ["linux", "/sys/kernel/debug/tracing/instances/foo/per_cpu/cpu0/trace_pipe_raw", true],
   ["darwin", "/proc/kmsg", true],
   // A plain tracing file ends, and names that only look like the devices are files.
   ["linux", "/sys/kernel/tracing/trace", false],
   ["linux", "/sys/kernel/tracing/per_cpu/cpu0/trace", false],
+  ["linux", "/sys/kernel/tracing/instances/foo/trace", false],
+  ["linux", "/sys/kernel/debug/tracing/instances/foo/per_cpu/cpu0/trace", false],
+  ["linux", "/sys/kernel/tracing/instances/trace_pipe", false],
+  ["linux", "/sys/kernel/tracing/instances/foo/bar/trace_pipe", false],
   ["linux", "/sys/kernel/tracing/per_cpu/cpux/trace_pipe", false],
   ["linux", "/sys/kernel/tracing/trace_pipe.bak", false],
   ["linux", "/home/me/sys/kernel/tracing/trace_pipe", false],
@@ -103,6 +112,7 @@ const cases: ReadonlyArray<readonly [NodeJS.Platform, string, boolean]> = [
   ["win32", "/proc/kmsg", false],
   ["win32", "/sys/kernel/tracing/trace_pipe", false],
   ["win32", "/sys/kernel/debug/tracing/per_cpu/cpu0/trace_pipe_raw", false],
+  ["win32", "/sys/kernel/tracing/instances/foo/trace_pipe", false],
 ]
 
 describe("DevicePath.blocked", () => {

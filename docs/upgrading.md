@@ -5543,9 +5543,10 @@ starts.
 ### Read refuses the kernel log and the tracing pipes
 
 The device list that Read, Grep and Glob share now holds `/proc/kmsg` and the kernel tracing pipes (`trace_pipe` and
-`trace_pipe_raw` under `/sys/kernel/tracing` or `/sys/kernel/debug/tracing`, and the same two under `per_cpu/cpu<N>/`)
-on Linux and macOS, so they are refused as devices before anything is asked or opened. These files look like regular
-files, but a read waits until the kernel writes, so the tool hung. A link to one of them is refused the same way.
+`trace_pipe_raw` under `/sys/kernel/tracing` or `/sys/kernel/debug/tracing`, the same two under `per_cpu/cpu<N>/`, and
+all of these again inside a tracing instance, `instances/<name>/`) on Linux and macOS, so they are refused as devices
+before anything is asked or opened. These files look like regular files, but a read waits until the kernel writes, so
+the tool hung. A link to one of them is refused the same way.
 Other files in those folders, such as `trace`, still read.
 
 **Affects:** people who ask the agent to read the kernel log or a trace pipe, usually as root.
