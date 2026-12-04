@@ -24,7 +24,8 @@ import sessionRetentionMigration from "@orbit/core/database/migration/2026102401
 import sessionRemovedMigration from "@orbit/core/database/migration/20261024071601_session_removed"
 import sessionCostMigration from "@orbit/core/database/migration/20261101042827_session_cost"
 import permissionModeMigration from "@orbit/core/database/migration/20261129141806_permission_mode"
-import { SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
+import sessionCallMigration from "@orbit/core/database/migration/20261204103924_session_call"
+import { SessionCallTable, SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
 
@@ -322,6 +323,39 @@ describe("DatabaseMigration", () => {
           sql`SELECT permission_mode, allow_bypass, permission_run FROM session_v2`,
         )
         expect(old).toEqual([{ permission_mode: null, allow_bypass: null, permission_run: null }])
+      }),
+    )
+  })
+
+  // clients-ux-26 part 1: an existing database gets the table of one-shot calls sent and not yet recorded, with the
+  // columns, index and session foreign key its Drizzle definition declares. Mutation: drop the index or the cascade.
+  test("adds the table of unrecorded calls to an existing database", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionCallMigration])
+        yield* DatabaseMigration.applyOnly(db, [sessionCallMigration])
+
+        const columns = yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_call')`)
+        expect(columns.map((column) => column.name).toSorted()).toEqual(
+          Object.values(getTableConfig(SessionCallTable).columns)
+            .map((column) => column.name)
+            .toSorted(),
+        )
+        const indexes = yield* db.all<{ name: string }>(
+          sql`SELECT name FROM pragma_index_list('session_call') WHERE origin = 'c'`,
+        )
+        expect(indexes.map((index) => index.name).toSorted()).toEqual(
+          getTableConfig(SessionCallTable)
+            .indexes.map((index) => index.config.name)
+            .toSorted(),
+        )
+        expect(
+          yield* db.all(sql`SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list('session_call')`),
+        ).toEqual([{ table: "session_v2", from: "session_id", to: "id", on_delete: "CASCADE" }])
+        expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 1 })
       }),
     )
   })

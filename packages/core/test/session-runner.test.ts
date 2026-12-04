@@ -14510,7 +14510,13 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     yield* s.llm.push(TestLLM.text("Fourth", "after-second-restart"))
     yield* resumed(s, started.restart.resumeSuspendedSessions)
     expect(yield* notices(s, sessionID)).toEqual([1, 1, 2])
-    expect(s.requests).toHaveLength(4)
+
+    // A later drain of that busy period reads its newest notice (attempt 2), not its first (attempt 1).
+    yield* s.session.prompt({ sessionID, text: "Steered in again", resume: false })
+    yield* s.llm.push(TestLLM.text("Fifth", "after-second-restart-same-busy-period"))
+    yield* s.resume
+    expect(yield* notices(s, sessionID)).toEqual([1, 1, 2])
+    expect(s.requests).toHaveLength(5)
   })
 })
 
