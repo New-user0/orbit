@@ -46,10 +46,13 @@ export interface Interface {
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
   /**
-   * Undoes every run's selection of the mode that a stopped server left armed (`PermissionMode.revertAll`): the runs
-   * that made them ended with it. A server that recovers awaits this before it admits any request, and forks only
-   * `resumeSuspendedSessions`, so no prompt runs in a mode a dead run left behind. It runs once per service: later calls,
-   * `resumeSuspendedSessions`'s own among them, wait for that one and undo nothing armed since by this server's runs.
+   * What a server that recovers awaits before it admits any request; it forks only `resumeSuspendedSessions`. First it
+   * holds every claimed top-level Session (`SessionExecution.hold`), so a prompt admitted before recovery reaches one
+   * waits for the recovered busy period instead of running ahead of the turn the stopped process left; recovery takes
+   * or releases each. Then it undoes every run's selection of the mode that a stopped server left armed
+   * (`PermissionMode.revertAll`): the runs that made them ended with it, so no prompt runs in a mode a dead run left
+   * behind. It runs once per service: later calls, `resumeSuspendedSessions`'s own among them, wait for that one, hold
+   * nothing claimed since and undo nothing armed since by this server's runs.
    */
   readonly revertRuns: Effect.Effect<void>
   /**
@@ -94,7 +97,8 @@ export const layer = (options?: Options) =>
         locations: yield* LocationServiceMap.Service,
       }
       const boot = (yield* PermissionMode.Boot).id
-      const revertRuns = yield* Effect.cached(PermissionMode.revertAll(undo))
+      const hold = yield* Effect.cached(store.listSuspended().pipe(Effect.tap(execution.hold)))
+      const revertRuns = yield* Effect.cached(hold.pipe(Effect.andThen(PermissionMode.revertAll(undo))))
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
@@ -239,13 +243,9 @@ export const layer = (options?: Options) =>
         )
       })
 
-      return Service.of({
-        revertRuns,
-        revertOwnRuns: PermissionMode.revertAll(undo, (owner) => owner === boot),
-        resumeSuspendedSessions: Effect.gen(function* () {
-          // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind. A
-          // server that awaited it before serving finds it done.
-          yield* revertRuns
+      // `taken` collects the Sessions whose recovered drain it forks.
+      const sweep = (taken: Set<SessionSchema.ID>) =>
+        Effect.gen(function* () {
           const active = yield* execution.active
           const pending = yield* jobs.pendingBackground
           const children = pending.flatMap((background) =>
@@ -276,11 +276,38 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID)),
             (sessionID) =>
-              recover(sessionID).pipe(Effect.forkIn(scope), Effect.when(prepareResume(sessionID))),
+              Effect.sync(() => taken.add(sessionID)).pipe(
+                Effect.andThen(recover(sessionID).pipe(Effect.forkIn(scope))),
+                Effect.when(prepareResume(sessionID)),
+              ),
             { concurrency: "unbounded", discard: true },
           )
           // Async observers consult this set at delivery; later completions wake parents normally.
           suspended.clear()
+        })
+
+      return Service.of({
+        revertRuns,
+        revertOwnRuns: PermissionMode.revertAll(undo, (owner) => owner === boot),
+        resumeSuspendedSessions: Effect.gen(function* () {
+          // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind. A
+          // server that awaited it before serving finds it done.
+          yield* revertRuns
+          const held = yield* hold
+          // A held Session whose recovered drain is forked is taken by that drain. Every other one is released once the
+          // sweep ends, however it ends, and the wake it kept rings then.
+          const taken = new Set<SessionSchema.ID>()
+          yield* sweep(taken).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                Effect.forEach(
+                  held.filter((sessionID) => !taken.has(sessionID)),
+                  execution.release,
+                  { discard: true },
+                ),
+              ),
+            ),
+          )
         }),
       })
     }),

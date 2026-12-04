@@ -4718,6 +4718,19 @@ subagent that restart recovery resumes goes on from where its own run stood, so 
 nothing more. A session in a folder that is no longer trusted is still not resumed, and its claim and its count of
 resumes stay until the folder is trusted.
 
+The server starts serving before recovery has reached every session. A prompt sent to a session the stopped server
+left running, in that window, used to start a run of its own at once: the interrupted turn was never continued or told,
+and a queued prompt went ahead of it. Before it serves, the server now holds every such session, so the prompt waits
+for the recovered run, which continues the interrupted turn first and answers the prompt after it. A session that
+recovery does not resume, such as one resumed too many times, is let go once recovery has looked at every session,
+and the prompt then starts its run as before (`session-runner.test.ts`, "a prompt admitted
+before startup recovery reaches its Session waits for it", resumed and with its resume budget spent;
+`session-run-coordinator.test.ts`, "a held key starts nothing until recovery takes it, and recovery runs the wake it
+kept", "a released key rings the wake it kept" and "an active key is not held"; the server's
+`session-restart-limits.test.ts`, whose queued prompt is sent over HTTP once the boot has awaited `revertRuns`). An
+embedder that calls `SessionRestart.revertRuns` must also run `resumeSuspendedSessions`, which takes or lets go of each
+held session; `SessionExecution` has two new members, `hold` and `release`, that a custom implementation provides.
+
 The note that tells a turn that the server restarted is added by the recovered run at the turn's first step that its
 limits let go on, after that step has delivered what was waiting, and only to a turn the stop left mid-work. A prompt
 not yet answered, a finished turn (also when a turn-end check continues it), a turn not started, a new turn that a

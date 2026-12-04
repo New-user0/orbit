@@ -3,9 +3,11 @@
 // cut off mid-work and a turn whose last response had finished, both still claimed, and a turn that completed before
 // the stop. The second boot's startup recovery continues only the turn left mid-work, once and with the restart notice,
 // ends the finished one with no request, and leaves the completed one alone; a fresh prompt sent over HTTP after the
-// boot then starts a new turn that no notice reaches. Mutations: run a step for a finished turn (the finished Session
-// sends a request), drop the notice (the mid-work request carries none), publish it on a new turn (the fresh prompt's
-// request carries it).
+// boot then starts a new turn that no notice reaches. A queued prompt sent over HTTP to the mid-work Session once the
+// boot has awaited `revertRuns`, before the sweep runs (where the server starts serving), waits for the recovered turn
+// and is answered after it. Mutations: run a step for a finished turn (the finished Session sends a request), drop the
+// notice (the mid-work request carries none), publish it on a new turn (the fresh prompt's request carries it), hold
+// nothing in `revertRuns` (the queued prompt starts a busy period first, and the turn is never continued).
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
@@ -156,7 +158,23 @@ it.live("a real server start continues only the turn its stop left mid-work, and
           yield* Effect.sleep("20 millis")
         }
       })
+    const handler = Context.get(restarted.context, HttpRouter.HttpRouter)
+      .asHttpEffect()
+      .pipe(HttpEffect.toWebHandlerWith(restarted.context))
+    const post = (id: Session.ID, body: object) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://orbit.local/api/session/${id}/prompt`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+        ),
+      )
     yield* recovery.revertRuns
+    // The server serves from here, before the sweep it forks has run: a queued prompt sent now waits for the recovered
+    // turn (review round 2).
+    expect((yield* post(midWork.id, { text: "Queued during recovery", delivery: "queue" })).status).toBe(200)
     yield* recovery.resumeSuspendedSessions
     yield* until(
       Effect.all([claimed(midWork.id), claimed(finished.id)]).pipe(Effect.map((claims) => claims.every((claim) => !claim))),
@@ -171,9 +189,12 @@ it.live("a real server start continues only the turn its stop left mid-work, and
             requests.map((request) => JSON.stringify(request.messages)).filter((request) => request.includes(text)),
           ),
         )
-    const continued = yield* sent("Work left mid-work")
-    expect(continued).toHaveLength(1)
+    // The title request that delivering the queued prompt starts carries the first prompt alone, not the turn's call.
+    const continued = (yield* sent("Work left mid-work")).filter((request) => request.includes("restart-call"))
+    expect(continued).toHaveLength(2)
     expect(continued[0]).toContain(RESTARTED)
+    expect(continued[0]).not.toContain("Queued during recovery")
+    expect(continued[1]).toContain("Queued during recovery")
     expect(yield* sent("Work already answered")).toEqual([])
     const told = (id: Session.ID) =>
       later
@@ -190,20 +211,8 @@ it.live("a real server start continues only the turn its stop left mid-work, and
       expect((yield* later.context(id)).at(-1)?.type).toBe("idle")
 
     // K1: a fresh prompt over HTTP after the boot starts a new turn, with nothing to settle and no notice.
-    const handler = Context.get(restarted.context, HttpRouter.HttpRouter)
-      .asHttpEffect()
-      .pipe(HttpEffect.toWebHandlerWith(restarted.context))
     const before = yield* later.context(completed.id)
-    const admitted = yield* Effect.promise(() =>
-      handler(
-        new Request(`http://orbit.local/api/session/${completed.id}/prompt`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: "Fresh work" }),
-        }),
-      ),
-    )
-    expect(admitted.status).toBe(200)
+    expect((yield* post(completed.id, { text: "Fresh work" })).status).toBe(200)
     yield* until(sent("Fresh work").pipe(Effect.map((requests) => requests.length > 0)))
     yield* later.wait(completed.id)
     const fresh = yield* sent("Fresh work")

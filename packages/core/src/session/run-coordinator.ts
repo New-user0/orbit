@@ -11,11 +11,22 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly isActive: (key: Key) => Effect.Effect<boolean>
   /**
    * Starts an execution while idle, or joins the active execution and returns its exit. With `recover`, the first drain
-   * of an execution it starts is told so (startup recovery); a joined execution is not.
+   * of an execution it starts is told so (startup recovery); a joined execution is not. With `recover` it takes a held
+   * key, and the wake the hold kept rings that execution's doorbell; without it, it waits for the hold to end first.
    */
   readonly run: (key: Key, options?: { readonly recover?: boolean }) => Effect.Effect<void, E>
-  /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
+  /**
+   * Rings the doorbell: an idle key starts an execution; an active one drains again before settling. A held key starts
+   * nothing: the wake is kept for the execution that takes the hold, or for its release.
+   */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
+  /**
+   * Holds idle keys for startup recovery: until `run` with `recover` takes a key, or `release` frees it, no wake or
+   * plain `run` starts an execution for it. A key with an execution is not held.
+   */
+  readonly hold: (keys: ReadonlyArray<Key>) => Effect.Effect<void>
+  /** Frees a held key and rings the wake it kept, if any. No-op for a key that is not held. */
+  readonly release: (key: Key) => Effect.Effect<void>
   /**
    * Stops the active execution and clears its doorbell. No-op when idle. Resolves once the
    * interruption is accepted, not when cleanup settles: the execution fiber finishes its
@@ -72,6 +83,8 @@ export const make = <Key, E, Reason = never>(options: {
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
+    // Keys startup recovery holds, each with the widest wake rung while it is held.
+    const holds = new Map<Key, { readonly released: Deferred.Deferred<void>; woken?: Promotable }>()
     const fork = yield* FiberSet.makeRuntime<never, void, never>()
 
     const loop = (key: Key, execution: Execution<E, Reason>, force: boolean, recover = false): Effect.Effect<void, E> =>
@@ -126,6 +139,16 @@ export const make = <Key, E, Reason = never>(options: {
 
     const run = (key: Key, runOptions?: { readonly recover?: boolean }): Effect.Effect<void, E> =>
       Effect.suspend(() => {
+        const held = holds.get(key)
+        if (held !== undefined) {
+          if (!runOptions?.recover) return Deferred.await(held.released).pipe(Effect.andThen(run(key, runOptions)))
+          // Taken in one synchronous step, so no wake can start another execution between the hold and this one.
+          holds.delete(key)
+          const execution = start(key, true, "input", true)
+          execution.pendingWake = held.woken
+          Deferred.doneUnsafe(held.released, Exit.void)
+          return Deferred.await(execution.done)
+        }
         const execution = executions.get(key)
         if (execution !== undefined) {
           // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
@@ -136,15 +159,37 @@ export const make = <Key, E, Reason = never>(options: {
         return Deferred.await(start(key, true, "input", runOptions?.recover).done)
       })
 
-    const wake = (key: Key, scope: Promotable = "input") =>
+    const ring = (key: Key, scope: Promotable) => {
+      // Coalesced wakes keep the widest scope: "input" subsumes "steer".
+      const held = holds.get(key)
+      if (held !== undefined) {
+        held.woken = held.woken === "input" ? "input" : scope
+        return
+      }
+      const execution = executions.get(key)
+      if (execution !== undefined) {
+        execution.pendingWake = execution.pendingWake === "input" ? "input" : scope
+        return
+      }
+      start(key, false, scope)
+    }
+
+    const wake = (key: Key, scope: Promotable = "input") => Effect.sync(() => ring(key, scope))
+
+    const hold = (keys: ReadonlyArray<Key>) =>
+      Effect.sync(() =>
+        keys
+          .filter((key) => !executions.has(key) && !holds.has(key))
+          .forEach((key) => holds.set(key, { released: Deferred.makeUnsafe<void>() })),
+      )
+
+    const release = (key: Key) =>
       Effect.sync(() => {
-        const execution = executions.get(key)
-        if (execution !== undefined) {
-          // Coalesced wakes keep the widest scope: "input" subsumes "steer".
-          execution.pendingWake = execution.pendingWake === "input" ? "input" : scope
-          return
-        }
-        start(key, false, scope)
+        const held = holds.get(key)
+        if (held === undefined) return
+        holds.delete(key)
+        Deferred.doneUnsafe(held.released, Exit.void)
+        if (held.woken !== undefined) ring(key, held.woken)
       })
 
     const interrupt = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
@@ -183,6 +228,8 @@ export const make = <Key, E, Reason = never>(options: {
       isActive,
       run,
       wake,
+      hold,
+      release,
       interrupt: (key, reason, options) =>
         Effect.suspend(() => {
           const execution = executions.get(key)

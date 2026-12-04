@@ -48,6 +48,8 @@ it.live("serves turn diffs by user message with range validation", () =>
               })
             }),
           interrupt: () => Effect.succeed(false),
+          hold: () => Effect.void,
+          release: () => Effect.void,
           awaitIdle: () => Effect.void,
         })
       }),

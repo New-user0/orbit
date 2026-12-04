@@ -767,6 +767,8 @@ const makeLayer = (persist: boolean, real = false) =>
           isActive: coordinator.isActive,
           resume: coordinator.run,
           wake: coordinator.wake,
+          hold: coordinator.hold,
+          release: coordinator.release,
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
         })
@@ -14744,6 +14746,61 @@ describe("clients-ux-26 part 1 the restart notice", () => {
     expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(RESTARTED)
     expect(yield* notices(s, otherSessionID)).toEqual([])
   })
+
+  // §2a step 1, review round 2 (class 7 timing): a server that recovers serves once it has awaited `revertRuns`, which
+  // holds every claimed Session first, and forks the sweep. A prompt admitted with its wake in between, before the sweep
+  // has run at all (forced: the wake lands before `resumeSuspendedSessions` is called), waits for the recovered busy
+  // period: the interrupted turn continues first, told, and the queued prompt is a turn of its own after it (P3). A
+  // Session the sweep does not resume (its resume budget spent, so the turn fails) is released at the sweep's end, and
+  // the wake it kept answers the prompt with no notice. Mutations: let a held Session's wake start a busy period (the
+  // first row sends one request, the queued prompt with no notice), release without ringing the kept wake (the second
+  // row sends nothing), hold nothing in `revertRuns` (the first row's wake starts a busy period before the sweep).
+  for (const row of [
+    // The queued prompt's request carries the notice in the history before it, as P3's does.
+    { name: "it is resumed", attempts: 0, requests: [["told"], ["told", "queued"]], notices: [1] },
+    { name: "its resume budget is spent", attempts: 10, requests: [["queued"]], notices: [] },
+  ])
+    scenario(`a prompt admitted before startup recovery reaches its Session waits for it (${row.name})`, function* (s) {
+      yield* s.llm.always(TestLLM.text("Answered", "after-held-wake"))
+      yield* work(s, sessionID, undefined)
+      yield* cutOff(s, sessionID)
+      yield* claim(s, sessionID)
+      yield* s.db
+        .update(SessionTable)
+        .set({ resume_attempts: row.attempts })
+        .where(eq(SessionTable.id, sessionID))
+        .run()
+        .pipe(Effect.orDie)
+      const started = yield* restartOf
+      yield* started.restart.revertRuns
+      const base = s.drains.started
+      yield* s.session.prompt({ sessionID, text: QUEUED, delivery: "queue" })
+      for (let tick = 0; tick < 10; tick++) yield* Effect.yieldNow
+      expect(s.drains.started).toBe(base)
+
+      yield* started.restart.resumeSuspendedSessions
+      // The sweep forks the recovered drain, or rings the kept wake as it ends: a busy period starts within a few ticks.
+      const execution = yield* SessionExecution.Service
+      const busy = Effect.gen(function* () {
+        return s.drains.started > base || (yield* execution.isActive(sessionID))
+      })
+      for (let tick = 0; tick < 100 && !(yield* busy); tick++) yield* Effect.yieldNow
+      expect(yield* busy).toBeTrue()
+      yield* execution.awaitIdle(sessionID)
+
+      // What each request carries: the restart notice, the queued prompt.
+      expect(
+        s.requests.map((request) => {
+          const text = JSON.stringify(request.messages)
+          return [
+            ...(text.includes(RESTARTED) ? ["told"] : []),
+            ...(text.includes(QUEUED) ? ["queued"] : []),
+          ]
+        }),
+      ).toEqual(row.requests)
+      expect(yield* notices(s, sessionID)).toEqual(row.notices)
+      expect(yield* SessionInbox.list(s.db, sessionID)).toEqual([])
+    })
 
   // §2a step 5, §5a L10 (a blocked turn): the recovered drain fails a turn its stop left blocked with the failure that
   // turn's step recorded, as the stopped drain failed it, so every client reads the same terminal: the provider's

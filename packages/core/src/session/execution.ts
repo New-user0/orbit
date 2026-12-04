@@ -31,8 +31,16 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: { readonly recover?: boolean },
   ) => Effect.Effect<void, SessionRunner.RunError>
-  /** Registers newly recorded work. Repeated wakeups may coalesce. */
+  /** Registers newly recorded work. Repeated wakeups may coalesce. A held Session keeps the wake for its recovery. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /**
+   * Holds idle Sessions for startup recovery (`SessionRestart.revertRuns`): no wake or plain `resume` starts a busy
+   * period for one until `resume` with `recover` takes it, so a prompt admitted before recovery reaches a Session never
+   * runs ahead of the turn a stopped process left; `release` frees one that recovery does not resume.
+   */
+  readonly hold: (sessionIDs: ReadonlyArray<SessionSchema.ID>) => Effect.Effect<void>
+  /** Frees a held Session and rings the wake it kept. */
+  readonly release: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -244,6 +252,8 @@ export const layer = Layer.effect(
         }),
       resume: coordinator.run,
       wake: coordinator.wake,
+      hold: coordinator.hold,
+      release: coordinator.release,
       awaitIdle: coordinator.awaitIdle,
     })
   }),
@@ -273,6 +283,8 @@ export const noopLayer = Layer.succeed(
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     wake: () => Effect.void,
+    hold: () => Effect.void,
+    release: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
   }),
