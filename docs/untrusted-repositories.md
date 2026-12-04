@@ -2134,25 +2134,35 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/server/src/location.ts` (the query and the header, for the Location middleware, the form route's `global`
   branch and the debug evict route), `session.create` and `session.import`, the plugin host (`locationRef` and
   `session.create`) and the Effect SDK's `sessions.create`. A request that names no Location gets the server's default
-  one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` 'refuses a Location that
-  is not an absolute folder at every door, and never reads one from the server's own folder' (the server runs in
-  `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts`,
-  `packages/core/test/plugin/host-agent-location.test.ts`, `packages/sdk/test/host-location.test.ts`,
-  `packages/server/test/debug-location.test.ts` and `packages/core/test/location-directory.test.ts`. The explicit config file follows the same rule: the CLI makes a
-  relative `ORBIT_CONFIG` absolute against the folder it started in before a command's handler runs
-  (`Env.resolveConfigFile`, called by `Runtime.run` for every command but `serve`, which is the server), and
-  `ConfigDiscovery.discover` uses only an absolute one, with one log line for any other
-  (`packages/cli/test/config-file-base.test.ts`, `packages/cli/test/env.test.ts`,
-  `packages/core/test/config/config-file-base.test.ts`).
+  one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` "refuses a Location that
+  is not an absolute folder at every door, and never reads one from the server's own folder" (the server runs in
+  `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts` "a plugin's location and
+  an SDK host's location are refused when not absolute", `packages/core/test/plugin/host-agent-location.test.ts` "a
+  plugin's agent.get refuses a Location that is not absolute, and its doors serve its own Location",
+  `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location are refused when not
+  absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not absolute",
+  `packages/server/test/debug-location.test.ts` "evicting a Location refuses a folder that is not absolute, and evicts
+  an absolute one" and `packages/core/test/location-directory.test.ts` "Location.directory takes an absolute folder that
+  is not there yet, spelled as it was given". The explicit config file, the config folder and the models file follow the
+  same rule: the CLI makes a relative `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR` and `ORBIT_MODELS_PATH` absolute against the
+  folder it started in before a command's handler runs (`Env.resolveConfigFile`, called by `Runtime.run` for every
+  command but `serve`, which is the server), and `ConfigDiscovery.discover` uses only an absolute `ORBIT_CONFIG`, with
+  one log line for any other (`packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG is read from the folder orb
+  started in, and a server never reads one from its own folder", `packages/cli/test/env.test.ts` "a relative
+  ORBIT_CONFIG, ORBIT_CONFIG_DIR or ORBIT_MODELS_PATH is made absolute against the folder orb started in, except by the
+  server itself" and "orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH absolute before a
+  command runs, and leaves them as they are for orb serve", `packages/core/test/config/config-file-base.test.ts` "the
+  core config sources take only an absolute explicit file"). `orb serve` leaves an inherited relative `ORBIT_CONFIG_DIR`
+  or `ORBIT_MODELS_PATH` as it is, and the CLI's own `Global` keeps a relative `ORBIT_CONFIG_DIR`: FU-M6-007.
 - Two server doors name a folder without naming a Location, and meet the same rule. `trust.revoke` matches a stored
   grant by name, so it refuses a `directory` that `FSUtil.fullyAbsolute` does not call absolute with a 400 before any
   grant is matched (`packages/server/src/handlers/location.ts`). `persistentPty.create` for a session the server does
   not know takes only a `cwd` that `FSUtil.fullyAbsolute` calls absolute, so on Windows not `\x`, `C:x` or a device
   form, which it would read from the server's own drive, and every terminal's resolved `cwd` passes the check of
   `Location.directory` before the trust check (`packages/server/src/handlers/persistent-pty.ts`). Proof:
-  `packages/server/test/location-directory.test.ts` 'revokes a stored grant only by a folder named absolutely, never by
-  one read from the server's own folder' and 'starts a terminal for a session the server does not know only in a folder
-  named absolutely', with the server in `cwd-trap`.
+  `packages/server/test/location-directory.test.ts` "revokes a stored grant only by a folder named absolutely, never by
+  one read from the server's own folder" and "starts a terminal for a session the server does not know only in a folder
+  named absolutely", with the server in `cwd-trap`.
 - A folder or file that a door names besides its Location is read once from a folder the door names, never from the
   server's own: `FileAccess.resolveNamed` (`packages/core/src/file-access.ts`), which the terminal's `cwd` (for a
   session the server knows), `pty.create` and `shell` `cwd`, the `fs` route's `path`, an MCP server's `cwd` (the route
@@ -2160,8 +2170,8 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   relative to a drive (`D:x`, `D:`, also behind `\\?\` or `\\.\`), which Windows reads from the reading process's own
   folder on that drive, is read from that folder only when it is on the same drive; on any other drive it is no name,
   which each door refuses as it refuses a name with a NUL. Proof: `packages/core/test/file-access.test.ts`
-  'FileAccess.resolveNamed' and `packages/server/test/location-directory.test.ts` 'reads a session terminal's
-  drive-relative cwd only from the session's folder, never the server's own on that drive' (Windows: the session is on a
+  "FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
+  drive-relative cwd only from the session's folder, never the server's own on that drive" (Windows: the session is on a
   `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
 - When the components disagree, take the stricter answer and log it.
 
@@ -2548,11 +2558,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the last answer (`packages/tui/src/context/trust.tsx`); a read that fails, times out or does not decode as a trust
   status keeps its prompts closed and opens the question ('a trust read that … keeps Home's prompt closed').
 - `ConfigTrust.classification` is exhaustive at compile time, and a field it does not know is held back.
-- A folder name the disk refuses for a reason other than its not being there (one too long for it, one below a part
-  this user may not search) is untrusted: `WorkspaceTrust.status`, `grant` and `revoke` answer so with one log line, and
-  store and publish nothing for it (`packages/core/test/workspace-trust.test.ts`, 'answers untrusted for a name no file
-  system takes, and stores no grant for it' and 'a folder below a part this user may not search is untrusted and
-  covered by no grant above it').
+- A folder name the disk refuses for a reason other than its not being there (one too long for it, one below a part this
+  user may not search) is untrusted: `WorkspaceTrust.status`, `grant` and `revoke` answer so with one log line, and
+  store and publish nothing for it (`packages/core/test/workspace-trust.test.ts`, "answers untrusted for a name no file
+  system takes, and stores no grant for it" and "a folder below a part this user may not search is untrusted and covered
+  by no grant above it").
 - Bound what a parsed value comes to, not only its text. YAML keeps an alias as one more reference to the node its
   anchor names, so a few hundred bytes can stand for billions of values, or for a value that holds itself, and every
   reader that copies or serializes the value pays for each reference: the round 11 audit measured about 2 GB for a

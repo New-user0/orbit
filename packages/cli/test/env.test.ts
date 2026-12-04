@@ -122,3 +122,31 @@ test("orb makes a relative ORBIT_CONFIG, ORBIT_CONFIG_DIR and ORBIT_MODELS_PATH 
   expect(await seen(["doctor"])).toEqual([[absolute, absolute, absolute]])
   expect(await seen(["serve"])).toEqual([["cfg", "cfg", "cfg"]])
 })
+
+// Class 15: the upgrade note, the untrusted-repositories bullet and the register row of this rewrite name each variable
+// it makes absolute, and the row that keeps what `orb serve` does with them open, so a name added to the rewrite without
+// its note fails here.
+test("the upgrade note, the trust doc and the register row name every variable orb makes absolute", async () => {
+  const docs = path.join(import.meta.dir, "..", "..", "..", "docs")
+  const spans = [
+    { doc: "upgrading.md", start: "### A relative `ORBIT_CONFIG`", end: (line: string) => line.startsWith("#") },
+    {
+      doc: "untrusted-repositories.md",
+      start: "- A Location's folder is never read",
+      end: (line: string) => !line.startsWith("  "),
+    },
+    { doc: "follow-ups.md", start: "| FU-M4-376 |", end: () => true },
+  ]
+  const missing = await Promise.all(
+    spans.map(async (span) => {
+      const lines = (await Bun.file(path.join(docs, span.doc)).text()).split(/\r?\n/)
+      const at = lines.findIndex((line) => line.startsWith(span.start))
+      const end = lines.findIndex((line, index) => index > at && span.end(line))
+      const text = at === -1 ? "" : lines.slice(at, end === -1 ? undefined : end).join(" ")
+      return [...Env.located.map((name) => `\`${name}\``), "FU-M6-007"]
+        .filter((term) => !text.includes(term))
+        .map((term) => `${span.doc} ${span.start} does not name ${term}`)
+    }),
+  )
+  expect(missing.flat()).toEqual([])
+})

@@ -34,11 +34,12 @@ export function session() {
 
 /**
  * ORBIT_CONFIG and ORBIT_MODELS_PATH name a file and ORBIT_CONFIG_DIR a folder, and a relative name means one in the
- * folder the person started `orb` in (`cwd`). Each is made absolute here, once, so what a command reads after it moves to
- * another folder, and what every server it starts inherits, names what the person meant (class 3). `orb serve` is the server
- * itself (`serves`): a relative value it is handed was inherited from a process that did not resolve it, so it is left
- * as it is, and the server does not use a relative ORBIT_CONFIG. No shell expanded a `~` in them, so `~` is a folder
- * name like any other.
+ * folder the person started `orb` in (`cwd`). Each is made absolute here, once, before a command's handler runs, so the
+ * environment that handler reads, and that every server it starts inherits, holds absolute values (class 3). `orb serve`
+ * is the server itself (`serves`): a relative value it is handed was inherited from a process that did not resolve it,
+ * so it is left as it is, and the server does not use a relative ORBIT_CONFIG. The CLI's own `Global` service is built
+ * from ORBIT_CONFIG_DIR before this runs and keeps a relative spelling; that, and what `orb serve` does with the other
+ * two, is register row FU-M6-007. No shell expanded a `~` in them, so `~` is a folder name like any other.
  */
 export function resolveConfigFile(env: NodeJS.ProcessEnv, cwd: string, serves: boolean) {
   if (serves) return
@@ -48,6 +49,7 @@ export function resolveConfigFile(env: NodeJS.ProcessEnv, cwd: string, serves: b
   })
 }
 
-const located = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"]
+// The upgrade note and the register row of this rewrite name each of these (packages/cli/test/env.test.ts).
+export const located = ["ORBIT_CONFIG", "ORBIT_CONFIG_DIR", "ORBIT_MODELS_PATH"]
 
 export * as Env from "./env"
