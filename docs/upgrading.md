@@ -3637,6 +3637,23 @@ named absolutely').
 
 **What to do:** Send an absolute path.
 
+### On Windows, a drive-relative folder on another drive is refused where a session's or Location's folder is the base
+
+A folder or file named relative to a session's or a Location's folder (a terminal's, a `pty` or `shell` `cwd`, the
+`fs` route's `path`, an MCP server's `cwd`, a session move's destination and a worktree's `directory` or `from`) was read
+on Windows from the server process's own folder on that drive when it named a drive with no separator after it
+(`D:repo`, `D:.`, `D:`) and the base folder was on another drive. Such a name is now refused wherever a name with a NUL
+character is; a session's terminal answers a 400 `InvalidRequestError` with `field: "cwd"`. A drive-relative name on
+the base folder's own
+drive is still read from the base folder (`packages/core/test/file-access.test.ts`, 'FileAccess.resolveNamed', and
+`packages/server/test/location-directory.test.ts`, 'reads a session terminal's drive-relative cwd only from the
+session's folder, never the server's own on that drive').
+
+**Affects:** Windows HTTP clients, plugins and SDK callers that name such a folder or file as `D:name` from a session or
+Location on another drive.
+
+**What to do:** Send an absolute path (`D:\name`).
+
 ### The trust store answers untrusted for a folder name the file system refuses
 
 `WorkspaceTrust.status`, `grant` and `revoke` in `@orbit/core` now answer that a folder is not trusted, log one line,

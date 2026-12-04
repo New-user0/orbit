@@ -227,3 +227,47 @@ test("starts a terminal for a session the server does not know only in a folder 
   expect(await create(".", sessionID)).toStartWith("503 ServiceUnavailableError")
   expect(await create("a".repeat(40_000), sessionID)).toBe("400 InvalidRequestError cwd")
 }, 120_000)
+
+// Windows reads a name relative to a drive (`C:x`, `C:.`) from the reading process's own folder on that drive. With the
+// session on a drive made from the server's folder, and the server in `cwd-trap` on its own drive, such a name for the
+// server's drive would be the trusted `cwd-trap/repo` or `cwd-trap` itself, so it is refused; one for the session's own
+// drive is read from the session's folder (class 3).
+test.skipIf(process.platform !== "win32")(
+  "reads a session terminal's drive-relative cwd only from the session's folder, never the server's own on that drive",
+  async () => {
+    const letters = [..."ZYXWVUTSRQ"]
+    // A letter another process takes first fails its `subst`, so the next one is tried.
+    const taken = async (index: number): Promise<string> => {
+      const letter = letters[index]
+      if (letter === undefined) throw new Error("no free drive letter for subst")
+      const made = await runProgram(["subst", `${letter}:`, trap])
+      return made.exitCode === 0 ? `${letter}:` : taken(index + 1)
+    }
+    const drive = await taken(0)
+    try {
+      const owned = await request("/api/session", { body: { location: { directory: `${drive}\\repo` } } })
+      expect(owned.status).toBe(200)
+      const sessionID = ((await owned.json()) as { data: { id: string } }).data.id
+      const create = async (cwd: string) =>
+        answerOf(
+          await request(`/api/experimental/session/${sessionID}/terminal`, {
+            body: { args: [], cwd, title: "terminal", env: {} },
+          }),
+        )
+      const server = trap.slice(0, 2)
+      const rows = [
+        { cwd: `${server}repo`, answer: "400 InvalidRequestError cwd" },
+        { cwd: `${server}.`, answer: "400 InvalidRequestError cwd" },
+        { cwd: server, answer: "400 InvalidRequestError cwd" },
+        { cwd: `${drive}.`, answer: "503 ServiceUnavailableError undefined" },
+        { cwd: ".", answer: "503 ServiceUnavailableError undefined" },
+      ]
+      const answers = []
+      for (const row of rows) answers.push({ cwd: row.cwd, answer: await create(row.cwd) })
+      expect(answers).toEqual(rows)
+    } finally {
+      await runProgram(["subst", drive, "/D"])
+    }
+  },
+  120_000,
+)

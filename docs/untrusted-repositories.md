@@ -2143,6 +2143,16 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/server/test/location-directory.test.ts` 'revokes a stored grant only by a folder named absolutely, never by
   one read from the server's own folder' and 'starts a terminal for a session the server does not know only in a folder
   named absolutely', with the server in `cwd-trap`.
+- A folder or file that a door names besides its Location is read once from a folder the door names, never from the
+  server's own: `FileAccess.resolveNamed` (`packages/core/src/file-access.ts`), which the terminal's `cwd` (for a
+  session the server knows), `pty.create` and `shell` `cwd`, the `fs` route's `path`, an MCP server's `cwd` (the route
+  and the core MCP config), `session.move`'s directory and `Worktree`'s `directory` and `from` call. On Windows a name
+  relative to a drive (`D:x`, `D:`, also behind `\\?\` or `\\.\`), which Windows reads from the reading process's own
+  folder on that drive, is read from that folder only when it is on the same drive; on any other drive it is no name,
+  which each door refuses as it refuses a name with a NUL. Proof: `packages/core/test/file-access.test.ts`
+  'FileAccess.resolveNamed' and `packages/server/test/location-directory.test.ts` 'reads a session terminal's
+  drive-relative cwd only from the session's folder, never the server's own on that drive' (Windows: the session is on a
+  `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**
