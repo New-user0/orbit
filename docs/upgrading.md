@@ -5572,8 +5572,9 @@ the approval shows each change from that text, which is what is written. A move 
 destination updates the moved text, where it used to read the file the move replaced and lose the moved content. An add
 followed by an update of the new file now works. A hunk that names a file an earlier hunk of the same patch moved away
 or deleted is refused before you are asked, with "was moved or deleted by an earlier hunk of this patch", and nothing is
-written. A delete of the file a move just wrote removes it, and the approval shows the moved text removed. A file can
-still be added again after it is deleted.
+written. A delete of the file a move just wrote removes it, and the approval shows the moved text removed. A move out
+of a file an earlier hunk added, updated or moved in completes and leaves only the destination. A file can still be
+added again after it is deleted.
 
 **Affects:** models and scripts that send multi-file patches which touch one file more than once.
 

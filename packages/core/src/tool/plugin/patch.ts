@@ -469,10 +469,18 @@ export const Plugin = {
                 const realPlaces = new Map<string, string>(
                   targets.map((target) => [target.absolute, FileAccess.realPlace(target)]),
                 )
-                // Each file as the last hunk on it left it; one that a later hunk deleted is not there to read back.
-                const last = new Map(applied.map((item) => [item.target, item.type]))
+                // Each file as the last hunk on it left it, in hunk order: a delete and a move's source are gone, so only a
+                // path whose last hunk wrote it is read back.
+                const last = new Map(
+                  prepared.flatMap((change) => {
+                    if (change.type === "delete") return [[change.target.absolute, false] as const]
+                    if (change.type === "update" && change.moveTarget)
+                      return [[change.target.absolute, false] as const, [change.moveTarget.absolute, true] as const]
+                    return [[change.target.absolute, true] as const]
+                  }),
+                )
                 yield* Effect.forEach(
-                  [...last].flatMap(([target, type]) => (type === "delete" ? [] : [target])),
+                  [...last].flatMap(([target, written]) => (written ? [target] : [])),
                   (target) =>
                     Effect.gen(function* () {
                       const written = yield* FileMutation.readSnapshot(environment.files, target).pipe(

@@ -1815,6 +1815,28 @@ describe("PatchTool hunk order", () => {
       expected: { "c.txt": undefined, "d.txt": "C1\nc2\n" },
       before: ["", "c1\nc2\n", "d1\n"],
     },
+    // A move out of a file an earlier hunk wrote removes it, so only the destination is read back after the writes.
+    {
+      name: "an add of a, then a move of a onto b, leaves only b",
+      files: {},
+      patch: patch("*** Add File: a.txt\n+a1\n+a2", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": undefined, "b.txt": "a1\nA2\n" },
+      before: ["", "a1\na2\n"],
+    },
+    {
+      name: "a move of c onto d, then a move of d onto e, leaves only e",
+      files: { "c.txt": "c1\nc2\n" },
+      patch: patch(moveCD, "*** Update File: d.txt\n*** Move to: e.txt\n@@\n-c2\n+C2"),
+      expected: { "c.txt": undefined, "d.txt": undefined, "e.txt": "C1\nC2\n" },
+      before: ["c1\nc2\n", "C1\nc2\n"],
+    },
+    {
+      name: "an update of a, then a move of a onto b, leaves only b",
+      files: { "a.txt": "a1\na2\n" },
+      patch: patch("*** Update File: a.txt\n@@\n-a1\n+A1", "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2"),
+      expected: { "a.txt": undefined, "b.txt": "A1\nA2\n" },
+      before: ["a1\na2\n", "A1\na2\n"],
+    },
     {
       name: "two updates of a apply in order (control)",
       files: { "a.txt": "a1\na2\n" },
@@ -1867,4 +1889,50 @@ describe("PatchTool hunk order", () => {
         }),
       ),
     )
+
+  // The destination's write is recorded once the moved-away source is skipped, so the session may change it next.
+  it.live(
+    "records the write of a move out of a file an earlier hunk updated, so a following patch of it is allowed",
+    () =>
+      Effect.acquireUseRelease(
+        Effect.promise(() => tmpdir()),
+        (tmp) => {
+          reset()
+          const source = path.join(tmp.path, "a.txt")
+          return Effect.promise(() => fs.writeFile(source, "a1\na2\n")).pipe(
+            Effect.andThen(
+              withTool(
+                tmp.path,
+                (registry) =>
+                  Effect.gen(function* () {
+                    yield* readNow(sessionID, source)
+                    const moved = yield* executeTool(
+                      registry,
+                      call(
+                        patch(
+                          "*** Update File: a.txt\n@@\n-a1\n+A1",
+                          "*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a2\n+A2",
+                        ),
+                      ),
+                    )
+                    expect(moved.status).toBe("completed")
+                    const next = yield* executeTool(
+                      registry,
+                      call(patch("*** Update File: b.txt\n@@\n-A2\n+B2"), "call-patch-next"),
+                    )
+                    expect(next.status).toBe("completed")
+                    expect(yield* exists(source)).toBe(false)
+                    expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "b.txt"), "utf8"))).toBe(
+                      "A1\nB2\n",
+                    )
+                  }),
+                tmp.path,
+                "real",
+              ),
+            ),
+          )
+        },
+        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+      ),
+  )
 })
