@@ -540,6 +540,43 @@ describe("WorkingDirectories entries and contains", () => {
     }),
   )
 
+  // Added by the test gate of permissions-6-p1. A session in a sub folder of the project: a place anywhere in the
+  // project's worktree is never asked about, so an entry naming the worktree or a folder in it beside the session folder
+  // adds nothing and says nothing. Mutation: leave the worktree out of the project's folders (both entries are listed).
+  it.live("leaves out an entry in the worktree beside a session in a sub folder", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const session = path.join(l.project, "session")
+      const beside = path.join(l.project, "beside")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(session), fs.mkdir(beside)]))
+      const result = yield* using(
+        l,
+        { entries: [directoriesDocument("user", [l.project, beside, l.working])] },
+        (service) => service.current(sessionID),
+        [placed(session, l.project)],
+      )
+      expect(result.value.map((item): string => item.folder)).toEqual([l.working])
+      expect([...naming(result.lines, l.project), ...naming(result.lines, beside)]).toEqual([])
+    }),
+  )
+
+  // Added by the test gate of permissions-6-p1. Each real folder comes once, and a folder inside another working
+  // directory is a folder of its own, so both are listed, parent first. Mutation: take a folder inside one already listed
+  // for the same folder (the nested one is gone).
+  it.live("lists a working directory inside another as its own", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const nested = path.join(l.working, "nested")
+      yield* Effect.promise(() => fs.mkdir(nested))
+      const result = yield* using(
+        l,
+        { entries: [directoriesDocument("user", [l.working, nested, l.working])] },
+        (service) => service.current(sessionID),
+      )
+      expect(result.value.map((item): string => item.folder)).toEqual([l.working, nested])
+    }),
+  )
+
   // An entry whose links do not end is refused for that reason, with a warning, and not taken for a folder that is not
   // there. Mutation: drop the check of where the entry leads (the loop is logged at debug as missing).
   it.live("refuses an entry whose links do not end with a warning", () =>
@@ -631,7 +668,7 @@ describe("WorkingDirectories entries and contains", () => {
 
   // A folder whose path a link leads to a share is not a working directory, and the share is not touched: reading it
   // connects (class 4). The link to a share needs the privilege to make a symbolic link. Mutation: drop the share check
-  // of where the entry leads (the share is statted).
+  // of where the entry leads (the share's real path is read, and the entry is refused only after, for its spelling).
   describe.skipIf(!win || !canLinkFile)("a link to a share", () =>
     it.live("refuses an entry that a link leads to a share", () =>
       Effect.gen(function* () {
@@ -648,6 +685,13 @@ describe("WorkingDirectories entries and contains", () => {
         expect(result.value.map((item): string => item.folder)).toEqual([l.working])
         expect(sharesTouched(recorded.touched)).toEqual([])
         expect(naming(result.lines, linked)).toEqual(["Warn"])
+        // Refused for where its links lead, before the path is read whole: making the real path of a share opens it with
+        // the platform's own call, which the recorded file system does not see (test gate of permissions-6-p1).
+        expect(
+          result.lines
+            .filter((line) => line.text.includes('skipped: it leads to a network share"'))
+            .map((line) => line.level),
+        ).toEqual(["Warn"])
       }),
     ),
   )
