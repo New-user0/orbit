@@ -14,6 +14,7 @@ import { Instance } from "@orbit/core/instance"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
+import { SessionEvent } from "@orbit/core/session/event"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { SessionTable } from "@orbit/core/session/sql"
 import { modeServer, modeServerFiles } from "../fixture/mode-server"
@@ -836,8 +837,9 @@ describe("work admitted at boot, before startup recovery resumes anything", () =
 // run's selection arms, and "A's run selects after B's" runs in default; drop the arming's record of its process, or
 // undo every arming at a busy period's start, and "control: A's own arming" runs in default. A subagent session runs in
 // its root's mode and has no arming of its own, so a busy period of one undoes its root's (side fix 2 after review
-// round 11). Mutation: undo the arming of the session whose busy period starts rather than its root's, and "B died, A
-// prompts a subagent session" runs in bypass.
+// round 11). Mutations: undo the arming of the session whose busy period starts rather than its root's, and "B died, A
+// prompts a subagent session" runs in bypass; stop the walk to the root after one parent, and "B died, A prompts a
+// subagent session of a subagent session" runs in bypass.
 describe("two servers over one database file", () => {
   const twoServerRows: ReadonlyArray<{
     readonly name: string
@@ -853,8 +855,11 @@ describe("two servers over one database file", () => {
     readonly observed: Permission.Mode
     /** Whether A's busy period undoes another process's arming before it starts, rather than its own when it ends. */
     readonly foreign: boolean
-    /** Whether A prompts a subagent session of the armed session, which runs in its root's mode, rather than the root. */
-    readonly child?: boolean
+    /**
+     * Whether A prompts a subagent session of the armed session, or a subagent session of one of those, rather than the
+     * root. Each runs in the root's mode while the configured depth reaches it.
+     */
+    readonly prompts?: "child" | "grandchild"
   }> = [
     { name: "B stopped mid-turn", arms: "B", ends: "stopped", midTurn: true, observed: "default", foreign: true },
     { name: "B stopped while idle", arms: "B", ends: "stopped", observed: "default", foreign: true },
@@ -876,7 +881,16 @@ describe("two servers over one database file", () => {
       ends: "died",
       observed: "default",
       foreign: true,
-      child: true,
+      prompts: "child",
+    },
+    // Two levels below the root, with a configured depth that reaches it, so the walk to the root goes past the parent.
+    {
+      name: "B died, A prompts a subagent session of a subagent session",
+      arms: "B",
+      ends: "died",
+      observed: "default",
+      foreign: true,
+      prompts: "grandchild",
     },
     // A's own run lasts for its root's busy period, so a subagent session's busy period leaves it armed.
     {
@@ -884,7 +898,7 @@ describe("two servers over one database file", () => {
       arms: "A",
       observed: "bypass",
       foreign: false,
-      child: true,
+      prompts: "child",
     },
   ]
   for (const row of twoServerRows)
@@ -893,7 +907,10 @@ describe("two servers over one database file", () => {
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
-          const location = yield* modeServerFiles(root, {})
+          const location = yield* modeServerFiles(
+            root,
+            row.prompts === "grandchild" ? { experimental: { subagent_depth: 2 } } : {},
+          )
 
           // Server A, the managed server: it recovered when it started, before B existed.
           const llmA = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
@@ -945,10 +962,15 @@ describe("two servers over one database file", () => {
             yield* modesA.select({ sessionID: created.id, mode: row.select, source: "api", scope: "run" })
             expect(yield* armedBy(db, created.id)).toBe(Context.get(a, PermissionMode.Boot).id)
           }
-          // A titled subagent session, so that no title request reaches the scripted model.
-          const target = row.child
-            ? (yield* sessionsA.create({ parentID: created.id, title: "subagent" })).id
-            : created.id
+          // Titled subagent sessions, so that no title request reaches the scripted model.
+          const child =
+            row.prompts === undefined ? undefined : yield* sessionsA.create({ parentID: created.id, title: "subagent" })
+          const target =
+            child === undefined
+              ? created.id
+              : row.prompts === "grandchild"
+                ? (yield* sessionsA.create({ parentID: child.id, title: "nested subagent" })).id
+                : child.id
           // Every session's events in the order they were written, since the undo is the root's and the busy period
           // may be a subagent session's.
           const written = db
@@ -985,7 +1007,7 @@ describe("two servers over one database file", () => {
           const started = events.find((event) => event.aggregate === target && event.type === STARTED_EVENT)
           // Another process's arming is undone before A's busy period starts; A's own is undone when the root's ends,
           // and a subagent session's busy period leaves it armed.
-          if (row.child && !row.foreign) {
+          if (row.prompts !== undefined && !row.foreign) {
             expect(reverts).toEqual([])
             expect(yield* armed(db, created.id)).toEqual({
               run: { mode: "default", allow_bypass: true, moved: false },
@@ -999,6 +1021,71 @@ describe("two servers over one database file", () => {
           expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
         }),
       60_000,
+    )
+})
+
+// Class 7, side fix 3 after review round 11: before a busy period starts, the walk to the root reads the parent chain
+// from the database, where a forged row can break it. A chain that loops ends the walk at the session it would come
+// back to, and a parent that is missing ends it there, so the busy period still starts. Its step runs in default, as
+// the mode's own walk reads such a chain. A walk that never ends reads the database without pause and starves the fiber
+// that would time the wait out, so each row's deadline is its test limit (30 s), which the runner keeps: a walk that
+// never ends fails the row there and the run goes on. Mutations: drop the guard against a chain that loops, and "a
+// chain that loops" fails on that limit; read a missing parent as a session (`session!.parentID`), and "a parent that
+// is missing" never starts its busy period.
+describe("a subagent session whose parent chain is broken", () => {
+  const brokenRows = [
+    { name: "a chain that loops", parent: "loop" },
+    { name: "a parent that is missing", parent: "missing" },
+  ] as const
+  for (const row of brokenRows)
+    it.live(
+      `its busy period still starts, and its step runs in default: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const location = yield* modeServerFiles(root, {})
+          const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+          const server = yield* Layer.build(modeServer(root, llm))
+          const sessions = Context.get(server, Session.Service)
+          const db = Context.get(server, Database.Service).db
+          const top = yield* sessions.create({ location, title: "run scope", agent: Agent.ID.make("build") })
+          const child = yield* sessions.create({ parentID: top.id, title: "subagent" })
+          // The loop runs from the subagent session to its parent and back; the missing parent was never written.
+          yield* db
+            .update(SessionTable)
+            .set({ parent_id: row.parent === "loop" ? child.id : Session.ID.make("ses_permission_run_missing_parent") })
+            .where(eq(SessionTable.id, row.parent === "loop" ? top.id : child.id))
+            .run()
+            .pipe(Effect.orDie)
+          const started = yield* Deferred.make<void>()
+          yield* Context.get(server, Bus.Service)
+            .subscribe(SessionEvent.Execution.Started)
+            .pipe(
+              Stream.runForEach((event) =>
+                event.data.sessionID === child.id ? Deferred.succeed(started, undefined) : Effect.void,
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+          const modes = yield* Context.get(server, Instance.Service).provide(child)(
+            PermissionMode.Service.use(Effect.succeed),
+          )
+          const observed: Permission.Mode[] = []
+          yield* llm.push(
+            Stream.fromEffect(
+              modes.resolve(child.id).pipe(
+                Effect.orDie,
+                Effect.flatMap((resolved) => Effect.sync(() => observed.push(resolved.rootMode))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("Done.", "text-done")))),
+          )
+          yield* llm.always(TestLLM.text("Done.", "text-done"))
+          yield* sessions.prompt({ sessionID: child.id, text: "Edit notes.txt" })
+          yield* Deferred.await(started).pipe(Effect.timeout("20 seconds"))
+          yield* sessions.wait(child.id).pipe(Effect.timeout("20 seconds"))
+
+          expect(observed).toEqual(["default"])
+        }),
+      30_000,
     )
 })
 
