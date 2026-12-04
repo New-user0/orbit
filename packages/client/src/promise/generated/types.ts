@@ -371,6 +371,8 @@ export type SessionAssistSuggestionSkip =
 
 export type LocationRef = { directory: string; workspaceID?: string }
 
+export type PermissionModeSource = "create" | "config" | "api" | "tool" | "policy" | "revert"
+
 export type SessionInboxSyntheticPayload1 = { text: string; description?: string; metadata?: { [x: string]: any } }
 
 export type ShellInfo = {
@@ -1619,6 +1621,23 @@ export type SessionMetadataUpdated = {
   data: { sessionID: string; metadata: SessionMetadata }
 }
 
+export type SessionPermissionModeSelected = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.permission.mode.selected"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    mode: string
+    source: PermissionModeSource
+    allow_bypass?: boolean
+    scope?: "run"
+    restore?: { mode: string; allow_bypass: boolean; agent?: string }
+  }
+}
+
 export type SessionShellStarted = {
   id: string
   created: number
@@ -1919,6 +1938,7 @@ export type PermissionRequest = {
   source?: PermissionSource
   message?: string
   revisable?: boolean
+  mode?: PermissionMode
 }
 
 export type PermissionAsked = {
@@ -1937,6 +1957,7 @@ export type PermissionAsked = {
     source?: PermissionSource
     message?: string
     revisable?: boolean
+    mode?: PermissionMode
   }
 }
 
@@ -2476,6 +2497,8 @@ export type SessionInfo = {
   subpath?: string
   metadata?: SessionMetadata
   permissions?: PermissionRuleset
+  permissionMode?: PermissionMode
+  allowBypass?: boolean
   revert?: SessionRevert
   location: LocationPublicRef
 }
@@ -2592,6 +2615,7 @@ export type ConfigEntry =
         enterprise?: { url?: string }
         username?: string
         permissions?: PermissionRuleset
+        permission_mode?: string
         agents?: {
           [x: string]: {
             model?: string | { providerID: string; model: string; variant?: string } | string
@@ -2827,7 +2851,11 @@ export type ConfigEntry =
         experimental?: {
           portable_shell_scanner?: boolean
           subagent_depth?: number
-          policies?: Array<{ action: "provider.use" | "permission"; resource: string; effect: "allow" | "deny" }>
+          policies?: Array<{
+            action: "provider.use" | "permission" | "permission.mode"
+            resource: string
+            effect: "allow" | "deny"
+          }>
           allow_local_fetch?: boolean
         }
       }
@@ -3011,6 +3039,7 @@ export type SessionEventDurable =
   | SessionRenamed
   | SessionMetadataUpdated
   | SessionPermissions
+  | SessionPermissionModeSelected
   | SessionViewed
   | SessionDeleted
   | SessionForked
@@ -3078,6 +3107,7 @@ export type V2Event =
   | SessionRenamed
   | SessionMetadataUpdated
   | SessionPermissions
+  | SessionPermissionModeSelected
   | SessionViewed
   | SessionUsageUpdated
   | SessionContextUpdated
@@ -3803,6 +3833,8 @@ export type SessionImportInput = {
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
       }>
+      readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+      readonly allowBypass?: boolean
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string
@@ -4175,6 +4207,8 @@ export type SessionImportInput = {
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
       }>
+      readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+      readonly allowBypass?: boolean
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string
@@ -4547,6 +4581,8 @@ export type SessionImportInput = {
         readonly resource: string
         readonly effect: "allow" | "deny" | "ask"
       }>
+      readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+      readonly allowBypass?: boolean
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string

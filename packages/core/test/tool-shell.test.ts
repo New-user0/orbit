@@ -3745,15 +3745,19 @@ describe("ShellTool timeouts", () => {
       inFolder({ shell_tool: { timeout: 300, max_timeout: 300 } }, ({ registry }) =>
         Effect.gen(function* () {
           const shell = yield* Shell.Service
-          const started = Date.now()
           const settled = yield* executeTool(
             registry,
             call({ command: idleCommand, timeout: 5000, run_in_background: true }),
           )
           const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
           if (!shellID) throw new Error("Expected a shell ID")
-          expect((yield* shell.wait(ID.make(shellID)).pipe(Effect.timeout("4 seconds"))).status).toBe("timeout")
-          expect(Date.now() - started).toBeLessThan(4000)
+          const ended = yield* shell.wait(ID.make(shellID))
+          expect(ended.status).toBe("timeout")
+          // The deadline is read from the command's own times: from its start (its spawn included) to the moment the
+          // deadline ended it. The kill and the output's end come after that and are not the deadline; with them, a
+          // loaded Windows runner took 4.45 s for the whole row (run 46871119125). This span took 304 to 328 ms in 25
+          // Windows runs beside eight busy loops; uncapped, it is the requested 5 s (5011 ms).
+          expect((ended.time.completed ?? Number.POSITIVE_INFINITY) - ended.time.started).toBeLessThan(4000)
         }),
       ),
     { timeout: 30_000 },

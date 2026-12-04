@@ -13,21 +13,28 @@ export function override(env: Readonly<Record<string, string | undefined>> = pro
 }
 
 /**
+ * Whether a managed folder override names one folder wherever the process starts. On Windows only a drive path (`X:\`
+ * or `X:/`) does: a root-relative (`\x`) or drive-relative (`C:x`) spelling is read against the working folder's drive
+ * or the working folder, which a repository supplies, and a share or device spelling (`\\host`, `\\?\`, `\\.\`)
+ * connects before anything is decided. Elsewhere the path must be rooted, and not by two slashes, which POSIX leaves
+ * the system free to read as a network name.
+ */
+export function absolute(platform: NodeJS.Platform, value: string) {
+  if (platform === "win32") return /^[a-z]:[\\/]/i.test(value)
+  return path.posix.isAbsolute(value) && !value.startsWith("//")
+}
+
+/**
  * The folder an organization puts managed settings in. It is a pure computation: nothing here reads the disk, and
  * nothing in Orbit ever creates the folder.
  */
 export function directory(platform: NodeJS.Platform, env: Readonly<Record<string, string | undefined>>) {
-  // A relative override would be read from the working folder, which a repository supplies.
-  const absolute = platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute
   const requested = override(env)
-  if (requested && absolute(requested)) return requested
+  if (requested && absolute(platform, requested)) return requested
   // Program Files, not ProgramData: a standard user can create and write under ProgramData, so a file planted there
-  // would run as every other user. Only an administrator can create the folder or add a file under Program Files.
-  // A relative ProgramFiles would be read from the working folder, which a repository supplies.
-  if (platform === "win32") {
-    const base = env.ProgramFiles && path.win32.isAbsolute(env.ProgramFiles) ? env.ProgramFiles : "C:\\Program Files"
-    return path.win32.join(base, "Orbit")
-  }
+  // would run as every other user. Only an administrator can create the folder or add a file under Program Files. The
+  // folder is named literally, as the reference names it: ProgramFiles is not read, so no environment moves it.
+  if (platform === "win32") return "C:\\Program Files\\Orbit"
   if (platform === "darwin") return "/Library/Application Support/Orbit"
   return "/etc/orbit"
 }

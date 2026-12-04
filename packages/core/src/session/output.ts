@@ -1,6 +1,6 @@
 export * as SessionOutput from "./output.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, eq, gt, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import { OUTPUT_TOOL } from "@orbit/schema/session-turn"
 import { Tool } from "@orbit/schema/tool"
@@ -29,6 +29,10 @@ export const MAX_SCHEMA_DEPTH = 64
 const MAX_JSON_DEPTH = 192
 // A validation that recurses deeper than this reads an answer nested beyond anything a tool call carries.
 const MAX_VALIDATION_DEPTH = 400
+const TOO_DEEP = "is nested too deeply to check"
+// References followed through nodes that also check something, on one path of the check. A hop reads none of the answer,
+// so it spends no depth; this cap only keeps a long chain from overflowing the stack.
+const MAX_REF_HOPS = 2_048
 // Failures kept per hand-in, and characters of the message the model reads.
 const MAX_FAILURES = 50
 const MAX_MESSAGE_CHARS = 8_000
@@ -172,12 +176,13 @@ function build(schema: Readonly<Record<string, unknown>>): Compiled {
   const checked = check(schema, { root: schema, draft, seen: new Set() })
   if (checked) return refuse(checked)
   const patterns = new Map<string, RegExp>()
+  const ends = new Map<string, unknown>()
   return {
     ok: true,
     validator: {
       schema,
       validate: (value) => {
-        const run: Run = { draft, root: schema, patterns, failures: [], stack: [], depth: 0 }
+        const run: Run = { draft, root: schema, patterns, ends, failures: [], stack: new Map(), depth: 0, refs: 0 }
         walk(schema, value, "", run)
         return run.failures
       },
@@ -411,10 +416,17 @@ interface Run {
   readonly draft: Draft
   readonly root: Readonly<Record<string, unknown>>
   readonly patterns: Map<string, RegExp>
+  /** Where each `$ref` ends past the nodes that hold only a reference, or `CYCLE`. None of it reads the answer. */
+  readonly ends: Map<string, unknown>
   readonly failures: Array<Failure>
-  /** The `$ref` targets being followed, each with the value it reads, to stop a reference that never reads anything. */
-  readonly stack: Array<{ readonly target: unknown; readonly value: unknown }>
+  /**
+   * The `$ref` targets being followed, each with the values it is reading, to stop a reference that never reads anything.
+   * Keyed by target so that the check costs the same however many references the path has followed.
+   */
+  readonly stack: Map<unknown, Set<unknown>>
   depth: number
+  /** References being followed on this path, which do not count toward `depth`. */
+  refs: number
 }
 
 function fail(run: Run, pointer: string, reason: string) {
@@ -422,16 +434,22 @@ function fail(run: Run, pointer: string, reason: string) {
   return false
 }
 
-/** Checks `value` against one schema node, adding every failure to the run. */
+/** Checks `value` against one schema node one level deeper, adding every failure to the run. */
 function walk(node: unknown, value: unknown, pointer: string, run: Run): boolean {
-  if (node === true) return true
-  if (node === false) return fail(run, pointer, "no value is allowed here")
-  if (!isObject(node)) return true
-  if (run.depth > MAX_VALIDATION_DEPTH) return fail(run, pointer, "is nested too deeply to check")
+  // Every branch that goes past the limit fails for the same reason, so the first one is reported for all of them.
+  if (isObject(node) && run.depth > MAX_VALIDATION_DEPTH)
+    return run.failures.some((failure) => failure.reason === TOO_DEEP) ? false : fail(run, pointer, TOO_DEEP)
   run.depth++
-  const valid = apply(node, value, pointer, run)
+  const valid = holds(node, value, pointer, run)
   run.depth--
   return valid
+}
+
+/** Checks `value` against one schema node at the current depth. */
+function holds(node: unknown, value: unknown, pointer: string, run: Run): boolean {
+  if (node === false) return fail(run, pointer, "no value is allowed here")
+  // Admission lets only an object, true or false through, so a node that is not an object here is true.
+  return isObject(node) ? apply(node, value, pointer, run) : true
 }
 
 /** Whether `value` follows `node`, without recording why not. */
@@ -449,13 +467,17 @@ function apply(node: Readonly<Record<string, unknown>>, value: unknown, pointer:
   const has = (key: string) => Object.hasOwn(node, key)
 
   if (typeof node.$ref === "string") {
-    const target = resolve(node.$ref, run.root)
-    if (run.stack.some((entry) => entry.target === target && Object.is(entry.value, value)))
+    const target = end(node.$ref, run)
+    const reading = run.stack.get(target) ?? new Set()
+    if (target === CYCLE || reading.has(value))
       bad("is checked by a schema that refers to itself without reading any of the answer")
+    else if (run.refs >= MAX_REF_HOPS) bad("is checked through too many references")
     else {
-      run.stack.push({ target, value })
-      if (!walk(target, value, pointer, run)) valid = false
-      run.stack.pop()
+      run.stack.set(target, reading.add(value))
+      run.refs++
+      if (!holds(target, value, pointer, run)) valid = false
+      run.refs--
+      reading.delete(value)
     }
   }
 
@@ -596,6 +618,34 @@ function apply(node: Readonly<Record<string, unknown>>, value: unknown, pointer:
   return valid
 }
 
+const CYCLE = Symbol("cycle")
+
+/**
+ * Where `ref` ends. A node that holds nothing but a reference and annotations checks nothing itself, so a chain of them
+ * is followed here in a loop, and reaching one of them twice means the chain never leaves it. The end depends only on
+ * the schema, so each reference is followed once per compiled schema rather than once for every value it checks.
+ */
+function end(ref: string, run: Run) {
+  if (run.ends.has(ref)) return run.ends.get(ref)
+  const chain = new Set<unknown>()
+  let target = resolve(ref, run.root)
+  while (onlyRef(target) && !chain.has(target)) {
+    chain.add(target)
+    target = resolve(target.$ref, run.root)
+  }
+  const found = chain.has(target) ? CYCLE : target
+  run.ends.set(ref, found)
+  return found
+}
+
+function onlyRef(node: unknown): node is { readonly $ref: string } {
+  return (
+    isObject(node) &&
+    typeof node.$ref === "string" &&
+    Object.keys(node).every((key) => key === "$ref" || ANNOTATIONS.has(key))
+  )
+}
+
 function pattern(run: Run, source: string) {
   const known = run.patterns.get(source)
   if (known) return known
@@ -663,6 +713,29 @@ export interface Progress {
 }
 
 /**
+ * The stored responses since `since` that hold a hand-in, oldest first. Only these can change the turn's progress, so
+ * the others are never decoded. The filter reads the parts of `content`, not the raw JSON, so a reply that names the
+ * tool in its text or in another tool's input is not one of them. json_extract raises on a part that is not an object
+ * (it reads a string part as JSON text) and json_each raises on data that is not JSON, so both are skipped first: a
+ * malformed row is left out instead of failing the turn.
+ */
+export const handInRows = (db: Database.Interface["db"], sessionID: SessionSchema.ID, since: number) =>
+  db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        gt(SessionMessageTable.seq, since),
+        sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${SessionMessageTable.data}) THEN ${SessionMessageTable.data} ELSE '{}' END, '$.content') WHERE type = 'object' AND json_extract(value, '$.type') = 'tool' AND json_extract(value, '$.name') = ${NAME})`,
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+
+/**
  * The turn's hand-ins since `since`, read from the stored rows rather than the model-visible history so that a
  * compaction cannot hide an accepted one. A call cut off by the output limit, interrupted or otherwise unsettled never
  * ran, so it is "failed": it is not an accepted answer and it is not an attempt either. A row that cannot be read
@@ -673,19 +746,7 @@ export const progress = Effect.fn("SessionOutput.progress")(function* (
   sessionID: SessionSchema.ID,
   since: number,
 ) {
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        eq(SessionMessageTable.type, "assistant"),
-        gt(SessionMessageTable.seq, since),
-      ),
-    )
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
+  const rows = yield* handInRows(db, sessionID, since)
   let latest: Progress["latest"]
   let rejected = 0
   for (const row of rows) {

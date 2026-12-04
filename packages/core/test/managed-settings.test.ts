@@ -1,6 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect } from "bun:test"
+import { dlopen, FFIType } from "bun:ffi"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Event, type Document, type Info } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
@@ -441,47 +442,82 @@ describe("ManagedSettings.read", () => {
 })
 
 const secured = process.platform !== "win32" && process.getuid?.() !== 0
-// icacls by its full path: a bare name is looked for in the working folder first on Windows (class 10).
-const icacls = (...args: string[]) =>
-  runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), ...args])
-// Windows PowerShell by its full path (class 10), running `command` with `file` in its environment.
-const powershell = (command: string, file: string) =>
-  Bun.spawn(
-    [
-      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      // A failed .NET call ends only its own statement unless errors stop the script, so without this the helper would
-      // go on to say it locked a file it never opened.
-      `$ErrorActionPreference = 'Stop'; ${command}`,
-    ],
-    { env: { ...process.env, ORBIT_HELD_FILE: file }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  )
-// Locks the whole of `file` from a PowerShell child until the scope ends. Windows checks a lock on every read, whatever
-// the account and however the reader opened the file, so no reader gets the file's bytes while the child runs.
+// Replaces the access list of `file` with the one that `sddl` describes, through advapi32 in this process. It is not
+// set by an icacls child: on a loaded Windows runner (run 47176724257, core 1/3) the row's two icacls children and its
+// whoami took it past its 5 s limit with one of them still running.
+const accessList = (file: string, sddl: string) =>
+  Effect.sync(() => {
+    const advapi32 = dlopen("advapi32.dll", {
+      ConvertStringSecurityDescriptorToSecurityDescriptorW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      SetFileSecurityW: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+    })
+    const kernel32 = dlopen("kernel32.dll", { LocalFree: { args: [FFIType.ptr], returns: FFIType.ptr } })
+    const descriptor = new BigUint64Array(1)
+    // SDDL_REVISION_1; the descriptor is allocated with LocalAlloc.
+    const converted =
+      advapi32.symbols.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        Buffer.from(`${sddl}\0`, "utf16le"),
+        1,
+        descriptor,
+        null,
+      ) !== 0
+    // DACL_SECURITY_INFORMATION
+    const set =
+      converted &&
+      advapi32.symbols.SetFileSecurityW(Buffer.from(`${file}\0`, "utf16le"), 4, descriptor[0]) !== 0
+    if (converted) kernel32.symbols.LocalFree(descriptor[0])
+    advapi32.close()
+    kernel32.close()
+    if (!set) throw new Error(`Could not set the access list of ${file} to ${sddl}`)
+  })
+// Locks the whole of `file` through a handle of this process until the scope ends. Windows checks a byte-range lock on
+// every read through any other handle, this process's own included, whatever the account and however the reader opened
+// the file, so no reader gets the file's bytes while it is held. It is taken in this process, not by a PowerShell child
+// that holds it: on a loaded Windows runner that child alone once took the row past 15 s before it said it held the lock.
 const lock = (file: string) =>
   Effect.acquireRelease(
-    Effect.promise(async () => {
-      // It waits on a timer, not on its input, so nothing but the release below ends it, and the lock with it.
-      const child = powershell(
-        "$held = [System.IO.File]::Open($env:ORBIT_HELD_FILE, 'Open', 'Read', 'ReadWrite'); $held.Lock(0, [Int64]::MaxValue); [Console]::Out.WriteLine('locked ' + $held.Name); [Console]::Out.Flush(); Start-Sleep -Seconds 300",
-        file,
-      )
-      const said = new TextDecoder().decode((await child.stdout.getReader().read()).value)
-      if (!said.startsWith("locked "))
-        throw new Error(`Could not lock ${file}: ${said}${await new Response(child.stderr).text()}`)
-      return child
+    Effect.sync(() => {
+      const kernel32 = dlopen("kernel32.dll", {
+        CreateFileW: {
+          args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr],
+          returns: FFIType.i64,
+        },
+        LockFileEx: {
+          args: [FFIType.i64, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        CloseHandle: { args: [FFIType.i64], returns: FFIType.i32 },
+      })
+      // GENERIC_READ, sharing reads and writes as a plain reader expects, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+      const handle = kernel32.symbols.CreateFileW(Buffer.from(`${file}\0`, "utf16le"), 0x80000000, 3, null, 3, 0x80, null)
+      // INVALID_HANDLE_VALUE
+      if (handle === -1n) {
+        kernel32.close()
+        throw new Error(`Could not open ${file} to lock it`)
+      }
+      // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY over every byte from the offset of a zeroed OVERLAPPED.
+      if (kernel32.symbols.LockFileEx(handle, 3, 0, 0xffffffff, 0xffffffff, new Uint8Array(32)) === 0) {
+        kernel32.symbols.CloseHandle(handle)
+        kernel32.close()
+        throw new Error(`Could not lock ${file}`)
+      }
+      return { kernel32, handle }
     }),
-    (child) =>
-      Effect.promise(async () => {
-        child.kill()
-        await child.exited
+    // Closing the handle releases its lock.
+    (held) =>
+      Effect.sync(() => {
+        held.kernel32.symbols.CloseHandle(held.handle)
+        held.kernel32.close()
       }),
   )
 // Whether this account's backup privilege is enabled, which lets it open a file past an access list that denies it.
-// The GitHub Windows runner's account has it enabled; a developer's account does not.
-const backup = async () =>
+// The GitHub Windows runner's account has it enabled; a developer's account does not. It is read once, as the file
+// loads, so that whoami starts outside the limit of the row.
+const privileged =
+  process.platform === "win32" &&
   (await runProgram([path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), "/priv"])).stdout
     .toString()
     .split(/\r?\n/)
@@ -534,7 +570,8 @@ describe("ManagedSettings.read unreadable input", () => {
       skip: process.platform !== "win32",
       setup: (directory: string) =>
         write(directory, { "managed-settings.json": base }).pipe(
-          // Locked first: the deny below would keep the helper out too.
+          // Locked first: Windows checks the access list only when a file is opened, so the handle the lock is taken
+          // through must be open before the deny below.
           Effect.andThen(lock(path.join(directory, "managed-settings.json"))),
           // The row is about a file this account cannot read, so each step must be seen to bind before the product
           // reads. The lock alone stops a plain read: the open succeeds and the read fails.
@@ -543,15 +580,17 @@ describe("ManagedSettings.read unreadable input", () => {
               Effect.map((outcome) => expect(outcome).toBe("EBUSY read")),
             ),
           ),
+          // Everyone is denied reading the file, ahead of an entry that allows them everything; the release allows
+          // everything again, so that the temporary folder can be removed.
           Effect.andThen(
             Effect.acquireRelease(
-              Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/deny", "*S-1-1-0:(R)")),
-              () => Effect.promise(() => icacls(path.join(directory, "managed-settings.json"), "/remove:d", "*S-1-1-0")),
+              accessList(path.join(directory, "managed-settings.json"), "D:(D;;FR;;;WD)(A;;FA;;;WD)"),
+              () => accessList(path.join(directory, "managed-settings.json"), "D:(A;;FA;;;WD)"),
             ),
           ),
           Effect.andThen(
-            Effect.all([attempt(path.join(directory, "managed-settings.json")), Effect.promise(backup)]).pipe(
-              Effect.map(([outcome, privileged]) =>
+            attempt(path.join(directory, "managed-settings.json")).pipe(
+              Effect.map((outcome) =>
                 // The access list refuses the open where it binds. An account with the backup privilege opens past it
                 // and meets the lock.
                 expect({ privileged, outcome }).toEqual({
@@ -599,6 +638,8 @@ describe("ManagedSettings.read unreadable input", () => {
           )
           expect(snapshot.sources.includes(row.at(tmp.path))).toBe(row.listed)
         }),
+        // The Windows row locks the file and sets its access list in this process and starts no program: at most
+        // 0.016 s in 100 local runs beside six busy loops and two test workers, so the default 5 s limit holds it.
       ),
     )
 
@@ -649,6 +690,41 @@ describe("ManagedSettings.read unknown input", () => {
         expect(snapshot.diagnostics.map((item) => [item.path, item.kind])).toEqual([[at, "unsupported"]])
       }),
     ),
+  )
+})
+
+// permissions-5c T5: `managed.disable_auto_mode` turns auto off, as `disable_bypass_permissions` turns bypass off. A
+// value that is not a boolean costs only itself (class 7). Mutations: leave the key out of the flags (the true row reads
+// nothing and the "yes" row is reported as an unknown key); drop the file's restrictions on a bad value (the sibling
+// flag is lost).
+describe("ManagedSettings.read disable_auto_mode", () => {
+  it.live("decodes disable_auto_mode: true", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "managed-settings.json": { managed: { disable_auto_mode: true } } })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(field(snapshot.restrictions, "disable_auto_mode")).toBe(true)
+      expect(snapshot.diagnostics).toEqual([])
+    }),
+  )
+
+  it.live('reports disable_auto_mode: "yes" once at its path and keeps the sibling bypass flag', () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed-settings.json": { managed: { disable_auto_mode: "yes", disable_bypass_permissions: true } },
+      })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(snapshot.diagnostics.map((item) => [item.path, item.kind])).toEqual([
+        ["$.managed.disable_auto_mode", "invalid"],
+      ])
+      expect(field(snapshot.restrictions, "disable_auto_mode")).toBeUndefined()
+      expect(snapshot.restrictions.disable_bypass_permissions).toBe(true)
+    }),
   )
 })
 
@@ -716,6 +792,38 @@ describe("managed settings folder override", () => {
           expect((yield* ManagedPolicy.Service).current().rules).toEqual([])
         }).pipe(Effect.provide(layers(tmp.path, directory)))
       }),
+    ),
+  )
+
+  // Class 4 (FU-M3-021): on Windows a root-relative spelling (`\managed`) is read against the working folder's drive and
+  // a drive-relative one (`C:managed`) against the working folder itself, which a repository supplies. The marker is an
+  // allow-all policy file at the folder that spelling names from the working folder; the control names the same folder
+  // by its full drive path and loads it, so the refused rows are withholding and not a miss.
+  const spellings: ReadonlyArray<readonly [string, (folder: string) => string, boolean]> = [
+    ["a root-relative one", (folder) => folder.slice(path.parse(folder).root.length - 1), false],
+    ["a drive-relative one", (folder) => `${path.parse(folder).root.slice(0, 2)}${path.basename(folder)}`, false],
+    ["a full drive path (control)", (folder) => folder, true],
+  ]
+  describe.skipIf(process.platform !== "win32")("on win32", () =>
+    spellings.forEach(([name, spell, loads]) =>
+      it.live(`${loads ? "loads" : "ignores"} ${name}${loads ? "" : " and never reads the working folder"}`, () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const folder = path.join(tmp.path, "project", "managed")
+          yield* write(tmp.path, { "project/managed/managed-settings.json": { permissions: [rule("allow", "*")] } })
+          const previous = process.cwd()
+          yield* Effect.acquireRelease(
+            Effect.sync(() => process.chdir(path.join(tmp.path, "project"))),
+            () => Effect.sync(() => process.chdir(previous)),
+          )
+          const directory = spell(folder)
+          expect(path.win32.resolve(directory).toLowerCase()).toBe(folder.toLowerCase())
+          yield* Effect.gen(function* () {
+            yield* Config.Service
+            expect((yield* ManagedPolicy.Service).current().rules).toEqual(loads ? [rule("allow", "*")] : [])
+          }).pipe(Effect.provide(layers(tmp.path, directory)))
+        }),
+      ),
     ),
   )
 })

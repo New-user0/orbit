@@ -274,7 +274,8 @@ it.live(
             return {
               session,
               form,
-              permission: { ...permission, message: config.tool },
+              // A question carries the mode its session was in when it was asked.
+              permission: { ...permission, message: config.tool, mode: "default" },
               foreignForm,
               foreignPermission,
             }

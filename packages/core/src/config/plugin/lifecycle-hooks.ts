@@ -253,12 +253,10 @@ export const Plugin = define({
             )
             .pipe(
               Effect.map((result) => interpret(result.exitCode, result.stdout.toString(), result.stderr.toString())),
+              // Class 8: the hook's command is text from config, which the spawner logs at Debug only. The error names
+              // the shell and how many arguments it had.
               Effect.catch((error) =>
-                Effect.logWarning("hook failed to run", {
-                  event,
-                  command: item.hook.command,
-                  error: error.message,
-                }).pipe(Effect.as(NOTHING)),
+                Effect.logWarning("hook failed to run", { event, error: error.message }).pipe(Effect.as(NOTHING)),
               ),
             ),
       )

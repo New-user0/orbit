@@ -70,17 +70,38 @@ function server(effective: () => Promise<unknown>) {
   return { client, replies }
 }
 
+// What an `auto` node's agent is told for each answer the server can give (class 13), as the CLI keeps them apart. Only the
+// server's no names causes, and all of them, since it covers its root guard and a `permission.mode` statement of any
+// scope as well as the managed keys. A server that does not report it, or cannot be asked, is not said to refuse.
+// Mutations: read a missing answer or a failed read as the refusal, and the last two rows fail; blame the organization's
+// managed settings for the refusal, and its row fails; approve on anything but a yes, and every rejecting row fails.
 const cases = [
-  { name: "managed settings leave bypass open", effective: { permissions: { bypass: true } }, approved: true },
-  { name: "managed settings turn bypass off", effective: { permissions: { bypass: false } }, approved: false },
-  { name: "the server does not report it", effective: {}, approved: false },
-] as const
+  { name: "the server leaves bypass open", effective: async () => ({ permissions: { bypass: true } }) },
+  {
+    name: "the server turns bypass off",
+    effective: async () => ({ permissions: { bypass: false } }),
+    rejected:
+      "Skipping permission prompts is not available on this server (its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1), so this request was rejected.",
+  },
+  {
+    name: "the server does not report it",
+    effective: async () => ({}),
+    rejected:
+      "This run cannot confirm that the server allows skipping permission prompts (the server does not report it), so this request was rejected.",
+  },
+  {
+    name: "the server cannot be asked",
+    effective: () => Promise.reject(new Error("offline")),
+    rejected:
+      "This run cannot confirm that the server allows skipping permission prompts (it could not be asked), so this request was rejected.",
+  },
+]
 
 for (const item of cases) {
   for (const where of ["the node", "the run's default"] as const) {
     test(`answers an auto request by ${where} when ${item.name}`, async () => {
       const directory = await fs.mkdtemp(path.join(root, "run-"))
-      const { client, replies } = server(async () => item.effective)
+      const { client, replies } = server(item.effective)
       const result = await run({
         client,
         directory,
@@ -99,33 +120,18 @@ for (const item of cases) {
       })
 
       expect(result.status).toBe("succeeded")
-      expect(replies).toHaveLength(1)
-      if (item.approved)
-        return expect(replies[0]).toMatchObject({ sessionID: "ses_run", requestID: "per_1", decision: "once" })
-      expect(replies[0]).toMatchObject({ decision: "reject" })
-      expect(replies[0]?.message).toContain("managed settings")
+      expect(replies).toEqual([
+        {
+          sessionID: "ses_run",
+          requestID: "per_1",
+          ...(item.rejected === undefined ? { decision: "once" } : { decision: "reject", message: item.rejected }),
+        },
+      ])
     })
   }
 }
 
-test("answers an auto request with a rejection when the server cannot be asked", async () => {
-  const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const { client, replies } = server(async () => Promise.reject(new Error("offline")))
-  await run({
-    client,
-    directory,
-    trusted: true,
-    file: path.join(directory, "workflow.ts"),
-    workflow: {
-      name: "permissions",
-      run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false, permissions: "auto" }),
-    },
-  })
-
-  expect(replies[0]).toMatchObject({ decision: "reject" })
-})
-
-test("leaves a reject node as it was, with the unattended feedback and not the managed one", async () => {
+test("leaves a reject node as it was, with the unattended feedback and not the refused-bypass one", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
   const { client, replies } = server(async () => ({ permissions: { bypass: false } }))
   await run({
@@ -137,11 +143,12 @@ test("leaves a reject node as it was, with the unattended feedback and not the m
   })
 
   expect(replies[0]).toMatchObject({ decision: "reject" })
-  expect(replies[0]?.message).not.toContain("managed settings")
+  expect(replies[0]?.message).toContain("runs unattended")
+  expect(replies[0]?.message).not.toContain("not available on this server")
 })
 
 // Every node that `workflowApprovals` lists for a YAML file is one that the runner answers with `auto`, so each of them
-// must get the managed rejection when bypass is off. A node the list misses would be approved without the check.
+// must get the refused-bypass rejection when bypass is off. A node the list misses would be approved without the check.
 const yamlRows = [
   {
     id: "work",
@@ -178,7 +185,7 @@ const yamlRows = [
 ]
 
 for (const row of yamlRows) {
-  test(`gives ${row.id} of a YAML file the managed rejection when workflowApprovals lists it`, async () => {
+  test(`gives ${row.id} of a YAML file the refused-bypass rejection when workflowApprovals lists it`, async () => {
     const directory = await fs.mkdtemp(path.join(root, "run-"))
     const file = path.join(directory, "workflow.yaml")
     await Bun.write(file, row.file.join("\n") + "\n")
@@ -188,6 +195,6 @@ for (const row of yamlRows) {
     await run({ client, trusted: true, directory, file, workflow: await loadWorkflow(file) })
 
     expect(replies[0]).toMatchObject({ decision: "reject" })
-    expect(replies[0]?.message).toContain("managed settings")
+    expect(replies[0]?.message).toContain("not available on this server")
   })
 }

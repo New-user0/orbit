@@ -112,6 +112,20 @@ describe("stats rendering", () => {
     expect(output.split(/\r?\n/).every((line) => line.length <= 48)).toBe(true)
   })
 
+  test("writes out control characters in tool and model names in every layout", () => {
+    const hostile = "x\u001b]0;pwn\u0007\u202e\u2028y"
+    const hostileStats = {
+      ...stats,
+      tools: { ...tools, usage: [{ ...tools.usage[0]!, name: hostile }] },
+      models: [{ ...stats.models[0]!, model: { providerID: hostile, id: "m" } }],
+    } satisfies SessionStatsInfo
+    for (const width of [48, 100]) {
+      const output = renderStats(hostileStats, options({ models: true, tools: true, width }))
+      expect(output).toContain("x\\x1b]0;pwn")
+      expect(output.replace(/\r?\n/g, "")).not.toMatch(/[\p{C}\p{Zl}\p{Zp}]/u)
+    }
+  })
+
   test("renders a concise empty state", () => {
     const output = renderStats(
       { ...stats, sessions: 0, subagents: 0, prompts: 0, steps: 0, activeDays: 0, streak: 0, activity: [] },
