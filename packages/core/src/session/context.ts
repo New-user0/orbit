@@ -229,7 +229,9 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const permissions = Permission.merge(agent.info.permissions, session.permissions ?? [])
-      const tools = yield* registry.snapshot(permissions)
+      // The session's own tool list: a tool that works only while something is connected to a session (a desktop
+      // browser) is offered only to the session it is connected to.
+      const tools = yield* registry.snapshot(permissions, session.id)
       const offered = (name: string) => tools.definitions.some((definition) => definition.name === name)
       const forkSource = session.fork && (yield* store.get(session.fork.sessionID))
       const main = PromptConfigPlugin.mainThread(session, forkSource || undefined)

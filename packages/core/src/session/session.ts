@@ -3,7 +3,7 @@ export * as Session from "./session.js"
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
-import type { Permission } from "@orbit/schema/permission"
+import { Permission } from "@orbit/schema/permission"
 import { Event } from "@orbit/schema/event"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Bus } from "../bus.js"
@@ -85,7 +85,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { permissions: Permission.Ruleset },
   ) {
     yield* get(sessionID)
-    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
+    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: Permission.written(input.permissions) })
   })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,

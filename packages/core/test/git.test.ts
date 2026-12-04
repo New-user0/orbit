@@ -52,6 +52,10 @@ describe("Git", () => {
         expect(yield* read(path.join(target, "README.md"))).toBe("one\n")
       }),
     ),
+    // About 16 git processes: 0.76 to 1.16 s in the Windows core shards of five CI runs, 0.95 s at worst in 30 local runs,
+    // and a timeout at 5 s in run 47323726818. A row that timed out at the default gets twice its worst time plus the
+    // longest stall measured in any row (7.2 s, docs/known-failures.md), rounded up to a whole 5 s.
+    10_000,
   )
 
   it.live("fetches, checks out, and resets remote changes", () =>
