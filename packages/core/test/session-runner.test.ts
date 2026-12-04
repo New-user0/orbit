@@ -284,6 +284,10 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     executions: new Array<string>(),
     // Runs inside every echo call, while the response that made it has not ended its step yet.
     echoProbe: Effect.void as Effect.Effect<void>,
+    // Snapshot captures so far, and what runs inside each one with its number from 1. A step captures at its start and
+    // again after its stream has ended, before its row ends, so an even capture holds a response at that moment.
+    captures: 0,
+    captureProbe: ((_capture: number) => Effect.void) as (capture: number) => Effect.Effect<void>,
     // The sessions that a drain made the scratchpad of, and how many model requests had been made by then.
     scratchpads: new Array<{ readonly sessionID: Session.ID; readonly requests: number }>(),
     // Busy periods the coordinator started and settled; one continuation must stay inside one of them.
@@ -662,7 +666,19 @@ const makeLayer = (persist: boolean, real = false) =>
       small: () => Effect.undefined,
     })
     const replacements: LayerNode.Replacements = [
-      Snapshot.node.replace(Snapshot.noopLayer),
+      Snapshot.node.replace(
+        Layer.effect(
+          Snapshot.Service,
+          Effect.gen(function* () {
+            const noop = yield* Snapshot.Service
+            return Snapshot.Service.of({
+              ...noop,
+              capture: () =>
+                Effect.suspend(() => state.captureProbe(++state.captures)).pipe(Effect.andThen(noop.capture())),
+            })
+          }),
+        ).pipe(Layer.provide(Snapshot.noopLayer)),
+      ),
       // No files, jobs or plan to restore here; session-rehydration.test.ts covers them.
       SessionRehydration.node.replace(SessionRehydration.noopLayer),
       LayerNodePlatform.llmClient.replace(TestLLM.clientLayer.pipe(Layer.provide(testLLM))),
@@ -13448,17 +13464,20 @@ describe("clients-ux-26 part 1 restart settle", () => {
   // A response whose stream ended cleanly before a restart is a step: its tool calls ran, and the next request sends
   // their results, so a recovered turn at its step limit sends no other request. It ends with the finish its stream
   // recorded, and one the provider blocked fails with its content-filter finish and is a step too, as its drain
-  // records it. Controls: a response cut off mid-stream, one whose stream ended before the finish was recorded (a row
-  // stored by an earlier version), and one whose attempt started again after a clean end are not steps, and the
-  // recovered turn sends one request.
-  for (const [name, tool, streamed, finish] of [
-    ["streamed to its end with a tool call", true, "tool-calls", "tool-calls"],
-    ["streamed to its end with text alone", false, "stop", "stop"],
-    ["streamed to an output limit", false, "length", "length"],
-    ["was blocked by a content filter", true, "content-filter", "content-filter"],
-    ["was cut off mid-stream", true, undefined, "error"],
-    ["streamed before the finish was recorded", true, "unrecorded", "error"],
-    ["started again after it streamed to its end", true, "started again", "error"],
+  // records it. A text-only response cut off at the output limit is not a step yet, as in its drain: the resume notice
+  // follows it and the recovered turn sends the resume request in the same step; one that holds a tool part is a step.
+  // Controls: a response cut off mid-stream, one whose stream ended before the finish was recorded (a row stored by an
+  // earlier version), and one whose attempt started again after a clean end are not steps, and the recovered turn sends
+  // one request.
+  for (const [name, tool, streamed, finish, counted] of [
+    ["streamed to its end with a tool call", true, "tool-calls", "tool-calls", true],
+    ["streamed to its end with text alone", false, "stop", "stop", true],
+    ["streamed to an output limit", false, "length", "length", false],
+    ["streamed to an output limit with a tool call", true, "length", "length", true],
+    ["was blocked by a content filter", true, "content-filter", "content-filter", true],
+    ["was cut off mid-stream", true, undefined, "error", false],
+    ["streamed before the finish was recorded", true, "unrecorded", "error", false],
+    ["started again after it streamed to its end", true, "started again", "error", false],
   ] as const)
     scenario(`a response that ${name} before a restart counts toward the step limit`, function* (s) {
       s.modelCost = [cheap]
@@ -13509,8 +13528,14 @@ describe("clients-ux-26 part 1 restart settle", () => {
           (type) => type === "session.step.ended.1" || type === "session.step.failed.1",
         ),
       ).toEqual([finish === "error" || finish === "content-filter" ? "session.step.failed.1" : "session.step.ended.1"])
-      expect(limitOf(exit)).toBe(finish === "error" ? undefined : "limit.steps")
-      expect(s.requests).toHaveLength(finish === "error" ? 1 : 0)
+      expect(limitOf(exit)).toBe(counted ? "limit.steps" : undefined)
+      expect(s.requests).toHaveLength(counted ? 0 : 1)
+      // Only the text-only cut-off is resumed; a notice beside a counted row would reach the next prompt's request.
+      expect(
+        (yield* s.context).filter(
+          (message) => message.type === "synthetic" && message.metadata?.notice === "output-limit",
+        ),
+      ).toHaveLength(counted ? 0 : finish === "length" ? 1 : 0)
     })
 
   // How the real step's stream ended decides how a restart settles its row. Each row runs the real step to the point a
@@ -13642,6 +13667,112 @@ describe("clients-ux-26 part 1 restart settle", () => {
         expect(limitOf(exit)).toBe(counted ? "limit.steps" : undefined)
         expect(s.requests).toHaveLength(counted ? 1 : 2)
       })
+
+  // A text-only response cut off at the output limit holds no tool, so a process death hits it after its stream ended
+  // and before its row ended, while the step captures its end snapshot: each row holds that capture and never lets it
+  // go. The restart runs what its drain runs after such a cut-off, so it counts the response as its drain counts it.
+  // Below the cap it is not a step: the resume notice follows it, and the recovered turn at a one-step limit resumes it
+  // in the same step. At the cap (three resumes before it, as the real drain wrote them) it is a step, as in its drain,
+  // and the turn stops at its step limit with no notice. When the cut-off's own spend reached the turn's token limit,
+  // the turn fails with that limit, as its drain fails it before the resume notice, not with the step limit that the
+  // row would reach once it counts. A subagent's row is settled the same way by its parent's drain: it gets the notice
+  // below the cap, none at the cap or once the turn it works for is spent, and the parent's turn counts the child's
+  // spend but not its steps.
+  const textCut = (text: string) =>
+    TestLLM.complete(
+      { reason: { normalized: "length", raw: "max_tokens" } },
+      LLMEvent.textStart({ id: text }),
+      LLMEvent.textDelta({ id: text, text }),
+      LLMEvent.textEnd({ id: text }),
+    )
+  const cutOffs = [
+    {
+      name: "below the cap",
+      resumes: 0,
+      turn: { maxSteps: 1 },
+      own: { limit: undefined, notices: 1, requests: 2 },
+      subagent: { limit: undefined, notices: 1, requests: 2 },
+    },
+    {
+      name: "at the cap",
+      resumes: 3,
+      turn: { maxSteps: 1 },
+      own: { limit: "limit.steps", notices: 3, requests: 4 },
+      subagent: { limit: undefined, notices: 3, requests: 5 },
+    },
+    {
+      name: "with the token limit spent at the cut-off",
+      resumes: 0,
+      turn: { maxSteps: 1, maxTokens: 1 },
+      own: { limit: "limit.tokens", notices: 0, requests: 1 },
+      subagent: { limit: "limit.tokens", notices: 0, requests: 1 },
+    },
+  ] as const
+  for (const owner of ["own drain", "subagent"] as const)
+    for (const cut of cutOffs)
+      scenario(
+        `a text-only response cut off at the output limit ${cut.name} before a restart counts as its drain counts it (${owner})`,
+        function* (s) {
+          s.modelCost = [cheap]
+          const runner = yield* SessionRunner.Service
+          const target = owner === "own drain" ? sessionID : otherSessionID
+          yield* s.session.prompt({ sessionID, text: "Work", turn: cut.turn, resume: false })
+          if (owner === "subagent") {
+            yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+            yield* insertSession(otherSessionID)
+            yield* s.db
+              .update(SessionTable)
+              .set({ parent_id: sessionID })
+              .where(eq(SessionTable.id, otherSessionID))
+              .run()
+              .pipe(Effect.orDie)
+            yield* s.session.prompt({ sessionID: otherSessionID, text: "Subtask", resume: false })
+          }
+          // Each response captures twice, so the last cut-off's end capture is the even one after the resumes. The
+          // capture runs where the step cannot be interrupted, so the dead drain stops only once the test is over.
+          const holding = yield* Deferred.make<void>()
+          const over = yield* Deferred.make<void>()
+          s.captureProbe = (capture) =>
+            capture === 2 * (cut.resumes + 1)
+              ? Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(over)), Effect.andThen(Effect.interrupt))
+              : Effect.void
+          yield* s.llm.push(...Array.from({ length: cut.resumes + 1 }, (_, index) => textCut(`cut-${owner}-${index}`)))
+          // The process that dies: nothing its drain would publish after this point happens before the test is over.
+          yield* runner.drain({ sessionID: target, force: true }).pipe(Effect.forkScoped)
+          yield* Effect.addFinalizer(() => Deferred.succeed(over, undefined))
+          yield* Deferred.await(holding)
+          const cutOff = (yield* s.session.context(target)).findLast((message) => message.type === "assistant")
+          expect(cutOff?.type === "assistant" ? [cutOff.time.completed, cutOff.streamFinish] : "missing").toEqual([
+            undefined,
+            "length",
+          ])
+          if (cutOff?.type !== "assistant") return
+
+          yield* s.llm.push(TestLLM.text("Answered", `after-cut-${owner}`))
+          const exit = yield* runner.drain({ sessionID, force: true }).pipe(Effect.exit)
+
+          const settled = yield* row(s, target, cutOff.id)
+          expect(settled?.type === "assistant" ? [settled.finish, settled.error] : "missing").toEqual([
+            "length",
+            undefined,
+          ])
+          const expected = cut[owner === "own drain" ? "own" : "subagent"]
+          expect(limitOf(exit)).toBe(expected.limit)
+          expect(s.requests).toHaveLength(expected.requests)
+          const history = yield* s.session.context(target)
+          expect(
+            history.filter((message) => message.type === "synthetic" && message.metadata?.notice === "output-limit"),
+          ).toHaveLength(expected.notices)
+          // The notice the restart wrote follows the cut-off, so the step rule reads the two as one step.
+          const next = history[history.findIndex((message) => message.id === cutOff.id) + 1]
+          expect(next?.type === "synthetic" ? next.metadata?.notice : next?.type).toBe(
+            expected.notices > cut.resumes ? "output-limit" : undefined,
+          )
+          // The recovered turn resumes the reply: its request carries the cut-off text and the resume notice.
+          if (owner === "own drain" && expected.notices > cut.resumes)
+            expect(JSON.stringify(s.requests.at(-1)?.messages)).toContain("Resume exactly where it stopped")
+        },
+      )
 
   // A subagent that went idle once and was cut off in a later busy period is settled: only an idle marker after its
   // unfinished row means nothing of it is in flight.

@@ -147,8 +147,10 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
-      yield* settleStaleSteps(sessionID, true)
+      const settled = yield* settleStaleSteps(sessionID, true)
       yield* settleStaleDescendants(sessionID)
+      // The limit the cut-off reached ends the turn before any step, as its drain would have ended it.
+      if (settled) return yield* new StepFailedError({ error: settled })
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -315,7 +317,7 @@ const layer = Layer.effect(
       const current = yield* SessionTurn.current(db, sessionID)
       // No step can follow a spent turn limit, and a notice left behind would reach the next prompt's request. A turn
       // that still owes its structured answer fails with the limit instead of ending as if it had finished.
-      const limit = yield* turnLimit(loaded, current.options)
+      const limit = yield* turnLimit(sessionID, current.options)
       if (limit) {
         yield* requireOutput(loaded, current, limit)
         return false
@@ -394,16 +396,52 @@ const layer = Layer.effect(
     })
 
     const turnLimit = Effect.fnUntraced(function* (
-      loaded: SessionContext.Loaded,
+      sessionID: SessionSchema.ID,
       turn: SessionTurn.Current["options"],
       continuing?: SessionMessage.ID,
     ) {
       const own =
         !turn || (turn.maxSteps === undefined && turn.maxCost === undefined && turn.maxTokens === undefined)
           ? undefined
-          : SessionTurn.exceeded(turn, yield* SessionTurn.usage(db, loaded.session.id, turn, continuing))
+          : SessionTurn.exceeded(turn, yield* SessionTurn.usage(db, sessionID, turn, continuing))
       // A subagent carries no turn options of its own, so the turn it works for limits it too.
-      return own ?? (yield* SessionTurn.ancestorLimit(db, loaded.session.id))
+      return own ?? (yield* SessionTurn.ancestorLimit(db, sessionID))
+    })
+
+    /**
+     * What follows a response that stopped at the output limit, once its row has ended: the drain's step runs it, and so
+     * does a restart's settle of a response whose stream ended there, so the two count the response alike. The turn's
+     * limit is checked first, also at the cap, since a notice left behind would reach the next prompt's request. A
+     * text-only cut-off that the escalation or a resume continues is one logical step with what follows, so it is not a
+     * step yet; one that holds a tool part (the step rule counts it whatever is passed), one that `held` tools that ran,
+     * and one at the cap are. Below the cap, the escalation repeats the request at the model's maximum when `escalate`
+     * allows it, and otherwise the resume notice continues the reply.
+     */
+    const afterOutputLimit = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      turn: SessionTurn.Current["options"],
+      assistantMessageID: SessionMessage.ID,
+      options: { readonly held: boolean; readonly escalate: boolean },
+    ) {
+      const recovery = yield* outputRecovery(db, sessionID)
+      const capped = recovery.streak >= MAX_OUTPUT_RECOVERIES
+      const limit = yield* turnLimit(sessionID, turn, options.held || capped ? undefined : assistantMessageID)
+      if (limit) return { _tag: "Limit" as const, limit }
+      if (capped) return { _tag: "Capped" as const }
+      if (options.escalate && recovery.streak === 0 && !recovery.escalated) {
+        yield* bus.publish(SessionEvent.Synthetic, {
+          sessionID,
+          text: ESCALATE_OUTPUT_LIMIT,
+          metadata: { notice: "output-escalation", replaces: assistantMessageID },
+        })
+        return { _tag: "Escalated" as const }
+      }
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: RESUME_AFTER_OUTPUT_LIMIT,
+        metadata: { notice: "output-limit" },
+      })
+      return { _tag: "Resumed" as const }
     })
 
     // The turn's fallback model, once a notice has named one, replaces the Session's model for every load.
@@ -483,7 +521,7 @@ const layer = Layer.effect(
           yield* report(before, estimate(before), true, breaker)
         }
         // Before compaction, so no compaction or request starts once the turn is over a limit it set.
-        const limit = yield* turnLimit(before, current.options)
+        const limit = yield* turnLimit(sessionID, current.options)
         if (limit) return yield* new StepFailedError({ error: limit })
         const output = yield* outputFor(before, current)
         // Old tool results go before the automatic check, so the check measures what the request will carry and a
@@ -635,41 +673,27 @@ const layer = Layer.effect(
           OutputLimited: Effect.fnUntraced(function* (outcome) {
             // A finished response is not an overload, so it restarts the count of overloads in a row.
             overloads = 0
-            // Fail with the limit now, also at the cap; a note left behind would reach the next prompt's request.
-            // A text-only cut-off that the escalation or a resume continues is one logical step with what follows, so it
-            // is not a step yet; a cut-off that holds a tool part, or one at the cap, is.
-            const limit = yield* turnLimit(
-              loaded,
-              current.options,
-              outcome.needsContinuation || recovery.streak >= MAX_OUTPUT_RECOVERIES ? undefined : assistantMessageID,
-            )
-            if (limit) return yield* new StepFailedError({ error: limit })
-            // At the cap no path starts another request (a tool that ran, a swept input or a text-only stop).
-            if (recovery.streak >= MAX_OUTPUT_RECOVERIES) return "limited" as const
             // The first cut-off of a reply that ran no tool, under the runner's own lowered cap, retries the same
             // request at the model's maximum before any resume. A hosted tool call counts: repeating it reruns and
             // rebills it. The notice replaces the cut-off attempt, which later requests leave out.
-            if (!outcome.toolCalled && prepared.escalation && recovery.streak === 0 && !recovery.escalated) {
-              yield* bus.publish(SessionEvent.Synthetic, {
-                sessionID,
-                text: ESCALATE_OUTPUT_LIMIT,
-                metadata: { notice: "output-escalation", replaces: assistantMessageID },
-              })
+            const next = yield* afterOutputLimit(sessionID, current.options, assistantMessageID, {
+              held: outcome.needsContinuation,
+              escalate: !outcome.toolCalled && prepared.escalation,
+            })
+            if (next._tag === "Limit") return yield* new StepFailedError({ error: next.limit })
+            // At the cap no path starts another request (a tool that ran, a swept input or a text-only stop).
+            if (next._tag === "Capped") return "limited" as const
+            if (next._tag === "Escalated") {
               assistantMessageID = SessionMessage.ID.create()
               return undefined
             }
-            yield* bus.publish(SessionEvent.Synthetic, {
-              sessionID,
-              text: RESUME_AFTER_OUTPUT_LIMIT,
-              metadata: { notice: "output-limit" },
-            })
             autoChecked = false
             if (outcome.needsContinuation) return "continue" as const
             assistantMessageID = SessionMessage.ID.create()
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             // Spend recorded for the failed attempt can pass a limit; fail now, before a fallback or continuation notice.
-            const limit = yield* turnLimit(loaded, current.options)
+            const limit = yield* turnLimit(sessionID, current.options)
             if (limit) return yield* new StepFailedError({ error: limit })
             if (yield* switchToFallback(outcome, loaded, current)) {
               // The draft from the failed attempt sits before the notice; a new one keeps the notice ahead of the fallback's answer.
@@ -680,7 +704,7 @@ const layer = Layer.effect(
           }),
           Continue: Effect.fnUntraced(function* (outcome) {
             // Spend recorded for the failed attempt can pass a limit; fail now, before a fallback or continuation notice.
-            const limit = yield* turnLimit(loaded, current.options)
+            const limit = yield* turnLimit(sessionID, current.options)
             if (limit) return yield* new StepFailedError({ error: limit })
             if (!(yield* switchToFallback(outcome, loaded, current)))
               yield* retry.wait({ decision: outcome.decision, error: outcome.error, assistantMessageID })
@@ -884,18 +908,21 @@ const layer = Layer.effect(
     // would send, prepared once as that step prepares it, which holds the cut-off request and what streamed of its
     // reply. A subagent's context is not loaded (see settleStaleDescendants), and a drain's own context may no longer
     // load: those take the size of their stored history alone. Each row is priced at its own model (the turn's fallback
-    // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier when
-    // neither does. A response whose stream ended cleanly (the death came while its tools ran) recorded the finish it
-    // ended with (`streamFinish`), so it is complete: its row ends with that finish and no error, which keeps its
-    // provider state for the next request, and it is a step. One the provider blocked recorded `content-filter`: its
-    // row fails as blocked with that finish, as its drain fails it, and it is a step too. Every other row fails as cut
-    // off and is not a step: one cut off mid-stream, and one whose stream had ended but failed, was interrupted,
-    // reported a provider error or gave no finish the runner goes on from, which its drain would have failed or
-    // continued after its tools. A row stored before the finish was recorded fails too. One drain runs a Session at a
-    // time, so no row of this Session is streaming as its drain starts. Three unfinished rows are left as they are,
-    // since nothing of theirs is in flight: one in front of an idle marker (an interruption ends its busy period with
-    // one), one that a later response closed (the draft a fallback switch leaves), and one that waits for a retry,
-    // whose failed attempt recorded its own spend.
+    // when a switch moved the response there), at the Session's when that no longer resolves, and at the fixed tier
+    // when neither does. A response whose stream ended cleanly (the death came while its tools ran) recorded the finish
+    // it ended with (`streamFinish`), so it is complete: its row ends with that finish and no error, which keeps its
+    // provider state for the next request, and it is a step. A response cut off at the output limit then goes through
+    // what its drain runs after such a cut-off (afterOutputLimit), so it counts as its drain counts it: a text-only one
+    // below the cap gets the resume notice and is one step with its resume, and a limit it reached is returned, for the
+    // drain to fail with before its first step. One the provider blocked recorded `content-filter`: its row fails as
+    // blocked with that finish, as its drain fails it, and it is a step too. Every other row fails as cut off and is
+    // not a step: one cut off mid-stream, and one whose stream had ended but failed, was interrupted, reported a
+    // provider error or gave no finish the runner goes on from, which its drain would have failed or continued after
+    // its tools. A row stored before the finish was recorded fails too. One drain runs a Session at a time, so no row
+    // of this Session is streaming as its drain starts. Three unfinished rows are left as they are, since nothing of
+    // theirs is in flight: one in front of an idle marker (an interruption ends its busy period with one), one that a
+    // later response closed (the draft a fallback switch leaves), and one that waits for a retry, whose failed attempt
+    // recorded its own spend.
     const settleStaleSteps = Effect.fn("SessionRunner.settleStaleSteps")(function* (
       sessionID: SessionSchema.ID,
       own: boolean,
@@ -907,9 +934,10 @@ const layer = Layer.effect(
           (row): row is SessionMessage.Assistant =>
             row.type === "assistant" && row.time.completed === undefined && row.retry === undefined,
         )
-      if (stale.length === 0) return
+      if (stale.length === 0) return undefined
       const session = yield* store.get(sessionID)
-      if (!session) return
+      if (!session) return undefined
+      let limit: { readonly type: string; readonly message: string } | undefined
       const stored = () => storedSize(messages, stale.at(-1)!.model, toolOutput.root)
       const size = {
         input: own
@@ -950,6 +978,12 @@ const layer = Layer.effect(
             finish: message.streamFinish,
             ...spent,
           })
+          if (message.streamFinish !== "length") continue
+          // Whether the request ran under the runner's lowered cap is not stored, so the reply is resumed, never
+          // escalated: both continue it in the same logical step.
+          const turn = (yield* SessionTurn.current(db, sessionID)).options
+          const next = yield* afterOutputLimit(sessionID, turn, message.id, { held: false, escalate: false })
+          if (next._tag === "Limit") limit = next.limit
           continue
         }
         yield* bus.publish(SessionEvent.Step.Failed, {
@@ -959,6 +993,7 @@ const layer = Layer.effect(
           ...spent,
         })
       }
+      return limit
     })
 
     return Service.of({ drain })

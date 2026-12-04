@@ -4351,9 +4351,12 @@ The next run of that session now ends the response before its first step and rec
 priced at the model the response ran on (the turn's fallback after a switch), which the turn's cost and token limits
 count. A response whose stream had ended cleanly, when the process stopped while its tools ran, ends with no error and
 with the finish its stream ended with (`tool-calls`, `stop` or `length`), so the next request still sends its
-reasoning as it came, and it counts as a step under `--max-steps`. A response that the provider blocked ends as its
-run ends it, failed with "Provider blocked the response" and the `content-filter` finish, and counts as a step too,
-whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
+reasoning as it came, and it counts as a step under `--max-steps`. A response cut off at the output limit then goes on
+as its run goes on: one with no tool call is resumed, so the next request carries the note to resume it, and it counts
+as one step with its resume, unless three resumes came before it, which makes it a step and adds no note. When its own
+spend reached the turn's token limit, the turn fails with that limit and no note, as its run fails it. A response
+that the provider blocked ends as its run ends it, failed with "Provider blocked the response" and the
+`content-filter` finish, and counts as a step too, whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
 one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
 its run would have failed or continued. A response stored by an earlier version
 while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
@@ -4370,8 +4373,10 @@ subagent cut off by a restart counts toward its parent's cost limit (cut off)" a
 folder cut off by a restart does not interrupt its parent's drains", "a subagent's subagent counts toward the top
 turn's limit after a restart", "a response cut off by a restart is priced at its own model", "a response that
 streamed to its end before a restart keeps its provider state", "a response that streamed to its end with a tool
-call before a restart counts toward the step limit" with its other rows, and "a stream that ... before a restart is
-settled from its record", which runs the real step to a process death while its tool runs).
+call before a restart counts toward the step limit" with its other rows, "a stream that ... before a restart is
+settled from its record", which runs the real step to a process death while its tool runs, and "a text-only response
+cut off at the output limit ... before a restart counts as its drain counts it", which runs it to a process death while
+it records its end).
 
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
 the session and in its subagents.
