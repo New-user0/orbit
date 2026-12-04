@@ -196,6 +196,33 @@ export const SessionUsageTable = sqliteTable(
 )
 
 /**
+ * The one-shot calls charged to a Session that were sent and have recorded nothing yet (`SessionEvent.CallSent`), each
+ * with the estimate it records if it never ends. A row is removed in the commit that records what the call spent.
+ */
+export const SessionCallTable = sqliteTable(
+  "session_call",
+  {
+    id: text().primaryKey(),
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    kind: text().$type<"title" | "side_query">().notNull(),
+    purpose: text().notNull(),
+    provider_id: text().notNull(),
+    model_id: text().notNull(),
+    cost: real().notNull(),
+    tokens_input: integer().notNull(),
+    tokens_output: integer().notNull(),
+    tokens_reasoning: integer().notNull(),
+    tokens_cache_read: integer().notNull(),
+    tokens_cache_write: integer().notNull(),
+  },
+  (table) => [index("session_call_session_idx").on(table.session_id)],
+)
+
+/**
  * The stats of the sessions that retention removed (`SessionRetention`), so that `orb stats` keeps their history after
  * the messages are gone. One row per session, 15-minute bucket, kind and key: every real time zone is a whole number of
  * quarter hours from UTC, so a bucket never straddles a local day. It outlives its session, so it has no foreign key.

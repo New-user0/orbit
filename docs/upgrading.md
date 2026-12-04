@@ -4579,8 +4579,29 @@ cut off at the output limit ... before a restart counts as its drain counts it",
 it records its end, and "an output-limit cut-off before a restart is decided once every row is settled", with its
 subagent, subagent compaction and subagent's subagent rows and its control).
 
+A title, a side query (a web page summary, a permission check, a recap and the others) or a session generation that
+the process stopped in counted as free too, since what it spent is recorded only when it ends. Each now leaves a
+record of the call while it is in flight, with the estimate an interrupted call records: the whole prompt and the
+largest reply the request allows. The next run of the session, or of a session above it, records that estimate before
+it checks a limit, so the turn counts the call as it counts one that was interrupted. A title that is interrupted now
+records the same estimate, where it recorded only what it had streamed, or nothing before its first token; one whose
+stream failed after it began still records what it streamed (`session-runner.test.ts`, "a side query cut off by a
+restart counts as its interruption counts", with title and generation rows at each depth and limit, "a drain leaves
+the mark of a call still in flight" and "... of a subagent that holds a claim"; `side-query.test.ts`, "a drain's settle
+leaves the mark of a side query in flight ..." and "a side query whose request left records ..."; "a title cut off
+records the estimate its mark carries ..." and "a generation cut off records the estimate its mark carries ...").
+
+The note that tells a recovered turn that the server restarted is now added by the run, once it has ended what the stop
+cut off and checked the turn's limits, and only when the turn goes on. A turn that the check ends fails with that limit
+and gets no note, so no note reaches the next prompt's request; this holds for a session that restart recovery resumes
+and for a background subagent it resumes. Each resume adds one note, and a later run of the same busy period adds none
+(`session-runner.test.ts`, "a claimed Session's restart tells the turn only once its limits let it go on" and "a
+recovered background subagent is told only once its limits let it go on", each with cost, token and step limits and a
+control with no limit, and "a restart's notice is published once per counted resume").
+
 **Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
-the session and in its subagents.
+the session and in its subagents. The note that the server restarted comes after any note to resume a reply that the
+stop cut off at the output limit, where it came before it.
 
 **What to do:** Nothing.
 

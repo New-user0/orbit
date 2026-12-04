@@ -215,6 +215,39 @@ export const SideQueryRecorded = Event.durable({
 })
 export type SideQueryRecorded = typeof SideQueryRecorded.Type
 
+/**
+ * A one-shot call charged to the Session (a title, a side query, a generation) is about to be sent. It carries what the
+ * call is estimated to cost when it is cut off with no usage reported: the whole prompt and the largest reply the
+ * request allows. The call ends it (`CallEnded`) in the same commit as what it records, so a call left open belongs
+ * to a process that stopped while it was in flight, and the next drain of its Session records the estimate.
+ */
+export const CallSent = Event.durable({
+  type: "session.call.sent",
+  ...options,
+  schema: {
+    ...Base,
+    callID: Schema.String,
+    /** Which record the call writes: a `UsageRecorded` (`title`) or a `SideQueryRecorded` (`side_query`). */
+    kind: Schema.Literals(["title", "side_query"]),
+    /** The side query's purpose, or `title`. */
+    purpose: Schema.String,
+    model: Model.Ref,
+    cost: Money.USD,
+    tokens: TokenUsage.Info,
+  },
+})
+export type CallSent = typeof CallSent.Type
+
+export const CallEnded = Event.durable({
+  type: "session.call.ended",
+  ...options,
+  schema: {
+    ...Base,
+    callID: Schema.String,
+  },
+})
+export type CallEnded = typeof CallEnded.Type
+
 export const UsageUpdated = Event.ephemeral({
   type: "session.usage.updated",
   schema: {
@@ -842,6 +875,8 @@ export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
   UsageRecorded,
   SideQueryRecorded,
+  CallSent,
+  CallEnded,
   MessageContentUpdated,
   Tool.Overridden,
 )

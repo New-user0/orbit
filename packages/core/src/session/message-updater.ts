@@ -88,6 +88,8 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         }),
       "session.usage.recorded": () => Effect.void,
       "session.side_query.recorded": () => Effect.void,
+      "session.call.sent": () => Effect.void,
+      "session.call.ended": () => Effect.void,
       "session.agent.selected": (event) =>
         Effect.gen(function* () {
           const previous = event.data.previous ?? (yield* adapter.getAgent())

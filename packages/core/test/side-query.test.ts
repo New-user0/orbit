@@ -1,6 +1,6 @@
 import { beforeEach, expect } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { LLMEvent, LanguageModel, ToolDefinition, type LLMRequest } from "@orbit/ai"
+import { AIError, LLMEvent, LanguageModel, ToolDefinition, TransportError, type LLMRequest } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { TestLLM } from "@orbit/ai/testing"
 import { Agent } from "@orbit/core/agent"
@@ -32,7 +32,8 @@ import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionSchema } from "@orbit/core/session/schema"
-import { SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { SessionCallTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { SessionCall } from "@orbit/core/session/call"
 import { SessionStats } from "@orbit/core/session/stats"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTurn } from "@orbit/core/session/turn"
@@ -46,7 +47,7 @@ import { Money } from "@orbit/schema/money"
 import { SessionEvent as SessionEventSchema } from "@orbit/schema/session-event"
 import { eq } from "drizzle-orm"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Context, DateTime, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Context, DateTime, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { noMemory } from "./lib/memory"
@@ -768,5 +769,94 @@ for (const reported of [false, true])
       // The reply it gave, not the model's whole output limit.
       expect(rows[0]!.tokens_output).toBe(Math.round(reply.length / 4))
       expect(rows[0]!.cost).toBeGreaterThan(0)
+    }),
+  )
+
+// clients-ux-26 part 1, round 9 (class 7, restart settle): a side query leaves a mark (SessionCall) from the moment its
+// request is about to leave until what it spent is recorded, so a process that stops in between leaves the estimate
+// for the next drain to record. The mark carries exactly what an interruption records, so a restart counts the call as
+// an interruption counts it.
+const marks = (db: Database.Interface["db"]) => db.select().from(SessionCallTable).all().pipe(Effect.orDie)
+const recorded = (db: Database.Interface["db"]) =>
+  db.select().from(SessionUsageTable).where(eq(SessionUsageTable.session_id, sessionID)).all().pipe(Effect.orDie)
+
+// Forced: the drain's settle runs while the call is held in flight, every time.
+it.effect("a drain's settle leaves the mark of a side query in flight, and the call records once when it ends", () =>
+  Effect.gen(function* () {
+    const { db, bus, sideQuery } = yield* setup()
+    const test = yield* TestLLM.Test
+    yield* test.push(answer("Apple"))
+    const gate = yield* test.gate()
+    const fiber = yield* sideQuery.text(base).pipe(Effect.forkChild)
+    yield* gate.started
+    expect((yield* marks(db)).map((row) => [row.session_id, row.kind, row.purpose, row.tokens_output])).toEqual([
+      [sessionID, "side_query", base.purpose, 32_000],
+    ])
+
+    yield* SessionCall.settle(db, bus, sessionID)
+    expect(yield* marks(db)).toHaveLength(1)
+    expect(yield* recorded(db)).toEqual([])
+
+    yield* gate.release
+    expect((yield* Fiber.join(fiber)).text).toBe("Apple")
+    expect((yield* recorded(db)).map((row) => [row.tokens_input, row.tokens_output])).toEqual([[1000, 100]])
+    expect(yield* marks(db)).toEqual([])
+  }),
+)
+
+// The ways a side query ends after its request left: what each records, and that none leaves its mark behind. A mark
+// that a stopped process left records its estimate at the next drain's settle, the same as an interruption.
+for (const [name, end, records] of [
+  ["it is interrupted", "interrupt", "estimate"],
+  ["the provider refuses it", "fail", "nothing"],
+  ["its process stops", "stop", "estimate"],
+] as const)
+  it.effect(`a side query whose request left records ${records} when ${name}`, () =>
+    Effect.gen(function* () {
+      const { db, bus, sideQuery } = yield* setup()
+      const test = yield* TestLLM.Test
+      if (end === "fail")
+        yield* test.push(
+          TestLLM.failAfter(
+            new AIError({ reason: new TransportError({ message: "Refused", transport: "http", operation: "request" }) }),
+          ),
+        )
+      if (end !== "fail") yield* test.push(answer("late"))
+      const gate = yield* test.gate()
+      const fiber = yield* sideQuery.text(base).pipe(Effect.exit, Effect.forkChild)
+      yield* gate.started
+      const mark = (yield* marks(db))[0]!
+      if (end === "interrupt") yield* Fiber.interrupt(fiber)
+      if (end === "fail") {
+        yield* gate.release
+        expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true)
+      }
+      if (end === "stop") {
+        // As a stopped process leaves it: the mark, with no call of this process holding it.
+        yield* bus.publish(SessionEventSchema.CallSent, {
+          sessionID,
+          callID: "call_left_by_a_stopped_process",
+          kind: mark.kind,
+          purpose: mark.purpose,
+          model: { providerID: Provider.ID.make(mark.provider_id), id: Model.ID.make(mark.model_id) },
+          cost: Money.USD.make(mark.cost),
+          tokens: {
+            input: mark.tokens_input,
+            output: mark.tokens_output,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+          },
+        })
+        yield* Fiber.interrupt(fiber)
+        yield* db.delete(SessionUsageTable).where(eq(SessionUsageTable.session_id, sessionID)).run().pipe(Effect.orDie)
+        yield* SessionCall.settle(db, bus, sessionID)
+      }
+
+      const rows = yield* recorded(db)
+      expect(yield* marks(db)).toEqual([])
+      if (records === "nothing") return expect(rows).toEqual([])
+      expect(rows.map((row) => [row.kind, row.source, row.tokens_input, row.tokens_output, row.cost])).toEqual([
+        ["side_query", base.purpose, mark.tokens_input, mark.tokens_output, mark.cost],
+      ])
     }),
   )

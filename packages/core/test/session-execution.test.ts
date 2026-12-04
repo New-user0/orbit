@@ -278,21 +278,16 @@ describe("SessionExecution lifecycle", () => {
       yield* Deferred.await(bothDraining)
       yield* Effect.forEach([first, second], execution.awaitIdle, { discard: true })
       expect(drained.toSorted()).toEqual([first, second])
-      expect(continued.map((event) => event.data).toSorted((a, b) => a.sessionID.localeCompare(b.sessionID))).toEqual(
-        [first, second].map((sessionID) => ({
-          sessionID,
-          text: "The server restarted while you were working. Continue from where you left off without repeating completed work.",
-          description: "Continuing after restart",
-          metadata: { notice: "restart" },
-        })),
-      )
+      // The sweep counts each resume and publishes nothing: the resumed drain tells the turn it continues, once its rows
+      // are settled and its limits let it go on (session-runner.test.ts, "the restart notice").
+      expect(continued).toEqual([])
       // Drains completed naturally, so claims are released and counters reset.
       expect(yield* claims(database)).toEqual({ [first]: false, [second]: false })
       expect(yield* attempts(database, first)).toBe(0)
 
       yield* restart.resumeSuspendedSessions
       expect(drained.length).toBe(2)
-      expect(continued.length).toBe(2)
+      expect(continued).toEqual([])
       yield* Scope.close(scope, Exit.void)
     }),
   )
@@ -647,7 +642,6 @@ describe("SessionRestart background recovery", () => {
       const execution = Context.get(context, SessionExecution.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       expect(yield* Deferred.await(observed)).toEqual([
-        "The server restarted while you were working. Continue from where you left off without repeating completed work.",
         expect.stringContaining("Command cancelled because the server restarted"),
       ])
       yield* execution.awaitIdle(parent)
@@ -768,10 +762,7 @@ describe("SessionRestart background recovery", () => {
             if (resumeAttempts < 2) {
               expect(yield* Deferred.await(observed)).toEqual({
                 attempts: 2,
-                notices: [
-                  expect.stringContaining("The server restarted while you were working"),
-                  expect.stringContaining("Command cancelled because the server restarted"),
-                ],
+                notices: [expect.stringContaining("Command cancelled because the server restarted")],
               })
               expect(drained).toEqual([child])
               expect(yield* execution.active).not.toContain(parent)
@@ -1028,7 +1019,7 @@ describe("SessionRestart background recovery", () => {
         if (resumeAttempts < 2) {
           expect(yield* Deferred.await(draining)).toBe(2)
           expect(drained).toEqual([parent])
-          expect(continued).toEqual([parent])
+          expect(continued).toEqual([])
           yield* Deferred.succeed(release, undefined)
           yield* execution.awaitIdle(parent)
         }

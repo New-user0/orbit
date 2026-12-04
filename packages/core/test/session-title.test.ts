@@ -20,7 +20,7 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
-import { SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { SessionCallTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTitle } from "@orbit/core/session/title"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
@@ -633,6 +633,8 @@ for (const [name, stream, records] of [
         .all()
         .pipe(Effect.orDie)
       expect(rows.map((row) => row.source)).toEqual(Array(records).fill("title"))
+      // Either way the call's mark ends with it (SessionCall).
+      expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
       if (records === 0) return
       expect(rows[0]!.tokens_input).toBeGreaterThan(0)
       expect(rows[0]!.tokens_output).toBeGreaterThan(0)
@@ -727,5 +729,44 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
+  }),
+)
+
+// clients-ux-26 part 1, round 9 (class 7, restart settle): a title leaves a mark (SessionCall) while its request is in
+// flight, carrying the estimate that a process stopping in it leaves for the next drain. A title cut off records that
+// same estimate and ends the mark, so a restart counts the call as an interruption counts it.
+it.effect("a title cut off records the estimate its mark carries, and leaves no mark", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_marked")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Title this session")
+    titleStream = () => Stream.never
+    const bus = yield* Bus.Service
+    const { db } = yield* Database.Service
+    const sent = yield* Deferred.make<SessionEvent.CallSent["data"]>()
+    yield* bus.subscribe(SessionEvent.CallSent).pipe(
+      Stream.runForEach((event) => Deferred.succeed(sent, event.data)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const title = yield* SessionTitle.Service
+    const fiber = yield* title.generate(sessionID).pipe(Effect.forkChild)
+    const mark = yield* Deferred.await(sent)
+    expect(mark).toMatchObject({ sessionID, kind: "title", purpose: "title" })
+    expect(mark.tokens.input).toBeGreaterThan(0)
+    expect(mark.tokens.output).toBeGreaterThan(0)
+
+    yield* Fiber.interrupt(fiber)
+
+    const rows = yield* db
+      .select()
+      .from(SessionUsageTable)
+      .where(eq(SessionUsageTable.session_id, sessionID))
+      .all()
+      .pipe(Effect.orDie)
+    expect(rows.map((row) => [row.source, row.tokens_input, row.tokens_output, row.cost])).toEqual([
+      ["title", mark.tokens.input, mark.tokens.output, mark.cost],
+    ])
+    expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
   }),
 )

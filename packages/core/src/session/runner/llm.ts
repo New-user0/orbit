@@ -12,6 +12,7 @@ import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { InstructionState } from "../instruction-state.js"
+import { SessionCall } from "../call.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
 import { SessionContextWindow } from "../context-window.js"
@@ -27,7 +28,7 @@ import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionScratchpad } from "../scratchpad.js"
 import { SessionStore } from "../store.js"
-import { SessionMessageTable } from "../sql.js"
+import { SessionMessageTable, SessionTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
 import { SessionTurn } from "../turn.js"
 import { SessionTurnEnd } from "../turn-end.js"
@@ -48,6 +49,9 @@ import { Plugin } from "../../plugin.js"
 import { ToolNames } from "../../tool/names.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 import { toLLMMessages } from "./to-llm-message.js"
+
+const CONTINUE_AFTER_SERVER_RESTART =
+  "The server restarted while you were working. Continue from where you left off without repeating completed work."
 
 const CONTINUE_AFTER_INCOMPLETE_STREAM =
   "The previous response was interrupted. Continue from where you left off without repeating completed content."
@@ -148,6 +152,7 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
+      yield* SessionCall.settle(db, bus, sessionID)
       const cut = yield* settleStaleSteps(sessionID, true)
       const below = yield* settleStaleDescendants(sessionID)
       // Every row a restart settles, at every depth, records its estimate before any limit check reads the turn's
@@ -157,6 +162,7 @@ const layer = Layer.effect(
         yield* resumeCutOffs(child.id, child.cut).pipe(isolated(sessionID, child.id, "could not resume a subagent"))
       const limit = yield* resumeCutOffs(sessionID, cut)
       if (limit) return yield* new StepFailedError({ error: limit })
+      yield* continueAfterRestart(sessionID)
       // Once, before the first step, so the folder that the baseline names is there when the model first writes to it.
       const session = yield* store.get(sessionID)
       if (session) yield* scratchpad.ensure(session)
@@ -892,13 +898,16 @@ const layer = Layer.effect(
               OR (m.type = 'compaction' AND json_extract(m.data, '$.status') = 'running'))
             AND NOT EXISTS (
               SELECT 1 FROM session_message AS i WHERE i.session_id = m.session_id AND i.type = 'idle' AND i.seq > m.seq
-            )`,
+            )
+          UNION
+          SELECT c.session_id AS id FROM session_call AS c WHERE c.session_id IN (SELECT id FROM unclaimed)`,
         )
         .pipe(Effect.orDie)
       const settled = yield* Effect.forEach(stale, (child) =>
         Effect.gen(function* () {
           yield* settleStaleCompactions(child.id)
           yield* settleStaleToolCalls(child.id)
+          yield* SessionCall.settle(db, bus, child.id)
           return { id: child.id, cut: yield* settleStaleSteps(child.id, false) }
         }).pipe(isolated(sessionID, child.id, "could not settle a subagent")),
       )
@@ -920,6 +929,49 @@ const layer = Layer.effect(
                 ),
           ),
         )
+
+    // A restart counts each resume of a busy period (SessionRestart.prepareResume) and leaves the telling to the drain:
+    // once every row is settled and the cut-offs are decided, the turn's limits are evaluated as its next step evaluates
+    // them, and only a turn they let go on gets the notice. A turn they end fails with that limit and no notice, so none
+    // reaches the next prompt's request. One notice per counted resume: a later drain of the same busy period (after a
+    // move or a reload) finds the one it left.
+    const continueAfterRestart = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const attempts =
+        (yield* db
+          .select({ attempts: SessionTable.resume_attempts })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie))?.attempts ?? 0
+      if (attempts === 0) return
+      const told = yield* db
+        .select({ attempt: sql<number | null>`json_extract(${SessionMessageTable.data}, '$.metadata.attempt')` })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "synthetic"),
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice') = 'restart'`,
+            gt(
+              SessionMessageTable.seq,
+              sql`(SELECT coalesce(max(i.seq), -1) FROM session_message AS i WHERE i.session_id = ${sessionID} AND i.type = 'idle')`,
+            ),
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (told?.attempt === attempts) return
+      const limit = yield* turnLimit(sessionID, (yield* SessionTurn.current(db, sessionID)).options)
+      if (limit) return yield* new StepFailedError({ error: limit })
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: CONTINUE_AFTER_SERVER_RESTART,
+        description: "Continuing after restart",
+        metadata: { notice: "restart", attempt: attempts },
+      })
+    })
 
     // What follows the cut-offs at the output limit that a restart ended, run once every row is settled: what their
     // drain runs after such a cut-off (afterOutputLimit), so each counts as its drain counts it. A text-only one below

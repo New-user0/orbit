@@ -10,9 +10,9 @@ import { Instance } from "./instance/service.js"
 import type { Model } from "./model.js"
 import { Plugin } from "./plugin/service.js"
 import { SessionContext } from "./session/context.js"
-import { SessionEvent } from "./session/event.js"
 import { SessionGenerate } from "./session/generate.js"
 import type { SessionSchema } from "./session/schema.js"
+import { SessionCall } from "./session/call.js"
 import { SessionCompaction } from "./session/compaction.js"
 import { SessionStore } from "./session/store.js"
 import { SessionUsage } from "./session/usage.js"
@@ -123,23 +123,6 @@ export const layer = Layer.effect(
       const session = yield* store.get(input.sessionID)
       if (!session) return yield* new UnavailableError({ message: `Session not found: ${input.sessionID}` })
       const timeout = input.timeout ?? DEFAULT_TIMEOUT
-      // Set once the request is about to leave, so a deadline that fires before that records nothing, and cleared once
-      // the provider's own figures are recorded.
-      let sent: { readonly usage: SessionUsage.Recorded; readonly model: Model.Ref } | undefined
-      // A call cut off by the deadline or by the caller was probably billed, and its usage never arrives. Recorded once,
-      // whichever of the two ends it.
-      const recordSent = Effect.suspend(() => {
-        const estimate = sent
-        sent = undefined
-        return estimate
-          ? bus.publish(SessionEvent.SideQueryRecorded, {
-              sessionID: session.id,
-              purpose: input.purpose,
-              model: estimate.model,
-              ...estimate.usage,
-            })
-          : Effect.void
-      }).pipe(Effect.uninterruptible)
       return yield* Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const context = yield* SessionContext.Service
@@ -181,48 +164,46 @@ export const layer = Layer.effect(
           ...(typeof input.history === "object" ? { system: [] } : {}),
           ...(input.cache ? { cache: input.cache } : {}),
         })
-        // The estimate for a call that is cut off: the whole prompt and, with no reply to measure, the largest reply
-        // the request allows.
-        sent = {
-          model: model.ref,
-          usage: SessionUsage.estimate(model.cost, {
-            input: SessionCompaction.estimateRequest(request),
-            output: request.generation?.maxTokens ?? model.limit.output,
-          }),
-        }
-        const response = yield* llm.generate(request, prepared.options)
-        // Recorded before the output is decoded: the provider billed the call whether or not it is usable. A response
-        // that reported no tokens records the estimate for the prompt and the reply it gave.
-        const usage = SessionUsage.reported(SessionUsage.tokens(response.usage), model.cost, () => ({
-          input: SessionCompaction.estimateRequest(request),
-          output: Token.estimate(response.text),
-        }))
-        sent = undefined
-        yield* bus
-          .publish(SessionEvent.SideQueryRecorded, {
+        // From here the request is about to leave: the call's mark (SessionCall) carries the estimate for a call that is
+        // cut off, whether by the deadline, the caller or a process that stops, since it was probably billed and its
+        // usage never arrives. A provider failure records nothing: the call was refused, not cut off.
+        const response = yield* SessionCall.run(
+          bus,
+          {
             sessionID: session.id,
+            kind: "side_query",
             purpose: input.purpose,
             model: model.ref,
-            ...usage,
-          })
-          .pipe(Effect.uninterruptible)
+            estimate: SessionCall.estimate(model.cost, request, model.limit.output),
+          },
+          (sent) =>
+            Effect.gen(function* () {
+              const response = yield* llm.generate(request, prepared.options)
+              // Recorded before the output is decoded: the provider billed the call whether or not it is usable. A
+              // response that reported no tokens records the estimate for the prompt and the reply it gave.
+              yield* SessionCall.end(
+                bus,
+                sent,
+                SessionUsage.reported(SessionUsage.tokens(response.usage), model.cost, () => ({
+                  input: SessionCompaction.estimateRequest(request),
+                  output: Token.estimate(response.text),
+                })),
+              )
+              return response
+            }),
+        )
         return { response, model: model.ref }
       }).pipe(
-        Effect.onInterrupt(() => recordSent),
         instances.provide(session),
         Effect.provideService(Database.Service, database),
         // The deadline covers everything the caller waits for, not only the provider call.
         Effect.timeoutOrElse({
           duration: timeout,
           orElse: () =>
-            recordSent.pipe(
-              Effect.andThen(
-                Effect.fail(
-                  new TimeoutError({
-                    message: `Side query ${input.purpose} timed out after ${Duration.format(timeout)}`,
-                  }),
-                ),
-              ),
+            Effect.fail(
+              new TimeoutError({
+                message: `Side query ${input.purpose} timed out after ${Duration.format(timeout)}`,
+              }),
             ),
         }),
         // A throwing plugin hook or an incompatible provider context is a defect, and still only costs the caller its answer.

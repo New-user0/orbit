@@ -1195,6 +1195,34 @@ export type SessionSideQueryRecorded = {
   data: { sessionID: string; purpose: string; model?: ModelRef; cost: MoneyUSD; tokens: TokenUsageInfo }
 }
 
+export type SessionCallSent = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.call.sent"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: string
+    callID: string
+    kind: "title" | "side_query"
+    purpose: string
+    model: ModelRef
+    cost: MoneyUSD
+    tokens: TokenUsageInfo
+  }
+}
+
+export type SessionCallEnded = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.call.ended"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; callID: string }
+}
+
 export type LocationShutdown = {
   id: string
   created: number
@@ -3083,6 +3111,8 @@ export type SessionEventDurable =
   | SessionRevertCommitted
   | SessionUsageRecorded
   | SessionSideQueryRecorded
+  | SessionCallSent
+  | SessionCallEnded
   | SessionMessageContentUpdated
   | SessionToolOverridden
 
