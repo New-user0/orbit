@@ -33,7 +33,7 @@ import { WorkingDirectories } from "./working-directories.js"
 const PermissionEffect = Permission.Effect
 export { PermissionEffect as Effect }
 export { Origin, Rule, Ruleset, stamp, written } from "@orbit/schema/permission"
-export { actionMatches, evaluate, isFallthrough, merge } from "./permission/match.js"
+export { actionMatches, evaluate, hiddenBy, isFallthrough, merge, type Hidden } from "./permission/match.js"
 const missingAgentPermissions: Permission.Ruleset = [{ action: "*", resource: "*", effect: "deny" }]
 
 export const ID = Permission.ID
@@ -218,6 +218,17 @@ export interface Interface {
   readonly denied: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
   /** Whether `check` allows the input at once, with no question. */
   readonly allowed: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+  /**
+   * What one step of the session leaves out of what it offers the model: every tool, agent or skill that a list of rules
+   * (the agent's own, each config document's, the session's), the managed rules or the managed rules for the agent deny
+   * (`hiddenBy`). The rules are read once, so every door of a step answers from one set of them, the old or the new, and
+   * a change made after that applies from the next step. A call that names a hidden tool anyway is still refused by
+   * `assert`.
+   */
+  readonly hidden: (
+    sessionID: SessionSchema.ID,
+    agent?: Agent.ID,
+  ) => Effect.Effect<PermissionMatch.Hidden, SessionErrors.NotFoundError>
   /**
    * Called by a tool just before it puts a question of its own to the person (a form) outside any check of its call, as
    * WebSearch does to ask which provider may receive queries. Fails with a block naming don't-ask while the session's
@@ -849,6 +860,19 @@ const layer = Layer.effect(
       return (yield* check(input)).effect === "allow"
     })
 
+    // The lists `check` decides with and the managed rules it ends in, one list here since only their denies count.
+    const hidden = Effect.fn("Permission.hidden")(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
+      const current = managed.current()
+      const configuredRules = yield* configured(sessionID, agentID)
+      return PermissionMatch.hiddenBy([
+        ...configuredRules.lists,
+        [
+          ...current.rules,
+          ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
+        ],
+      ])
+    })
+
     function request(input: AssertInput, result: Result): Request {
       return {
         id: input.id ?? ID.create(),
@@ -1127,7 +1151,7 @@ const layer = Layer.effect(
       return pending.get(id)?.call
     })
 
-    return Service.of({ ask, assert, check, denied, allowed, consult, reply, get, forSession, list, callOf, close })
+    return Service.of({ ask, assert, check, denied, allowed, hidden, consult, reply, get, forSession, list, callOf, close })
   }),
 )
 

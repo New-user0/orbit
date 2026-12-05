@@ -4,9 +4,7 @@ import path from "path"
 import { Effect, Exit, Layer } from "effect"
 import type { LLMRequest } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
-import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
-import { SessionErrors } from "@orbit/core/session/error"
 import { testEffect } from "../lib/effect"
 import { calls, done, requestText, resultOf, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
 
@@ -45,6 +43,16 @@ const denies = [
   rule("skill", "vis-skill", "deny"),
 ]
 
+/** Where the last change to the agent listing that withdraws `general` is in a request's text, or -1. */
+const withdrawn = (text: string) =>
+  Math.max(
+    -1,
+    ...[
+      ...text.matchAll(/Withdrawn since the last listing, so do not start them:(?:\\n- [^\\"]+)*?\\n- general(?=\\n|")/g),
+      ...text.matchAll(/No agents can be started any more\. These agent types were listed before: [^"]*\bgeneral\b/g),
+    ].map((match) => match.index),
+  )
+
 /** What one model request offered at each door. */
 const offered = (request: LLMRequest | undefined) => {
   const names = toolNames(request)
@@ -55,7 +63,10 @@ const offered = (request: LLMRequest | undefined) => {
     mcp: names.includes("direct_lookup"),
     // A server's instructions are shown only while the session can reach one of its tools (`McpInstructions`).
     instructions: text.includes("MCP SERVER INSTRUCTIONS MARKER"),
-    agent: text.includes("A general subagent for open-ended research"),
+    // A later step's agent listing is a change to the session's first one: the first stays in the request, and a change
+    // that withdraws an agent follows it as a message. So `general` is offered while no withdrawal of it comes after the
+    // last text that lists it.
+    agent: text.lastIndexOf("A general subagent for open-ended research") > withdrawn(text),
     skill: text.includes("VISIBILITY SKILL MARKER"),
   }
 }
@@ -284,22 +295,13 @@ describe("permissions-3-p2 V1, V9, V10: a change applies from the next step", ()
 
 describe("permissions-3-p2 §4.1: hidden for a session that is gone", () => {
   // The class 7 row: `Permission.hidden` for a session that does not exist fails with the typed NotFound, as `check`
-  // does, and never answers with a predicate that offers a tool a deny names. The view below types the method this unit
-  // adds; the builder replaces it with a direct call.
-  type Hidden = (
-    sessionID: Session.ID,
-    agent?: Agent.ID,
-  ) => Effect.Effect<(action: string) => boolean, SessionErrors.NotFoundError>
-  const hiddenOf = (permission: Permission.Interface) => (permission as unknown as { readonly hidden: Hidden }).hidden
-
+  // does, and never answers with a predicate that offers a tool a deny names.
   it.live("missing session", () =>
     Effect.gen(function* () {
       const s = yield* start({ user: { permissions: [rule("Bash", "*", "deny")] } })
-      const hidden = hiddenOf(s.permission)
-      expect(typeof hidden).toBe("function")
-      const known = yield* hidden(s.sessionID, Agent.ID.make("build"))
+      const known = yield* s.permission.hidden(s.sessionID, Agent.ID.make("build"))
       expect([known("Bash"), known("Read")]).toEqual([true, false])
-      const missing = yield* Effect.exit(hidden(Session.ID.make("ses_missing_visibility")))
+      const missing = yield* Effect.exit(s.permission.hidden(Session.ID.make("ses_missing_visibility")))
       expect(Exit.isFailure(missing) && missing.cause.toString()).toContain("NotFoundError")
     }),
   )
