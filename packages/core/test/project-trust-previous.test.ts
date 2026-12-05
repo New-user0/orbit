@@ -570,12 +570,19 @@ describe("sessions under every earlier row follow the grant", () => {
 // folder back to a name it already had a row under left behind the sessions made under another name in between: the
 // stored row trust made (`earlier`), a remote that git rewrites and a Mercurial path hash (`previous`), the folder's own
 // path project from before it had a repository (`adopted`), `global`, and the same in a linked worktree. Each moving row
-// writes exactly one move. The controls pin that a resolve that moves no session writes no event, also when a sibling
-// folder whose path starts with this one's holds sessions under an earlier ID. Mutations: publishing the moves only when
-// the worktree row is new fails every moving row; publishing every move on every resolve fails both controls and the
-// three stored-row rows; dropping `earlier` from the moves fails the three stored-row rows; computing `adopted` only for a
-// new row fails the repository row; taking every session in the folder's path range without the containment check fails
-// the sibling control; never writing the worktree row fails every moving row.
+// writes exactly one move. A move takes only the sessions of the folder's own repository (fix round 6): a clone nested
+// inside the folder that shares its remote keeps its session under the remote's ID, both when the folder's own session
+// moves beside it and when nothing of the folder's own moves, and a linked worktree nested inside its main checkout is
+// moved by its own folder. The controls pin that a resolve that moves no session writes no event, also when a sibling
+// folder whose path starts with this one's, or a clone nested inside it, holds sessions under an earlier ID. Mutations:
+// publishing the moves only when the worktree row is new fails every moving row; publishing every move on every resolve
+// fails the controls and the three stored-row rows; dropping `earlier` from the moves fails the three stored-row rows;
+// computing `adopted` only for a new row fails the repository row; taking every session in the folder's path range
+// without the containment check fails the sibling control; never writing the worktree row fails every moving row; never
+// finding a nested repository, or the projector ignoring `nested`, fails both nested-clone rows; publishing a move that
+// names a nested repository without asking again whether it still moves a session fails the nested-clone control and
+// the nested linked worktree row; taking the folder's own repository for a nested one fails every moving row and the
+// nested-clone control.
 describe("sessions follow a folder from its earlier names on every resolve", () => {
   const url = "https://example.test/owner/cycled.git"
   const addRemote = (root: string, remote = url) => Effect.promise(() => git(root, "remote", "add", "origin", remote))
@@ -602,6 +609,22 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
     })
 
   type Services = Project.Service | Database.Service | WorkspaceTrust.Service
+
+  // The session of another clone that shares the folder's remote, which no move of the folder may take.
+  const bystanderIn = (folder: string, project: Project.ID) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      yield* database.db
+        .insert(SessionTable)
+        .values({
+          id: SessionID.make("ses_cycle_sibling"),
+          project_id: project,
+          directory: abs(realpathSync.native(folder)),
+          slug: "sibling",
+          version: "test",
+        })
+        .run()
+    })
 
   // Each row brings the folder to the moment before a session is made in it, under the ID a resolve names it by then (or
   // `global`), and returns the folder that is resolved, with the project a sibling's session must keep. `change` then
@@ -727,6 +750,43 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       moves: true,
     },
     {
+      name: "stays trusted, second cycle: a clone nested inside the folder keeps its session under the shared remote",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const inner = path.join(folder, "copies", "inner")
+          yield* repository(folder, url)
+          yield* repository(inner, url)
+          yield* granted(folder)
+          yield* granted(inner)
+          const shared = yield* resolved(folder)
+          expect(yield* resolved(inner)).toBe(shared)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          yield* bystanderIn(inner, shared)
+          return { target: folder, bystander: shared }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "a linked worktree nested inside its main checkout stays trusted, second cycle: the remote was removed, added back and removed again",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const linked = path.join(folder, "trees", "linked")
+          yield* repository(folder, url)
+          yield* Effect.promise(() => git(folder, "worktree", "add", "--detach", linked))
+          yield* granted(folder)
+          yield* resolved(linked)
+          yield* removeRemote(folder)
+          yield* resolved(linked)
+          yield* addRemote(folder)
+          return { target: linked }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
       name: "control: resolved again with nothing changed",
       make: (folder) =>
         Effect.gen(function* () {
@@ -742,23 +802,32 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       name: "control: a sibling folder whose path starts with the folder's keeps its session under the shared remote",
       make: (folder, sibling) =>
         Effect.gen(function* () {
-          const database = yield* Database.Service
           yield* repository(folder, url)
           yield* repository(sibling, url)
           yield* granted(folder)
           yield* granted(sibling)
           const shared = yield* resolved(folder)
           expect(yield* resolved(sibling)).toBe(shared)
-          yield* database.db
-            .insert(SessionTable)
-            .values({
-              id: SessionID.make("ses_cycle_sibling"),
-              project_id: shared,
-              directory: abs(realpathSync.native(sibling)),
-              slug: "sibling",
-              version: "test",
-            })
-            .run()
+          yield* bystanderIn(sibling, shared)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          return { target: folder, bystander: shared }
+        }),
+      change: () => Effect.void,
+      moves: false,
+    },
+    {
+      name: "control: a clone nested inside the folder keeps its session under the shared remote when the folder loses it",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const inner = path.join(folder, "copies", "inner")
+          yield* repository(folder, url)
+          yield* repository(inner, url)
+          yield* granted(folder)
+          yield* granted(inner)
+          const shared = yield* resolved(folder)
+          expect(yield* resolved(inner)).toBe(shared)
+          yield* bystanderIn(inner, shared)
           yield* removeRemote(folder)
           yield* resolved(folder)
           return { target: folder, bystander: shared }

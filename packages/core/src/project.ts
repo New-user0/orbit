@@ -112,6 +112,18 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
 
     const announcing = new Set<string>()
+
+    // The repository a session's folder belongs to when it is another one inside `folder` (whose real path is `real`): the
+    // nearest `.git` or `.hg` from the session's folder up to `folder` that is not the folder's own.
+    const repository = Effect.fnUntraced(function* (start: AbsolutePath, folder: AbsolutePath, real: AbsolutePath) {
+      const found = yield* fs
+        .up({ targets: [".git", ".hg"], start, stop: folder, mode: "first" })
+        .pipe(Effect.orElseSucceed(() => []))
+      if (!found[0]) return undefined
+      const root = AbsolutePath.make(path.dirname(found[0]))
+      return (yield* fs.resolve(root)) === real ? undefined : root
+    })
+
     const persist = Effect.fnUntraced(function* (project: Resolved) {
       const previous = yield* db
         .select({ canonical: ProjectTable.worktree })
@@ -188,15 +200,18 @@ const layer = Layer.effect(
           // One move for each ID the folder had before. The row says once that this folder is this project, but the
           // moves do not wait for it: whatever brought the folder back to a name it had a row under (a remote removed
           // again, trust taken back and given again, a repository made again), the sessions made under another of its
-          // names in between follow it. A move is published, in one transaction with the others, only when it moves a
-          // session, which `WorktreeFollow.sessions` answers as the projector does; the first goes with a new row as well.
+          // names in between follow it. A move takes only the folder's own sessions: one inside another repository in the
+          // folder, such as a clone of the same remote whose sessions sit under the remote's ID too, or a linked worktree
+          // (which its own directory item moves), stays, and the move names that repository's folder in `nested`. A move
+          // is published, in one transaction with the others, only when it moves a session, which `WorktreeFollow.sessions`
+          // answers as the projector does; the first goes with a new row as well.
           const first = {
             projectID: item.projectID,
             directory: item.directory,
             previous: project.previous ?? ID.global,
             ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
           }
-          const [head, ...rest] = yield* Effect.filter(
+          const moves = yield* Effect.forEach(
             [
               first,
               ...(project.earlier ?? []).map((previous) => ({
@@ -206,16 +221,27 @@ const layer = Layer.effect(
               })),
             ],
             (move) =>
-              move === first && fresh
-                ? Effect.succeed(true)
-                : WorktreeFollow.sessions(db, move).pipe(Effect.map((sessions) => sessions.length > 0)),
+              Effect.gen(function* () {
+                const found = yield* WorktreeFollow.sessions(db, move)
+                const nested = [
+                  ...new Set(
+                    yield* Effect.forEach(new Set(found.map((session) => session.directory)), (start) =>
+                      repository(start, item.directory, directory),
+                    ),
+                  ),
+                ].filter((folder): folder is AbsolutePath => folder !== undefined)
+                if (nested.length === 0) return { move, moves: found.length > 0 }
+                const kept = { ...move, nested }
+                return { move: kept, moves: (yield* WorktreeFollow.sessions(db, kept)).length > 0 }
+              }),
           )
+          const [head, ...rest] = moves.filter((entry) => entry.moves || (entry === moves[0] && fresh))
           if (!head) return
           yield* bus.publishAll([
             [
               Worktree.Event.Resolved,
-              head,
-              head === first && fresh
+              head.move,
+              head === moves[0] && fresh
                 ? {
                     commit: () =>
                       db
@@ -227,7 +253,7 @@ const layer = Layer.effect(
                   }
                 : undefined,
             ],
-            ...rest.map((move) => [Worktree.Event.Resolved, move] as const),
+            ...rest.map((entry) => [Worktree.Event.Resolved, entry.move] as const),
           ])
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
@@ -527,9 +553,9 @@ const layer = Layer.effect(
         // This looks only at what the names are now, not at how the folder got here: a grant after a revoke, and a folder
         // that stayed trusted while its remote went or its repository was replaced, move the same sessions. Both IDs can
         // hold sessions: a linked worktree opened before the first grant keeps its sessions under the row from before trust
-        // while the main checkout's moved on to a row trust made. Each move takes only the sessions inside this folder, so
-        // another clone that shares a remote's ID keeps its own. A shipped `.git/orbit` names the ID but does not drop the
-        // sessions made before trust.
+        // while the main checkout's moved on to a row trust made. Each move takes only the sessions of this folder's own
+        // repository, so another clone that shares a remote's ID keeps its own, beside this folder or inside it. A shipped
+        // `.git/orbit` names the ID but does not drop the sessions made before trust.
         // `previous` also takes the folder's memory notes along (`Location.previousProjectID`), so it is never the stored row
         // trust made (`preferred`), which names the folder while its config names no remote: it is the remote that config
         // names when git rewrites the URL, the row from before trust, or the folder's path. The stored row can be the project

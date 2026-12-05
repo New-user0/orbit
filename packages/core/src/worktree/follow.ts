@@ -13,8 +13,9 @@ import { SessionTable } from "../session/sql.js"
 /**
  * The sessions a `worktree.resolved` event moves to its project: those in no workspace under its previous project,
  * `global` or a project without version control that it adopts, whose folder is inside the event's folder (an adopted
- * project's session counts by that project's folder). `Project.resolve` publishes a move only when this finds a session,
- * and the session projector moves what this returns, so a published move always moves one and the projection no other.
+ * project's session counts by that project's folder) and not inside one of its `nested` repositories. `Project.resolve`
+ * publishes a move only when this finds a session, and the session projector moves what this returns, so a published
+ * move always moves one and the projection no other.
  */
 export const sessions = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
@@ -23,6 +24,7 @@ export const sessions = Effect.fnUntraced(function* (
     readonly directory: AbsolutePath
     readonly previous: Project.ID
     readonly adopted?: ReadonlyArray<Project.ID>
+    readonly nested?: ReadonlyArray<AbsolutePath>
   },
 ) {
   const candidates = [
@@ -57,6 +59,8 @@ export const sessions = Effect.fnUntraced(function* (
     const directory = move.adopted?.includes(row.projectID)
       ? row.canonical
       : AbsolutePath.make(path.resolve(row.directory))
-    return FSUtil.contains(move.directory, directory) ? [{ id: row.id, directory }] : []
+    if (!FSUtil.contains(move.directory, directory)) return []
+    if (move.nested?.some((folder) => FSUtil.contains(folder, directory))) return []
+    return [{ id: row.id, directory }]
   })
 })

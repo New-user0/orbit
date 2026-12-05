@@ -41,6 +41,28 @@ describe("Worktree.adopt", () => {
     ).toBeUndefined()
   })
 
+  test("leaves sessions inside a nested repository where they are", () => {
+    const nested = { ...event, nested: ["/repo/copies/inner"] }
+    expect(Worktree.adopt({ projectID: "previous", directory: "/repo/copies/inner" }, nested)).toBeUndefined()
+    expect(Worktree.adopt({ projectID: "global", directory: "/repo/copies/inner/src" }, nested)).toBeUndefined()
+    expect(Worktree.adopt({ projectID: "previous", directory: "/repo/copies/inner-b" }, nested)).toEqual({
+      projectID: "repository",
+      subpath: "copies/inner-b",
+    })
+    expect(
+      Worktree.adopt(
+        { projectID: "previous", directory: "c:/Repo/Copies/Inner" },
+        { ...event, directory: "C:\\repo", nested: ["C:\\repo\\copies\\inner"] },
+      ),
+    ).toBeUndefined()
+    expect(
+      Worktree.adopt(
+        { projectID: "previous", directory: "C:\\repo\\src" },
+        { ...event, directory: "C:\\repo", nested: ["C:\\repo\\copies\\inner"] },
+      ),
+    ).toEqual({ projectID: "repository", subpath: "src" })
+  })
+
   test("normalizes Windows directory separators", () => {
     expect(
       Worktree.adopt(

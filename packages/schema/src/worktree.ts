@@ -65,6 +65,8 @@ const Resolved = durable({
     directory: AbsolutePath,
     previous: Project.ID,
     adopted: optional(Schema.Array(Project.ID)),
+    // Repositories inside `directory`, such as another clone of the same remote, whose sessions stay where they are.
+    nested: optional(Schema.Array(AbsolutePath)),
   },
 })
 
@@ -77,6 +79,7 @@ export function adopt(
     readonly directory: string
     readonly previous: string
     readonly adopted?: ReadonlyArray<string>
+    readonly nested?: ReadonlyArray<string>
   },
 ) {
   if (session.workspaceID) return
@@ -99,11 +102,16 @@ export function adopt(
   const directory = normalize(session.directory)
   const root = normalize(event.directory)
   const windows = /^\/[a-z]:/i.test(root)
-  const key = windows ? directory.toLowerCase() : directory
-  const parent = windows ? root.toLowerCase() : root
-  if (key !== parent && !key.startsWith(parent + "/")) return
+  const fold = (value: string) => (windows ? value.toLowerCase() : value)
+  const key = fold(directory)
+  const inside = (folder: string) => {
+    const parent = fold(normalize(folder))
+    return key === parent || key.startsWith(parent + "/")
+  }
+  if (!inside(event.directory)) return
+  if (event.nested?.some(inside)) return
   return {
     projectID: event.projectID,
-    subpath: key === parent ? undefined : directory.slice(root.length + 1),
+    subpath: key === fold(root) ? undefined : directory.slice(root.length + 1),
   }
 }
