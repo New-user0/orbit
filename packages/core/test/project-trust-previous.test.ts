@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Scope } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -608,7 +608,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       await git(root, "config", "url.https://example.test/.insteadOf", "https://alias.test/")
     })
 
-  type Services = Project.Service | Database.Service | WorkspaceTrust.Service
+  type Services = Project.Service | Database.Service | WorkspaceTrust.Service | Scope.Scope
 
   // The session of another clone that shares the folder's remote, which no move of the folder may take.
   const bystanderIn = (folder: string, project: Project.ID) =>
@@ -627,17 +627,21 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
     })
 
   // Each row brings the folder to the moment before a session is made in it, under the ID a resolve names it by then (or
-  // `global`), and returns the folder that is resolved, with the project a sibling's session must keep. `change` then
-  // brings the folder back to a name it already had a worktree row under. `moves` says whether the session follows.
+  // `global`), and returns the folder that is resolved, with the project a sibling's session must keep, and the folder
+  // the session is opened in when it is not the target's real path. `change` then brings the folder back to a name it
+  // already had a worktree row under. `moves` says whether the session follows.
   const rows: ReadonlyArray<{
     name: string
     make: (
       folder: string,
       sibling: string,
-    ) => Effect.Effect<{ target: string; bystander?: Project.ID }, unknown, Services>
+    ) => Effect.Effect<{ target: string; bystander?: Project.ID; opened?: string }, unknown, Services>
     global?: boolean
     change: (folder: string) => Effect.Effect<void, unknown, Services>
     moves: boolean
+    // How many `worktree.resolved` events the last resolve writes, when that is not one for a session that follows and
+    // none for one that stays.
+    events?: number
   }> = [
     {
       name: "stays trusted, second cycle: the remote was removed, added back and removed again",
@@ -650,6 +654,50 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           yield* resolved(folder)
           yield* addRemote(folder)
           return { target: folder }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      // The marker found from the session's folder is the folder's own `.git` reached through the link, so it is the
+      // folder's own repository by its real path, not another one nested inside it (a junction on Windows, which needs no
+      // privilege).
+      name: "stays trusted, second cycle: a session opened through a link inside the folder that names the folder itself",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          const opened = path.join(realpathSync.native(folder), "alias")
+          yield* Effect.promise(() => fs.symlink(realpathSync.native(folder), opened, "junction"))
+          return { target: folder, opened }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      // Off Windows and as a user who is not root, looking for a repository from the session's folder fails on the
+      // folder above it that cannot be searched, and the session is taken for the folder's own, as when nothing is found.
+      name: "stays trusted, second cycle: a session in a folder that cannot be searched for a repository",
+      make: (folder) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          const locked = path.join(realpathSync.native(folder), "locked")
+          const opened = path.join(locked, "inner")
+          yield* Effect.promise(() => fs.mkdir(opened, { recursive: true }))
+          yield* Effect.acquireRelease(
+            Effect.promise(() => fs.chmod(locked, 0o000)),
+            () => Effect.promise(() => fs.chmod(locked, 0o755)),
+          )
+          return { target: folder, opened }
         }),
       change: removeRemote,
       moves: true,
@@ -734,6 +782,23 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       moves: true,
     },
     {
+      // The resolve writes the folder's first row under the name git gives it once the remote is gone, so its first move
+      // is written with that row although it moves nothing; its move from the remote's row finds no session inside the
+      // folder (the only one is in a folder beside it) and is not written.
+      name: "stays trusted, first cycle: the remote was removed with no session inside the folder",
+      make: (folder, sibling) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* Effect.promise(() => fs.mkdir(sibling))
+          return { target: folder, opened: realpathSync.native(sibling) }
+        }),
+      change: removeRemote,
+      moves: false,
+      events: 1,
+    },
+    {
       name: "a linked worktree stays trusted, second cycle: the remote was removed, added back and removed again",
       make: (folder, sibling) =>
         Effect.gen(function* () {
@@ -764,6 +829,27 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           yield* resolved(folder)
           yield* addRemote(folder)
           yield* bystanderIn(inner, shared)
+          return { target: folder, bystander: shared }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      name: "stays trusted, second cycle: a clone nested inside the folder keeps the session in its subfolder under the shared remote",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const inner = path.join(folder, "copies", "inner")
+          yield* repository(folder, url)
+          yield* repository(inner, url)
+          yield* granted(folder)
+          yield* granted(inner)
+          const shared = yield* resolved(folder)
+          expect(yield* resolved(inner)).toBe(shared)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          yield* Effect.promise(() => fs.mkdir(path.join(inner, "src")))
+          yield* bystanderIn(path.join(inner, "src"), shared)
           return { target: folder, bystander: shared }
         }),
       change: removeRemote,
@@ -855,7 +941,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
 
   for (const row of rows)
     kept.live(
-      `${row.name}: the session ${row.moves ? "follows the folder" : "stays, and no event is written"}`,
+      `${row.name}: the session ${row.moves ? "follows the folder" : row.events ? `stays, and ${row.events} event is written` : "stays, and no event is written"}`,
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
@@ -871,7 +957,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
             .values({
               id,
               project_id: row.global ? Project.ID.global : before,
-              directory: abs(realpathSync.native(target)),
+              directory: abs(made.opened ?? realpathSync.native(target)),
               slug: "cycle",
               version: "test",
             })
@@ -890,7 +976,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           if (row.moves && !row.global) expect(after).not.toBe(before)
           expect(session?.project_id).toBe(row.moves ? after : before)
           expect(bystander?.project_id).toBe(made.bystander)
-          expect(written).toBe(row.moves ? 1 : 0)
+          expect(written).toBe(row.events ?? (row.moves ? 1 : 0))
         }),
       SLOW,
     )

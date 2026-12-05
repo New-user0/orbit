@@ -76,6 +76,9 @@ describe("Worktree.adopt", () => {
         { ...event, directory: "C:\\repo" },
       ),
     ).toEqual({ projectID: "repository", subpath: "packages/App" })
+    expect(
+      Worktree.adopt({ projectID: "directory-root", directory: "c:/Repo" }, { ...event, directory: "C:\\repo" }),
+    ).toEqual({ projectID: "repository", subpath: undefined })
   })
 
   test("normalizes aliases and rejects paths that leave the repository", () => {
