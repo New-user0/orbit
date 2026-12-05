@@ -4,7 +4,9 @@ import path from "path"
 import { Effect, Exit, Layer } from "effect"
 import type { LLMRequest } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
+import { Location } from "@orbit/core/location"
 import { Permission } from "@orbit/core/permission"
+import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
 import { calls, done, requestText, resultOf, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
@@ -320,6 +322,49 @@ describe("permissions-3-p2 V1, V9, V10: a change applies from the next step", ()
       expect(change.fired).toBe(true)
       expect([racing.shell, racing.agent]).toEqual([true, true])
       expect([next.shell, next.agent]).toEqual([false, false])
+    }),
+  )
+})
+
+describe("permissions-3-p2 §2a A3: a step's doors answer from the rules of the agent it runs as", () => {
+  // Forced at the moment between the step's choice of its agent and its read of the rules: a session that names no agent
+  // runs as the default the step chose (build), and the session's own Permission is wrapped so that the step's read
+  // first makes `locked`, whose rules deny the shell, the default. The step still runs as build, so its doors answer from
+  // build's rules and the shell is offered. Mutation: read the rules without the step's agent (the read then takes the
+  // new default's rules and hides the shell from a step that runs as build).
+  it.live("a default agent chosen after the step chose its agent does not hide that step's tools", () =>
+    Effect.gen(function* () {
+      const s = yield* start({
+        user: {
+          agents: { locked: { mode: "primary", description: "Locked", permissions: [rule("Bash", "*", "deny")] } },
+        },
+      })
+      const created = yield* s.sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(s.repo) }),
+        title: "no agent",
+      })
+      expect(created.agent).toBeUndefined()
+      const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
+      const read = permission.hidden
+      const change = { fired: false }
+      permission.hidden = (sessionID, agent) =>
+        Effect.gen(function* () {
+          if (!change.fired) {
+            change.fired = true
+            yield* Effect.scoped(
+              s.inLocation(
+                Agent.Service.use((agents) => agents.transform((editor) => editor.default(Agent.ID.make("locked")))),
+              ),
+            )
+          }
+          return yield* read(sessionID, agent)
+        })
+      const before = (yield* s.requests).length
+      yield* s.push(done("no-agent"))
+      yield* s.sessions.prompt({ sessionID: created.id, text: "look" })
+      yield* s.sessions.wait(created.id).pipe(Effect.timeout("60 seconds"))
+      expect(change.fired).toBe(true)
+      expect(offered((yield* s.requests)[before]).shell).toBe(true)
     }),
   )
 })

@@ -154,6 +154,33 @@ describe("permissions-3-p2 G1 to G18: a file under a Read deny is never returned
     }),
   )
 
+  // A search of a folder below the session folder: ripgrep names each file relative to that folder, and the file is
+  // decided by its path from the session folder, which is how the person's rule names it, in every Grep mode and in Glob.
+  // Mutations: decide the file by the path ripgrep gave (`secret.txt`), or with Windows separators (`sub\secret.txt`).
+  it.live("a deny named from the session folder holds for a search of a folder below it", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        files: { "repo/sub/secret.txt": `${TOKEN} secret\n`, "repo/sub/open.txt": `${TOKEN} open\n` },
+        user: { permissions: [rule("Read", "sub/secret.txt", "deny")] },
+      })
+      const found = yield* grepAll(s, { path: "sub" })
+      for (const mode of MODES)
+        expect({ mode, open: found[mode].includes("open.txt"), secret: found[mode].includes("secret.txt") }).toEqual({
+          mode,
+          open: true,
+          secret: false,
+        })
+      const before = (yield* s.requests).length
+      yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "sub", pattern: "*" } }), done("glob-done"))
+      yield* s.prompt("list")
+      const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect({ open: listed.includes("open.txt"), secret: listed.includes("secret.txt") }).toEqual({
+        open: true,
+        secret: false,
+      })
+    }),
+  )
+
   // G3: the search root is checked as a Read of that path, so a denied root refuses the call and nothing is searched.
   it.live("a denied root is refused", () =>
     Effect.gen(function* () {
@@ -264,6 +291,33 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
 })
 
 describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold more", () => {
+  const row = (file: string, line: number, match: boolean) =>
+    FileSystem.Match.make({
+      entry: FileSystem.Entry.make({ path: file as FileSystem.Entry["path"], type: "file" }),
+      line,
+      offset: 0,
+      text: match ? `${TOKEN} ${file}` : "context",
+      submatches: match ? [{ text: TOKEN, start: 0, end: TOKEN.length }] : [],
+    })
+  /** A ripgrep whose content search answers `answer(limit)` and records each limit it is asked for in `fetches`. */
+  const scripted = (fetches: number[], answer: (limit: number) => FileSystem.Match[]) =>
+    Ripgrep.node.replace(
+      Layer.succeed(
+        Ripgrep.Service,
+        Ripgrep.Service.of({
+          find: () => Effect.succeed([]),
+          glob: () => Effect.succeed([]),
+          grep: (input) =>
+            Effect.sync(() => {
+              fetches.push(input.limit)
+              return answer(input.limit)
+            }),
+          files: () => Effect.succeed([]),
+          count: () => Effect.succeed([]),
+        }),
+      ),
+    )
+
   // Ripgrep is given room for the context rows of every match it is asked for, so an answer with fewer rows than that
   // room is its whole answer. Here it answers 3 matches, each with a row of context before and after: 9 rows, more than
   // the 6 matches asked for but fewer than the 18 rows of room, so it is not asked again, although the page is not full.
@@ -271,29 +325,88 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
   it.live("an answer shorter than the room for its context rows is not fetched again", () =>
     Effect.gen(function* () {
       const fetches: number[] = []
-      const row = (file: string, line: number, match: boolean) =>
-        FileSystem.Match.make({
-          entry: FileSystem.Entry.make({ path: file as FileSystem.Entry["path"], type: "file" }),
-          line,
-          offset: 0,
-          text: match ? `${TOKEN} ${file}` : "context",
-          submatches: match ? [{ text: TOKEN, start: 0, end: TOKEN.length }] : [],
-        })
-      const ripgrep = Ripgrep.Service.of({
-        find: () => Effect.succeed([]),
-        glob: () => Effect.succeed([]),
-        grep: (input) =>
-          Effect.sync(() => {
-            fetches.push(input.limit)
-            return ["a.txt", "b.txt", "c.txt"].flatMap((file) => [row(file, 1, false), row(file, 2, true), row(file, 3, false)])
-          }),
-        files: () => Effect.succeed([]),
-        count: () => Effect.succeed([]),
+      const s = yield* runner({
+        replace: [
+          scripted(fetches, () =>
+            ["a.txt", "b.txt", "c.txt"].flatMap((file) => [row(file, 1, false), row(file, 2, true), row(file, 3, false)]),
+          ),
+        ],
       })
-      const s = yield* runner({ replace: [Ripgrep.node.replace(Layer.succeed(Ripgrep.Service, ripgrep))] })
       const result = yield* grepOne(s, "dry", { limit: 5, context: 1 })
       expect(result).toContain("Found 3 matches")
       expect(fetches).toEqual([6])
+    }),
+  )
+
+  // A first answer whose kept rows already hold the page and the one result after it is enough: ripgrep is not asked
+  // again. Mutation: ask again until the kept rows hold more than that (a second fetch for the same page).
+  it.live("a first answer that fills the page is not fetched again", () =>
+    Effect.gen(function* () {
+      const fetches: number[] = []
+      const s = yield* runner({
+        replace: [scripted(fetches, (limit) => Array.from({ length: limit }, (_, index) => row(`f${index}.txt`, 1, true)))],
+      })
+      const result = yield* grepOne(s, "full", { limit: 5 })
+      expect(result).toContain("offset: 5")
+      expect(fetches).toEqual([6])
+    }),
+  )
+
+  // Only a match row is a result: the context rows around a kept match do not fill the page. The first answer is full
+  // (6 matches with a context row on each side, 18 rows), and its first 3 matches are in a denied file, so the 9 rows
+  // left in hold 3 results; ripgrep is asked again and the page holds 5 readable matches. Mutation: count every kept row
+  // as a result (the 9 rows then fill the page of 6, and the page holds 3 matches).
+  it.live("the context rows of a kept match do not count toward the page", () =>
+    Effect.gen(function* () {
+      const fetches: number[] = []
+      const s = yield* runner({
+        user: { permissions: [rule("Read", "denied.txt", "deny")] },
+        replace: [
+          scripted(fetches, (limit) =>
+            Array.from({ length: limit }, (_, index) => (index < 3 ? "denied.txt" : `f${index}.txt`)).flatMap(
+              (file, index) => [row(file, 3 * index + 1, false), row(file, 3 * index + 2, true), row(file, 3 * index + 3, false)],
+            ),
+          ),
+        ],
+      })
+      const result = yield* grepOne(s, "context", { limit: 5, context: 1 })
+      expect(fetches).toEqual([6, 12])
+      expect(["f3.txt", "f4.txt", "f5.txt", "f6.txt", "f7.txt"].filter((file) => result.includes(file))).toHaveLength(5)
+      expect(result).not.toContain("denied.txt")
+    }),
+  )
+
+  // Each found file is checked once a call: a file that a fetch already decided is not checked again when ripgrep is
+  // asked again and names it a second time. Here the first 8 matches are in denied files, so the page of 5 takes three
+  // fetches (6, 12, 24), and the denied files of the first fetch come back in each later one. Mutation: check every file
+  // of each fetch (the first fetch's files are then checked three times).
+  it.live("a file is checked once a call however often ripgrep names it", () =>
+    Effect.gen(function* () {
+      const fetches: number[] = []
+      const s = yield* runner({
+        user: { permissions: [rule("Read", "*.s1", "deny")] },
+        replace: [
+          scripted(fetches, (limit) =>
+            Array.from({ length: limit }, (_, index) => row(index < 8 ? `d${index}.s1` : `r${index}.txt`, 1, true)),
+          ),
+        ],
+      })
+      const checks = new Map<string, number>()
+      const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
+      const denied = permission.denied
+      permission.denied = (input) => {
+        if (input.action === "Read")
+          for (const resource of input.resources) checks.set(resource, (checks.get(resource) ?? 0) + 1)
+        return denied(input)
+      }
+      const result = yield* grepOne(s, "once", { limit: 5 })
+      expect(fetches).toEqual([6, 12, 24])
+      expect(result).toContain("r12.txt")
+      expect(result).not.toContain(".s1")
+      expect(
+        Array.from({ length: 24 }, (_, index) => checks.get(index < 8 ? `d${index}.s1` : `r${index}.txt`)),
+      ).toEqual(Array.from({ length: 24 }, () => 1))
+      expect([...checks.values()].every((count) => count === 1)).toBe(true)
     }),
   )
 })
@@ -358,6 +471,27 @@ describe("permissions-3-p2: a folder searched through a link", () => {
         open: true,
         secret: false,
       })
+      expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
+    }),
+  )
+
+  // A file searched by name through the link was decided as the root, with where the link leads, so its rows are decided
+  // by its own path alone: no place below the file is made up as a lead. A rule that denies only such a place (the real
+  // file's path taken as a folder) therefore leaves the search's rows in. Mutation: give the file the folder's lead (each
+  // row is then decided as `outside/real.txt/real.txt`, and every mode finds nothing).
+  it.live("a file searched by name through the link is decided as the root alone", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        home: ".",
+        files: { "outside/real.txt": `${TOKEN} real\n` },
+        links: { "repo/linkdir": "outside" },
+        user: {
+          permissions: [rule("external_directory", "*", "allow"), rule("Read", "~/outside/real.txt/real.txt", "deny")],
+        },
+      })
+      const found = yield* grepAll(s, { path: "linkdir/real.txt" })
+      for (const mode of MODES) expect({ mode, found: found[mode].includes("real.txt") }).toEqual({ mode, found: true })
+      expect(found.content).toContain(`${TOKEN} real`)
       expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
     }),
   )

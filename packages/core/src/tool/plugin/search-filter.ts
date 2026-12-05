@@ -28,7 +28,9 @@ export function make(input: {
 }) {
   const readable = new Map<string, boolean>()
   const check = (file: string) => {
-    const resource = path.relative(input.directory, path.resolve(input.cwd, file)).replaceAll("\\", "/")
+    // Not respelled with `/`: a rule reads `\` as a separator wherever it matches, and outside Windows a `\` is part of
+    // the file's name.
+    const resource = path.relative(input.directory, path.resolve(input.cwd, file))
     return input.permission
       .denied({
         action: "Read",
