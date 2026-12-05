@@ -292,6 +292,104 @@ test("each unavailable mode gets its status and reason: control, bypass made ava
   })
 })
 
+/** A read of the mode service held once: its `select` or `state` for one session, until the test releases it. */
+interface ReadHold {
+  readonly sessionID: string
+  readonly at: "select" | "state"
+  readonly reached: Deferred.Deferred<void>
+  readonly release: Deferred.Deferred<void>
+}
+
+// The real mode service, but for a read that `holds` names, which waits there once.
+const holdingReads = (holds: Array<ReadHold>): LayerNode.Replacements => [
+  PermissionModeNode.node.replace(
+    PermissionModeNode.node.mapLayer((layer) =>
+      Layer.effect(
+        PermissionMode.Service,
+        Effect.gen(function* () {
+          const modes = yield* PermissionMode.Service
+          const wait = (sessionID: string, at: ReadHold["at"]) =>
+            Effect.suspend(() => {
+              const index = holds.findIndex((hold) => hold.sessionID === sessionID && hold.at === at)
+              if (index === -1) return Effect.void
+              const hold = holds.splice(index, 1)[0]!
+              return Deferred.succeed(hold.reached, undefined).pipe(Effect.andThen(Deferred.await(hold.release)))
+            })
+          return PermissionMode.Service.of({
+            ...modes,
+            select: (input) => wait(input.sessionID, "select").pipe(Effect.andThen(modes.select(input))),
+            state: (sessionID) => wait(sessionID, "state").pipe(Effect.andThen(modes.state(sessionID))),
+          })
+        }),
+      ).pipe(Layer.provide(layer)),
+    ),
+  ),
+]
+
+// Forced timing: a session removed after the route found it, while the mode service reads it. The real service fails as
+// it does for an unknown session, and the route answers 404, as it does for a session removed before the request. Each
+// row holds one read the routes make, removes the session over HTTP, then releases the read. Mutation: let that read's
+// not-found escape unmapped, and the row answers 500. Control (class 14): the same held read released with the session
+// still there answers as usual.
+const midRead: ReadonlyArray<{
+  readonly name: string
+  readonly at: ReadHold["at"]
+  readonly target: "root" | "child"
+  readonly call: (
+    server: ModeServer,
+    ids: { readonly root: string; readonly child: string },
+  ) => ReturnType<typeof modeOf>
+  readonly status: number
+}> = [
+  {
+    name: "get, at its read of the state",
+    at: "state",
+    target: "root",
+    call: (server, ids) => modeOf(server, ids.root),
+    status: 200,
+  },
+  {
+    name: "set, before its selection",
+    at: "select",
+    target: "root",
+    call: (server, ids) => selectMode(server, ids.root, { mode: "accept-edits" }),
+    status: 200,
+  },
+  {
+    name: "set, at its read of the state after the selection",
+    at: "state",
+    target: "root",
+    call: (server, ids) => selectMode(server, ids.root, { mode: "accept-edits" }),
+    status: 200,
+  },
+  {
+    name: "set on a child, at its read of the root the refusal names",
+    at: "state",
+    target: "child",
+    call: (server, ids) => selectMode(server, ids.child, { mode: "accept-edits" }),
+    status: 400,
+  },
+]
+
+for (const row of midRead)
+  for (const removed of [true, false])
+    test(`a session removed while a route reads its mode is 404: ${row.name}${removed ? "" : " (control, still there)"}`, async () => {
+      const holds: Array<ReadHold> = []
+      await withServer({}, { replace: holdingReads(holds) }, async (server) => {
+        const root = await createSession(server)
+        const ids = { root, child: await createSession(server, { parentID: root }) }
+        const hold = { sessionID: ids[row.target], at: row.at, reached: deferred(), release: deferred() }
+        holds.push(hold)
+        const answer = row.call(server, ids)
+        await Effect.runPromise(Deferred.await(hold.reached))
+        if (removed) expect((await server.request("DELETE", `/api/session/${hold.sessionID}`)).status).toBe(204)
+        open(hold.release)
+        const settled = await answer
+        expect(settled.status).toBe(removed ? 404 : row.status)
+        if (removed) expect(settled.body).toMatchObject({ _tag: "SessionNotFoundError" })
+      })
+    })
+
 // T6, forced timing: a bypass set is held in its availability check, after it read the policy and before it decided,
 // while managed settings turn bypass off and the reload reaches the session's Location (the `config.updated` a reload of
 // the managed settings publishes). The check saw bypass on, so the set succeeds, and the revocation pass that the reload
