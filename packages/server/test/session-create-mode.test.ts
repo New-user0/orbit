@@ -4,7 +4,7 @@
 // could supply (class 8). Every row drives the real `session.create` route of the real server.
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
-import { createSession, modeFiles, modeOf, type ModeServer, startModeServer } from "./fixture/mode-http"
+import { createSession, modeFiles, modeOf, type ModeServer, selectMode, startModeServer } from "./fixture/mode-http"
 
 setDefaultTimeout(60_000)
 
@@ -71,6 +71,59 @@ test("creating in an unavailable mode creates nothing", async () => {
 })
 
 test.todo("orb mcp serve sets the mode through the same check (clients-ux-51)")
+
+// T5 row: bypass with `allow_bypass: false` is refused at create as `session.permissionMode.set` refuses it, 400
+// `bypass_in_use`, and creates nothing. Mutation: drop the create door's check, and the create answers 403 `not_allowed`.
+test("creating in bypass with allow_bypass false is refused as set refuses it", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const refused = await server.request("POST", "/api/session", {
+      location: { directory: server.repo },
+      title: "refused",
+      permission_mode: "bypass",
+      allow_bypass: false,
+    })
+    expect(refused.status).toBe(400)
+    expect(refused.body).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use" })
+    expect(await listed(server)).toEqual([])
+    // The other door answers the same pair the same way.
+    const sessionID = await createSession(server)
+    const set = await selectMode(server, sessionID, { mode: "bypass", allow_bypass: false })
+    expect(set.status).toBe(400)
+    expect(set.body).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use" })
+    // Control (class 14): the pair with `allow_bypass: true`, or without it, starts the session in bypass. Its
+    // `session.created` and the first session's are the only ones the stream carries, so the refused create published none.
+    const given = await createSession(server, { permission_mode: "bypass", allow_bypass: true })
+    const requested = await createSession(server, { permission_mode: "bypass" })
+    for (const id of [given, requested])
+      expect((await modeOf(server, id)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+    await feed.until(
+      (events) => events.some((event) => event.type === "session.created" && event.data.sessionID === requested),
+      "the control sessions",
+    )
+    expect(
+      feed.events.filter((event) => event.type === "session.created").map((event) => event.data.sessionID),
+    ).toEqual([sessionID, given, requested])
+  })
+})
+
+// T5 row: a configured bypass with `allow_bypass: false` starts the session in default with a notice, as a configured
+// mode that is unavailable does. Mutation: make bypass available at creation whatever `allow_bypass` says, and the
+// session starts in bypass with bypass available.
+test("a configured bypass with allow_bypass false starts the session in default", async () => {
+  await withServer({ user: { permission_mode: "bypass" } }, {}, async (server) => {
+    const withheld = await createSession(server, { allow_bypass: false })
+    expect((await modeOf(server, withheld)).body.data).toMatchObject({
+      mode: "default",
+      allow_bypass: false,
+      notice:
+        "The bypass permission mode was not made available when this session was created, so the session started in default.",
+    })
+    // Control (class 14): without `allow_bypass`, the configured bypass applies.
+    const configured = await createSession(server)
+    expect((await modeOf(server, configured)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+  })
+})
 
 // T8: no config key makes bypass available or picks the starting mode under the plan's `session.*` names: the only
 // starting-mode key is `permission_mode` (permissions-5b, withheld from an untrusted folder), and bypass availability

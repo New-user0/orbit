@@ -417,7 +417,8 @@ export const parse = (value: string, origin: string): Effect.Effect<Permission.M
  * The starting mode of a new top-level session in `location`: the requested one, else the configured
  * `permission_mode`, else default. A requested mode that is unavailable fails; a configured one starts the session in
  * default instead, with one log line and a notice in `state`. A request in bypass makes bypass available to the session,
- * as `allowBypass` does, so only the server's environment and policy refuse it. The Location's config is read for its
+ * as `allowBypass` does, so only the server's environment and policy refuse it, unless `allowBypass` is false: bypass is
+ * then unavailable to it, whether requested or configured. The Location's config is read for its
  * `permission.mode` statements only when a mode that they can turn off is asked for; a requested mode is kept when that
  * config cannot be read, with one log line, since the Location then runs nothing until it can be read.
  */
@@ -446,7 +447,9 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
     : []
   const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
-  const inputs = { process: host, policy: policy.current(), entries, allowBypass: true }
+  // Bypass is available at creation unless the request takes it away, as a set with `allow_bypass: false` does: bypass
+  // then fails as `not_allowed`, and a configured bypass starts the session in default.
+  const inputs = { process: host, policy: policy.current(), entries, allowBypass: input.allowBypass !== false }
   const bypass = availability("bypass", inputs) === undefined
   const allowBypass = (mode === "bypass" || input.allowBypass === true) && bypass
   const source = found === undefined ? "create" : "config"

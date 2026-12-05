@@ -177,6 +177,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               : (yield* session.get(ctx.payload.parentID).pipe(Effect.catchTag("Session.NotFoundError", missingSession)))
                   .location
           yield* requireTrustedAt(folders, location.directory)
+          // The pair `session.permissionMode.set` refuses as `bypass_in_use`, refused the same way here.
+          if (ctx.payload.permission_mode === "bypass" && ctx.payload.allow_bypass === false)
+            return yield* new InvalidRequestError({
+              kind: "bypass_in_use",
+              message: "A session cannot start in the bypass permission mode with allow_bypass false",
+            })
           return {
             data: yield* session
               .create({
