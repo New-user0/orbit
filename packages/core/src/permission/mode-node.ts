@@ -276,7 +276,9 @@ const layer = Layer.effect(
                 expected: seen.expected,
                 mode: seen.now.mode,
               })
-            if (input.mode === "bypass" && input.allowBypass === false)
+            // Plan keeps the mode that leaving it returns to, so selecting plan while taking bypass away from a session
+            // that keeps bypass would leave it there too.
+            if (input.allowBypass === false && (input.mode === "plan" ? yield* stored(row) : input.mode) === "bypass")
               return yield* new PermissionMode.BypassInUseError({ sessionID: input.sessionID })
             // The availability this selection would leave the session with decides it.
             const refused = yield* unavailable(
@@ -289,10 +291,19 @@ const layer = Layer.effect(
             const inPlan = (seen?.now ?? (yield* inForce(row))).plan
             const kept = yield* stored(row)
             const armed = row.permission_run !== null
+            // Bypass is made available only while it would be available with it now, as creating a session decides it, so
+            // a session given it under a policy that turns bypass off does not get bypass when the policy lifts. A
+            // selection of bypass itself has just been checked with it.
+            const allowBypass =
+              input.allowBypass === true &&
+              input.mode !== "bypass" &&
+              (yield* unavailable("bypass", { ...row, allow_bypass: true })) !== undefined
+                ? undefined
+                : input.allowBypass
             const grant =
-              input.allowBypass === undefined || input.allowBypass === (row.allow_bypass === true)
+              allowBypass === undefined || allowBypass === (row.allow_bypass === true)
                 ? {}
-                : { allow_bypass: input.allowBypass }
+                : { allow_bypass: allowBypass }
             // A run's selection is always written, to arm its undo or to keep it armed. Any other selection made while a
             // run's is armed is written too, so that it disarms the undo and the run's end does not overwrite it. So is
             // one that changes whether bypass is available.

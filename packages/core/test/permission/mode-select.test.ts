@@ -437,6 +437,39 @@ describe("PermissionMode: select, resolve and state", () => {
     }),
   )
 
+  // clients-ux-18: a selection makes bypass available only while bypass would be available with it, as creating a session
+  // decides it ("allow_bypass is not recorded while policy turns bypass off" below), so the session does not get bypass
+  // once the policy lifts. Mutation: grant allow_bypass whenever the selected mode is available (both selections record
+  // it). Control: the same selections with the policy off record it.
+  for (const bypassDisabled of [true, false])
+    it.live(
+      `a selection's allow_bypass is ${bypassDisabled ? "not recorded while policy turns bypass off" : "recorded with no policy (control)"}`,
+      () =>
+        Effect.gen(function* () {
+          const setup = yield* server({ bypassDisabled })
+          yield* Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const created = yield* sessions.create({ location: setup.location })
+            const service = yield* modes(created.id)
+            yield* service.select({ sessionID: created.id, mode: "default", source: "api", allowBypass: true })
+            yield* service.select({ sessionID: created.id, mode: "accept-edits", source: "api", allowBypass: true })
+            expect(yield* service.state(created.id)).toMatchObject({
+              mode: "accept-edits",
+              allow_bypass: !bypassDisabled,
+            })
+            expect((yield* sessions.get(created.id)).allowBypass).toBe(!bypassDisabled)
+            expect(yield* modeEvents(created.id)).toEqual(
+              bypassDisabled
+                ? [{ sessionID: created.id, mode: "accept-edits", source: "api" }]
+                : [
+                    { sessionID: created.id, mode: "default", source: "api", allow_bypass: true },
+                    { sessionID: created.id, mode: "accept-edits", source: "api" },
+                  ],
+            )
+          }).pipe(Effect.provide(setup.stack))
+        }),
+    )
+
   it.live("a session deeper than the subagent depth limit reads as default", () =>
     Effect.gen(function* () {
       // The default limit admits a child and no grandchild.

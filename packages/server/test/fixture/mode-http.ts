@@ -1,13 +1,15 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Bus } from "@orbit/core/bus"
+import { Config } from "@orbit/core/config"
 import { llmClient } from "@orbit/core/effect/app-node-platform"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Effect, Exit, Layer, Scope } from "effect"
 import { LanguageModel, LLMClient } from "../../../ai/src"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
@@ -31,6 +33,19 @@ export interface FeedEvent {
   readonly type: string
   readonly data: Record<string, unknown>
 }
+
+interface Held {
+  readonly reached: PromiseWithResolvers<void>
+  readonly release: PromiseWithResolvers<void>
+}
+
+type AskMoment = "decision" | "announcement"
+
+// The resources of a published permission question, which the bus carries as the event's data.
+const resourcesOf = (data: unknown) =>
+  typeof data === "object" && data !== null && "resources" in data && Array.isArray(data.resources)
+    ? data.resources.map(String)
+    : []
 
 export interface Answer {
   readonly status: number
@@ -88,7 +103,24 @@ export async function startModeServer(
   const llm = options.llm ?? (await scriptedModel())
   const host: ModeHost = options.host ?? { platform: process.platform, uid: 1000, env: {} }
   const captured: { policy?: ManagedPolicy.Interface; bus?: Bus.Interface } = {}
-  const trap: { next?: ManagedPolicy.State } = {}
+  const check: { armed?: Held; read?: Held } = {}
+  const asks = {
+    holds: new Map<string, { readonly moment: AskMoment; readonly held: Held }>(),
+    evaluations: [] as Array<{ readonly file: string; readonly effect: string }>,
+    waiters: new Set<() => void>(),
+  }
+  // Holds a question about one of `resources` at `moment` when the test armed a hold for its file there.
+  const holding = (moment: AskMoment, resources: ReadonlyArray<string>) =>
+    Effect.promise(async () => {
+      const file = resources
+        .map((resource) => path.basename(resource))
+        .find((name) => asks.holds.get(name)?.moment === moment)
+      const armed = file === undefined ? undefined : asks.holds.get(file)
+      if (file === undefined || armed === undefined) return
+      asks.holds.delete(file)
+      armed.held.reached.resolve()
+      await armed.held.release.promise
+    })
   const scope = Scope.makeUnsafe()
   const handler = await Effect.runPromise(
     ServerFetch.make(
@@ -113,17 +145,30 @@ export async function startModeServer(
               tmp: path.join(root, "tmp"),
             }),
           ),
+          // The bus, whose announcement of a permission question a hold the test arms (`holdNextAsk`, "announcement") stops:
+          // the question is pending and nobody has seen it yet.
           Bus.node.replace(
             Bus.configured({}).mapLayer((layer) =>
-              Layer.tap(layer, (context) =>
-                Effect.sync(() => {
-                  captured.bus = Context.get(context, Bus.Service)
+              Layer.effect(
+                Bus.Service,
+                Effect.gen(function* () {
+                  const real = yield* Bus.Service
+                  captured.bus = real
+                  return Bus.Service.of({
+                    ...real,
+                    publish: (definition, data, options) =>
+                      (definition.type === "permission.asked"
+                        ? holding("announcement", resourcesOf(data))
+                        : Effect.void
+                      ).pipe(Effect.andThen(real.publish(definition, data, options))),
+                  })
                 }),
-              ),
+              ).pipe(Layer.provide(layer)),
             ),
           ),
-          // The managed policy the server reads. A flip the test arms happens right after the next read, so the reader
-          // holds what policy said a moment before it changed: the window between a check and the write after it.
+          // The managed policy and the config entries the server reads. A check of a mode's availability reads the policy
+          // and then the entries (`PermissionMode.availability`'s inputs), so a hold the test arms stops the first read of
+          // the entries after the next read of the policy: the check has read the policy and has not decided yet.
           ManagedPolicy.node.replace(
             ManagedPolicy.node.mapLayer((layer) =>
               Layer.effect(
@@ -134,14 +179,57 @@ export async function startModeServer(
                   return ManagedPolicy.Service.of({
                     current: () => {
                       const read = real.current()
-                      const flip = trap.next
-                      if (flip === undefined) return read
-                      trap.next = undefined
-                      Effect.runSync(real.set("file", flip))
+                      if (check.armed === undefined) return read
+                      check.read = check.armed
+                      check.armed = undefined
                       return read
                     },
                     set: real.set,
                   })
+                }),
+              ).pipe(Layer.provide(layer)),
+            ),
+          ),
+          Config.node.replace(
+            Config.node.mapLayer((layer) =>
+              Layer.effect(
+                Config.Service,
+                Effect.gen(function* () {
+                  const real = yield* Config.Service
+                  return Config.Service.of({
+                    ...real,
+                    entries: () => {
+                      const held = check.read
+                      if (held === undefined) return real.entries()
+                      check.read = undefined
+                      return Effect.promise(() => {
+                        held.reached.resolve()
+                        return held.release.promise
+                      }).pipe(Effect.andThen(real.entries()))
+                    },
+                  })
+                }),
+              ).pipe(Layer.provide(layer)),
+            ),
+          ),
+          // Every Location's plugin hooks, with the test's own `permission.evaluate` hook registered first. A question reaches it
+          // after its rules and the session's mode decided it and before it is pending, so a hold the test arms
+          // (`holdNextAsk`, "decision") stops it there. It records what each decision was handed.
+          PluginHooks.node.replace(
+            PluginHooks.node.mapLayer((layer) =>
+              Layer.effect(
+                PluginHooks.Service,
+                Effect.gen(function* () {
+                  const real = yield* PluginHooks.Service
+                  yield* real.register("permission", "evaluate", (event) =>
+                    Effect.sync(() => {
+                      event.resources.forEach((resource) =>
+                        asks.evaluations.push({ file: path.basename(resource), effect: event.effect }),
+                      )
+                      asks.waiters.forEach((wake) => wake())
+                    }).pipe(Effect.andThen(holding("decision", event.resources))),
+                  )
+                  return real
                 }),
               ).pipe(Layer.provide(layer)),
             ),
@@ -185,12 +273,40 @@ export async function startModeServer(
       handler(new Request(input, init))) as typeof globalThis.fetch,
     /** The managed policy the server reads, to flip as a reload of the managed settings would. */
     policy: () => required(captured.policy, "managed policy"),
-    /** Sets the managed file source to `state` right after the next read of the policy, by any reader. */
-    flipAfterNextRead: (state: ManagedPolicy.State) => {
-      trap.next = state
+    /**
+     * Holds the next check of a mode's availability between its read of the policy and its decision, until `release`.
+     * `reached` resolves once a check is held there.
+     */
+    holdNextCheck: () => {
+      const held: Held = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+      check.armed = held
+      return { reached: held.reached.promise, release: () => held.release.resolve() }
     },
-    /** Whether the armed flip has happened. */
-    flipped: () => trap.next === undefined,
+    /**
+     * Holds the next permission question about a file named `file` until `release`: at its "decision", after its rules
+     * and the session's mode decided it and before it is pending, or at its "announcement", once it is pending and before
+     * it is published. `reached` resolves once a question is held there.
+     */
+    holdNextAsk: (file: string, moment: AskMoment) => {
+      const held: Held = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+      asks.holds.set(file, { moment, held })
+      return { reached: held.reached.promise, release: () => held.release.resolve() }
+    },
+    /**
+     * Resolves once questions about a file named `file` were decided `count` times, with the effect the rules and the
+     * session's mode gave each time, in order.
+     */
+    evaluated: (file: string, count: number) =>
+      new Promise<ReadonlyArray<string>>((resolve) => {
+        const wake = () => {
+          const effects = asks.evaluations.filter((seen) => seen.file === file).map((seen) => seen.effect)
+          if (effects.length < count) return
+          asks.waiters.delete(wake)
+          resolve(effects)
+        }
+        asks.waiters.add(wake)
+        wake()
+      }),
     bus: () => required(captured.bus, "bus"),
     /** Subscribes to `GET /api/event` now and collects every event from then on. */
     feed: async () => {

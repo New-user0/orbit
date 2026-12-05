@@ -292,37 +292,59 @@ test("each unavailable mode gets its status and reason: control, bypass made ava
   })
 })
 
-// T6, forced timing: managed settings turn bypass off at the very moment a bypass set reads the policy, so the set's
-// check saw it on and anything after the check sees it off. Mutation: read availability outside the selection step (the
-// route checks, then selects without checking), and the session is left in bypass while the switch is on.
+// T6, forced timing: a bypass set is held in its availability check, after it read the policy and before it decided,
+// while managed settings turn bypass off and the reload reaches the session's Location (the `config.updated` a reload of
+// the managed settings publishes). The check saw bypass on, so the set succeeds, and the revocation pass that the reload
+// starts must wait for it and then move the session to default (spec T6: "or succeeds and a following degrade event moves
+// it to default"). The pass takes the roots kept in bypass in the order they were created, so a root kept in bypass after
+// the held one shows whether the pass got past it while it was held. Nothing reads bypass while the switch is on.
+// Mutations: read availability outside the selection step (the route checks, then selects without checking: the hold is
+// reached outside it, the pass gets past the root, and the session is left in bypass with no move); decide the grant of
+// allow_bypass for a bypass set again after its check (the set records allow_bypass false).
 test("a managed flip during a bypass set never leaves the session in bypass", async () => {
   await withServer({}, {}, async (server) => {
     const feed = await server.feed()
-    const sessionID = await createSession(server, { allow_bypass: true })
-    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default", allow_bypass: true })
+    const before = await createSession(server, { allow_bypass: true })
+    const racing = await createSession(server)
+    const after = await createSession(server, { allow_bypass: true })
+    // The first read starts the Location's services, whose own pass at start lists no root kept in bypass yet; only then
+    // are the roots around the held one put in bypass, so no pass but the reload's checks them.
+    expect((await modeOf(server, racing)).body.data).toMatchObject({ mode: "default", allow_bypass: false })
+    for (const sessionID of [before, after])
+      expect((await selectMode(server, sessionID, { mode: "bypass" })).body.data).toMatchObject({ mode: "bypass" })
+    const moved = (sessionID: string) =>
+      feed.modes(sessionID).some((event) => event.data.source === "policy" && event.data.mode === "default")
 
-    server.flipAfterNextRead({ statements: [], restrictions: { disable_bypass_permissions: true } })
-    const set = await selectMode(server, sessionID, { mode: "bypass" })
-    expect(server.flipped()).toBe(true)
-    // The switch is on from here: nothing reads bypass, the set's own answer included.
-    expect((await modeOf(server, sessionID)).body.data?.mode).not.toBe("bypass")
-    if (set.status === 403) {
-      expect(set.body).toMatchObject({ _tag: "PermissionModeForbiddenError", reason: "managed" })
-      return
-    }
-    expect(set.status).toBe(200)
-    expect(set.body.data?.mode).not.toBe("bypass")
-    // The change reaches the session's Location as the `config.updated` a reload publishes, and moves it to default.
+    const held = server.holdNextCheck()
+    const set = selectMode(server, racing, { mode: "bypass", allow_bypass: true })
+    await held.reached
+    // The held check is the selection's own, made under the lock that orders the session's selections.
+    expect([...PermissionMode.selecting].some((id) => id === racing)).toBe(true)
+    await Effect.runPromise(
+      server.policy().set("file", { statements: [], restrictions: { disable_bypass_permissions: true } }),
+    )
     await Effect.runPromise(
       server
         .bus()
         .publish(Event.Updated, {}, { location: Location.Ref.make({ directory: AbsolutePath.make(server.repo) }) }),
     )
-    await feed.until(
-      () => feed.modes(sessionID).some((event) => event.data.source === "policy" && event.data.mode === "default"),
-      "the move to default",
-    )
-    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default" })
+    await feed.until(() => moved(before), "the move of the root kept in bypass before the held one")
+    expect((await modeOf(server, racing)).body.data?.mode).not.toBe("bypass")
+    // The pass is at the held root and cannot get past it while the set holds it; one that could would move the root
+    // after it within this wait.
+    await Promise.race([feed.until(() => moved(after), "the root after").catch(() => undefined), Bun.sleep(1_000)])
+    expect(moved(after)).toBe(false)
+
+    held.release()
+    const answer = await set
+    expect(answer.status).toBe(200)
+    expect(answer.body.data).toMatchObject({ mode: "default", allow_bypass: true })
+    await feed.until(() => moved(racing) && moved(after), "the moves of the held root and the root after it")
+    expect(feed.modes(racing).map((event) => [event.data.mode, event.data.source, event.data.allow_bypass])).toEqual([
+      ["bypass", "api", true],
+      ["default", "policy", undefined],
+    ])
+    expect((await modeOf(server, racing)).body.data).toMatchObject({ mode: "default", allow_bypass: true })
   })
 })
 
@@ -338,45 +360,105 @@ test("a subscriber that connects after a set still reads the new mode", async ()
   })
 })
 
-// T10, forced timing (C3): a selection made while an Edit question is pending decides it again through the HTTP door
-// (permissions-7-p1 owns the re-check). Two sessions in one folder share the Location's one re-check, which takes the
-// selections in order, so a question settled for a later selection proves the earlier one was decided first.
+// T10, forced timing (C3): the Edit question is announced (`permission.asked`) and the set lands in the same moment. The
+// question is held once it is pending and before it is published (`holdNextAsk`, "announcement"), the set is sent, and
+// the question is released only once the selection's re-check (permissions-7-p1) has decided it again: sessions in one
+// folder share the Location's one re-check, which takes the selections in order, so another session's question settled
+// for a later selection proves it. The question then settles as allowed exactly once, with one `permission.replied`,
+// though it reads the mode again itself once it is published, and a repeated set replies to nothing. A second row holds a
+// question at its decision, after it read default and before it is pending, and the set lands there: the question is
+// decided by the mode read after its hooks, so it is never asked and the edit runs. Control (class 14): plan, selected at
+// the announcement, does not lift the question, which the re-check and its own read decide again as an ask and which
+// stays pending until accept-edits is selected. Mutations: settle a question without taking it out of `pending` first
+// (`claim` in permission.ts: the announced question gets a second reply); drop the re-check after a selection (the
+// sequencing question is never answered); decide a question by the mode read before its hooks only (the question held at
+// its decision is asked).
 test("a set during a pending ask re-checks it once", async () => {
   await withServer(posture, {}, async (server) => {
     const feed = await server.feed()
-    const first = await createSession(server)
-    const second = await createSession(server)
-    await Effect.runPromise(
-      server.llm.push(
-        TestLLM.tool("call-first", "Write", { file_path: path.join(server.repo, "first.txt"), content: "first\n" }),
-        TestLLM.tool("call-second", "Write", { file_path: path.join(server.repo, "second.txt"), content: "second\n" }),
-      ),
-    )
-    await prompt(server, first, "write first.txt")
-    await feed.until(() => asked(feed, first).length > 0, "the first question")
-    await prompt(server, second, "write second.txt")
-    await feed.until(() => asked(feed, second).length > 0, "the second question")
-    const firstAsk = asked(feed, first)[0]?.data.id
-    const secondAsk = asked(feed, second)[0]?.data.id
+    const sequencer = await createSession(server)
+    const announced = await createSession(server)
+    const decided = await createSession(server)
+    const planned = await createSession(server)
+    const write = (name: string) =>
+      Effect.runPromise(
+        server.llm.push(
+          TestLLM.tool(`call-${name}`, "Write", { file_path: path.join(server.repo, name), content: name }),
+        ),
+      )
+    const pendingOf = async (sessionID: string) =>
+      (
+        (await server.request("GET", `/api/session/${sessionID}/permission`)).body.data as unknown as ReadonlyArray<{
+          id: unknown
+        }>
+      ).map((item) => item.id)
+    const written = (name: string) => fs.readFile(path.join(server.repo, name), "utf8")
 
-    // Control (class 14): plan does not allow the edit, so its question stays.
-    expect((await selectMode(server, second, { mode: "plan" })).status).toBe(200)
-    // The question is pending while the set is sent: nothing else answers it.
-    expect((await selectMode(server, first, { mode: "accept-edits" })).status).toBe(200)
-    await feed.until(() => replies(feed, firstAsk).length > 0, "the first question's reply")
-    expect(replies(feed, firstAsk)).toEqual(["once"])
-    expect(replies(feed, secondAsk)).toEqual([])
-    const pending = await server.request("GET", `/api/session/${second}/permission`)
-    expect((pending.body.data as unknown as ReadonlyArray<{ id: unknown }>).map((item) => item.id)).toEqual([secondAsk])
-    await idle(server, first)
-    expect(await fs.readFile(path.join(server.repo, "first.txt"), "utf8")).toBe("first\n")
+    await write("sequencer.txt")
+    await prompt(server, sequencer, "write sequencer.txt")
+    await feed.until(() => asked(feed, sequencer).length > 0, "the sequencer's question")
+    const sequencerAsk = asked(feed, sequencer)[0]?.data.id
 
-    // A repeated set does not reply again. Leaving plan for accept-edits settles the second question after it.
-    expect((await selectMode(server, first, { mode: "accept-edits" })).status).toBe(200)
-    expect((await selectMode(server, second, { mode: "accept-edits" })).status).toBe(200)
-    await feed.until(() => replies(feed, secondAsk).length > 0, "the second question's reply")
-    expect(replies(feed, secondAsk)).toEqual(["once"])
-    expect(replies(feed, firstAsk)).toEqual(["once"])
+    // The announced question is pending and nobody has seen it when the set lands.
+    await write("announced.txt")
+    const announcement = server.holdNextAsk("announced.txt", "announcement")
+    await prompt(server, announced, "write announced.txt")
+    await announcement.reached
+    const [announcedAsk] = await pendingOf(announced)
+    expect(announcedAsk).toBeDefined()
+    expect(asked(feed, announced)).toEqual([])
+    expect((await selectMode(server, announced, { mode: "accept-edits" })).status).toBe(200)
+    expect((await selectMode(server, announced, { mode: "accept-edits" })).status).toBe(200)
+    expect((await selectMode(server, sequencer, { mode: "accept-edits" })).status).toBe(200)
+    await feed.until(() => replies(feed, sequencerAsk).length > 0, "the sequencer's reply")
+    expect(replies(feed, announcedAsk)).toEqual(["once"])
+    announcement.release()
+    await feed.until(() => asked(feed, announced).length > 0, "the announced question")
+    expect(asked(feed, announced)[0]?.data).toMatchObject({ id: announcedAsk, action: "Edit", mode: "default" })
+    await idle(server, announced)
+    await idle(server, sequencer)
+    // Its own read of the mode once published found it settled: one reply.
+    expect(replies(feed, announcedAsk)).toEqual(["once"])
+    expect(await written("announced.txt")).toBe("announced.txt")
+    expect(await written("sequencer.txt")).toBe("sequencer.txt")
+    // A repeated set after the question settled replies to nothing.
+    expect((await selectMode(server, announced, { mode: "accept-edits" })).status).toBe(200)
+
+    // Held at its decision: the set lands after the question read default and before it is pending.
+    await write("decided.txt")
+    const decision = server.holdNextAsk("decided.txt", "decision")
+    await prompt(server, decided, "write decided.txt")
+    await decision.reached
+    expect((await selectMode(server, decided, { mode: "accept-edits" })).status).toBe(200)
+    decision.release()
+    await idle(server, decided)
+    expect(asked(feed, decided)).toEqual([])
+    expect(await written("decided.txt")).toBe("decided.txt")
+    // Its hooks were handed default's ask, then accept-edits' allow.
+    expect(await server.evaluated("decided.txt", 2)).toEqual(["ask", "allow"])
+
+    // Control: plan selected at the announcement leaves the question pending.
+    await write("planned.txt")
+    const planning = server.holdNextAsk("planned.txt", "announcement")
+    await prompt(server, planned, "write planned.txt")
+    await planning.reached
+    const [plannedAsk] = await pendingOf(planned)
+    expect((await selectMode(server, planned, { mode: "plan" })).status).toBe(200)
+    // Asked in default, then decided again in plan by the re-check: both ask.
+    expect(await server.evaluated("planned.txt", 2)).toEqual(["ask", "ask"])
+    planning.release()
+    // And by its own read of the mode once published.
+    expect(await server.evaluated("planned.txt", 3)).toEqual(["ask", "ask", "ask"])
+    expect(await pendingOf(planned)).toEqual([plannedAsk])
+    expect(replies(feed, plannedAsk)).toEqual([])
+    expect((await selectMode(server, planned, { mode: "accept-edits" })).status).toBe(200)
+    await feed.until(() => replies(feed, plannedAsk).length > 0, "the planned question's reply")
+    await idle(server, planned)
+    expect(await written("planned.txt")).toBe("planned.txt")
+
+    expect(replies(feed, announcedAsk)).toEqual(["once"])
+    expect(replies(feed, sequencerAsk)).toEqual(["once"])
+    expect(replies(feed, plannedAsk)).toEqual(["once"])
   })
 })
 
@@ -431,6 +513,42 @@ test("expected guards a restore", async () => {
     const leave = await selectMode(server, sessionID, { mode: "default", allow_bypass: false })
     expect(leave.status).toBe(200)
     expect(leave.body.data).toMatchObject({ mode: "default", allow_bypass: false })
+  })
+})
+
+// T12, spec §2a.1 step 6: plan keeps the mode that leaving it returns to, so selecting plan while taking bypass away from a
+// session in bypass, or from one in plan that keeps bypass, would leave it in bypass without bypass: 400 and nothing
+// changes, and switching its agent afterwards cannot land it there. Mutation: refuse only a selection of bypass itself
+// (both plan rows answer 200, and the agent switch reads bypass with allow_bypass false).
+test("expected guards a restore: plan with allow_bypass false over a kept bypass is 400 bypass_in_use", async () => {
+  await withServer({}, {}, async (server) => {
+    const feed = await server.feed()
+    const sessionID = await createSession(server, { allow_bypass: true })
+    const barrier = await createSession(server)
+    expect((await selectMode(server, sessionID, { mode: "bypass" })).status).toBe(200)
+    const refusedFrom = async (mode: string) => {
+      const events = (await noModeEvent(server, feed, sessionID, barrier)).length
+      const inUse = await selectMode(server, sessionID, { mode: "plan", allow_bypass: false })
+      expect(inUse.status).toBe(400)
+      expect(inUse.body).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use" })
+      expect(await noModeEvent(server, feed, sessionID, barrier)).toHaveLength(events)
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode, allow_bypass: true })
+    }
+    await refusedFrom("bypass")
+    // Control (class 14): plan without taking bypass away is selected, and keeps bypass to return to.
+    expect((await selectMode(server, sessionID, { mode: "plan" })).body.data).toMatchObject({
+      mode: "plan",
+      allow_bypass: true,
+    })
+    await refusedFrom("plan")
+    // Leaving plan for the build agent returns to the kept bypass, which the session may still use.
+    expect((await server.request("POST", `/api/session/${sessionID}/agent`, { agent: "build" })).status).toBe(204)
+    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "bypass", allow_bypass: true })
+    // Leaving bypass while taking it away is fine.
+    expect((await selectMode(server, sessionID, { mode: "default", allow_bypass: false })).body.data).toMatchObject({
+      mode: "default",
+      allow_bypass: false,
+    })
   })
 })
 

@@ -3653,7 +3653,10 @@ A client reads and sets a session's permission mode through the server (`server/
   is in another one, nothing changes and the answer is 409 `ConflictError`) and `scope: "run"` (the server undoes the
   selection when the busy period after it ends, or when it next starts). It answers with the state after the selection.
   Selecting the mode the session is in publishes nothing. An unknown mode is a 400. Keeping bypass while taking
-  `allow_bypass` away is a 400 `InvalidRequestError` with `kind: "bypass_in_use"`.
+  `allow_bypass` away, by selecting bypass or by selecting plan while the session keeps bypass to return to, is a 400
+  `InvalidRequestError` with `kind: "bypass_in_use"`. As at creation, `allow_bypass: true` is recorded only while
+  bypass would be available with it, so under a policy that turns bypass off it records nothing and the session does
+  not get bypass when the policy lifts (`core/test/permission/mode-select.test.ts`).
 - A subagent session follows its top-level session: setting its mode is a 400 `InvalidRequestError` with `kind:
   "child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
 - `POST /api/session` takes `permission_mode` and `allow_bypass` (`server/test/session-create-mode.test.ts`). A mode
@@ -3664,7 +3667,9 @@ A client reads and sets a session's permission mode through the server (`server/
   was not given bypass) and 400 `PermissionModeUnavailableError` when it cannot run here (`environment`: the server runs
   as root outside a sandbox; `unsupported`: auto, which nothing can decide yet). A reason a client does not know is a
   newer server's, and comes as a 403. The generated promise and effect clients and the SDK hosts hand both to the
-  caller under their tags (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`).
+  caller under their tags (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one
+  exception: the effect SDK host's `sessions.create` creates through core, past the route, so it fails with core's
+  `PermissionMode.UnavailableError`, which carries the same `mode` and `reason`.
 - `PATCH /api/experimental/config` takes `permission_mode`, written to your own global config; `null` removes it
   (`server/test/config-permission-mode.test.ts`).
 
