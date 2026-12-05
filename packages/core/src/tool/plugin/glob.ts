@@ -12,6 +12,7 @@ import { FileAccess } from "../../file-access.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { RelativePath } from "../../schema.js"
 import { Permission } from "../../permission.js"
+import { SearchFilter } from "./search-filter.js"
 
 export const name = "Glob"
 
@@ -30,9 +31,6 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.Array(FileSystem.Entry)
 
-// The most files read from ripgrep while looking for enough that a Read rule leaves in.
-const MAX_FETCH = 5_000
-const slash = (file: string) => file.replaceAll("\\", "/")
 type EncodedOutput = typeof Output.Encoded
 
 /** Format raw search results into the concise line-oriented output models expect. */
@@ -78,7 +76,7 @@ export const Plugin = {
                 resources: [input.pattern],
                 save: ["*"],
                 metadata: {
-                  root: searchPath ?? ".",
+                  root: target.place,
                   // The searched folder as resolved here, so a client shows it rather than the input's spelling, and the
                   // real folder when a link in an untrusted project leads there.
                   path: target.place,
@@ -102,29 +100,19 @@ export const Plugin = {
               const limit = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
               // A file that the person's Read rules deny is left out of the list, decided without asking anybody, so the
               // list never names what a Read of it would be refused. Files left out do not count against the limit.
-              const readable = (entries: readonly FileSystem.Entry[]) =>
-                Effect.forEach(
-                  entries,
-                  (entry) =>
-                    permission
-                      .denied({
-                        action: "Read",
-                        resources: [slash(path.relative(location.directory, path.resolve(root, entry.path)))],
-                        save: ["*"],
-                        metadata: {},
-                        sessionID: context.sessionID,
-                        agent: context.agent,
-                        source,
-                      })
-                      .pipe(Effect.map((denied) => (denied ? [] : [entry]))),
-                  { concurrency: 16 },
-                ).pipe(Effect.map((rows) => rows.flat()))
+              const readable = SearchFilter.make({
+                permission,
+                directory: location.directory,
+                cwd: root,
+                lead: target.leads,
+                context,
+              })
               const list = (fetch: number): Effect.Effect<readonly FileSystem.Entry[], unknown> =>
                 ripgrep.glob({ cwd: root, pattern: input.pattern, hidden: input.hidden, limit: fetch }).pipe(
                   Effect.flatMap((found) =>
-                    readable(found).pipe(
+                    readable(found, (entry) => entry.path).pipe(
                       Effect.flatMap((kept) =>
-                        kept.length > limit || found.length < fetch || fetch >= MAX_FETCH
+                        kept.length > limit || found.length < fetch || fetch >= SearchFilter.MAX_FETCH
                           ? Effect.succeed(kept)
                           : list(fetch * 2),
                       ),

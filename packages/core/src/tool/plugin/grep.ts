@@ -10,6 +10,7 @@ import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
+import { SearchFilter } from "./search-filter.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { Token } from "../../util/token.js"
 import { NonNegativeInt, RelativePath } from "../../schema.js"
@@ -182,8 +183,46 @@ export const Plugin = {
                       ),
                   }),
                 )
+              // A file that a Read of it would be refused is left out before anything is sorted, counted or paged, so
+              // its rows never take a place on a page. A file searched by name was decided as the root, with its leads.
+              const readable = SearchFilter.make({
+                permission,
+                directory: location.directory,
+                cwd,
+                lead: type === "directory" ? target.leads : undefined,
+                context,
+              })
+              // Ripgrep is asked again, for twice as many, while the rows left in hold fewer results than the page and
+              // the one result after it, its last answer was full (`rowsPer` rows for each result it was asked for), and
+              // the cap is not reached. The one timeout covers every fetch and every check.
+              const gather = <A, E>(
+                fetch: (limit: number) => Effect.Effect<readonly A[], E>,
+                fileOf: (row: A) => string,
+                results: (rows: readonly A[]) => number,
+                rowsPer = 1,
+              ) => {
+                const loop = (fetched: number): Effect.Effect<readonly A[], E> =>
+                  fetch(fetched).pipe(
+                    Effect.flatMap((found) =>
+                      readable(found, fileOf).pipe(
+                        Effect.flatMap((kept) =>
+                          results(kept) >= search.limit ||
+                          found.length < fetched * rowsPer ||
+                          fetched >= SearchFilter.MAX_FETCH
+                            ? Effect.succeed(kept)
+                            : loop(fetched * 2),
+                        ),
+                      ),
+                    ),
+                  )
+                return timeout(loop(search.limit))
+              }
               if (input.outputMode === "files_with_matches") {
-                const files = (yield* timeout(ripgrep.files(search))).map(relative)
+                const files = (yield* gather(
+                  (fetched) => ripgrep.files({ ...search, limit: fetched }),
+                  (file) => file,
+                  (rows) => rows.length,
+                )).map(relative)
                 const page = files.slice(offset, offset + limit)
                 const truncated = files.length > offset + limit
                 return {
@@ -198,7 +237,11 @@ export const Plugin = {
                 }
               }
               if (input.outputMode === "count") {
-                const counts = (yield* timeout(ripgrep.count(search))).map((row) => ({
+                const counts = (yield* gather(
+                  (fetched) => ripgrep.count({ ...search, limit: fetched }),
+                  (row) => row.path,
+                  (rows) => rows.length,
+                )).map((row) => ({
                   path: relative(row.path),
                   count: row.count,
                 }))
@@ -219,12 +262,14 @@ export const Plugin = {
                   metadata: { matches: total, truncated },
                 }
               }
-              const rows = (yield* timeout(
-                ripgrep.grep({
-                  ...search,
-                  before: input.before ?? input.context,
-                  after: input.after ?? input.context,
-                }),
+              const before = input.before ?? input.context
+              const after = input.after ?? input.context
+              const rows = (yield* gather(
+                (fetched) => ripgrep.grep({ ...search, before, after, limit: fetched }),
+                (match) => match.entry.path,
+                (found) => found.filter((row) => row.submatches.length > 0).length,
+                // Ripgrep is given room for the context rows of every match.
+                1 + (before ?? 0) + (after ?? 0),
               )).map((match) =>
                 FileSystem.Match.make({
                   ...match,

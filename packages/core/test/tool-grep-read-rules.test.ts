@@ -293,3 +293,37 @@ describe("permissions-3-p2 G7: a check that fails drops its file", () => {
     }),
   )
 })
+
+describe("permissions-3-p2: a folder searched through a link", () => {
+  // Class 4: the folder searched is itself a link (a junction on Windows, which needs no privilege) out to a folder whose
+  // file a Read deny covers by its real place. Ripgrep walks the folder by the link's spelling, so each found file is
+  // decided by where the link leads too: the denied file is left out of every Grep mode and of Glob, and the readable file
+  // beside it is found, which shows that the search went through the link. The person allows the folder question, so
+  // nothing asks. Mutation: drop the lead from each found file's check (`SearchFilter.make`); the denied file is found.
+  it.live("a deny of the real place holds for a file found through the link", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        home: ".",
+        files: { "outside/secret.s5": `${TOKEN} secret\n`, "outside/open.txt": `${TOKEN} open\n` },
+        links: { "repo/linkdir": "outside" },
+        user: { permissions: [rule("external_directory", "*", "allow"), rule("Read", "~/outside/*.s5", "deny")] },
+      })
+      const found = yield* grepAll(s, { path: "linkdir" })
+      for (const mode of MODES)
+        expect({ mode, open: found[mode].includes("open.txt"), secret: found[mode].includes("secret.s5") }).toEqual({
+          mode,
+          open: true,
+          secret: false,
+        })
+      const before = (yield* s.requests).length
+      yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "linkdir", pattern: "*" } }), done("glob-done"))
+      yield* s.prompt("list")
+      const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect({ open: listed.includes("open.txt"), secret: listed.includes("secret.s5") }).toEqual({
+        open: true,
+        secret: false,
+      })
+      expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
+    }),
+  )
+})
