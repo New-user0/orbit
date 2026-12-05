@@ -263,6 +263,41 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
   )
 })
 
+describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold more", () => {
+  // Ripgrep is given room for the context rows of every match it is asked for, so an answer with fewer rows than that
+  // room is its whole answer. Here it answers 3 matches, each with a row of context before and after: 9 rows, more than
+  // the 6 matches asked for but fewer than the 18 rows of room, so it is not asked again, although the page is not full.
+  // Mutation: count one row per match asked for (the 9 rows then look like a full answer and ripgrep is asked again).
+  it.live("an answer shorter than the room for its context rows is not fetched again", () =>
+    Effect.gen(function* () {
+      const fetches: number[] = []
+      const row = (file: string, line: number, match: boolean) =>
+        FileSystem.Match.make({
+          entry: FileSystem.Entry.make({ path: file as FileSystem.Entry["path"], type: "file" }),
+          line,
+          offset: 0,
+          text: match ? `${TOKEN} ${file}` : "context",
+          submatches: match ? [{ text: TOKEN, start: 0, end: TOKEN.length }] : [],
+        })
+      const ripgrep = Ripgrep.Service.of({
+        find: () => Effect.succeed([]),
+        glob: () => Effect.succeed([]),
+        grep: (input) =>
+          Effect.sync(() => {
+            fetches.push(input.limit)
+            return ["a.txt", "b.txt", "c.txt"].flatMap((file) => [row(file, 1, false), row(file, 2, true), row(file, 3, false)])
+          }),
+        files: () => Effect.succeed([]),
+        count: () => Effect.succeed([]),
+      })
+      const s = yield* runner({ replace: [Ripgrep.node.replace(Layer.succeed(Ripgrep.Service, ripgrep))] })
+      const result = yield* grepOne(s, "dry", { limit: 5, context: 1 })
+      expect(result).toContain("Found 3 matches")
+      expect(fetches).toEqual([6])
+    }),
+  )
+})
+
 describe("permissions-3-p2 G7: a check that fails drops its file", () => {
   // Test 15 (§4.1): the Read check of one found file fails (forced: the session's own Permission answers that one
   // file's check with the typed NotFound, as a check of a session that went away does). Only that file is dropped; the

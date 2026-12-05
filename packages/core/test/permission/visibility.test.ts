@@ -4,6 +4,7 @@ import path from "path"
 import { Effect, Exit, Layer } from "effect"
 import type { LLMRequest } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
+import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
 import { calls, done, requestText, resultOf, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
@@ -289,6 +290,36 @@ describe("permissions-3-p2 V1, V9, V10: a change applies from the next step", ()
       expect(resultOf(requests[1], "late")).toMatch(REFUSED)
       expect(yield* Effect.promise(() => fs.readdir(s.repo))).not.toContain("hidden-marker")
       expect(offered(requests[1]).shell).toBe(false)
+    }),
+  )
+
+  // V10, forced at the moment between the step's read of its rules and its listings: the session's own Permission is
+  // wrapped so that the step's read, once it has answered, writes a managed deny of the shell and of `general` and waits
+  // until the server holds it. Every door of that step still answers from the rules it read, so the shell and `general`
+  // are both offered, and the next step offers neither. Mutation: have the agent listing read the rules again (the step
+  // then lists `general` as withdrawn while it offers the shell).
+  it.live("a change that lands just after a step read its rules reaches none of that step's doors", () =>
+    Effect.gen(function* () {
+      const s = yield* start({ watch: true })
+      expect(offered(yield* look(s))).toEqual(all)
+      const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
+      const read = permission.hidden
+      const change = { fired: false }
+      permission.hidden = (sessionID, agent) =>
+        read(sessionID, agent).pipe(
+          Effect.tap(() => {
+            if (change.fired) return Effect.void
+            change.fired = true
+            return Effect.flatten(
+              s.fireManaged({ permissions: [rule("Bash", "*", "deny"), rule("Agent", "general", "deny")] }),
+            ).pipe(Effect.orDie)
+          }),
+        )
+      const racing = offered(yield* look(s))
+      const next = offered(yield* look(s))
+      expect(change.fired).toBe(true)
+      expect([racing.shell, racing.agent]).toEqual([true, true])
+      expect([next.shell, next.agent]).toEqual([false, false])
     }),
   )
 })
