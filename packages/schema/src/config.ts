@@ -213,15 +213,17 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   experimental: ConfigExperimental.Info.pipe(optional),
 }) {}
 
+// Only the keys present change, and null removes one. A key left undefined encodes as absent, so a client that builds
+// the body from every key of the patch (the generated Effect client does) leaves the keys it was not given alone.
 export const Patch = Schema.Struct({
-  shell: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  output_style: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  language: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  // The mode new sessions start in, as `permission_mode` in the person's own config. Null removes it.
-  permission_mode: Schema.optionalKey(Schema.NullOr(Permission.Mode)),
-  memory: Schema.optionalKey(
+  shell: optional(Schema.NullOr(Schema.String)),
+  output_style: optional(Schema.NullOr(Schema.String)),
+  language: optional(Schema.NullOr(Schema.String)),
+  // The mode new sessions start in, as `permission_mode` in the person's own config.
+  permission_mode: optional(Schema.NullOr(Permission.Mode)),
+  memory: optional(
     Schema.Struct({
-      enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+      enabled: optional(Schema.NullOr(Schema.Boolean)),
     }),
   ),
 }).annotate({ identifier: "Config.Patch" })

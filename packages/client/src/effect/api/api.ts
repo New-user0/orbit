@@ -2939,11 +2939,11 @@ export type ConfigShellsOutput = ReadonlyArray<{
 export type ConfigShellsOperation<E = never> = () => Effect.Effect<ConfigShellsOutput, E>
 
 export type ConfigUpdateInput = {
-  readonly shell?: string | null
-  readonly output_style?: string | null
-  readonly language?: string | null
-  readonly permission_mode?: Permission.Mode | null
-  readonly memory?: { readonly enabled?: boolean | null }
+  readonly shell?: string | null | undefined
+  readonly output_style?: string | null | undefined
+  readonly language?: string | null | undefined
+  readonly permission_mode?: Permission.Mode | null | undefined
+  readonly memory?: { readonly enabled?: boolean | null | undefined } | undefined
 }
 export type ConfigUpdateOutput = void
 export type ConfigUpdateOperation<E = never> = (input?: ConfigUpdateInput) => Effect.Effect<ConfigUpdateOutput, E>
