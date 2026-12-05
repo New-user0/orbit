@@ -850,3 +850,80 @@ describe("memory notes saved before trust, through a real Location", () => {
       90_000,
     )
 })
+
+// `Location.previousProjectID` decides whose memory notes move into a folder's project. A row trust made for a remote is
+// shared by every clone of that remote, so a clone that loses its remote moves only its sessions out of that row: the
+// other clone keeps its notes and its index. A folder named by its own path before trust still brings its notes along.
+// Mutation: handing the stored row to `previous` again (`solely` true for every candidate) fails the first row. Leaving the
+// row from before trust out of the IDs `previous` takes fails "lists a note saved untrusted with the linked checkout opened
+// untrusted first" above; the control here is the same folder alone, whose notes its own path's ID brings along.
+describe("memory notes under an earlier project of a folder, through a real Location", () => {
+  for (const row of [
+    { name: "a clone that loses the remote it shares with another leaves that clone's notes", shared: true },
+    { name: "a folder's own notes saved under its path follow it into the trusted project (control)", shared: false },
+  ])
+    it.live(
+      row.name,
+      () =>
+        Effect.gen(function* () {
+          const base = (yield* tmpdirScoped()).path
+          const root = path.join(base, "clone")
+          const sibling = path.join(base, "sibling")
+          const data = (yield* tmpdirScoped()).path
+          const build = (directory: string, implicit: boolean) =>
+            AppNodeBuilder.build(
+              LayerNode.group([
+                Database.node,
+                Bus.node,
+                MemoryInstructions.node,
+                InstructionDiscovery.node,
+                WorkspaceTrust.node,
+                Location.node,
+              ]),
+              [
+                WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit })),
+                Location.node.replace(
+                  Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                ),
+                Global.node.replace(Global.layerWith({ data, config: path.join(data, "config") })),
+                Config.node.replace(Config.testLayer()),
+                Database.node.replace(Database.configured({ path: path.join(data, "orbit.db") })),
+              ],
+            )
+          const resolved = (directory: string, implicit: boolean) =>
+            Location.Service.use((location) => Effect.succeed(location.project.id)).pipe(
+              Effect.provide(build(directory, implicit)),
+            )
+          yield* repository(root, row.shared ? "https://example.test/owner/shared.git" : undefined)
+          if (row.shared) yield* repository(sibling, "https://example.test/owner/shared.git")
+          // The project the notes were saved under: the remote both clones share, or the folder's path before trust.
+          const earlier = yield* resolved(root, row.shared)
+          if (row.shared) expect(yield* resolved(sibling, true)).toBe(earlier)
+          const folder = path.join(data, "memory", earlier)
+          yield* write(path.join(folder, "earlier-note.md"), "# Saved under the earlier project\n")
+          yield* write(path.join(folder, "MEMORY.md"), "- [earlier-note](earlier-note.md): Saved under the earlier project\n")
+          if (row.shared) yield* Effect.promise(() => $`git remote remove origin`.cwd(root).quiet())
+
+          const out = yield* Effect.gen(function* () {
+            const location = yield* Location.Service
+            expect(location.project.id).not.toBe(earlier)
+            yield* insertSession({ id: first, directory: root })
+            const text = (yield* readInitial(yield* load(first, { guide: false }))).text
+            return { text, target: path.join(data, "memory", location.project.id) }
+          }).pipe(Effect.provide(build(root, true)))
+
+          const left = yield* Effect.promise(() => fs.readdir(folder))
+          const moved = yield* exists(path.join(out.target, "earlier-note.md"))
+          if (row.shared) {
+            expect(left.toSorted()).toEqual(["MEMORY.md", "earlier-note.md"])
+            expect(moved).toBe(false)
+            expect(out.text).not.toContain("(earlier-note.md)")
+            return
+          }
+          expect(left).toEqual([])
+          expect(moved).toBe(true)
+          expect(out.text).toContain("(earlier-note.md)")
+        }),
+      90_000,
+    )
+})

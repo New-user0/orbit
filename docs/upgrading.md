@@ -969,6 +969,56 @@ until a working directory is configured. `Agent.narrowedFolders` and `Agent.memo
 **What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
 your own config.
 
+### A linked worktree reads `.git/orbit` by its main checkout's trust, and more sessions follow a folder into its trusted project
+
+Three changes to the project ID of a folder and the sessions that follow it:
+
+- `.git/orbit` sits in the git directory that a main checkout shares with its linked worktrees. It used to be read only
+  when the linked worktree's own folder was trusted, which a grant never is (a grant covers the main checkout), so a
+  linked worktree of a trusted repository ignored the file and got another project ID than its main checkout. Both now
+  read it once the main checkout is trusted, and get the same ID (`project-git-trust.test.ts`, "a linked worktree reads
+  .git/orbit by its main checkout's trust").
+- A repository that Orbit had named while it was trusted, and that has since lost its remote or been replaced at the
+  same path by another repository, is named by that earlier project while it is untrusted. Its sessions under that
+  project used to stay there once git named the folder otherwise; they now move to the project the folder gets, as the
+  sessions of a folder that was named by its path already did. This happens when you trust the folder again after
+  taking trust back, and also when the folder stays trusted the whole time and only its remote goes or its repository
+  is replaced: the next time Orbit opens it, its sessions move. It holds as well when Orbit had opened the folder before
+  its first grant. Only the sessions of the folder's own repository move: another clone of the same remote keeps its
+  sessions under the project the two shared, whether it sits beside the folder or inside it. Memory notes stay under that earlier project, where the other clones of the remote, or of
+  the repository that was at the path before, keep reading them with their index; the folder's own project starts its
+  memory folder anew (`memory-instructions.test.ts`, "a clone that loses the remote it shares with another leaves that
+  clone's notes"). Notes saved under the project Orbit had named by the folder's path still move, as before. A folder whose remote was changed to another one keeps its sessions where they are, as
+  before (`project-trust-previous.test.ts`, "sessions under a reused stored row follow the grant", the "granted again"
+  and "stays trusted" rows). Such a repository that git cannot name once trusted (no remote and no commit yet) keeps
+  that earlier project after the grant, where it used to go back to the project Orbit had named by its folder before
+  the first grant ("a row from before trust is there: a folder git cannot name keeps the row trust made across the
+  grant"). When the sessions of one folder sit under two such earlier projects, the sessions under both now move: a
+  linked worktree opened before the first grant, whose sessions stayed under the project named by its main checkout's
+  path while that checkout moved on, and a folder opened before it got a remote that git rewrites ("sessions under every
+  earlier row follow the grant").
+- A folder's sessions used to follow it to a project only the first time Orbit named the folder by that project. A
+  folder that came back to a project it had been named by before, such as one whose remote was removed a second time,
+  one whose trust was taken back and given again, or one whose repository was removed and made again with the same
+  remote, left the sessions made in between under its other name. They now follow it each time Orbit opens the folder
+  and finds one: under the project Orbit had named it by while it was trusted, under the remote as written when git
+  rewrites it, under the folder's path for an untrusted Mercurial folder, under the folder's own project from before it
+  had a repository, and under no project for sessions imported from the old database. This holds in a linked worktree
+  too. Orbit records such a move only when it moves a session, and moves only the sessions of the folder's own
+  repository: a sibling folder whose path begins with this one's keeps its own, and so does another repository inside
+  the folder, such as a clone of the same remote, whose sessions stay under its own project; a linked worktree inside
+  its main checkout has its sessions moved when Orbit opens the linked worktree itself (`project-trust-previous.test.ts`,
+  "sessions follow a folder from its earlier names on every resolve"). A `worktree.resolved` event now names those
+  inner repositories in a new optional `nested` field, and clients leave the sessions inside them where they are.
+
+**Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
+worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
+another one; people who remove a repository's remote, or clone another repository into its folder, and keep working
+there; people who take trust back from a folder and give it again; people whose sessions imported from the old database
+sit in a folder Orbit had already named.
+
+**What to do:** Nothing.
+
 ### Orbit's temporary folder is named for your user on Linux and macOS
 
 On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the

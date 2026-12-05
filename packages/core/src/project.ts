@@ -18,6 +18,7 @@ import { Hash } from "@orbit/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject } from "./project/sql.js"
 import { WorkspaceTrust } from "./workspace-trust.js"
+import { WorktreeFollow } from "./worktree/follow.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -41,6 +42,8 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.
 
 export interface Resolved {
   readonly previous?: ID
+  // Other IDs the folder had before, whose sessions in it follow it as well as those under `previous`.
+  readonly earlier?: ReadonlyArray<ID>
   readonly id: ID
   readonly directory: AbsolutePath
   // This checkout's main directory; the stored project canonical may be another clone.
@@ -109,6 +112,18 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
 
     const announcing = new Set<string>()
+
+    // The repository a session's folder belongs to when it is another one inside `folder` (whose real path is `real`): the
+    // nearest `.git` or `.hg` from the session's folder up to `folder` that is not the folder's own.
+    const repository = Effect.fnUntraced(function* (start: AbsolutePath, folder: AbsolutePath, real: AbsolutePath) {
+      const found = yield* fs
+        .up({ targets: [".git", ".hg"], start, stop: folder, mode: "first" })
+        .pipe(Effect.orElseSucceed(() => []))
+      if (!found[0]) return undefined
+      const root = AbsolutePath.make(path.dirname(found[0]))
+      return (yield* fs.resolve(root)) === real ? undefined : root
+    })
+
     const persist = Effect.fnUntraced(function* (project: Resolved) {
       const previous = yield* db
         .select({ canonical: ProjectTable.worktree })
@@ -152,13 +167,12 @@ const layer = Layer.effect(
         if (announcing.has(key)) continue
         announcing.add(key)
         yield* Effect.gen(function* () {
-          const stored = yield* db
+          const fresh = !(yield* db
             .select({ directory: WorktreeTable.directory })
             .from(WorktreeTable)
             .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
             .get()
-            .pipe(Effect.orDie)
-          if (stored) return
+            .pipe(Effect.orDie))
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
@@ -183,24 +197,64 @@ const layer = Layer.effect(
               return (yield* fs.resolve(path.dirname(found[0]))) === directory
             }),
           )
-          yield* bus.publish(
-            Worktree.Event.Resolved,
-            {
-              projectID: item.projectID,
-              directory: item.directory,
-              previous: project.previous ?? ID.global,
-              ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
-            },
-            {
-              commit: () =>
-                db
-                  .insert(WorktreeTable)
-                  .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                  .onConflictDoNothing()
-                  .run()
-                  .pipe(Effect.orDie, Effect.asVoid),
-            },
+          // One move for each ID the folder had before. The row says once that this folder is this project, but the
+          // moves do not wait for it: whatever brought the folder back to a name it had a row under (a remote removed
+          // again, trust taken back and given again, a repository made again), the sessions made under another of its
+          // names in between follow it. A move takes only the folder's own sessions: one inside another repository in the
+          // folder, such as a clone of the same remote whose sessions sit under the remote's ID too, or a linked worktree
+          // (which its own directory item moves), stays, and the move names that repository's folder in `nested`. A move
+          // is published, in one transaction with the others, only when it moves a session, which `WorktreeFollow.sessions`
+          // answers as the projector does; the first goes with a new row as well.
+          const first = {
+            projectID: item.projectID,
+            directory: item.directory,
+            previous: project.previous ?? ID.global,
+            ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
+          }
+          const moves = yield* Effect.forEach(
+            [
+              first,
+              ...(project.earlier ?? []).map((previous) => ({
+                projectID: item.projectID,
+                directory: item.directory,
+                previous,
+              })),
+            ],
+            (move) =>
+              Effect.gen(function* () {
+                const found = yield* WorktreeFollow.sessions(db, move)
+                const nested = [
+                  ...new Set(
+                    yield* Effect.forEach(new Set(found.map((session) => session.directory)), (start) =>
+                      repository(start, item.directory, directory),
+                    ),
+                  ),
+                ].filter((folder): folder is AbsolutePath => folder !== undefined)
+                if (nested.length === 0) return { move, moves: found.length > 0 }
+                const kept = { ...move, nested }
+                return { move: kept, moves: (yield* WorktreeFollow.sessions(db, kept)).length > 0 }
+              }),
           )
+          const [head, ...rest] = moves.filter((entry) => entry.moves || (entry === moves[0] && fresh))
+          if (!head) return
+          yield* bus.publishAll([
+            [
+              Worktree.Event.Resolved,
+              head.move,
+              head === moves[0] && fresh
+                ? {
+                    commit: () =>
+                      db
+                        .insert(WorktreeTable)
+                        .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
+                        .onConflictDoNothing()
+                        .run()
+                        .pipe(Effect.orDie, Effect.asVoid),
+                  }
+                : undefined,
+            ],
+            ...rest.map((entry) => [Worktree.Event.Resolved, entry.move] as const),
+          ])
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
       return project
@@ -350,14 +404,31 @@ const layer = Layer.effect(
             Effect.map((items) => [canonical, ...items.map((item) => item.directory)]),
           ),
       )
-      const made = git.filter((row, index) => !listed[index].some((directory) => Hash.fast(`directory:${directory}`) === row.id))
+      const made = git.filter(
+        (row, index) => !listed[index].some((directory) => Hash.fast(`directory:${directory}`) === row.id),
+      )
       // `pretrust` is the oldest row Orbit made before trust: the sessions from before trust sit under it, whichever row wins.
       const pretrust = git.find((row) => !made.includes(row))
       return { preferred: (made[0] ?? git[0])?.id, pretrust: pretrust?.id }
     })
 
+    // The ID Orbit names a git folder by while it is not trusted, from its files and Orbit's own rows: the remote its config
+    // names, else the row Orbit holds for its canonical path (`preferred`), else its path. The trusted branch reads the
+    // same parts to find the IDs whose sessions follow the folder, with `pretrust`, the row from before trust at that path.
+    const untrusted = Effect.fnUntraced(function* (layout: GitLayout.Layout) {
+      const rows = yield* stored(layout.canonical)
+      const remote = remoteID(yield* GitLayout.remote(fs, layout))
+      const own = ID.make(Hash.fast(`directory:${layout.worktree}`))
+      return { id: remote ?? rows.preferred ?? own, remote, own, pretrust: rows.pretrust }
+    })
+
     const known = Effect.fnUntraced(function* (id: ID) {
-      const row = yield* db.select({ id: ProjectTable.id }).from(ProjectTable).where(eq(ProjectTable.id, id)).get().pipe(Effect.orDie)
+      const row = yield* db
+        .select({ id: ProjectTable.id })
+        .from(ProjectTable)
+        .where(eq(ProjectTable.id, id))
+        .get()
+        .pipe(Effect.orDie)
       return row !== undefined
     })
 
@@ -448,7 +519,10 @@ const layer = Layer.effect(
       const decision = layout?.canonical ?? holder
       const access: GitAccess.Answer =
         holder && decision
-          ? yield* GitAccess.check({ fs, trust }, { decision, folders: [holder, decision], used: git.repo.used(holder, holder) })
+          ? yield* GitAccess.check(
+              { fs, trust },
+              { decision, folders: [holder, decision], used: git.repo.used(holder, holder) },
+            )
           : {}
       if (holder && access.refused) yield* GitAccess.log(holder, access.refused)
       const repo = access.repository
@@ -457,41 +531,47 @@ const layer = Layer.effect(
       // its project, its folders and the decision that covers them stay what they were (class 3).
       if (layout && !repo) {
         return yield* persist({
-          id:
-            remoteID(yield* GitLayout.remote(fs, layout)) ??
-            (yield* stored(layout.canonical)).preferred ??
-            ID.make(Hash.fast(`directory:${layout.worktree}`)),
+          id: (yield* untrusted(layout)).id,
           directory: layout.worktree,
           canonical: layout.canonical,
           vcs: { type: "git" as const, store: layout.commonDirectory },
         })
       }
       if (repo) {
-        const cachedID = (yield* trust.status(repo.worktree)).trusted ? yield* cached(repo.commonDirectory) : undefined
+        const canonical = repo.gitDirectory === repo.commonDirectory ? repo.worktree : yield* mainCheckout(repo)
+        // `.git/orbit` lives in the common directory that a main checkout shares with its linked worktrees, so it is read by
+        // the decision that covers them all, the canonical folder's, as `ProjectTrust` takes it: a linked worktree is never
+        // granted itself, and asking about it would give it another ID than its main checkout's.
+        const cachedID = (yield* trust.status(canonical)).trusted ? yield* cached(repo.commonDirectory) : undefined
         const id = (yield* remote(repo)) ?? cachedID ?? (yield* rootCommit(repo))
-        // The ID this folder had while it was untrusted (above), so its sessions follow it into the trusted project.
-        const pretrust = layout ? (yield* stored(layout.canonical)).pretrust : undefined
-        const earlier = layout
-          ? (remoteID(yield* GitLayout.remote(fs, layout)) ??
-            pretrust ??
-            ID.make(Hash.fast(`directory:${layout.worktree}`)))
-          : undefined
-        // A repository that git cannot name, with no remote and no commit yet, keeps the name it had before the grant and is
+        // The name the untrusted branch above gives this folder now, from the same function, so the two never disagree on it.
+        const before = layout ? yield* untrusted(layout) : undefined
+        // A repository that git cannot name, with no remote and no commit yet, keeps the name it has while untrusted and is
         // never put in `global`, the project that every such folder would share with its sessions and memory.
-        const named = id ?? earlier ?? ID.global
-        // The sessions follow the repository from the ID it had before (above), or from the one its folder named it by
-        // while it had no name, which a remote added since then no longer leads to. A shipped `.git/orbit` names the ID
-        // but does not drop the sessions made before trust.
-        const [moved] = yield* Effect.filter(
-          [...new Set([earlier, pretrust])].filter(
+        const named = id ?? before?.id ?? ID.global
+        // The folder's sessions follow it from that name and from the row from before trust whenever git names it otherwise.
+        // This looks only at what the names are now, not at how the folder got here: a grant after a revoke, and a folder
+        // that stayed trusted while its remote went or its repository was replaced, move the same sessions. Both IDs can
+        // hold sessions: a linked worktree opened before the first grant keeps its sessions under the row from before trust
+        // while the main checkout's moved on to a row trust made. Each move takes only the sessions of this folder's own
+        // repository, so another clone that shares a remote's ID keeps its own, beside this folder or inside it. A shipped
+        // `.git/orbit` names the ID but does not drop the sessions made before trust.
+        // `previous` also takes the folder's memory notes along (`Location.previousProjectID`), so it is never the stored row
+        // trust made (`preferred`), which names the folder while its config names no remote: it is the remote that config
+        // names when git rewrites the URL, the row from before trust, or the folder's path. The stored row can be the project
+        // of every clone of a remote, or of the repository that was at this path before, whose other clones still read their
+        // notes under it: only the sessions inside this folder leave it, through `earlier`.
+        const sole = [before?.remote ?? before?.pretrust ?? before?.own, before?.pretrust]
+        const [moved, ...also] = yield* Effect.filter(
+          [...new Set([...sole, before?.id])].filter(
             (candidate): candidate is ID => candidate !== undefined && candidate !== named,
           ),
           known,
         )
-        const previous = moved ?? cachedID
-        const canonical = repo.gitDirectory === repo.commonDirectory ? repo.worktree : yield* mainCheckout(repo)
+        const solely = moved !== undefined && sole.includes(moved)
         return yield* persist({
-          previous,
+          previous: solely ? moved : cachedID,
+          earlier: solely ? also : [moved, ...also].filter((candidate) => candidate !== undefined),
           id: named,
           directory: repo.worktree,
           canonical,

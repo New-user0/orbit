@@ -13,6 +13,7 @@ import { Location } from "@orbit/core/location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import type { LocationServices } from "@orbit/core/location-services"
 import { Project } from "@orbit/core/project"
+import { upsertProject } from "@orbit/core/project/sql"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
@@ -580,6 +581,44 @@ describe("Session.move", () => {
             location: { directory: destination },
             subpath: undefined,
           })
+        }),
+      ),
+    ),
+  )
+
+  // `worktree.resolved` moves the sessions inside the folder that are under its previous project or under `global`, and
+  // leaves a session that is already under the folder's project as it is. Each event names another project as previous,
+  // so only `global` itself can move the session.
+  it.effect("moves a session under global into a folder's new identity, and leaves one already under it", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const bus = yield* Bus.Service
+          const database = yield* Database.Service
+          const folder = AbsolutePath.make(tmp.path)
+          yield* upsertProject(database.db, {
+            id: Project.ID.make("adopting"),
+            canonical: folder,
+          }).pipe(Effect.orDie)
+          const created = yield* session.create({
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "inside")) }),
+          })
+          expect(created).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: Project.ID.global,
+            directory: folder,
+            previous: Project.ID.make("other"),
+          })
+          expect(yield* session.get(created.id)).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: Project.ID.make("adopting"),
+            directory: folder,
+            previous: Project.ID.make("other"),
+          })
+          expect(yield* session.get(created.id)).toMatchObject({ projectID: "adopting", subpath: "inside" })
         }),
       ),
     ),
