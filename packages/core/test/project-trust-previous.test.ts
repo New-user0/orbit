@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Scope } from "effect"
+import { Effect } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -608,7 +608,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       await git(root, "config", "url.https://example.test/.insteadOf", "https://alias.test/")
     })
 
-  type Services = Project.Service | Database.Service | WorkspaceTrust.Service | Scope.Scope
+  type Services = Project.Service | Database.Service | WorkspaceTrust.Service
 
   // The session of another clone that shares the folder's remote, which no move of the folder may take.
   const bystanderIn = (folder: string, project: Project.ID) =>
@@ -679,9 +679,10 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       moves: true,
     },
     {
-      // Off Windows and as a user who is not root, looking for a repository from the session's folder fails on the
-      // folder above it that cannot be searched, and the session is taken for the folder's own, as when nothing is found.
-      name: "stays trusted, second cycle: a session in a folder that cannot be searched for a repository",
+      // A session row can name a folder the disk refuses (one imported from elsewhere): looking for a repository from it
+      // fails with a name too long on every platform, and the session is taken for the folder's own, as when nothing is
+      // found, instead of failing the resolve.
+      name: "stays trusted, second cycle: a session in a folder whose name the disk refuses",
       make: (folder) =>
         Effect.gen(function* () {
           yield* repository(folder, url)
@@ -690,14 +691,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           yield* removeRemote(folder)
           yield* resolved(folder)
           yield* addRemote(folder)
-          const locked = path.join(realpathSync.native(folder), "locked")
-          const opened = path.join(locked, "inner")
-          yield* Effect.promise(() => fs.mkdir(opened, { recursive: true }))
-          yield* Effect.acquireRelease(
-            Effect.promise(() => fs.chmod(locked, 0o000)),
-            () => Effect.promise(() => fs.chmod(locked, 0o755)),
-          )
-          return { target: folder, opened }
+          return { target: folder, opened: path.join(realpathSync.native(folder), "a".repeat(40_000)) }
         }),
       change: removeRemote,
       moves: true,
