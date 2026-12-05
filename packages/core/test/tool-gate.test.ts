@@ -425,7 +425,9 @@ describe("the registry gate", () => {
       const tools = yield* Tool.Service
       yield* register(make("plugin", { codemode: false }))
       const names = (rules: Permission.Ruleset) =>
-        tools.snapshot(rules).pipe(Effect.map((snapshot) => snapshot.definitions.map((definition) => definition.name)))
+        tools
+          .snapshot(Permission.hiddenBy([rules]))
+          .pipe(Effect.map((snapshot) => snapshot.definitions.map((definition) => definition.name)))
 
       const denied = [rule("plugin", "deny")]
       yield* seed(denied)

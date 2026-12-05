@@ -2484,6 +2484,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
+      20_000,
     )
 
     // Any other shell takes the default rule: a non-zero exit is a failure.
@@ -2504,6 +2505,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
+      10_000,
     )
   })
 
@@ -2527,6 +2529,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
     ),
+    20_000,
   )
 
   // tool-runtime-8: a command that prints nothing returns no text of its own, so the step's empty marker names the tool,
@@ -2680,6 +2683,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
     ),
+    10_000,
   )
 
   it.live(

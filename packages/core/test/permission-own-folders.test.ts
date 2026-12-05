@@ -28,7 +28,8 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
-import { it } from "./lib/effect"
+import { it, testEffect } from "./lib/effect"
+import { calls, done, resultOf, rule, runner, type Setup } from "./lib/permission-runner"
 
 const sessionID = Session.ID.make("ses_owncfg")
 const agentID = Agent.ID.make("probe")
@@ -255,6 +256,75 @@ describe("Orbit's own folders that cannot be resolved", () => {
             ),
           )
           expect(rules).toContain(path.join(config, "*"))
+        }),
+      { timeout: 120_000 },
+    )
+})
+
+// permissions-3-p2 test 19, §4.0 W1 (FU-M3-336): the config folder is one of Orbit's own, reached through a link, and a
+// read of a file in it by either spelling is allowed by Orbit's own allows. A person's ask, a managed deny and a managed
+// ask written for the linked spelling hold over those allows for both spellings: asks, denies, asks. Driven through the
+// runner: a prompt admitted through `Session.prompt`, the real `SessionRunner`, registry, `Permission`, config loader and
+// managed settings files, and a scripted model that reads the file by both spellings. Control: with no rule both reads
+// run. Mutation: drop the managed layer for own-folder places (the managed rows then read the file).
+describe("Orbit's own folders through the runner: a person's ask and managed rules", () => {
+  const live = testEffect(Layer.empty)
+  // The home folder is the root, so `~/cfglink/*` names the linked config folder by its spelling.
+  const folder = "~/cfglink/*"
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly setup: Setup
+    readonly expected: "ran" | "asked" | "refused"
+  }> = [
+    { name: "control: no rule", setup: {}, expected: "ran" },
+    {
+      name: "a person's ask",
+      setup: { user: { permissions: [rule("external_directory", folder, "ask")] } },
+      expected: "asked",
+    },
+    {
+      name: "a managed deny",
+      setup: { managed: { permissions: [rule("external_directory", folder, "deny")] } },
+      expected: "refused",
+    },
+    {
+      name: "a managed ask",
+      setup: { managed: { permissions: [rule("external_directory", folder, "ask")] } },
+      expected: "asked",
+    },
+  ]
+  for (const row of rows)
+    live.live(
+      `${row.name} for the linked config folder decides a read by either spelling`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* runner({
+            ...row.setup,
+            home: ".",
+            config: "cfglink",
+            files: { "dotfiles/orbit/notes.md": "OWN NOTES MARKER\n" },
+            links: { cfglink: "dotfiles/orbit" },
+          })
+          const spellings = [path.join(s.root, "cfglink", "notes.md"), path.join(s.root, "dotfiles", "orbit", "notes.md")]
+          yield* s.push(
+            calls(...spellings.map((file, index) => ({ id: `read-${index}`, name: "Read", input: { file_path: file } }))),
+            done(),
+          )
+          yield* s.sessions.prompt({ sessionID: s.sessionID, text: "read it" })
+          if (row.expected === "asked") {
+            const asked = yield* s.questions(2)
+            expect(asked.map((request) => request.action)).toEqual(["external_directory", "external_directory"])
+            // A rejected call can end its sibling, which takes the sibling's question away before it is answered.
+            for (const request of asked)
+              yield* s.permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.ignore)
+          }
+          yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("60 seconds"))
+          const next = (yield* s.requests)[1]
+          const results = spellings.map((_, index) => resultOf(next, `read-${index}`) ?? "")
+          if (row.expected === "ran") expect(results.every((text) => text.includes("OWN NOTES MARKER"))).toBe(true)
+          if (row.expected !== "ran") expect(results.some((text) => text.includes("OWN NOTES MARKER"))).toBe(false)
+          if (row.expected === "refused")
+            expect(results.every((text) => /"type":"permission\.rejected"/.test(text))).toBe(true)
         }),
       { timeout: 120_000 },
     )

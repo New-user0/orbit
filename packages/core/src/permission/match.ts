@@ -63,6 +63,27 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 }
 
 /**
+ * What a step leaves out (`hiddenBy`): with an action alone, whether the tool is denied as a whole; with a name too,
+ * whether that one agent or skill of the action is denied.
+ */
+export type Hidden = (action: string, name?: string) => boolean
+
+/**
+ * What `lists` leave out, each list decided on its own so that no list shows what another denies (the floor). A list
+ * denies a tool as a whole when its last rule for the tool's action is a deny of `*`, so a deny with content (`Bash rm *`)
+ * hides nothing, and neither does a list that allows something of the tool after its own deny of `*`. A list denies a name
+ * when its last rule that matches the name is a deny.
+ */
+export function hiddenBy(lists: ReadonlyArray<Permission.Ruleset>): Hidden {
+  return (action, name) =>
+    lists.some((rules) => {
+      if (name !== undefined) return last(action, [name], rules)?.effect === "deny"
+      const rule = rules.findLast((rule) => actionMatches(action, rule.action))
+      return rule?.effect === "deny" && rule.resource === "*"
+    })
+}
+
+/**
  * What the lists of rules say together about a resource, or nothing when no rule of any list speaks to it. In each list
  * the last rule that matches one of the resource's `subjects` speaks for that list, and the lists combine (`pick`). A
  * place the resource leads to is decided by the lists together in the same way, and decides the resource when it is

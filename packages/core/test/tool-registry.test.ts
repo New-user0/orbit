@@ -739,7 +739,7 @@ describe("Tool", () => {
       expect(available.definitions.map((tool) => tool.name)).toEqual(["Execute"])
       expect(available.codeModeCatalog?.tools).toEqual([])
 
-      const denied = yield* service.snapshot([{ action: "execute", resource: "*", effect: "deny" }])
+      const denied = yield* service.snapshot(Permission.hiddenBy([[{ action: "execute", resource: "*", effect: "deny" }]]))
       expect(denied.definitions).toEqual([])
       expect(denied.codeModeCatalog).toBeUndefined()
     }),

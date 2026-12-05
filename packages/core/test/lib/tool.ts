@@ -1,6 +1,6 @@
 import { Agent } from "@orbit/core/agent"
 import { CodeModeCatalog } from "@orbit/core/codemode/catalog"
-import type { Permission } from "@orbit/core/permission"
+import { Permission } from "@orbit/core/permission"
 import { SessionMessage } from "@orbit/core/session/message"
 import { toSessionError } from "@orbit/core/session/to-session-error"
 import type { SessionError } from "@orbit/schema/session-error"
@@ -19,7 +19,7 @@ export const toolIdentity = {
 }
 
 export const toolDefinitions = (registry: Tool.Interface, permissions?: Permission.Ruleset) =>
-  registry.snapshot(permissions).pipe(Effect.map((toolSet) => toolSet.definitions))
+  registry.snapshot(permissions && Permission.hiddenBy([permissions])).pipe(Effect.map((toolSet) => toolSet.definitions))
 
 /**
  * A snapshot for fixtures that only need what a request advertises and how a call runs. Its calls resolve to the
