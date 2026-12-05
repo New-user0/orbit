@@ -715,7 +715,7 @@ export const layer = (options?: Options) =>
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
           // Only the keys present in the patch change; null removes a key.
           const edits = [
-            ...(["shell", "output_style", "language"] as const)
+            ...(["shell", "output_style", "language", "permission_mode"] as const)
               .filter((key) => key in patch)
               .map((key) => ({ path: [key], value: patch[key] ?? undefined })),
             ...(patch.memory !== undefined && "enabled" in patch.memory

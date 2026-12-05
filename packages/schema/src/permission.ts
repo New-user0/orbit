@@ -72,6 +72,14 @@ export class ModeUnavailableError extends Schema.TaggedError<ModeUnavailableErro
   },
 ) {}
 
+/** A mode a selection would refuse now, with the reason and the server's text, as `ModeUnavailableError` gives them. */
+export const ModeRefusal = Schema.Struct({
+  mode: Mode,
+  reason: Schema.String,
+  message: Schema.String,
+}).annotate({ identifier: "Permission.ModeRefusal" })
+export interface ModeRefusal extends Schema.Schema.Type<typeof ModeRefusal> {}
+
 export const ModeState = Schema.Struct({
   /** The mode in force: the root session's, and plan while the root runs as the plan agent. */
   mode: Mode,
@@ -81,6 +89,10 @@ export const ModeState = Schema.Struct({
   allow_bypass: Schema.Boolean,
   /** Set when the configured starting mode could not be used, so the session started in default. */
   notice: Schema.String.pipe(optional),
+  /** The modes a selection would accept now, in the order a client cycles through them. Read again on each request. */
+  available: Schema.Array(Mode),
+  /** Every other mode, in the same order, with why a selection would refuse it now. */
+  unavailable: Schema.Array(ModeRefusal),
 }).annotate({ identifier: "Permission.ModeState" })
 export interface ModeState extends Schema.Schema.Type<typeof ModeState> {}
 

@@ -510,7 +510,9 @@ managed `agents.<name>.permissions` gives an agent now apply to that agent too; 
   stopped these commands with an error; the rows of `test/managed-bypass.test.ts` pin the new behaviour.)
 - `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches.
 
-Bypass is refused by the clients until a durable permission mode in the server reads the managed settings itself.
+The server also refuses bypass itself while `disable_bypass_permissions` is set: a session cannot be created in it or
+switched to it over the API (403 `PermissionModeForbiddenError`, reason `managed`), and a session already in bypass
+moves to default when the setting reaches it. See "The permission mode over the API" under Permissions.
 
 **Affects:** organizations that ship managed settings, and people on their machines who use `--auto` or workflows with
 `permissions: auto`.
@@ -3636,6 +3638,48 @@ edited a field of a rule in an agent's `permissions` in place.
 
 **What to do:** Nothing, except in such a plugin: replace the rule with an edited copy instead. A client that sends
 `origin` with a rule sees it dropped.
+
+### The permission mode over the API
+
+A client reads and sets a session's permission mode through the server (`server/test/session-permission-mode.test.ts`):
+
+- `GET /api/session/:sessionID/permission-mode` (`session.permissionMode.get`) answers the mode in force, the top-level
+  session it belongs to (`root`), `allow_bypass`, `notice`, and two new lists: `available`, the modes a selection would
+  accept now (in the order default, accept-edits, plan, bypass, auto, dont-ask), and `unavailable`, every other mode
+  with its `reason` and the server's `message`. They are read again on each request, so a client re-reads them after
+  `config.updated`.
+- `POST /api/session/:sessionID/permission-mode` (`session.permissionMode.set`) takes `mode`, and optionally
+  `allow_bypass` (make bypass available, or take it away), `expected` (the mode the selection replaces: when the session
+  is in another one, nothing changes and the answer is 409 `ConflictError`) and `scope: "run"` (the server undoes the
+  selection when the busy period after it ends, or when it next starts). It answers with the state after the selection.
+  Selecting the mode the session is in publishes nothing. An unknown mode is a 400. Keeping bypass while taking
+  `allow_bypass` away, by selecting bypass or by selecting plan while the session keeps bypass to return to, is a 400
+  `InvalidRequestError` with `kind: "bypass_in_use"`. As at creation, `allow_bypass: true` is recorded only while
+  bypass would be available with it, so under a policy that turns bypass off it records nothing and the session does
+  not get bypass when the policy lifts (`core/test/permission/mode-select.test.ts`).
+- A subagent session follows its top-level session: setting its mode is a 400 `InvalidRequestError` with `kind:
+  "child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
+- `POST /api/session` takes `permission_mode` and `allow_bypass` (`server/test/session-create-mode.test.ts`). A mode
+  that cannot be used fails the create before any session is written. With `parentID`, either field is a 400 with
+  `kind: "child_session"`. No config key makes bypass available: only the create field and the set do.
+- A mode that cannot be used is refused with one of two tagged errors, each with `mode`, `reason` and `message`: 403
+  `PermissionModeForbiddenError` when policy forbids it (`managed`: organization policy; `not_allowed`: the session
+  was not given bypass) and 400 `PermissionModeUnavailableError` when it cannot run here (`environment`: the server runs
+  as root outside a sandbox; `unsupported`: auto, which nothing can decide yet). A reason a client does not know is a
+  newer server's, and comes as a 403. The generated promise and effect clients and the SDK hosts hand both to the
+  caller under their tags (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one
+  exception: the effect SDK host's `sessions.create` creates through core, past the route, so it fails with core's
+  `PermissionMode.UnavailableError`, which carries the same `mode` and `reason`.
+- `PATCH /api/experimental/config` takes `permission_mode`, written to your own global config; `null` removes it
+  (`server/test/config-permission-mode.test.ts`).
+
+`@orbit/core` code: `PermissionMode.Service.select` takes `allowBypass` and `expected`, and fails with the new
+`PermissionMode.ConflictError` and `PermissionMode.BypassInUseError`; `Permission.ModeState` has the two new lists.
+
+**Affects:** clients and SDK callers that manage the permission mode, and code built on `@orbit/core`.
+
+**What to do:** Nothing. A client talking to an older server gets a 404 from these routes and should keep its own
+handling.
 
 ## Plugins and SDK
 

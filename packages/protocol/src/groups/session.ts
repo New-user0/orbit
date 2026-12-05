@@ -33,6 +33,8 @@ import {
   InvalidRequestError,
   MainSessionOnlyError,
   MessageNotFoundError,
+  PermissionModeForbiddenError,
+  PermissionModeUnavailableError,
   RewindFilesError,
   ServiceUnavailableError,
   SessionBusyError,
@@ -236,17 +238,86 @@ export const makeSessionGroup = <
           location: Location.PublicRef.pipe(Schema.optional),
           metadata: Session.Metadata.pipe(Schema.optional),
           permissions: Permission.Ruleset.pipe(Schema.optional),
+          permission_mode: Permission.Mode.pipe(Schema.optional).annotate({
+            description:
+              "The permission mode the session starts in. Without it, the configured permission_mode, else default.",
+          }),
+          allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
+            description:
+              "Make the bypass permission mode available to the session without starting in it. Starting in bypass makes it available too.",
+          }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [SessionNotFoundError, UntrustedFolderError],
+        error: [
+          SessionNotFoundError,
+          UntrustedFolderError,
+          InvalidRequestError,
+          PermissionModeForbiddenError,
+          PermissionModeUnavailableError,
+        ],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",
           summary: "Create session",
           description:
-            "Create a session at the requested location. A parentID creates a linked child session at its parent's location.",
+            "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
         }),
       ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.permissionMode.get", "/api/session/:sessionID/permission-mode", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Permission.ModeState }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.permissionMode.get",
+            summary: "Get permission mode",
+            description:
+              "Read the permission mode in force for a session, which is its top-level session's (root), with the modes a selection would accept now and why each other one would be refused.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.permissionMode.set", "/api/session/:sessionID/permission-mode", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          mode: Permission.Mode,
+          allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
+            description:
+              "Make bypass available to the session (true) or take it away (false) with this selection. Taking it away while selecting bypass is refused (400, kind bypass_in_use).",
+          }),
+          expected: Permission.Mode.pipe(Schema.optional).annotate({
+            description:
+              "The mode this selection replaces. When the session is in another one, nothing changes and the answer is 409.",
+          }),
+          scope: Schema.Literal("run")
+            .pipe(Schema.optional)
+            .annotate({
+              description:
+                "run: the server undoes this selection when the session's busy period that follows it ends, or when the server next starts.",
+            }),
+        }),
+        success: Schema.Struct({ data: Permission.ModeState }),
+        error: [
+          SessionNotFoundError,
+          InvalidRequestError,
+          ConflictError,
+          PermissionModeForbiddenError,
+          PermissionModeUnavailableError,
+        ],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.permissionMode.set",
+            summary: "Set permission mode",
+            description:
+              "Select the permission mode of a top-level session and answer with its state after the selection. Selecting the mode it is in changes nothing. A subagent session follows its top-level session and is refused (400, kind child_session). A mode that cannot be used changes nothing: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.post("session.import", "/api/experimental/session/import", {
