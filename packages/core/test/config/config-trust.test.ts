@@ -29,7 +29,7 @@ import { grantFolder } from "../fixture/grant"
 import { location } from "../fixture/location"
 import { canMapDrive, mapDrive } from "../fixture/mapped-drive"
 import { recordedFileSystem, sharesTouched } from "../fixture/recorded-fs"
-import { shortName } from "../fixture/short-name"
+import { shortPath } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -650,13 +650,18 @@ describe("Config under workspace trust", () => {
 
 // Class 4 spellings of the project's own file that are not its lexical path: the 8.3 short name (Windows) and a link.
 // Each must still count as the file discovery loaded. The short folder is the CLI end-to-end row.
-const shortOf = async (target: string) =>
-  path.join(path.dirname(target), (await shortName(path.dirname(target), path.basename(target))) ?? path.basename(target))
+// A lookup with no answer fails the file: as an explicit file, "" loads nothing, so that row would pass without deciding
+// anything.
+const shortOf = (target: string) => {
+  const short = shortPath(target)
+  if (short === undefined) throw new Error(`no short form of ${target}`)
+  return short
+}
 // Decided once at load, so a row that cannot run is reported as skipped and not as a pass.
 const probe = nodeFs.mkdtempSync(path.join(os.tmpdir(), "orbit-probe-"))
 const probeFile = path.join(probe, "a-long-file-name-for-probe.json")
 nodeFs.writeFileSync(probeFile, "{}")
-const hasShortNames = process.platform === "win32" && (await shortOf(probeFile)) !== probeFile
+const hasShortNames = process.platform === "win32" && shortOf(probeFile) !== probeFile
 const hasLinks = (() => {
   try {
     nodeFs.symlinkSync(probeFile, path.join(probe, "link.json"))
@@ -708,7 +713,7 @@ describe("Config explicit file", () => {
           const project = path.join(folders.repo, "orbit.json")
           const link = path.join(folders.work, "link.json")
           if (kind === "link") yield* Effect.promise(() => fs.symlink(project, link))
-          const file = kind === "file" ? yield* Effect.promise(() => shortOf(project)) : link
+          const file = kind === "file" ? shortOf(project) : link
           yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const entries = yield* config.entries()

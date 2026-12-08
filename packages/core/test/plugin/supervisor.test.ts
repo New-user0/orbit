@@ -525,10 +525,12 @@ describe("PluginSupervisor", () => {
         if (process.platform !== "win32") return
         const tmp = (yield* tmpdirScoped()).path
         const long = yield* plugin(tmp, "longpluginname", "corp.long")
-        const name = yield* Effect.promise(() => shortName(tmp, "longpluginname"))
+        const name = shortName(tmp, "longpluginname")
         // The volume may not create short names; the row then has nothing to spell.
         if (name === undefined) return
         const short = path.join(tmp, name)
+        // A spelling that is the long path itself would decide nothing.
+        expect(short.toLowerCase()).not.toBe(long.toLowerCase())
         const add = { type: "add" as const, target: short, options: {} }
         const blocked = yield* inventory({ plugins: { block: [long] } }, [add])
         expect(failedTargets(blocked)).toEqual([short])
