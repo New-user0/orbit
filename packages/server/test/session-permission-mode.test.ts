@@ -864,6 +864,37 @@ for (const scoped of [true, false])
     })
   })
 
+// T13, the other way of `PermissionMode.Inputs.allowBypass`'s list: the undo puts bypass availability back as it was
+// before the run, so a run-scoped `allow_bypass: false` over a session given bypass at creation takes it away only for
+// the busy period. The control, without the scope, keeps it taken away. Mutation: write `allow_bypass: false` in the
+// undo (mode.ts `undoHeld`), and the scoped row still reads false after the busy period.
+for (const scoped of [true, false])
+  test(`a run-scoped selection is reverted by the server: allow_bypass false over a session given bypass, ${scoped ? "scope run gives it back" : "control, without scope it stays taken away"}`, async () => {
+    await withServer({}, {}, async (server) => {
+      const sessionID = await createSession(server, { allow_bypass: true })
+      const set = await selectMode(server, sessionID, {
+        mode: "default",
+        allow_bypass: false,
+        ...(scoped ? { scope: "run" } : {}),
+      })
+      expect(set.status).toBe(200)
+      const release = deferred()
+      await Effect.runPromise(server.llm.push(held(release, TestLLM.text("Done.", "text-held"))))
+      await prompt(server, sessionID, "work")
+      await Effect.runPromise(server.llm.wait(1))
+      const during = (await modeOf(server, sessionID)).body.data
+      expect(during).toMatchObject({ mode: "default", allow_bypass: false })
+      expect(during?.available).not.toContain("bypass")
+      open(release)
+      await idle(server, sessionID)
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({
+        mode: "default",
+        allow_bypass: scoped,
+        available: scoped ? expect.arrayContaining(["bypass"]) : expect.not.arrayContaining(["bypass"]),
+      })
+    })
+  })
+
 // T13's restart row (spec §2a.3): the server stops in the middle of the busy period that a run's selection began, with a
 // second prompt queued. The next server undoes the selection at startup recovery, before it resumes the execution, so
 // every model request it makes runs in the restored mode, and no prompt gets a notice.

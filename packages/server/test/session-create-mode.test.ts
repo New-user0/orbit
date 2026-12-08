@@ -1,7 +1,8 @@
 // clients-ux-18, creating a session in a mode (spec §2a.2): `session.create` takes `permission_mode` and `allow_bypass`,
 // and an unavailable mode fails the create before any row or event exists, with the typed 403 or 400 every client reads
 // (classes 12 and 13). Bypass availability comes only from the ways `PermissionMode.Inputs.allowBypass` lists, none of
-// them a config key an untrusted folder could supply (class 8). Every row drives the real routes of the real server.
+// them a config key an untrusted folder could supply (class 8); this file pins those of a create and a selection. Every
+// row drives the real routes of the real server.
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
@@ -129,9 +130,9 @@ test("a configured bypass with allow_bypass false starts the session in default"
 
 // T8: keys under the plan's `session.*` names reach nothing: `session.allow_bypass` gives no bypass and
 // `session.permission_mode` picks no starting mode, whatever the config loader does with the unknown keys. Bypass comes
-// only from the ways `PermissionMode.Inputs.allowBypass` lists: `allow_bypass` at create or with a selection, a create
-// in bypass, or the starting `permission_mode` key, which permissions-5b withholds from an untrusted folder. The table
-// below pins each of them.
+// only from the ways `PermissionMode.Inputs.allowBypass` lists. At a create or a selection those are `allow_bypass`, a
+// create in bypass, or the starting `permission_mode` key, which permissions-5b withholds from an untrusted folder; the
+// table below pins each of them. The run's undo and an import are the list's other ways, pinned where they live.
 const keys = { session: { allow_bypass: true, permission_mode: "bypass" } }
 
 test("no config key sets allow_bypass", async () => {

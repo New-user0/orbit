@@ -2814,15 +2814,19 @@ runs" is a permission.
   `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
   in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
   is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
-  session's mode at each check (`packages/core/test/permission/mode.test.ts`). Bypass becomes available to a session in
-  three ways, each only while the server's environment and policy allow bypass: the `allow_bypass` field of `POST
-  /api/session` or of `POST /api/session/:sessionID/permission-mode`, a create that starts in bypass, or a configured
-  starting `permission_mode: bypass` in the person's own config or a trusted project's. A selection with `allow_bypass:
-  false`, or the undo of a run's selection that gave it, takes it away. `PermissionMode.Inputs.allowBypass` in
-  `packages/core/src/permission/mode.ts` keeps this list. Each way in, the take-away by a selection, and each way that
-  gives nothing (a plain create, the `session.*` keys, an untrusted folder, policy) is a row of "bypass availability
-  comes from these ways and no other" in `packages/server/test/session-create-mode.test.ts`; the run's undo is pinned by
-  "a run-scoped selection is reverted by the server" in `packages/server/test/session-permission-mode.test.ts`. Being
+  session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
+  `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
+  holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
+  /api/session` or of `POST /api/session/:sessionID/permission-mode`, by a create that starts in bypass, and by a
+  configured starting `permission_mode: bypass` in the person's own config or a trusted project's, at a create or at
+  an import, which never reads the file's own `allowBypass`. A selection with `allow_bypass: false` takes it away. The
+  undo of a run's selection puts it back as it was before the run, so it takes away bypass the run gave and gives back
+  bypass the run took away. A fork starts without it. Each way in at a create or a selection, the take-away by a
+  selection, and each way that gives nothing (a plain create, the `session.*` keys, an untrusted folder, policy) is a
+  row of "bypass availability comes from these ways and no other" in
+  `packages/server/test/session-create-mode.test.ts`; the run's undo, both ways, is pinned by "a run-scoped selection is
+  reverted by the server" in `packages/server/test/session-permission-mode.test.ts`, and the import by
+  "SessionTransfer.import: the mode it starts in" in `packages/core/test/session-transfer.test.ts`. Being
   the starting mode, `permission_mode` is `withhold("permissions")`, so an untrusted folder's bypass gives neither the mode nor
   its availability (`mode-trust.test.ts` above). A create with `allow_bypass: false` keeps a configured bypass from
   applying, and the session starts in default ("a configured bypass with allow_bypass false starts the session in

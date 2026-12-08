@@ -3667,10 +3667,14 @@ A client reads and sets a session's permission mode through the server (`server/
   400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it is
   the answer even where policy also turns bypass off (`sdk/test/permission-mode.test.ts`). With `parentID`, either field
   is a 400 with `kind: "child_session"`. Bypass becomes available through `allow_bypass` (at create or set), a create in
-  bypass, or a configured starting `permission_mode: bypass`: your own config or a trusted project's, never an untrusted
-  folder's (`core/test/permission/mode-trust.test.ts`). Each gives it only while the server's environment and policy
-  allow bypass, and a selection with `allow_bypass: false` or the undo of a run's selection takes it away ("bypass
-  availability comes from these ways and no other" in `server/test/session-create-mode.test.ts`). A create with
+  bypass, or a configured starting `permission_mode: bypass` at a create or an import: your own config or a trusted
+  project's, never an untrusted folder's (`core/test/permission/mode-trust.test.ts`), and never the imported file's own
+  `allowBypass` (`core/test/session-transfer.test.ts`). Each gives it only while the server's environment and policy
+  allow bypass, and a selection with `allow_bypass: false` takes it away ("bypass availability comes from these ways and
+  no other" in `server/test/session-create-mode.test.ts`). The undo of a run's selection puts it back as it was before
+  the run, so it gives back bypass that a run-scoped `allow_bypass: false` took away ("a run-scoped selection is
+  reverted by the server" in `server/test/session-permission-mode.test.ts`). `PermissionMode.Inputs.allowBypass` keeps
+  the full list. A create with
   `allow_bypass: false` starts a configured bypass in default instead. Keys named `session.allow_bypass` or
   `session.permission_mode` reach nothing.
 - A mode that cannot be used is refused with one of two tagged errors, each with `mode`, `reason` and `message`: 403

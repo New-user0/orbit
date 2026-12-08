@@ -89,10 +89,15 @@ export interface Inputs {
    * server's environment and policy allow bypass, it is given by `allow_bypass: true` at create, by a create in bypass,
    * by a configured starting `permission_mode: bypass` (the person's own config or a trusted project's; an untrusted
    * folder's is withheld) at a create that does not say `allow_bypass: false`, and by `allow_bypass: true` with a
-   * selection. It is taken away by a selection with `allow_bypass: false` and by the undo of a run's selection that
-   * gave it. Nothing else gives it: no config key names it, and a fork or an import starts without it. Every way but
-   * the run's undo, the fork and the import is a row of "bypass availability comes from these ways and no other" in
-   * `packages/server/test/session-create-mode.test.ts`.
+   * selection. It is taken away by a selection with `allow_bypass: false`. The undo of a run's selection puts it back as
+   * it was before the run, again only while the environment and policy allow bypass: it takes away bypass the run's
+   * selection gave and gives back bypass the run's selection took away. An import starts as a create that requests no
+   * mode: a configured starting bypass gives it, and the file's own `allowBypass` is never read. A fork starts without
+   * it. Nothing else gives it: no config key names it. Every way but the run's undo, the import and the fork is a row of
+   * "bypass availability comes from these ways and no other" in `packages/server/test/session-create-mode.test.ts`; the
+   * run's undo is T13 in `packages/server/test/session-permission-mode.test.ts`, the import "SessionTransfer.import: the
+   * mode it starts in" in `packages/core/test/session-transfer.test.ts`, and the fork "a fork starts in default" in
+   * `packages/core/test/permission/mode.test.ts`.
    */
   readonly allowBypass: boolean
 }
