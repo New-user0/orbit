@@ -143,12 +143,12 @@ export class ConflictError extends Schema.TaggedError<ConflictError>()("Permissi
   }
 }
 
-/** A selection that would keep the session in bypass while taking bypass away from it. */
+/** A selection, or a create, that would leave the session in bypass while taking bypass away from it. */
 export class BypassInUseError extends Schema.TaggedError<BypassInUseError>()("PermissionMode.BypassInUseError", {
   sessionID: SessionSchema.ID,
 }) {
   override get message() {
-    return `Session ${this.sessionID} cannot stay in the bypass permission mode without bypass being available to it`
+    return `Session ${this.sessionID} cannot be in the bypass permission mode with allow_bypass false`
   }
 }
 

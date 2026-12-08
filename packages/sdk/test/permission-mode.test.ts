@@ -84,3 +84,41 @@ test("the effect host's sessions.permissionMode sets the mode and fails a refusa
     expect(refused).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "auto", reason: "unsupported" })
   }).pipe(Effect.scoped, Effect.runPromise)
 }, 30_000)
+
+// Class 12: bypass with `allow_bypass: false` is one refusal in core, made before availability, so each host gives it
+// for the same reason even where the managed switch also turns bypass off. The promise host creates through the
+// `session.create` route, which answers 400 `bypass_in_use`; the effect host creates through core, past that route, and
+// fails `PermissionMode.BypassInUseError` with the same text. Neither creates a session. Mutation: drop the check in core
+// `Session.create`, and the effect host fails `PermissionMode.UnavailableError` `managed` while the route answers 403.
+test("both hosts refuse a create in bypass with allow_bypass false as bypass_in_use", async () => {
+  await using tmp = await tmpdir("orbit-sdk-mode-in-use-")
+  const setup = await files(tmp.path, { disable_bypass_permissions: true })
+  const text = /^Session \S+ cannot be in the bypass permission mode with allow_bypass false$/
+  {
+    await using orbit = await Orbit.create(setup.options)
+    const location = { directory: setup.project }
+    expect(
+      await rejection(orbit.sessions.create({ location, permission_mode: "bypass", allow_bypass: false })),
+    ).toMatchObject({ _tag: "InvalidRequestError", kind: "bypass_in_use", message: expect.stringMatching(text) })
+    // Control (class 14): with `allow_bypass` true the same create is refused by availability, as `managed`.
+    expect(
+      await rejection(orbit.sessions.create({ location, permission_mode: "bypass", allow_bypass: true })),
+    ).toMatchObject({ _tag: "PermissionModeForbiddenError", mode: "bypass", reason: "managed" })
+    expect((await orbit.sessions.list({})).data).toEqual([])
+  }
+  await Effect.gen(function* () {
+    const sdk = yield* Effect.promise(() => import("../src/effect"))
+    const orbit = yield* sdk.Orbit.create(setup.options)
+    const location = sdk.Location.Ref.make({ directory: sdk.AbsolutePath.make(setup.project) })
+    const refused = yield* orbit.sessions
+      .create({ location, permissionMode: "bypass", allowBypass: false })
+      .pipe(Effect.flip)
+    expect(refused).toMatchObject({ _tag: "PermissionMode.BypassInUseError" })
+    expect(refused.message).toMatch(text)
+    const given = yield* orbit.sessions
+      .create({ location, permissionMode: "bypass", allowBypass: true })
+      .pipe(Effect.flip)
+    expect(given).toMatchObject({ _tag: "PermissionMode.UnavailableError", mode: "bypass", reason: "managed" })
+    expect((yield* orbit.sessions.list({})).data).toEqual([])
+  }).pipe(Effect.scoped, Effect.runPromise)
+}, 30_000)

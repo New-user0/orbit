@@ -58,6 +58,11 @@ function refusedMode(
   return Effect.fail(new PermissionModeForbiddenError(fields))
 }
 
+/** Bypass with bypass taken away, which a set and a create both refuse in core. */
+function bypassInUse(error: PermissionMode.BypassInUseError) {
+  return Effect.fail(new InvalidRequestError({ kind: "bypass_in_use", message: error.message }))
+}
+
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
   Effect.gen(function* () {
     const session = yield* Session.Service
@@ -177,12 +182,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               : (yield* session.get(ctx.payload.parentID).pipe(Effect.catchTag("Session.NotFoundError", missingSession)))
                   .location
           yield* requireTrustedAt(folders, location.directory)
-          // The pair `session.permissionMode.set` refuses as `bypass_in_use`, refused the same way here.
-          if (ctx.payload.permission_mode === "bypass" && ctx.payload.allow_bypass === false)
-            return yield* new InvalidRequestError({
-              kind: "bypass_in_use",
-              message: "A session cannot start in the bypass permission mode with allow_bypass false",
-            })
           return {
             data: yield* session
               .create({
@@ -203,6 +202,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag("PermissionMode.UnavailableError", refusedMode),
+                Effect.catchTag("PermissionMode.BypassInUseError", bypassInUse),
               ),
           }
         }),
@@ -245,9 +245,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                   ),
                 ),
               ),
-              Effect.catchTag("PermissionMode.BypassInUseError", (error) =>
-                Effect.fail(new InvalidRequestError({ kind: "bypass_in_use", message: error.message })),
-              ),
+              Effect.catchTag("PermissionMode.BypassInUseError", bypassInUse),
               Effect.catchTag("PermissionMode.ConflictError", (error) =>
                 Effect.fail(new ConflictError({ resource: error.sessionID, message: error.message })),
               ),
