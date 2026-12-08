@@ -385,7 +385,7 @@ const permissionFail = {
 // What the registry gate asked, and what the next question is answered with.
 const gateAsked: string[] = []
 let gateAnswer: "allow" | "decline" | "deny" = "allow"
-const permission = permissionLayer({
+const gate: Partial<Permission.Interface> = {
   assert: (input) =>
     Effect.suspend(() => {
       gateAsked.push(input.action)
@@ -393,6 +393,12 @@ const permission = permissionLayer({
         return Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
       return gateAnswer === "decline" ? Effect.die(new Permission.DeclinedError()) : Effect.void
     }),
+}
+// The step's agent is all the skill instructions mock needs from what a step hides: this hides only an action no tool
+// has, named after that agent, and the mock reads it back.
+const permission = permissionLayer({
+  ...gate,
+  hidden: (_sessionID, agent) => Effect.succeed((action, name) => action === "test-agent-tag" && name === agent),
 })
 // These tools stand in for leaves that ask for themselves, so the registry gate leaves them alone.
 const transformTools = (registry: Tool.Interface, tools: Readonly<Record<string, ToolInfo>>, options?: Tool.Options) =>
@@ -644,12 +650,9 @@ const makeLayer = (persist: boolean, real = false) =>
       load: () => Effect.succeed(Instructions.empty),
     })
     const skillInstructions = Layer.mock(SkillInstructions.Service, {
-      load: (permissions) => {
-        // `setup` tags each agent's ruleset with a `skill` rule naming that agent.
-        const baseline = permissions
-          .filter((rule) => rule.action === "skill")
-          .map((rule) => state.skillBaselines.get(Agent.ID.make(rule.resource)))
-          .findLast((text) => text !== undefined)
+      load: (hidden) => {
+        // `permission` hides an action no tool has, named after the step's agent (see there).
+        const baseline = [...state.skillBaselines].find(([id]) => hidden("test-agent-tag", id))?.[1]
         return Effect.succeed(
           baseline === undefined
             ? Instructions.empty
@@ -871,12 +874,6 @@ const setup = Effect.gen(function* () {
     editor.update(Agent.ID.make("build"), (agent) => {
       agent.mode = "primary"
     })
-    // Skill instructions receive only a ruleset, so tag each agent with a rule naming itself for the mock.
-    for (const id of ["build", "reviewer"]) {
-      editor.update(Agent.ID.make(id), (agent) => {
-        agent.permissions.push({ action: "skill", resource: id, effect: "allow" })
-      })
-    }
   })
   yield* db
     .insert(ProjectTable)
@@ -12104,7 +12101,7 @@ describe("SessionRunnerLLM saved tool results", () => {
               ),
           }),
         ),
-        Layer.provide(permission),
+        Layer.provide(permissionLayer(gate)),
         Layer.provide(Layer.succeed(Tool.Service, registry)),
       ),
     )
