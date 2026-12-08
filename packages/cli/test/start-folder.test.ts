@@ -237,8 +237,8 @@ describe("every door runs in the folder it was started in, not $PWD", () => {
   )
 })
 
-// C1b. The dev scripts run the source from packages/cli, whose bunfig.toml the source needs, and pass the folder the
-// person ran them in as ORBIT_DEV_DIRECTORY. A source run moves there before anything else; a compiled binary has the
+// C1b. The dev scripts run the source from packages/cli, whose bunfig.toml the source needs, and pass the folder Bun
+// runs them from as ORBIT_DEV_DIRECTORY. A source run moves there before anything else; a compiled binary has the
 // build's constants defined, and ignores the variable. `orb trust` with no folder reports the folder it works in.
 describe("the dev folder variable is honoured only in a source run", () => {
   test("a source run started in packages/cli with ORBIT_DEV_DIRECTORY works in that folder", async () => {
@@ -257,6 +257,35 @@ describe("the dev folder variable is honoured only in a source run", () => {
     // The private server it starts works in D too, yet takes neither D's bunfig.toml nor a package D lacks: the source's
     // own preload is named by its path, and the folder's preload never runs.
     expect(await Bun.file(marker).exists()).toBe(false)
+  }, 300_000)
+
+  // The root `dev` script, as a person runs it from PowerShell or cmd, where no `sh` is on PATH: Bun's own script shell
+  // sets the variable, and the source works in the folder the script was run from (Bun runs a script from the folder of
+  // its package.json). PATH holds only Bun's folder, so a script that needs any other program fails here. `orb trust`
+  // names a folder that is not there by the path it resolved it to, which says where the source worked.
+  test("the root dev script needs only Bun and runs the source in the repository root", async () => {
+    const root = path.resolve(import.meta.dir, "..", "..", "..")
+    const env = Object.fromEntries(
+      Object.entries(sourceEnv(home, { PWD: undefined })).filter(([key]) => key.toUpperCase() !== "PATH"),
+    )
+    const result = await startSlot(() =>
+      ended(
+        Bun.spawn([process.execPath, "run", "dev", "trust", "--standalone", "no-such-folder"], {
+          cwd: root,
+          env: { ...env, PATH: path.dirname(process.execPath) },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+        "bun run dev trust",
+        240_000,
+      ),
+    )
+    // Bun adds its own line for the script's exit code after what the source printed.
+    expect({ code: result.code, stderr: result.stderr.split(/\r?\n/).filter((line) => line.startsWith("Not a")) }).toEqual({
+      code: 1,
+      stderr: [`Not a folder: ${path.join(root, "no-such-folder")}`],
+    })
   }, 300_000)
 
   test("a run with the build's constants defined ignores ORBIT_DEV_DIRECTORY", async () => {

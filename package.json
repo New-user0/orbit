@@ -7,7 +7,7 @@
   "type": "module",
   "packageManager": "bun@1.4.5",
   "scripts": {
-    "dev": "sh -c 'ORBIT_DEV_DIRECTORY=\"$PWD\" exec bun run --cwd packages/cli src/index.ts \"$@\"' --",
+    "dev": "ORBIT_DEV_DIRECTORY=\"$PWD\" bun run --cwd packages/cli src/index.ts",
     "dev:live": "sh -c 'ORBIT_TUI_CHANNEL=dev ORBIT_PASSWORD=\"$(orb service get password)\" exec bun run dev \"$@\" --server \"$(orb service status)\"' --",
     "dev:vite": "bun run --cwd packages/cli --conditions=browser dev/vite.ts",
     "dev:vite:live": "sh -c 'ORBIT_TUI_CHANNEL=dev ORBIT_PASSWORD=\"$(orb service get password)\" exec bun run dev:vite \"$@\" --server \"$(orb service status)\"' --",

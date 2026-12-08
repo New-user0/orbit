@@ -24,7 +24,8 @@ import { ProgramLookup } from "@orbit/util/program-lookup"
 ProgramLookup.install()
 
 // Every command works in the folder its process was started in. The dev scripts can only run the source from
-// packages/cli, whose bunfig.toml it needs, so they name the folder the person ran them in here instead. Only a source
+// packages/cli, whose bunfig.toml it needs, so they name the folder Bun runs them from (the repository root) here
+// instead. Only a source
 // run reads it: a built binary, which has the build's constants, ignores it. It is taken out of the environment, so
 // nothing this process starts reads it again.
 if (ORBIT_SOURCE && process.env.ORBIT_DEV_DIRECTORY) {
