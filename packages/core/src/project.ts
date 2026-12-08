@@ -1,9 +1,8 @@
 export * as Project from "./project.js"
 
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm"
-import { realpathSync } from "fs"
 import path from "path"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { Bus } from "./bus.js"
@@ -154,18 +153,40 @@ const layer = Layer.effect(
       // repository, which a real path answers with one call.
       const reads: LinkShare.Reads = new Map()
       const reals = new Map<string, string | undefined>()
+      // For a real path that names a part that is not there, the deepest part of it that is.
+      const anchors = new Map<string, string>()
+      // The real path of `file`, spelled as the disk names it (case, 8.3 short names), as `GitLayout` spells a working
+      // tree. For a part that is not there, or a name the disk refuses (one line in the log), it is the real path of the
+      // deepest part that is, a link that leads nowhere followed to where it leads, with the rest of the path after it.
+      const settle = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> =>
+        fs.realPath(file).pipe(
+          Effect.map((real) => ({ real: FSUtil.normalizePath(real), there: FSUtil.normalizePath(real) })),
+          Effect.catchReason("PlatformError", "NotFound", () => beyond(file, depth)),
+          Effect.catch((cause) =>
+            Effect.logWarning("placing a recorded folder by the nearest folder that is there", {
+              folder: path.dirname(file),
+              cause: String(cause),
+            }).pipe(Effect.andThen(beyond(file, depth))),
+          ),
+        )
+      const beyond = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> =>
+        Effect.gen(function* () {
+          const target = depth < LinkShare.LIMIT ? yield* fs.readLink(file).pipe(Effect.option) : Option.none()
+          if (Option.isSome(target)) return yield* settle(path.resolve(path.dirname(file), target.value), depth + 1)
+          const parent = path.dirname(file)
+          if (parent === file) return { real: file, there: file }
+          const above = yield* settle(parent, depth)
+          return { real: path.join(above.real, path.basename(file)), there: above.there }
+        })
       const realOf = Effect.fnUntraced(function* (directory: string) {
         if (reals.has(directory)) return reals.get(directory)
-        // A stored folder can be on a share (one imported from elsewhere), which is not read, so its sessions stay where
-        // they are. The real path is the one the system gives, spelled as the disk names it (case, 8.3 short names), as
-        // `GitLayout` spells a working tree; a folder that is gone, or whose name the disk refuses, keeps its path, as
-        // `fs.resolve` does, and `home` then answers for it as for any path.
+        // A stored folder can be on a share (one imported from elsewhere), which is never read, so its sessions stay where
+        // they are.
         const resolved = path.resolve(directory)
-        const real = (yield* LinkShare.blocked(fs, resolved, reads))
-          ? undefined
-          : yield* Effect.try(() => realpathSync.native(resolved)).pipe(Effect.orElseSucceed(() => resolved))
-        reals.set(directory, real)
-        return real
+        const settled = (yield* LinkShare.blocked(fs, resolved, reads)) ? undefined : yield* settle(resolved, 0)
+        reals.set(directory, settled?.real)
+        if (settled && settled.there !== settled.real) anchors.set(settled.real, settled.there)
+        return settled?.real
       })
       const homes = new Map<string, Home | undefined>()
       const homeOf = Effect.fnUntraced(function* (real: string) {
@@ -173,6 +194,13 @@ const layer = Layer.effect(
         const found = yield* home(real)
         homes.set(real, found)
         return found
+      })
+      // The working tree of a stored folder: the one `home` finds from its real path, else, for a folder that is gone or
+      // whose name the disk refuses, the one found from the deepest part of it that is there, as for a missing folder.
+      const placed = Effect.fnUntraced(function* (real: string) {
+        const found = yield* homeOf(real)
+        const there = anchors.get(real)
+        return found ?? (there === undefined ? undefined : yield* homeOf(there))
       })
       const repository = (found: Home | undefined) => found?.common ?? found?.real
       const own = repository(yield* homeOf((yield* realOf(project.directory)) ?? project.directory))
@@ -183,12 +211,16 @@ const layer = Layer.effect(
       const rows = yield* Effect.forEach(
         [
           ...(yield* db
-            .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree })
+            .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree, time: ProjectTable.time_created })
             .from(ProjectTable)
             .all()
             .pipe(Effect.orDie)),
           ...(yield* db
-            .select({ projectID: WorktreeTable.project_id, directory: WorktreeTable.directory })
+            .select({
+              projectID: WorktreeTable.project_id,
+              directory: WorktreeTable.directory,
+              time: WorktreeTable.time_created,
+            })
             .from(WorktreeTable)
             .all()
             .pipe(Effect.orDie)),
@@ -219,7 +251,7 @@ const layer = Layer.effect(
       // Whether a folder lies in a working tree of this repository, by the rule `resolve` names a folder's repository by.
       const inside = Effect.fnUntraced(function* (real: string | undefined) {
         if (real === undefined || !roots.some((root) => FSUtil.contains(root, real))) return undefined
-        const found = yield* homeOf(real)
+        const found = yield* placed(real)
         return found !== undefined && ours(found) ? found : undefined
       })
       const earlier = [
@@ -245,15 +277,29 @@ const layer = Layer.effect(
             return { ...session, real, found: yield* inside(real) }
           }),
       )
-      // Memory notes come along only from a name that no other repository uses now: a stored row or a session of it in a
-      // folder of another repository keeps them where that repository reads them (§2a step 5).
-      const elsewhere = yield* Effect.filter(
-        [...rows, ...sessions].flatMap((entry) =>
-          entry.projectID === project.previous && entry.real !== undefined ? [entry.real] : [],
-        ),
-        (real) => homeOf(real).pipe(Effect.map((found) => found !== undefined && !ours(found))),
+      // Memory notes come along from the folder's own earlier name (§2a step 5): the name `resolve` gives, else the ID of
+      // the folder's latest stored row under another name (a first commit, an old remote, a row trust made), and only
+      // while no other repository uses it: a stored row or a session of it in a folder of another repository keeps the
+      // notes where that repository reads them. Notes under the folder's path come along by that path anyway
+      // (`MemoryInstructions`), so another name comes first.
+      const latest = (id: ID) => Math.max(...rows.flatMap((row) => (row.projectID === id ? [row.time] : [])))
+      const candidates = [
+        ...new Set([
+          project.previous,
+          ...[...named].toSorted((a, b) => latest(b) - latest(a)),
+          ...(project.earlier ?? []),
+        ]),
+      ].filter((id): id is ID => id !== undefined && id !== project.id && id !== ID.global)
+      const lone = yield* Effect.filter(candidates, (id) =>
+        Effect.filter(
+          [...rows, ...sessions].flatMap((entry) =>
+            entry.projectID === id && entry.real !== undefined ? [entry.real] : [],
+          ),
+          (real) => placed(real).pipe(Effect.map((found) => found !== undefined && !ours(found))),
+        ).pipe(Effect.map((elsewhere) => elsewhere.length === 0)),
       )
-      const carried = elsewhere.length > 0 ? undefined : project.previous
+      const paths = [project.directory, project.canonical].map((folder) => ID.make(Hash.fast(`directory:${folder}`)))
+      const carried = lone.find((id) => !paths.includes(id)) ?? lone[0]
       const moving = sessions.flatMap((session) =>
         session.found && session.real !== undefined
           ? [{ id: session.id, real: session.real, tree: session.found.real }]
@@ -634,23 +680,17 @@ const layer = Layer.effect(
         // remote), so a remote added, added back or replaced moves them too. Each move takes only the sessions of this
         // folder's own repository, so another clone that shares a remote's ID keeps its own, beside this folder or inside
         // it. A shipped `.git/orbit` names the ID but does not drop the sessions made before trust.
-        // `previous` also takes the folder's memory notes along (`Location.previousProjectID`), so it is never the stored row
-        // trust made (`preferred`), which names the folder while its config names no remote: it is the remote that config
-        // names when git rewrites the URL, the row from before trust, or the folder's path. The stored row can be the project
-        // of every clone of a remote, or of the repository that was at this path before, whose other clones still read their
-        // notes under it: only the sessions inside this folder leave it, through `earlier`. `persist` drops `previous` too
-        // when another repository still uses it, as another clone of a written remote does.
-        const sole = [before?.remote ?? before?.pretrust ?? before?.own, before?.pretrust]
+        // `previous` also takes the folder's memory notes along (`Location.previousProjectID`); `persist` chooses it from these
+        // names and the folder's stored rows, and takes one only while no other repository uses it.
         const [moved, ...also] = yield* Effect.filter(
-          [...new Set([...sole, before?.id])].filter(
+          [...new Set([before?.remote ?? before?.pretrust ?? before?.own, before?.pretrust, before?.id])].filter(
             (candidate): candidate is ID => candidate !== undefined && candidate !== named,
           ),
           known,
         )
-        const solely = moved !== undefined && sole.includes(moved)
         return yield* persist({
-          previous: solely ? moved : cachedID,
-          earlier: solely ? also : [moved, ...also].filter((candidate) => candidate !== undefined),
+          previous: moved ?? cachedID,
+          earlier: also,
           id: named,
           directory: repo.worktree,
           canonical,

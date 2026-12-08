@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Logger } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -24,6 +24,8 @@ import { git, repository } from "./fixture/git"
 import { tempGlobalLayer } from "./fixture/global"
 import { removeTree } from "./fixture/remove-tree"
 import { shortName } from "./fixture/short-name"
+import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
+import { FSUtil } from "@orbit/util/fs-util"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -382,11 +384,11 @@ describe("sessions under a reused stored row follow the grant", () => {
 
           if (row.moves) expect(after.id).not.toBe(before.id)
           if (row.moves) expect([after.previous, ...(after.earlier ?? [])]).toContain(before.id)
-          if (!row.moves) expect(after.previous).toBeUndefined()
-          // `previous` takes the folder's memory notes along as well, so it is the earlier name only when that name was the
-          // folder's own path; a stored row trust made can be the project of another clone, and only sessions leave it.
-          if (row.before === "path") expect(after.previous).toBe(before.id)
-          if (row.before !== "path") expect(after.previous).not.toBe(before.id)
+          // `previous` takes the folder's memory notes along as well (§2a step 5): it is the name the folder had, a path, a
+          // first commit, an old remote or a row trust made, unless another clone still uses it, whose notes stay. A folder
+          // that kept its name has the row it had before its last change, if any, as `previous`.
+          if (row.moves) expect(after.previous).toBe(made.bystander ? undefined : before.id)
+          if (!row.moves) expect(after.previous).toBe(made.stored)
           expect(session?.project_id).toBe(row.moves ? after.id : before.id)
           expect(bystander?.project_id).toBe(made.bystander)
         }),
@@ -778,6 +780,8 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
     events?: number
     // The session's folder relative to the working tree's real path, once it has moved.
     path?: string
+    // How many lines the last resolve logs about a recorded folder it places by the nearest folder that is there.
+    logged?: number
   }> = [
     {
       name: "stays trusted, second cycle: the remote was removed, added back and removed again",
@@ -815,8 +819,9 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       moves: true,
     },
     {
-      // A session row can name a folder the disk refuses (one imported from elsewhere): its real path cannot be read (a
-      // name too long on every platform), so it belongs to no repository by §2a and stays, and the resolve does not fail.
+      // A session row can name a folder the disk refuses (one imported from elsewhere): looking for a repository from it
+      // fails with a name too long on every platform, so it is placed as a missing folder is, by the deepest part of it that
+      // is there, with one log line, and the resolve does not fail.
       name: "stays trusted, second cycle: a session in a folder whose name the disk refuses",
       make: (folder) =>
         Effect.gen(function* () {
@@ -829,7 +834,8 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           return { target: folder, opened: path.join(realpathSync.native(folder), "a".repeat(40_000)) }
         }),
       change: removeRemote,
-      moves: false,
+      moves: true,
+      logged: 1,
     },
     {
       name: "granted again, second cycle: the remote was removed after a grant, and trust taken back",
@@ -1136,6 +1142,50 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
       path: "packages/app",
     },
     {
+      // The folder the junction leads to was removed after the session was opened, so the junction leads nowhere: the
+      // session is placed by where the junction leads, the deepest part of that which is there and the rest after it.
+      // Mutation: placing a folder that is not there by its spelling, not by the deepest part that is, fails this row.
+      name: "stays trusted: the remote was removed, with the session opened through a junction from outside into a folder removed since",
+      make: (folder, sibling) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          const inside = path.join(realpathSync.native(folder), "packages", "app")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(inside, { recursive: true })
+            await fs.mkdir(sibling)
+            await fs.symlink(inside, path.join(sibling, "shortcut"), "junction")
+            await removeTree(inside)
+          })
+          return { target: folder, opened: path.join(realpathSync.native(sibling), "shortcut") }
+        }),
+      change: removeRemote,
+      moves: true,
+      path: "packages/app",
+    },
+    {
+      // The junction leads to a folder that is there, and the session's own folder below it was removed since: the part
+      // that is there is placed by where the junction leads, and the rest of the path follows it. Mutation: keeping the
+      // spelled path above a part that is not there fails this row.
+      name: "stays trusted: the remote was removed, with the session opened through a junction from outside into a subfolder removed since",
+      make: (folder, sibling) =>
+        Effect.gen(function* () {
+          yield* repository(folder, url)
+          yield* granted(folder)
+          const packages = path.join(realpathSync.native(folder), "packages")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(packages, "app"), { recursive: true })
+            await fs.mkdir(sibling)
+            await fs.symlink(packages, path.join(sibling, "shortcut"), "junction")
+            await removeTree(path.join(packages, "app"))
+          })
+          return { target: folder, opened: path.join(realpathSync.native(sibling), "shortcut", "app") }
+        }),
+      change: removeRemote,
+      moves: true,
+      path: "packages/app",
+    },
+    {
       name: "stays trusted: the remote was removed, with the session's folder spelled with a trailing separator",
       make: (folder) =>
         Effect.gen(function* () {
@@ -1304,7 +1354,12 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
             .run()
           yield* row.change(folder)
           const published = yield* moves
-          const after = yield* resolved(target)
+          const lines: string[] = []
+          const logger = Logger.make((entry) => {
+            const message = Array.isArray(entry.message) ? entry.message.join(" ") : String(entry.message)
+            if (message.includes("placing a recorded folder")) lines.push(message)
+          })
+          const after = yield* resolved(target).pipe(Effect.provide(Logger.layer([logger])))
           const written = (yield* moves) - published
           const session = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, id)).get()
           const bystander = yield* database.db
@@ -1318,6 +1373,7 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           expect(bystander?.project_id).toBe(made.bystander)
           expect(written).toBe(row.events ?? (row.moves ? 1 : 0))
           if (row.path !== undefined) expect(session?.path).toBe(row.path)
+          expect(lines.length).toBe(row.logged ?? 0)
         }),
       SLOW,
     )
@@ -1745,7 +1801,7 @@ describe("a session follows the working tree that resolve names its folder by", 
           yield* Effect.promise(() => Bun.write(path.join(main, ".git", "orbit"), named + "\n"))
           yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
           yield* granted(main)
-          expect(yield* resolved(main)).toMatchObject({ id: named, previous: named })
+          expect(yield* resolved(main)).toMatchObject({ id: named })
           yield* globalProject(main)
           yield* sessionIn("r9_named", named, linked)
           yield* sessionIn("r9_global", Project.ID.global, linked)
@@ -1867,4 +1923,122 @@ describe("a session follows the working tree that resolve names its folder by", 
         }),
       SLOW,
     )
+})
+
+// Class 4 and 6 (side fix round 2 after review round 10 of foundations-14 part 1): a project without version control is
+// adopted by the repository around its folder whatever case its folder was recorded in, because the two are compared as
+// real paths; and a session recorded on a share is never read when a resolve decides which working tree it belongs to,
+// and it stays. The file system records every path it is asked about. Mutations: replacing `LinkShare.blocked` by `false`
+// asks the file system for the share's real path and fails the share row; selecting the projects without version control
+// by the range of the spelled tree fails the drive and case rows on Windows.
+describe("a folder recorded under another spelling, and one on a share", () => {
+  const recorded = recordedFileSystem()
+  const watched = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]),
+      [
+        WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+        Global.node.replace(tempGlobalLayer),
+        FSUtil.node.replace(recorded.layer),
+      ],
+    ),
+  )
+  const resolved = (folder: string) =>
+    Effect.gen(function* () {
+      const project = yield* Project.Service
+      return yield* project.resolve(abs(folder))
+    })
+  const granted = (folder: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      yield* trust.grant(folder, { persist: false, via: "test" })
+    })
+  const projectOf = (id: string) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      return (yield* database.db
+        .select()
+        .from(SessionTable)
+        .where(eq(SessionTable.id, SessionID.make(id)))
+        .get())?.project_id
+    })
+
+  for (const spelling of [
+    { name: "as the disk spells it (control)", spell: (real: string) => real, adopted: true },
+    ...(process.platform === "win32"
+      ? [
+          {
+            name: "with a lower-case drive letter",
+            spell: (real: string) => real[0]!.toLowerCase() + real.slice(1),
+            adopted: true,
+          },
+        ]
+      : []),
+    // One folder on Windows, whose file system ignores case; another, which is not there, elsewhere.
+    { name: "in upper case", spell: (real: string) => real.toUpperCase(), adopted: process.platform === "win32" },
+  ])
+    watched.live(
+      `a folder without version control opened ${spelling.name}: its session ${spelling.adopted ? "is adopted by" : "stays out of"} the repository around it`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const main = path.join(root, "main")
+          const sub = path.join(main, "sub")
+          yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
+          const spelled = spelling.spell(realpathSync.native(sub))
+          const plain = (yield* resolved(spelled)).id
+          const database = yield* Database.Service
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: SessionID.make("ses_side_plain"),
+              project_id: plain,
+              directory: abs(spelled),
+              slug: "plain",
+              version: "test",
+            })
+            .run()
+          yield* repository(main)
+          yield* granted(main)
+
+          const after = yield* resolved(main)
+
+          expect(after.id).not.toBe(plain)
+          expect(yield* projectOf("ses_side_plain")).toBe(spelling.adopted ? after.id : plain)
+        }),
+      SLOW,
+    )
+
+  watched.live(
+    "a session recorded on a share is never read, and stays",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const main = path.join(root, "main")
+        yield* repository(main)
+        const pretrust = (yield* resolved(main)).id
+        const database = yield* Database.Service
+        yield* database.db
+          .insert(SessionTable)
+          .values({
+            id: SessionID.make("ses_side_share"),
+            project_id: pretrust,
+            directory: abs(
+              process.platform === "win32" ? "\\\\orbit.invalid\\share\\main" : "//orbit.invalid/share/main",
+            ),
+            slug: "share",
+            version: "test",
+          })
+          .run()
+        yield* granted(main)
+        recorded.touched.length = 0
+
+        const after = yield* resolved(main)
+
+        expect(after.id).not.toBe(pretrust)
+        expect(sharesTouched(recorded.touched)).toEqual([])
+        expect(yield* projectOf("ses_side_share")).toBe(pretrust)
+      }),
+    SLOW,
+  )
 })

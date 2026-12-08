@@ -262,7 +262,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     file names: a session moves with the working tree of its repository that resolve names its real folder by, however
     the recorded folder is spelled, and no git starts for it (class 3 and 4; the folder of a recorded session on a share
     is not read, class 6: `test/project-trust-previous.test.ts`, "a session follows the working tree that resolve names
-    its folder by" and the spelling rows of "sessions follow a folder from its earlier names on every resolve").
+    its folder by", the spelling rows of "sessions follow a folder from its earlier names on every resolve", and "a
+    folder recorded under another spelling, and one on a share", whose file system records that the share is never read).
   - Snapshot (the undo snapshot of each session step, `packages/core/src/snapshot.ts`): while the folder is not trusted it
     starts no git at all, neither in the folder nor in Orbit's own snapshot directory. `Snapshot.capture` returns no
     snapshot, so undo is unavailable for those steps as it is in a folder without git, and one log line for each Location

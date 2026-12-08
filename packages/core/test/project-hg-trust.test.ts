@@ -222,7 +222,9 @@ describe("a shipped .git/orbit", () => {
         const found = yield* git
         const projects = yield* Project.Service
         const result = yield* projects.resolve(AbsolutePath.make(found.dir))
-        expect(result.previous).toBe(Project.ID.make(other))
+        // The shipped ID names the folder; `previous` is an earlier name only, never the folder's own.
+        expect(result.id).toBe(Project.ID.make(other))
+        expect(result.previous).toBeUndefined()
       }),
     60_000,
   )
