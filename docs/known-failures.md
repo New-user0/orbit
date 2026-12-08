@@ -506,6 +506,15 @@ this section was taken on 1.4.2.
   `acp/permission-files.subprocess.test.ts` are all untrusted, so the session is refused before the model asks for the
   file and the lookup's answer is never used (a lookup naming the wrong file still passes); giving those rows a trusted
   control is a follow-up.
+- Linux compat of run 48111822785 (head 8ecf58bf): `zed.test.ts` 'reads the cursors of the focused editor in the
+  workspace that best contains the directory' and 'reads the file when the database holds no contents for the editor'
+  timed out at 5 s (7.5 and 5.7 s), where they took 25 and 14 ms in run 47406522892 and 25 and 18 ms in 47393571582.
+  The merge in that head changed nothing in `packages/compat`, `tools`, the workflow or `bun.lock`. The first row ended
+  2.5 s after its limit, which points at synchronous work holding the event loop, and the synchronous work in these rows
+  is `bun:sqlite` building the fixture database in its file: 16 and 10 statements, each its own transaction, which
+  SQLite syncs to disk by default. Linux jobs keep no runner trace, so the disk itself was not measured. The fixture now
+  builds each database in memory and writes it with one `Bun.write` (`database` and the unrelated-database row);
+  writing an empty file instead fails four rows.
 
 ## runner-c-busy
 
