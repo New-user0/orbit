@@ -239,20 +239,23 @@ jobs:
           exit 0
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4
-      # minutes while D: stayed idle (docs/known-failures.md, server-load-timeouts). Every 5 s this sampler writes the
+      # minutes while D: stayed idle (docs/known-failures.md, runner-c-busy). Every 5 s this sampler writes the
       # eight processes that read and wrote the most bytes in those 5 s, and the eight that took the most hard page
       # faults (pages read from disk, which no process's IO counts include), with their PIDs. One NtQuerySystemInformation
       # call reads every process's running totals, keyed by PID and start time. The Process performance counters cannot:
       # their name#n instances move when a process of the same name exits, and in run 47356261638 they never once named
       # a bun process. Process V2 keys by PID but took 5 to 9 s of processor time per sample. A process's IO counts every
       # read and write it asks for (files, network, devices), not the disk alone; only the kernel's disk events (ETW,
-      # recorded by wpr) give a process's disk use, at far greater cost and with a viewer to read them. It runs in the
-      # background (Start-Process), like typeperf, and appends each sample, so stopping it loses none. It starts with the
-      # job, so that its reader compiles while the job sets up (below).
+      # recorded by wpr) give a process's disk use, at far greater cost and with a viewer to read them. A rate needs a
+      # process in two samples in a row: one first seen in a sample loses what it did before it, what a process does
+      # after its last sample is lost, and a process that lives less than about 5 s never appears, so many short-lived
+      # processes are not ruled out. It runs in the background (Start-Process), like typeperf, and appends each sample,
+      # so stopping it loses none. It starts with the job, so that its reader compiles while the job sets up (below). A
+      # failure to write or start it leaves one warning and never fails the job; the steps after it then skip.
       - name: Start the process trace
         shell: pwsh
         run: |
-          @'
+          $script = @'
           Add-Type -TypeDefinition @"
           using System;
           using System.Collections.Generic;
@@ -332,10 +335,17 @@ jobs:
             } | Add-Content -Encoding ascii $out
             Start-Sleep -Seconds 5
           }
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.ps1"
-          $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
-            '-File', "`"$env:RUNNER_TEMP\trace-processes.ps1`""
-          "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV
+          '@
+          $ErrorActionPreference = 'Stop'
+          try {
+            $script | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.ps1"
+            $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
+              '-File', "`"$env:RUNNER_TEMP\trace-processes.ps1`""
+            "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV
+          } catch {
+            "::warning::The process trace did not start: $($_.Exception.Message)"
+          }
+          exit 0
       - uses: ./.github/actions/setup-bun
       # The tests compare file contents byte for byte, so checkouts keep the line endings agents wrote.
       - name: Configure git
