@@ -7,7 +7,7 @@ import { Global } from "@orbit/util/global"
 import { Effect } from "effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
-import { runProgram } from "../../core/test/fixture/run-program"
+import { shortName } from "../../core/test/fixture/short-name"
 import { canLinkFile } from "../../core/test/fixture/symlink"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -22,28 +22,13 @@ const typed = path.join(root, "typed")
 const opened = path.join(root, "opened")
 const overlays = path.join(Global.Path.state, "overlays")
 
-// The 8.3 short name of a folder (Windows), or undefined where the volume makes none.
-const shortName = async (target: string) => {
-  if (process.platform !== "win32") return undefined
-  const short = (
-    await runProgram(
-      [
-        "powershell.exe",
-        "-NoProfile",
-        "-Command",
-        "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:SHORT_OF).ShortPath",
-      ],
-      { env: { ...process.env, SHORT_OF: target } },
-    )
-  ).stdout
-    .toString()
-    .trim()
-  return short === "" || short.toLowerCase() === target.toLowerCase() ? undefined : short
-}
-
-// Decided at load so a volume without short names reports a skip and not a pass. The project folder does not exist until
-// the e2e rows' beforeAll, so the root (which does) is probed and the rest appended.
-const rootShort = await shortName(root)
+// The root spelled with its own 8.3 short name (Windows), or undefined where the volume makes none. Decided at load so a
+// volume without short names reports a skip and not a pass. The project folder does not exist until the e2e rows'
+// beforeAll, so the root (which does) is probed and the rest appended. kernel32 gives the name in this process: a
+// PowerShell asked for the short path with a COM object did not end within 60 s on a Windows runner whose system disk
+// had stalled (cli 5/6 of run 47346128474), as one did in the TUI's plugin-door row before.
+const rootShortName = shortName(path.dirname(root), path.basename(root))
+const rootShort = rootShortName === undefined ? undefined : path.join(path.dirname(root), rootShortName)
 
 // The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
 // where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.

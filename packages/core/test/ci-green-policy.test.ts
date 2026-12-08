@@ -104,10 +104,19 @@ describe("CI is green on every run", () => {
     expect(stop.if).toContain("always()")
     // A PID that ended can be reused, so the stop ends only a typeperf.
     expect(stop.run).toContain("Where-Object ProcessName -eq 'typeperf'")
+    // The processes still running and Defender's state go beside the samples, each read inside a try so that neither
+    // can fail the job (run 47346128474: C: stayed busy for four minutes and the samples could not say who kept it so).
+    expect(stop.run).toMatch(/try \{\s*Get-CimInstance Win32_Process -ErrorAction Stop[^}]*ReadTransferCount/)
+    expect(stop.run).toMatch(/try \{\s*Get-MpComputerStatus -ErrorAction Stop[^}]*RealTimeProtectionEnabled/)
+    expect(stop.run).toContain('Set-Content -Encoding utf8 "$env:RUNNER_TEMP\\trace-processes.txt"')
     const upload = steps[index("Upload the runner trace")]!
     expect(upload.uses).toStartWith("actions/upload-artifact")
     expect(upload.if).toBe("${{ failure() || cancelled() }}")
-    expect(String(upload.with?.path).split("\n")).toContain("${{ runner.temp }}/trace.csv")
+    expect(String(upload.with?.path).trim().split("\n")).toEqual([
+      "${{ runner.temp }}/trace.csv",
+      "${{ runner.temp }}/trace-processes.txt",
+      "${{ runner.temp }}/trace-processes.csv",
+    ])
     expect(upload.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
     expect(upload.with?.["retention-days"]).toBe(7)
   })
@@ -163,6 +172,51 @@ describe("CI is green on every run", () => {
     expect(upload.if).toBe("${{ failure() || cancelled() }}")
     expect(String(upload.with?.path).split("\n")).toContain("${{ runner.temp }}/trace-processes.csv")
     expect(upload.with?.["retention-days"]).toBe(7)
+  })
+
+  // In the per-process trace of run 47373225092, MpSigStub (a Defender signature update) read while C: was 0-1% idle, and
+  // Defender's engine wrote while C: moved 41-59 MB/s, about two minutes before C: was throttled for three (check.yml).
+  // Each Windows test job first turns off Defender's real-time monitoring and scheduled signature update, sets that no
+  // update starts at startup without an engine, disables and stops Windows Update, and ends a running MpSigStub. The step
+  // can never fail the job, and it does so without continue-on-error (the control above): every Defender and Windows
+  // Update command is an entry of one table whose entries are each caught and reported in one line, and the text outside
+  // the table is pinned exactly, so nothing runs there but the fixed loop, a guarded read of Defender's state, the report
+  // line and an exit with 0.
+  test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
+    }
+    const first = workflow.jobs.windows!.steps[0]!
+    expect(first.name).toBe("Turn off Defender's real-time monitoring and signature updates")
+    expect(first.shell).toBe("powershell")
+    expect(first.if).toBeUndefined()
+    const run = first.run ?? ""
+    // The table: one entry a line, a label and its commands in braces.
+    const table = run.match(/^\$parts = \[ordered\]@\{\n((?: {2}'[^'\n]+' = \{ [^\n]* \}\n)+)\}\n/m)
+    expect(table).not.toBeNull()
+    for (const part of [
+      "Set-MpPreference -DisableRealtimeMonitoring $true",
+      "Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true",
+      "Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0",
+      "Set-Service wuauserv -StartupType Disabled",
+      "Stop-Service wuauserv -Force -NoWait",
+      "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
+    ])
+      expect(table?.[1]).toContain(part)
+    // Outside the table a refusal would fail the job, so the text there is exactly the loop that runs each entry in a
+    // try, the guarded read of real-time monitoring, the report line and the exit.
+    expect(run.replace(table?.[0] ?? "", "")).toBe(
+      [
+        `$done = @(); $refused = @()`,
+        `foreach ($part in $parts.GetEnumerator()) {`,
+        `  try { $null = & $part.Value; $done += $part.Key } catch { $refused += "$($part.Key) ($($_.Exception.Message))" }`,
+        `}`,
+        `$realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }`,
+        `"Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"`,
+        `exit 0`,
+        ``,
+      ].join("\n"),
+    )
   })
 
   // The milestone pull request's head is its integration branch, so a push run there is a second run of the same commit.

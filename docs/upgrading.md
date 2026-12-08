@@ -487,9 +487,10 @@ which enforces them (see "Managed permission rules, hook limits and the bypass s
 ### Managed permission rules, hook limits and the bypass switch are enforced
 
 Managed settings now take effect. Permission checks end in a managed layer that runs in core after the plugin hooks, so
-no plugin can override it. In order of precedence: a configured deny (agent rules, session rules and every non-managed
-config) first, then the last managed rule that matches each resource, then plugin hooks, then grants and config rules,
-then the default ask. A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
+no plugin can override it. In order of precedence: a configured deny (from the agent's rules, any non-managed config
+document or the session's rules) first, then the last managed rule that matches each resource, then plugin hooks, then
+an ask that a configured rule wrote, then grants and config allows, then the default ask (see "Deny and ask rules hold
+across documents, sessions and saved approvals" under Permissions). A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
 `managed.organization` is unset); a managed `ask` downgrades a config allow, a grant or a hook allow; a managed `allow`
 upgrades only the default asks: the one no rule spoke to and every agent's built-in `external_directory` ask for a place outside the project, also when it reaches a link's folder through the real place the link leads to and your own allow or an "Always" covers that folder (`external-leads.test.ts`). It never lifts an ask that your own rule (an `external_directory` one included), an agent's built-in `.env` ask, Plan's `Bash` ask or a plugin hook gave, and never lifts a deny (a hook's included, also against a managed `ask`) or a place that a link in an untrusted folder leads out to. Managed `Read`, `Edit` and `external_directory` rules expand `~` and `$HOME` (and `~\` on Windows), and a `Read` or `Edit` rule, managed or your own (agent, user, project or session), also decides a file inside the session's folder by its absolute place, so a deny or an ask on `~/.ssh/*` holds when Orbit runs in the home folder (the rows "under the person's ... rule" in `permission.test.ts`). The same expansion now applies to user and project config rules: `~\` works on Windows, and a rule whose action is a pattern such as `*` or `Read*` gets one expanded copy for each of `Read`, `Edit` and `external_directory` that it names (Bash text is still matched as written). The rules that a
 managed `agents.<name>.permissions` gives an agent now apply to that agent too; they took effect nowhere before.
@@ -968,6 +969,35 @@ until a working directory is configured. `Agent.narrowedFolders` and `Agent.memo
 **What to do:** Nothing. To stop the folder question for a folder you work in, add it to `additional_directories` in
 your own config.
 
+### Orbit's temporary folder is named for your user on Linux and macOS
+
+On Linux and macOS, Orbit's temporary folder, which holds the sessions' scratchpads, is now `orbit-<uid>` under the
+system's temporary folder, where `<uid>` is your user ID, and Orbit creates it readable by you only. When a folder of
+yours is already there and other users may list or enter it, Orbit closes it to them when it starts and logs one warning
+that names it. Before, it was `orbit`, which every user of the machine shared. Only the system's temporary folder is
+resolved through links, so the path Orbit reports is the per-user name. When something other than your own folder
+stands at that name, such as a file, a link or another user's folder, or when the folder cannot be made, Orbit still
+starts and logs one warning that names the folder. Before, a file or a link that leads nowhere there stopped every
+`orb` command, the server and the terminal UI at startup. Orbit then keeps no scratchpad there: a session's scratchpad
+is made only when the temporary folder and its `sessions` folder are real folders, not links, and on Linux and macOS
+yours; otherwise the server logs one warning that names the folder, and the model is told of no scratchpad. When Orbit
+starts with such a temporary folder or `sessions` folder, its agents get no allow for the temporary folder or for the
+scratchpads, so a file there is asked about like any other place outside your project. A session's scratchpad is
+removed with the session only when the temporary folder, its `sessions` folder and the scratchpad itself are real
+folders, not links, and on Linux and macOS the first two are yours; otherwise the scratchpad stays and the server logs
+one warning that names the folder. The idle-session cleanup checks the temporary folder and its `sessions` folder the
+same way before it removes any scratchpad. Windows keeps `orbit` under your own temporary folder.
+
+Orbit's own allows for that folder, which let an agent reach it and edit in a session's scratchpad without a question,
+are written for the folder as it is named and no longer for wherever a link at that name leads, and a rule you write for
+the folder no longer reaches where such a link leads either. A file a client stages there with `fs.write` needs no grant
+only while the folder is a real folder and, on Linux and macOS, yours; otherwise the write is decided by the folder it
+lands in, as any other write is.
+
+**Affects:** Linux and macOS users, and scripts that look for scratchpads under `<tmp>/orbit`.
+
+**What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -1245,7 +1275,8 @@ of a team member and of a `judge`, which in a suite is the `judge` of a task. Th
 agent's own rules are added after the user's global rules, with the last match winning. A user who gave one agent wider
 rules than the rest, say `edit: allow` on one agent where the global rules say `ask`, therefore has a file that names
 it get those actions done without a question, and the run's rejection of them never comes into play. With the default
-rules every agent allows the same and nothing changes.
+rules every agent allows the same and nothing changes. (Since then an ask of the global rules holds over an agent's own
+allow; see "Deny and ask rules hold across documents, sessions and saved approvals" under Permissions.)
 
 `orb flow run`, `orb flow resume` and `orb eval` stopped for an untrusted folder only when its project config held
 something back (see "The headless commands stop in an untrusted folder, and `orb trust` trusts one" above), so a fresh
@@ -2568,6 +2599,39 @@ commands" for it. It does not say how many plugins, skills, agents, hooks or MCP
 
 **What to do:** Nothing.
 
+### A refusal for a folder other than the start folder names that folder
+
+When a headless command stops because a folder that is not the one it started in is not trusted, the advice now gives
+`orb trust` with that folder, quoted for a shell. That folder is the one of the session that `orb run --session` or
+`orb loop -s` names, or the one that `orb session import --directory` names. Before, the advice said a bare
+`orb trust`, which trusts the folder the command started in, not the one that was refused. When no quoting makes the
+folder's name safe to paste, the advice says to type `orb trust` and the folder, and prints the name only with its
+control characters written out. A refusal for the folder the command started in, even when the shell spells it with
+`.` or `..` segments, still says a bare `orb trust`. The start folder is compared as the shell spells it, with only those
+segments resolved, so a start folder reached through a link, or spelled in another letter case, may get the command that
+names the folder instead, which trusts the same folder.
+
+The refusals that every client shows for a folder the server checks now name the folder in the same way: work refused
+in a folder that is not trusted, such as a session created in or moved to another folder, a folder an editor opens
+through ACP, and the session move tool's refusal of its destination. So do the VS Code chat's notes when its folder,
+which is the editor's, is not trusted, and the refusal of a tool call that a PreToolUse hook would judge while the
+session's project folder is not trusted, which also still names `/trust` and `--trust`. Before, each said a bare
+`orb trust`, which trusts the folder your shell is in. A home directory or a filesystem root that an editor opens
+through ACP now gets the refusal that says Orbit never trusts it for good, as the server's own refusal does, instead of
+`orb trust`.
+
+A refusal from a server older than workspace trust, and the error when Orbit cannot check whether a folder is trusted,
+now write out the control and format characters of the folder's name, as the refusal of a folder that is not trusted
+already did. Under `orb run --format json`, `stream-json` or `result` and `orb eval --resume --format json` the error
+message holds the name as written out. Before, it held the name with those characters, so a program that printed the
+message passed them to the terminal.
+
+**Affects:** people who run a session from a folder other than its own, or import one into another folder, editors
+that open a folder through ACP, VS Code users with more than one folder open, clients that show the server's refusal
+text, and programs that print the error message of `orb run` or `orb eval` in a JSON format.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -2682,7 +2746,7 @@ the note on error types describes.
 
 ### Tools that do not ask for themselves are now asked about
 
-Ask and deny rules now govern a tool that does not take care of its own permission question, and nothing changes under the default rules (`* * allow`). Tools that plugins and the SDK add used to run unasked unless they asked for themselves; they now ask on their permission action (or their name), on every resource, once per call, and "always" saves `*` for that action. The same goes for Code Mode: a program that calls such a tool is asked for each call. A tool opts out by setting `options.authorizes` to `true`, or to a function of the decoded input that answers `true` (a Promise plugin's function may answer with a Promise); a function that throws, fails, rejects or answers with anything else counts as not opting out. The desktop browser tools pass the same gate on `browser`, and the browser plugin's own rules (`browser * deny` for every agent, `browser * allow` for a session it is attached to) decide, so they never prompt. Orbit's own tools that check each file, command or address (`read`, `edit`, `shell`, `webfetch`, the MCP tools and the like) and MCP tools are unchanged, and annotations from an MCP server never relax anything. Orbit's tools that never asked are now governed by rules on their own name, and ask once per call when a rule says `ask`: `memory`, `enter_worktree`, `exit_worktree`, `orbit_session_rename`, `orbit_session_move`, `orbit_models`, `task_create`, `task_update`, `task_list`, `todo`, `shell_output`, `shell_watch`, `shell_stop`, `enter_plan_mode` and `exit_plan_mode`. Under the default rules (`* * allow`) none of them asks, but an `ask` or `deny` rule, or an agent whose rules deny everything it does not name, now reaches them. The tool's name is also its action, so a tool that names a shared action, such as `edit`, `read` or `shell`, asks for the whole action, and "always" saves `<action> *`; saved rules are evaluated after the configured ones, so that saved rule outranks a configured narrower `ask` such as `read *.env ask`. Answer "once" for these tools if you want the narrower rule to keep applying.
+Ask and deny rules now govern a tool that does not take care of its own permission question, and nothing changes under the default rules (`* * allow`). Tools that plugins and the SDK add used to run unasked unless they asked for themselves; they now ask on their permission action (or their name), on every resource, once per call, and "always" saves `*` for that action. The same goes for Code Mode: a program that calls such a tool is asked for each call. A tool opts out by setting `options.authorizes` to `true`, or to a function of the decoded input that answers `true` (a Promise plugin's function may answer with a Promise); a function that throws, fails, rejects or answers with anything else counts as not opting out. The desktop browser tools pass the same gate on `browser`, and under the default rules they never prompt: a session with a desktop browser attached gets `browser * allow`, and a session with none is not offered the tools at all, which is not a rule's doing (see "Deny and ask rules hold across documents, sessions and saved approvals" under Permissions). Orbit's own tools that check each file, command or address (`read`, `edit`, `shell`, `webfetch`, the MCP tools and the like) and MCP tools are unchanged, and annotations from an MCP server never relax anything. Orbit's tools that never asked are now governed by rules on their own name, and ask once per call when a rule says `ask`: `memory`, `enter_worktree`, `exit_worktree`, `orbit_session_rename`, `orbit_session_move`, `orbit_models`, `task_create`, `task_update`, `task_list`, `todo`, `shell_output`, `shell_watch`, `shell_stop`, `enter_plan_mode` and `exit_plan_mode`. Under the default rules (`* * allow`) none of them asks, but an `ask` or `deny` rule, or an agent whose rules deny everything it does not name, now reaches them. The tool's name is also its action, so a tool that names a shared action, such as `edit`, `read` or `shell`, asks for the whole action, and "always" saves `<action> *`. That saved rule lifts only a question no rule wrote, so a configured narrower `ask` such as `read *.env ask` keeps asking (see "Deny and ask rules hold across documents, sessions and saved approvals" under Permissions).
 
 **Affects:** plugin and SDK authors whose tools did not ask, and people whose rules ask or deny for these tools: an `ask` rule now prompts, and a `deny` rule now applies. A refusal reaches clients as a `permission.rejected` error, as it does for the built-in tools.
 
@@ -3505,6 +3569,74 @@ now true only for the command lists above, and true for an in-place `sed` substi
 **What to do:** Nothing for most setups. A plugin that relied on its hook's allow to lift your own ask rule should ask
 you to remove or narrow that rule instead.
 
+### Deny and ask rules hold across documents, sessions and saved approvals
+
+Rules are no longer one list where the last match wins. Each list is decided on its own: an agent's own rules (Orbit's
+built-in ones and its `agents.<id>.permissions` entries), each config document's top-level `permissions`, the
+session's rules and your saved "Always" approvals. Inside one list the last rule that matches still decides, so a
+document can still carve out of its own deny (`Edit carve/* deny`, then `Edit carve/open.txt allow`), and an
+`agents.<id>.permissions` allow still widens that agent's own deny. Across lists, a deny from any of them denies, an
+ask that a rule wrote asks over every allow, and only the question nobody wrote is lifted by an allow from another
+list. That question is the one no rule speaks to, every agent's default question for a folder outside the project,
+and Plan's ask before each shell command, which a mode puts on that agent.
+
+Before, a later document, a session or a saved approval could lift an earlier deny or ask: a project's
+`Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
+a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
+built-in agent such as Explore denies (`permission/floor.test.ts`, "every deny and every written ask holds against what
+comes below it (F1 to F24)", "the .env ask survives read *" and "a saved always lifts only the default ask").
+
+A question that a rule wrote no longer offers "Always": an approval saved from it could never lift it. The `.env` ask
+and a configured ask such as `Bash git push * ask` therefore carry no `save`, so the terminal UI, Mini, ACP and the VS
+Code card offer no "Always" for them, and the `permission_request` line of `orb run --format stream-json` has nothing
+to save. The question for a folder outside the project still offers "Always" (`permission/always.test.ts` and the
+client rows it names).
+
+The desktop browser plugin no longer writes `browser * deny` into every agent, since under these rules an agent's deny
+would hold over the `browser * allow` an attachment gives the session. Its tools are instead offered only to a session
+with a desktop browser attached, from the step after it attaches until it ends: a session with none finds no browser
+tools in Code Mode, and its Code Mode instructions are as short as before. An attachment's allow lifts only the question
+that no rule wrote, so your own `browser` deny, and an agent that denies what it does not name, such as Explore, still
+refuse an attached session (`permission/browser.test.ts`).
+
+A plugin tool can do the same with `options.available`, a function of the session ID that is asked each time a session's
+tool list is built: only an answer of exactly `true` offers the tool to that session, and a tool that leaves it out is
+offered to every session as before (`tool-registry.test.ts`, "a tool offered only to the sessions it is available to").
+
+**Affects:** setups whose documents, session rules or saved approvals relied on a later allow to undo a deny or an ask
+of another list, and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does not
+name, such as Explore, no longer uses an attached desktop browser.
+
+**What to do:** To allow what one list denies or asks about, change that list: remove or narrow the deny or the ask in
+the document that has it, or for one agent add the allow to its `agents.<id>.permissions`.
+
+### Rules say where they came from
+
+Every permission rule that the server holds now has an optional `origin`: where it was read from (`builtin`, `agent`,
+`config` with the document's scope and path, `managed`, `session` or `saved`) and, for a rule Orbit makes for its own
+purposes, its mark (its own folders, a mode's rule, the default question, the Plan agent's folder) and the folders an
+allow Orbit writes for a folder is held to (`Agent.heldFolders`). The protocol's `Permission.Rule` has the new optional field, and an agent's rules carry
+it. The server sets it itself: every place that reads rules from outside
+(a config document, an agent file, a managed file, a session's create or update, a session file's import) drops the
+`origin` a rule brings and sets its own, and a session keeps none in what it stores
+(`permission/origin.test.ts`). Because the mark is a field and no longer the rule object, a copy of one of Orbit's
+rules keeps it (`agent.test.ts`, "each mark reads the same on a clone as on the rule it was made on").
+
+`@orbit/core` code can decide a check without asking anyone through `Permission.Service.check`, which names the stage
+that decided (`floor`, `policy`, `network`, `managed`, `explicit-ask`, `allow`, `mode`, `default`, or `closed`) and the
+rule (`permission/check.test.ts`). `allowed` is true when it allows, and `denied` when it denies by a rule, a policy or
+a managed setting, not by don't-ask's refusal.
+
+A plugin's agent `transform` gets each agent as an `EditableAgent` (`packages/plugin/src/effect/agent.ts` and
+`promise/agent.ts`): its fields stay editable, while its `permissions` list holds whole rules, read-only to the type
+checker, which a transform adds, removes or replaces and never edits in place, so each keeps the origin Orbit gave it.
+
+**Affects:** clients and SDK callers that compare rules they read back; code built on `@orbit/core`; a plugin that
+edited a field of a rule in an agent's `permissions` in place.
+
+**What to do:** Nothing, except in such a plugin: replace the rule with an edited copy instead. A client that sends
+`origin` with a rule sees it dropped.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
@@ -3872,16 +4004,20 @@ Not every request is checked. Title generation, a compaction that recovers from 
 compaction start without the check, and their spend counts at the next one. A subagent also checks the cost and
 token limits of every turn above it before each of its own steps, counting what that turn has spent so far, siblings
 included, so a subagent stops with `limit.cost` or `limit.tokens` instead of overshooting by a whole run; the parent's
-step limit counts only the parent's own responses and never stops a subagent. A response is still priced after it
-arrives, so the overshoot is at most one response. A subagent is limited by the turn that was open when its latest
+step limit counts only the parent's own responses and never stops a subagent. A response counts once the provider
+reports its usage, and a subagent that a tool call of the parent's response starts can check before that response has
+reported, so the overshoot is bounded by the parent's response in flight plus the last response of each subagent running
+beside it (`session-runner.test.ts`, "a child's limit check while the parent streams stays within the documented
+bound"). A subagent is limited by the turn that was open when its latest
 prompt was admitted, not when it was delivered, even after that turn ends: a continued subagent belongs to the turn that continues it, not the one that
 created it, and a background subagent that is still running when the turn ends, whether it succeeded, failed or hit the
 limit, stops at the same cost or token limit, counting what the turn had spent. The completion notice of a background
 subagent or a background shell job, like any other synthetic message that no prompt of the user began, wakes the Session
-into a new turn that continues the limits of the turn before it, counted from the prompt that set them. A turn that holds a
-prompt of the person's is never such a wake-up, whatever synthetic input (a plan reminder, editor context) was parked in front of it: the
-prompt's own options, or none, apply. A response is priced after it arrives, so a
-turn can also overshoot a cost or token limit by one response.
+into a new turn that continues the limits of the turn before it: its cost and tokens count from the prompt that set
+them, and its steps from its own start (see "A wake-up gets a fresh step allowance and keeps the turn's spend" below). A
+turn that holds a prompt of the person's is never such a wake-up, whatever synthetic input (a plan reminder, editor
+context) was parked in front of it: the prompt's own options, or none, apply. A response is priced after it arrives, so
+a turn can also overshoot a cost or token limit by its last response, or, while subagents run, by the bound given above.
 
 The window starts at the prompt that set the options. A queued prompt without options, or a prompt sent after the busy
 period ended, runs without limits, and a steered prompt with its own options starts a new window. A prompt sent while a
@@ -3898,7 +4034,9 @@ A cost limit never reads spend of unknown price as free, and a price of zero is 
 `limit.cost-unknown`, a refusal and not a limit that was reached, when the model has no tier-less price above zero (a
 catalog model without a price is listed as zero), and when anything in the window, the Session's own or a subagent's,
 carries tokens with a cost of zero, a finished response carries no cost or no tokens, or a response failed mid-stream
-with no cost. So a free model cannot run under a cost limit; use a step or token limit for it.
+with no cost. So a free model cannot run under a cost limit; use a step or token limit for it. This paragraph no longer
+applies: see "A model with no price is counted at the default model's rate, and a cost limit no longer refuses it"
+below.
 
 **Affects:** SDK and HTTP callers that send `turn` limits and clients that show session errors.
 
@@ -4187,7 +4325,8 @@ warning). `orb -p` has no `usage`: its result carries the flat `steps`, `cost` a
 output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted. With `--format json` and `stream-json` every `error` line of a printed run carries the same
 `subtype`. A `--max-cost` that the model's missing price cannot check fails the run with the session error type
 `limit.cost-unknown`, subtype `error`, instead of running without a bound; it is a refusal, so over ACP it fails the
-turn rather than stopping with `max_turn_requests`. Without `-p`, the interface refuses these flags like the other flags
+turn rather than stopping with `max_turn_requests` (no longer: a model with no price is now priced, see "A model with no
+price is counted at the default model's rate, and a cost limit no longer refuses it"). Without `-p`, the interface refuses these flags like the other flags
 of a printed run. If the server does not echo the limits back, because it is an older version that drops fields it does
 not know, the run first withdraws the prompt it sent from the server's inbox, then asks the server to interrupt the
 session, and fails with a version error. Withdrawing the prompt is what stops it on a session whose run has not
@@ -4515,6 +4654,187 @@ reference cap").
 
 **Affects:** callers whose schemas chain many `$defs` through `$ref`, which now get accepted answers, and anything that
 counted the "nested too deeply" failures of a rejected hand-in.
+
+**What to do:** Nothing.
+
+### A model with no price is counted at the default model's rate, and a cost limit no longer refuses it
+
+A cost limit (`--max-cost`, `turn.maxCost`) used to refuse a turn with `limit.cost-unknown` when the model had no price,
+and when anything in the turn carried tokens with a cost of zero or no tokens at all; a token limit refused with
+`limit.tokens-unknown` when a response or record reported no tokens. Both refusals are gone, so the earlier notes that
+describe them no longer apply. A model with no price is now priced at the rate of the default model (the configured
+`model`, or the first available one), or, when that has no price either or charges nothing for input and output (a free
+default model), at $5 input, $25 output, $0.50 cache read and $6.25 cache write per million tokens, so a model whose
+price is unknown never counts as free (`session-turn.test.ts`, "falls back to the fixed tier when the default model is
+free" and "a default model with an input rate alone prices a model with no price"). The price applies wherever the model is used: the turn's responses, the fallback
+model, subagents, titles, compaction, side queries and generations. A model has a price when its catalog entry gives
+one, a price of zero included: a free model counts zero. models.dev and the two live provider catalogs (Modal, and the
+one that prices by billing batch) used to list a model they give no price as free, with every rate at zero; they now
+list no price for it (`session-turn.test.ts`, "a model with zero rates (a free model) keeps its own rate" and "an open
+step with tokens from an unpriced model is counted"; `models-dev.test.ts`, "lists the catalog's price of acme-unpriced"
+and "... of acme-free"; `modal/models.test.ts`, "maps live Modal models onto catalog templates"; the billing-batch
+catalog's `models.test.ts`, "defensively syncs advertised ... models"; `session-runner.test.ts`, "runs a model with a
+catalog price of zero under a cost limit at zero"). So the model picker no longer marks a catalog model with no price
+as "Free" or sorts it first among its provider's models; a free model keeps both. A response or usage record that reported no tokens records an
+estimate of its request and of what it returned instead of zeros. Rows stored before this change count as
+what they recorded. So a run with a cost limit goes on, through a fallback switch to an unpriced model too, and stops
+with `limit.cost` when the counted spend reaches the limit; the fallback notice is published only once the limit check
+before it has passed (`session-turn.test.ts`, "an unpriced model is priced at the default model's rate" and "falls
+back to the fixed tier when ..."; `session-runner.test.ts`, "continues on an unpriced fallback under a cost limit" and
+"no fallback notice when the fallback is over the limit"; `side-query.test.ts`, "an unpriced side model records the
+default rate"; and the "... reported no usage records its estimate" rows of the side query, title, generation and
+compaction tests). The session's shown cost includes these prices (the server's `session-cost.test.ts`, "the cost route
+answers the summary and refuses an unknown session with SessionNotFoundError"). Side queries run whatever
+the turn has spent, as before, and the next check of the turn counts what they spent (`side-query.test.ts`, "a side
+query runs on a spent turn"). The two error types stay readable, for refusals stored by older versions.
+
+**Affects:** people who run with `--max-cost` or `--max-tokens`, and SDK and HTTP callers that send `turn` limits or
+handle the `limit.*` error types.
+
+**What to do:** Nothing. Give a model a price in its provider config if the default rate is far from what it costs, so
+that a cost limit stops where you expect.
+
+### A response cut off when the process stopped counts toward the turn's limits
+
+When the process stopped while a response streamed (a crash, or a service stop that kills it), the response stayed in
+the history with no end and counted as free, so the recovered turn could send one more step than its limit allowed.
+The next run of that session now ends the response before its first step and records an estimate of its request,
+priced at the model the response ran on (the turn's fallback after a switch), which the turn's cost and token limits
+count. A response whose stream had ended cleanly, when the process stopped while its tools ran, ends with no error and
+with the finish its stream ended with (`tool-calls`, `stop` or `length`), so the next request still sends its
+reasoning as it came, and it counts as a step under `--max-steps`. A response cut off at the output limit then goes on
+as its run goes on: one with no tool call is resumed, so the next request carries the note to resume it, and it counts
+as one step with its resume, unless three resumes came before it, which makes it a step and adds no note. The run
+decides this only once it has ended every response and compaction the stop cut off, its subagents' at any depth
+included, as its run counts what its subagents spent before its step ended. When the turn's spend then reaches one of
+its limits (its own spend, its subagents', or both), the turn fails with that limit and no note, so no note reaches
+the next prompt's request, as its run fails it; a subagent's cut-off gets no note either once the turn it works for is
+spent. A response
+that the provider blocked ends as its run ends it, failed with "Provider blocked the response" and the
+`content-filter` finish, and counts as a step too, whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
+one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
+its run would have failed or continued. A response stored by an earlier version
+while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
+priced at the session's model (at the fixed tier when that no longer resolves), which the turn's cost and token limits
+count. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
+its responses and its compaction, and so is every subagent below it, so the parent's turn counts what they sent; a
+background subagent that restart recovery resumes ends its own. A subagent is ended from its stored history, without
+loading its folder, so one that moved to another folder does not stop its parent's run. A response or compaction that
+nothing was waiting on keeps its state, or for a compaction fails with no estimate: one before an interruption, the
+draft that a fallback switch closed, and one waiting for a retry (`session-runner.test.ts`, "a step cut off by a
+restart counts its estimate", "a compaction cut off by a restart counts its estimate" with its own and subagent rows,
+"a compaction cut off by a restart when ...", "the next drain settles an unfinished row only when it was ...", "a
+subagent cut off by a restart counts toward its parent's cost limit (cut off)" and its controls, "a subagent in another
+folder cut off by a restart does not interrupt its parent's drains", "a subagent's subagent counts toward the top
+turn's limit after a restart", "a response cut off by a restart is priced at its own model", "a response that
+streamed to its end before a restart keeps its provider state", "a response that streamed to its end with a tool
+call before a restart counts toward the step limit" with its other rows, "a stream that ... before a restart is
+settled from its record", which runs the real step to a process death while its tool runs, and "a text-only response
+cut off at the output limit ... before a restart counts as its drain counts it", which runs it to a process death while
+it records its end, and "an output-limit cut-off before a restart is decided once every row is settled", with its
+subagent, subagent compaction and subagent's subagent rows and its control).
+
+A title, a side query (a web page summary, a permission check, a recap and the others) or a session generation that
+the process stopped in counted as free too, since what it spent is recorded only when it ends. Each now leaves a
+record of the call while it is in flight, with the estimate an interrupted call records: the whole prompt and the
+largest reply the request allows. The next run of the session, or of a session above it, records that estimate before
+it checks a limit, so the turn counts the call as it counts one that was interrupted. A title that is interrupted now
+records the same estimate, where it recorded only what it had streamed, or nothing before its first token; one whose
+stream failed after it began still records what it streamed (`session-runner.test.ts`, "a side query cut off by a
+restart counts as its interruption counts", with title and generation rows at each depth and limit, "a drain leaves
+the mark of a call still in flight" and "... of a subagent that holds a claim"; `side-query.test.ts`, "a drain's settle
+leaves the mark of a side query in flight ..." and "a side query whose request left records ..."; "a title cut off
+records the estimate its mark carries ..." and "a generation cut off records the estimate its mark carries ...").
+
+After a restart, the recovered run now goes on from where the stopped run stood. It used to send a new request for
+whatever the session held: a turn that had already finished got one more response, a queued prompt went ahead of the
+interrupted turn and took its place, and a steered compaction or move that the run delivered ended the interrupted
+turn. Once the run has ended what the stop cut off, it reads the turn as it stood when the start counted the resume,
+from its newest response or input (the runner's own notes and context, and a compaction or a move, decide nothing):
+
+- A turn the stop left mid-work goes on as its run would have. That is a turn whose newest response was cut off, waits
+  for a retry, failed, ended with an `unknown` finish, called a tool of Orbit's, or was cut off at the output limit
+  before three resumes, whether or not it called a tool. Its first step delivers the steered prompts, compactions and
+  moves that were waiting, in the order they came, and the turn goes on after a compaction or a move. A queued prompt,
+  queued synthetic message or queued compaction waits until the turn ends. A reply cut off at the output limit whose
+  note to resume it was never written gets that note now, also when it called a tool, unless the turn's limit is
+  reached.
+- A prompt or a client's synthetic message not yet answered is answered, with the steered prompts that were waiting
+  delivered before that request.
+- A turn whose newest response finished it gets no request for it. That is a response that ended with `stop` or an
+  `error` finish and called no tool of Orbit's (a tool the provider runs does not count, also with a `tool-calls`
+  finish), one cut off at the output limit after three resumes (whatever tools it called), and one the provider blocked.
+  The run ends the turn as
+  its run would have: it runs the checks at the end of a turn, so a turn that owes a structured answer is asked for it,
+  or fails with its limit when that is spent; a turn cut off at the cap fails with its spent limit, or with
+  `output.missing` when it owes an answer; and a blocked turn fails with "Provider blocked the response". A turn-end
+  note already after the response means the stopped run had decided to go on, so the step that note asks for runs.
+  Then what was waiting is delivered, or the run ends with no request.
+- A session with no messages, or one whose turn ended before the stop, runs only what was waiting.
+
+The agent's own step allowance starts again at the recovered run, as a new prompt's would; the turn's limits keep
+counting from its prompt. When the recovered run fails (at a limit, or as blocked) with input still waiting, the start
+wakes the session once after it, so that input is answered by the next run instead of waiting for something else to
+wake the session; a run that a person interrupts leaves its input waiting, as any interruption does. A background
+subagent that restart recovery resumes goes on from where its own run stood, so one whose turn had finished sends
+nothing more. A session in a folder that is no longer trusted is still not resumed, and its claim and its count of
+resumes stay until the folder is trusted.
+
+The server starts serving before recovery has reached every session. A prompt sent to a session the stopped server
+left running, in that window, used to start a run of its own at once: the interrupted turn was never continued or told,
+and a queued prompt went ahead of it. Before it serves, the server now holds every such session, so the prompt waits
+for the recovered run, which continues the interrupted turn first and answers the prompt after it. A session that
+recovery does not resume, such as one resumed too many times, is let go once recovery has looked at every session,
+and the prompt then starts its run as before (`session-runner.test.ts`, "a prompt admitted
+before startup recovery reaches its Session waits for it", resumed and with its resume budget spent;
+`session-run-coordinator.test.ts`, "a held key starts nothing until recovery takes it, and recovery runs the wake it
+kept", "a released key rings the wake it kept" and "an active key is not held"; the server's
+`session-restart-limits.test.ts`, whose queued prompt is sent over HTTP once the boot has awaited `revertRuns`). An
+embedder that calls `SessionRestart.revertRuns` must also run `resumeSuspendedSessions`, which takes or lets go of each
+held session; `SessionExecution` has two new members, `hold` and `release`, that a custom implementation provides.
+
+The note that tells a turn that the server restarted is added by the recovered run at the turn's first step that its
+limits let go on, after that step has delivered what was waiting, and only to a turn the stop left mid-work. A prompt
+not yet answered, a finished turn (also when a turn-end check continues it), a turn not started, a new turn that a
+queued prompt or synthetic message begins, and a compaction's summary request get no note of their own; a request of a
+later turn carries it only as part of the interrupted turn's history. Each resume the start counts adds one note, and
+a later step or run of the same busy period adds none. To read the turn as it stood, the start that counts a resume
+also stores the sequence of the session's newest message (a new `resume_seq` column on `session_v2`, added by a
+migration), and only rows recorded at or before it count (`session-runner.test.ts`, "a restart enters where its stop
+left the turn: ...", for each state the stop can leave a turn in, each with nothing waiting and a waiting steer with
+and without limits of its own, the finished states also with a steered compaction or move before a steer and a queued
+prompt, under a spent step limit and with no limit, each compared with a run of the same inputs that no restart
+stopped; "a recovered drain continues a turn left mid-work and delivers ...", for each kind of waiting input, against
+the same live run and the outcome of each; "a restart ends a finished turn that owes its answer as its drain would",
+"a restart ends a turn cut off at the cap that owes its answer as its drain would", "a restart runs the step a turn-end
+check had already asked for", "a recovered drain starts the agent's step allowance again", "a claimed Session's
+restart tells the turn only once its limits let it go on", "a recovered background subagent is told only once its
+limits let it go on", "a recovered background subagent whose turn had finished sends nothing more", "a restart's notice
+is published once per counted resume", "a recovered turn's later steps carry its one notice" and "a turn begun by a
+queued prompt and cut off just before a restart is told"; `session-execution.test.ts`, "startup recovery's first
+drain, and only it, enters as a recovery", "input pending after a recovered busy period that fails at its limit is
+woken once" with its interrupted control, and "leaves a claimed Session in a folder no longer trusted, and resumes it
+once trusted"; the server's `session-restart-limits.test.ts`, "a real server start continues only the turn its stop
+left mid-work, and a fresh prompt is a new turn"; `database-migration.test.ts`, "adds the restart's resume sequence to
+an existing Session").
+
+**Affects:** clients that show a session's messages after a restart: a response cut off mid-stream shows as failed, in
+the session and in its subagents. The note that the server restarted comes after any note to resume a reply that the
+stop cut off at the output limit, and after a steered prompt or compaction that was waiting, where it came before them.
+A turn that had finished before the stop gets no further response, and a queued prompt is answered after the
+interrupted turn.
+
+**What to do:** Nothing.
+
+### A wake-up gets a fresh step allowance and keeps the turn's spend
+
+A background job's or subagent's completion notice that wakes a session continues the limits of the turn before it.
+It used to count that turn's steps too, so it could find its step limit already spent. It now counts its steps from its
+own start, as a new prompt would, while its cost and tokens still count from the prompt that set the limits
+(`session-turn.test.ts`, "a wake-up starts a fresh step count and keeps the cost" and "a wake-up fired at once after
+the turn ends").
+
+**Affects:** people who run with `--max-steps` and background jobs or subagents.
 
 **What to do:** Nothing.
 
@@ -5995,14 +6315,17 @@ highest-priority of those that sets a replacement decides, and an empty string c
   in the session and in its subagents. They used to count only responses, compaction and titles.
 - A response that the provider cut off before it reported usage (a stream that failed part way, a side query that
   timed out after it was sent, a title or summary compaction call that failed) is counted by an estimate priced with the model's
-  own rates, so recovery after it (continuing the reply, retrying, the fallback model) runs under a cost limit
-  instead of ending the turn as `limit.cost-unknown`. A request the provider refused before it began costs nothing.
+  own rates, so recovery after it (continuing the reply, retrying, the fallback model) runs under a cost limit and
+  counts that estimate (`session-runner.test.ts`, "continues a reply cut off mid-stream under a cost limit and counts the
+  cut-off by estimate", and for the fallback model "continues on an unpriced fallback under a cost limit (a priced
+  fallback)"). A request the provider refused before it began costs nothing.
   An attempt that reported usage and was then retried is counted too.
 - A subagent's limit check now includes the response of its parent that started it, from the moment the provider
   reported that response, instead of after the parent's tools finished.
-- A token limit refuses with the new `limit.tokens-unknown` (a plain error, like `limit.cost-unknown`, not a limit that
-  was reached) when a finished response or a usage record in the turn reported no tokens. A usage record with no tokens
-  and no cost now counts as unknown spend under a cost limit.
+- A response or usage record in the turn that reported no tokens counts an estimate of its request and of what it
+  returned, so neither a token limit nor a cost limit refuses it as unknown. (This change first refused a token limit
+  with `limit.tokens-unknown` and counted a usage record with no tokens and no cost as unknown spend; see "A model with
+  no price is counted at the default model's rate, and a cost limit no longer refuses it".)
 - A reply that was cut off at the output limit and then escalated or resumed is one step with what continues it, so
   `--max-steps 1` no longer stops a text-only capped reply from being repeated at the larger cap. `orb run` reports the
   same step count. A cut-off that holds a tool part (a completed call, an input the cap cut off, or a hosted call) is a
@@ -6015,8 +6338,7 @@ highest-priority of those that sets a replacement decides, and an empty string c
 **Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, and scripts that read the `limit.*`
 error types.
 
-**What to do:** Nothing; expect a cost or token limit to stop a little earlier than before when side queries ran, and
-treat `limit.tokens-unknown` as a refusal to count (for example, use a provider that reports usage, or drop the token limit).
+**What to do:** Nothing; expect a cost or token limit to stop a little earlier than before when side queries ran.
 
 ## Agent and skill listings are context, not tool text
 

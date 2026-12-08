@@ -312,7 +312,9 @@ it:
   server and flow, 50 runs of each row on a real runner), now has a measured limit: twice that worst time, rounded up
   to a whole 5 s. A row that timed out at 5 s in those 50 runs has twice its p95 plus the longest stall the run showed
   in any row (7.2 s), rounded up. No limit was lowered and no assertion changed. The config-trust rows (FU-M3-387) took
-  at most 1.6 s, so they keep 5 s.
+  at most 1.6 s, so they keep 5 s. `git.test.ts` 'clones a remote and reads checkout metadata' had stayed at 5 s (0.76
+  to 1.16 s in the Windows core shards of runs 47308607712 to 47317101240) and timed out at 5 s in run 47323726818;
+  by the same rule it has 10 s, as 'fetches, checks out, and resets remote changes' beside it does.
 - core `falls back to local logging when OTLP initialization fails` (`effect/observability.test.ts`): its child had a
   cache folder of its own and transpiled Effect from nothing on every run (0.4 s alone, over 5 s on a loaded runner). It
   shares the run's transpiler cache now, as every `bun` child of a core worker does (`packages/core/test/preload.ts`
@@ -400,9 +402,25 @@ it:
   (Windows tui 2/2 of run 46846988801, 30 s, file recorded at 7.5 s): the row read the plugin folder's short path from
   a `powershell -NoProfile` child with a COM object before its two app runs, and that child was still running when the
   row's 30 s ran out (the harness then reported "killed 1 dangling process"; the row starts no other program). The row
-  now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
-  `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
-  ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+  now takes the short name of the folder's parent from `packages/core/test/fixture/short-name.ts`, as the core
+  short-name rows do; the fixture then read `cmd.exe`'s `dir /x` listing and now asks kernel32 in the test's process
+  (server-load-timeouts). Here, ten runs each: PowerShell 239 to 354 ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+- core `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the real path' (Windows core 2/3
+  of run 47350782541, 10 s, where every other row of its group took 0.25 to 1.6 s): the same cause as the row above.
+  The row read the plugin folder's short path from a `powershell -NoProfile` child with a COM object, and that child
+  was still running when the row's 10 s ran out ("killed 1 dangling process"). It now takes the folder's short name
+  from `packages/core/test/fixture/short-name.ts`, and so does 'the 8.3 short name of the file' row of
+  `config/config-trust.test.ts`, which read it the same way inside its 5 s default. Here, ten runs each: PowerShell
+  322 to 495 ms, cmd.exe 14 to 47 ms; both rows passed 20 runs of `--rerun-each 20` with 2 workers. The supervisor
+  row still spells a real short path (`LONGPL~1`) and fails when its block is dropped.
+- vscode `diff-review.test.ts` 'answers from a review tab > saving the file as it was read is a reject and the tab
+  closes' (Windows vscode of run 47365804018, 59.6 s against its 60 s, after 1.8 s in run 47360586216 on the same
+  source): no question reached the chat within the 30 s `question()` waits, and 29.6 s went before that wait. The rows
+  'saving the proposal ...' (12.0 s, 2.8 s before) and 'tabs the extension closes ...' (28.5 s, 2.4 s before) were slow in
+  the same run and passed. The runner trace shows no load: the processor at 6 to 24 % and no paging from 15:55:40 to
+  15:56:23, while the other worker ran its files at their usual speed. No cause found: the file passed `--rerun-each 4` here (4 runs,
+  356 rows). `asked` now fails with every update the chat saw, so a recurrence says whether the
+  prompt was sent, admitted, failed or still busy.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late
@@ -448,35 +466,105 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
-- cli `standalone.test.ts` 'the error of a standalone server that exits before it is ready and says why names its exit
-  and output' and '... writes an escape sequence names its exit and output' (30.0 s each, against their 30 s limit) and
-  `server-process.test.ts` 'a private server started with the retention switch forks no schedule, and one without it
-  does' (96.6 s, against its 60 s limit), with an unhandled error in `settings-flag.test.ts` (a `powershell.exe`
-  short-path lookup that did not end within 60 s, reported at 13:48:51), in Windows cli 5/6 of run 47346128474 (PR
-  #219). Its runner trace (`trace-windows-cli-5of6`) shows C:, the system disk, saturated from 13:47:45 to 13:51:41
-  UTC: under 5% idle in 235 of those 236 one-second samples (under 1% in 202), a queue of 1 to 5 in 228 of them (at
-  most 13), and only 6.3 MB/s on average. D:, which holds the checkout, TEMP and Bun, stayed over 99% idle in 234 of
-  them, the processor fell below 10% in 93 (lowest 1.6%), and more than 12 GB stayed available. The three rows ended
-  inside that window, at 13:50:33, 13:51:03 and 13:51:43, and the lookup started in it. The trace does not say which
-  process kept C: busy. Each Windows test job now also writes, every 5 s, the eight processes that read and wrote the
+- The runner's C: disk, throttled for minutes at a time. Red Windows jobs in runs 47323726818, 47346128474,
+  47350782541, 47361694167, 47362911299 and 47373225092 waited on C:, which their runner traces show under 10% idle
+  for minutes at a time. The trace of run 47373225092 (`trace-windows-cli-5of6`) has the disks every second
+  (`trace.csv`) and, every 5 s, the eight processes that read and wrote the most over those 5 s
+  (`trace-processes.csv`). A process's counters count every read and write it asks for (files, network, devices), not
+  one disk's, so only timing ties a process to C:. In the three samples covering 16:23:42 to 16:23:57 MpSigStub, a
+  Defender signature update, read 11-12 MB/s while C: was 0-1% idle at 10-16 MB/s and D: 89-100% idle; its next
+  sample, covering 16:23:57 to 16:24:02, read 18 MB/s. In the sample covering 16:24:12 to 16:24:17 Defender's engine
+  (MsMpEng) wrote 44 MB/s, and C: was at up to 59 MB/s from 16:24:14 to 16:24:18. The runner's provisioning agent
+  (provjobd) read 37 MB/s in the sample covering 16:21:42 to 16:21:47 and MsMpEng read 36 MB/s in the one covering
+  16:24:02 to 16:24:07, but C: moved at most 9 MB/s in each second traced in either, so most of that I/O was not on
+  C:. From 16:24:19 to 16:26:02 C: was at least 34% idle in every sample and at least 80% idle in 96 of 103. From
+  16:26:13 to 16:29:15 it was under 10% idle in all 181 samples (above 5% in 10, at most 9.6%); 1-4 requests were
+  queued in 171 of them (94%), and 1-4 were queued at 2-10 MB/s in 159 (88%). D: was at least 80% idle in 174 of
+  those samples. The eight busiest processes of each sample together moved a median of 0.17 MB/s. The trace shows
+  that the load came first and the throttle after it; it does not show that the one caused the other. Each Windows
+  test job now starts by turning off Defender's real-time monitoring and its scheduled signature update, setting that
+  no update starts at startup when no engine is present (`SignatureDisableUpdateOnStartupWithoutEngine`), disabling
+  and stopping Windows Update, through which Defender's security intelligence updates are delivered (Microsoft Learn,
+  "Manage how and where Microsoft Defender Antivirus receives updates"), and ending an MpSigStub that is running
+  (`check.yml`, "Turn off Defender's real-time monitoring and signature updates"). The step prints in one line what
+  it did and what Windows refused, and never fails the job; in runs 47393571582 and 47406522892 every part was done
+  in every Windows job and real-time monitoring read as off. Both were green, and neither measured a speed-up. The
+  Windows jobs took 9016 s (longest 766 s) and their Test steps 5949 s (longest 636 s) in the green run 47374121642
+  before the step, 8904 s (894 s) and 6131 s (790 s) in 47393571582, the first with it, and 9531 s (915 s) and
+  6717 s (809 s) in 47406522892, slower than both. The step itself took 3 to 11 s. Whether this ends the throttle is
+  open until the traces of later red jobs, if any, show it. The provisioning agent is the runner's own and is left
+  alone.
+- The tests' own 8.3 short-name lookups ask kernel32 (`GetShortPathNameW`) in the test's process through
+  `packages/core/test/fixture/short-name.ts` and start no PowerShell or `cmd.exe`, which a runner reads from C:. They
+  are the fixture's `shortName` and `shortPath` and the lookups in core `config/config-trust.test.ts`,
+  `file-access-spelling.test.ts` and `shell-guard.test.ts`, cli `settings-flag.test.ts`, `acp/spelling-rows.ts` and
+  `acp/permission-files.subprocess.test.ts`, core `plugin/supervisor.test.ts` (c81adfaa moved it from PowerShell onto
+  the fixture), flow `git.test.ts`, and vscode `diff-review.test.ts` and `ide-bridge.test.ts`. The other programs the tests start only to look something up stay, as none
+  is a lookup kernel32 answers as simply: cli `acp/server-ends.subprocess.test.ts` lists a process's children with
+  their command lines through PowerShell, and `fixture/remove-tree.ts` lists what holds a folder only after a removal
+  has already failed. `fixture/pwsh-started.ts` starts the PowerShell the product itself uses. The 8.3 rows in
+  `acp/permission-files.subprocess.test.ts` are all untrusted, so the session is refused before the model asks for the
+  file and the lookup's answer is never used (a lookup naming the wrong file still passes); giving those rows a trusted
+  control is a follow-up.
+- Linux compat of run 48111822785 (head 8ecf58bf): `zed.test.ts` 'reads the cursors of the focused editor in the
+  workspace that best contains the directory' and 'reads the file when the database holds no contents for the editor'
+  timed out at 5 s (7.5 and 5.7 s), where they took 25 and 14 ms in run 47406522892 and 25 and 18 ms in 47393571582.
+  The merge in that head changed nothing in `packages/compat`, `tools`, the workflow or `bun.lock`. The first row ended
+  2.5 s after its limit, which points at synchronous work holding the event loop, and the synchronous work in these rows
+  is `bun:sqlite` building the fixture database in its file: 16 and 10 statements, each its own transaction, which
+  SQLite syncs to disk by default. Linux jobs keep no runner trace, so the disk itself was not measured. The fixture now
+  builds each database in memory and writes it with one `Bun.write` (`database` and the unrelated-database row);
+  writing an empty file instead fails four rows.
+
+## runner-c-busy
+
+- Windows cli 5/6 of run 47346128474 (branch perm3-part1, head 62b147ac; its parent was green, and the head changes no
+  code these rows run): `settings-flag.test.ts` failed at load, as its 8.3 probe, a `powershell.exe` asking a COM object
+  for the root's short path, did not end within the 60 s of `run-program.ts`; two `standalone.test.ts` 'exits before it
+  is ready' rows met their 30 s limit, because the `bun -e` child that only exits with a code had not ended; and the
+  `server-process.test.ts` retention-switch row timed out at 96.6 s against its 60 s, so that worker's event loop had
+  stopped for about 36 s. The three files take 94, 5.3 and 5.0 s in `packages/cli/test/timings.windows.json`. All of it
+  happened in one spell of the runner's system disk: from 13:47:45 to 13:51:41 C: was at most 5 % idle in every sample,
+  with up to 13 requests queued and 1.4 GB moved, while the processor ran at 3 to 9 % for most of the last two minutes;
+  from 13:49:35 C: moved about 7 MB a second at 27 hard page reads a second, and D:, which holds the test folders and
+  Bun, stayed idle. It is the longest such spell in the eight Windows traces kept so far (the next lasted 23 s). The
+  samples do not say which process kept C: busy, so the trace now also keeps the processes still running at the end of
+  the job, with what each read and wrote, and Defender's state (`trace-processes.txt` in the same artifact, `check.yml`,
+  "Stop the runner trace"). Each Windows test job also writes, every 5 s, the eight processes that read and wrote the
   most bytes in those 5 s and the eight that took the most hard page faults (pages read from disk), with their PIDs
-  (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process trace"), to name that process next time.
-  A process's IO counts every read and write it asks for (files, network and devices), not the disk alone, and leaves
-  out the pages it reads in a hard fault; Windows Defender's scanner shows under its own name, MsMpEng.exe.
-- The first run of that sampler's pull request (run 47356261638, #221) failed three Windows jobs, each while C: was
-  saturated and D: idle: core 2/3 `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the
-  real path' (10.0 s against its 10 s limit, 14:54:31 to 14:54:41, with C: under 5% idle from 14:54:33 to 14:54:38 at
-  34 to 42 MB/s), the same row that failed core 2/3 of run 47350782541; cli 5/6's `settings-flag.test.ts` short-path
-  lookup again (started about 14:54:27, inside a C: stall from 14:54:19 to 14:55:28); and server
+  (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process trace"). A process's IO counts every
+  read and write it asks for (files, network and devices), not the disk alone, and leaves out the pages it reads in a
+  hard fault; Windows Defender's scanner shows under its own name, MsMpEng.exe. The settings-flag probe now reads the
+  root's short name from the shared fixture (`packages/core/test/fixture/short-name.ts`), as the TUI plugin-door row
+  does since a PowerShell probe outlasted its 30 s there, and the fixture asks kernel32 in the test's process, with no
+  `cmd.exe` (server-load-timeouts); the 8.3 row still runs, with a real short spelling (`ORE346~1` here, which resolves
+  to the root). The standalone and server-process rows keep their limits.
+- Windows cli 3/6 of run 47352319948 (head 8fdd008f): config.test.ts 'serializes migration and updates across
+  processes' timed out at 30 s. It took 3.7, 4.3, 12.1 and 23.4 s on Windows in the four runs before (47330404087,
+  47340437090, 47338942983, 47346128474). Its two `bun` children load the config module from source with the test's own
+  environment, so each wrote Bun's transpiler cache (about 9 MB from cold) and Orbit's cache folder into the home, which
+  on a Windows runner is on C:. They now keep both caches in the row's folder and share the run's transpiler cache
+  (`sharedTranspilerCache()`); the row asserts that Orbit's cache folder is there (dropping the child's
+  `XDG_CACHE_HOME` fails it). Here it took 1.7 to 2.4 s in 20 runs with 2 workers; the 30 s limit stays.
+- The first run of the process sampler's pull request (run 47356261638, #221) failed three Windows jobs, each while C:
+  was saturated and D: idle: core 2/3 `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by
+  the real path' (10.0 s against its 10 s limit, 14:54:31 to 14:54:41, with C: under 5% idle from 14:54:33 to 14:54:38
+  at 34 to 42 MB/s), the same row that failed core 2/3 of run 47350782541; cli 5/6's `settings-flag.test.ts`
+  short-path lookup again (started about 14:54:27, inside a C: stall from 14:54:19 to 14:55:28); and server
   `trust-grant-install.test.ts` 'a revoke and a second grant ...', whose client requests timed out (27.4 s, ending
-  15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's
-  sampler read the Process performance counters, which never listed a bun process, so it named nothing; the sampler
-  now reads every process's totals directly.
-- Its next run (47362911299) failed cli 3/6 `serializes migration and updates across processes` (30 s limit), the row
-  that failed cli 3/6 of run 47352319948, and cli 2/6 'the start gate > the workers of one run share its slots ...'
-  (60 s limit), each inside a C: stall. In cli 3/6's, from 15:29:25 to 15:30:48 (12.1 MB/s, a queue of up to 17, D:
-  idle, the processor down to 0.5%, 100 page reads a second), the processes the sampler listed (the eight with the
-  most bytes and the eight with the most hard faults) together read and wrote 0.5 MB/s and took 5 hard faults a second:
-  no process's own reads, writes or hard faults account for that C: traffic. In cli 2/6's, from 15:34:58 to 15:37:04,
-  two bun test processes read and wrote about 11 and 8 MB/s and MsMpEng.exe read 2.1 MB/s, while D: moved 5.3 MB/s, so
-  the trace does not say which of those bytes went to C:.
+  15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's sampler read the Process performance counters,
+  which never listed a bun process, so it named nothing; the sampler now reads every process's totals directly.
+- That pull request's next run (47362911299) failed cli 3/6 `serializes migration and updates across processes` (30 s
+  limit), the row that failed cli 3/6 of run 47352319948, and cli 2/6 'the start gate > the workers of one run share
+  its slots ...' (60 s limit), each inside a C: stall. In cli 3/6's, from 15:29:25 to 15:30:48 (12.1 MB/s, a queue of
+  up to 17, D: idle, the processor down to 0.5%, 100 page reads a second), the processes the sampler listed (the eight
+  with the most bytes and the eight with the most hard faults) together read and wrote 0.5 MB/s and took 5 hard faults
+  a second, so no one process's own reads, writes or hard faults account for that C: traffic. In cli 2/6's, from
+  15:34:58 to 15:37:04, two bun test processes read and wrote about 11 and 8 MB/s and MsMpEng.exe read 2.1 MB/s, while
+  D: moved 5.3 MB/s, so the trace does not say which of those bytes went to C:.
+- The CI-green policy test (`packages/core/test/ci-green-policy.test.ts`) pins the trace's process list and Defender
+  state: each is read inside a `try` with `-ErrorAction Stop`, written to `trace-processes.txt` and uploaded beside
+  `trace.csv`. It pins the sampler too: it starts before Bun is set up, the tests start only once it has written its
+  header or ended, it reads every process's totals with one `NtQuerySystemInformation` call keyed by PID and start
+  time, it writes the eight busiest by bytes and by hard faults every 5 s, its stop ends only a process whose command
+  line names its script and never fails the job, and `trace-processes.csv` is uploaded with the other two.

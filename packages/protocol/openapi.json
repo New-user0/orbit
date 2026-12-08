@@ -19908,6 +19908,47 @@
         "enum": ["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"],
         "description": "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide"
       },
+      "Permission.Origin": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["builtin", "agent", "config", "managed", "session", "saved"]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "document": {
+            "type": "string"
+          },
+          "syntax": {
+            "type": "string",
+            "enum": ["legacy", "native"]
+          },
+          "mark": {
+            "type": "string",
+            "enum": [
+              "own-folder",
+              "mode",
+              "default-ask",
+              "scratchpad",
+              "tool-output",
+              "memory",
+              "plan-folder",
+              "posture",
+              "working"
+            ]
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["source"],
+        "additionalProperties": false
+      },
       "Permission.Reply": {
         "type": "string",
         "enum": ["once", "always", "reject"]
@@ -19968,6 +20009,9 @@
           },
           "effect": {
             "$ref": "#/components/schemas/Permission.Effect"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Permission.Origin"
           }
         },
         "required": ["action", "resource", "effect"],
@@ -21744,6 +21788,9 @@
             "type": "string",
             "enum": ["stop", "length", "tool-calls", "content-filter", "error", "unknown"]
           },
+          "streamFinish": {
+            "$ref": "#/components/schemas/Session.Message.Assistant.StreamFinish"
+          },
           "rawFinish": {
             "type": "string"
           },
@@ -21812,6 +21859,10 @@
         },
         "required": ["attempt", "at", "error"],
         "additionalProperties": false
+      },
+      "Session.Message.Assistant.StreamFinish": {
+        "type": "string",
+        "enum": ["stop", "length", "tool-calls", "content-filter"]
       },
       "Session.Message.Assistant.Text": {
         "type": "object",

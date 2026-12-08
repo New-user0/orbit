@@ -43,6 +43,15 @@ interface BaseOptions {
    * responsibility, including for a call that needs no question at all.
    */
   readonly authorizes?: Predicate
+  /**
+   * Whether the tool is offered to a session, for a tool that works only while something outside Orbit is connected to
+   * that session (a desktop browser). It is asked each time a session's tool list is built, once per step, and only an
+   * answer of exactly `true` offers the tool: a tool list built for no session, a predicate that throws or answers with
+   * anything else, hide it. A tool that is not offered is neither listed nor callable in that step. A tool that leaves it
+   * out is offered to every session. It decides what the model sees, never what a call may do: an offered tool's calls
+   * are still decided by the permission rules. It runs on every step, so it must be quick and have no side effects.
+   */
+  readonly available?: (sessionID: Session.ID) => boolean
 }
 
 /**

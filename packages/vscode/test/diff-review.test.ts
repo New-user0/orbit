@@ -35,6 +35,7 @@ import {
 import { answeredLabel } from "../src/webview/approval"
 import { serve, until } from "./fixture/serve"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 setDefaultTimeout(60_000)
@@ -554,10 +555,7 @@ test("a path the disk cannot resolve for another reason than its absence is refu
 
 test.skipIf(process.platform !== "win32")("a case variant or short name of an inside file is inside", async () => {
   const variant = inside.replace(/project/i, "PROJECT")
-  const result = await runProgram([process.env.ComSpec ?? "cmd.exe", "/d", "/s", "/c", `"for %I in ("${inside}") do @echo %~sI"`], {
-    windowsVerbatimArguments: true,
-  })
-  const short = result.stdout.toString().trim()
+  const short = shortPath(inside) ?? ""
   for (const place of [variant, ...(short && short !== inside ? [short] : [])]) {
     const seen = recorded()
     const shown = editor({ folders: [project.toUpperCase()], window: [root] })
@@ -861,7 +859,12 @@ describe("answers from a review tab", () => {
     const opened = await chat(work, options)
     await opened.controller.send(calls([read(name)], [write(name, "two\n")]))
     const question = await opened.question()
-    if (!question) throw new Error("no question was asked")
+    // What the chat saw, so a run without the question says where the work stopped: never sent, never admitted, a
+    // failed step, or a session still busy.
+    if (!question)
+      throw new Error(
+        `no question was asked; the chat saw:\n${opened.updates.map((update) => JSON.stringify(update).slice(0, 300)).join("\n")}`,
+      )
     return { ...opened, file, question }
   }
   const replies = (sent: ReturnType<typeof recording>["sent"]) =>

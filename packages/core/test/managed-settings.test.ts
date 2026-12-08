@@ -89,6 +89,8 @@ const write = (directory: string, files: Record<string, unknown>) =>
 const read = (directory: string) => ManagedSettings.read(directory).pipe(Effect.provide(reader))
 
 const rule = (effect: "allow" | "deny" | "ask", resource: string) => ({ action: "Bash", resource, effect })
+// A rule as the managed layer holds it: every rule a managed file gives carries the managed origin.
+const managedRule = <A extends object>(written: A) => ({ ...written, origin: { source: "managed" as const } })
 
 // Follows keys through a decoded value without asserting its shape.
 const field = (value: unknown, ...keys: string[]) =>
@@ -820,7 +822,9 @@ describe("managed settings folder override", () => {
           expect(path.win32.resolve(directory).toLowerCase()).toBe(folder.toLowerCase())
           yield* Effect.gen(function* () {
             yield* Config.Service
-            expect((yield* ManagedPolicy.Service).current().rules).toEqual(loads ? [rule("allow", "*")] : [])
+            expect((yield* ManagedPolicy.Service).current().rules).toEqual(
+              loads ? [managedRule(rule("allow", "*"))] : [],
+            )
           }).pipe(Effect.provide(layers(tmp.path, directory)))
         }),
       ),
@@ -877,8 +881,8 @@ describe("ManagedSettings service", () => {
         const policy = (yield* ManagedPolicy.Service).current()
 
         expect(policy.statements).toEqual([{ action: "provider.use", resource: "openai", effect: "deny" }])
-        expect(policy.rules).toEqual([rule("deny", "rm *")])
-        expect(policy.agentRules).toEqual({ reviewer: [rule("deny", "curl *")] })
+        expect(policy.rules).toEqual([managedRule(rule("deny", "rm *"))])
+        expect(policy.agentRules).toEqual({ reviewer: [managedRule(rule("deny", "curl *"))] })
         expect(policy.restrictions).toEqual({ organization: "Acme", network: { denied_domains: ["bad.example"] } })
         expect(policy.organization).toBe("Acme")
       }).pipe(Effect.provide(layers(tmp.path)))
@@ -913,7 +917,7 @@ describe("ManagedSettings service", () => {
           yield* Effect.gen(function* () {
             yield* Config.Service
             const policy = (yield* ManagedPolicy.Service).current()
-            const expected = [{ action, resource: row.expected(tmp.path), effect: "deny" as const }]
+            const expected = [managedRule({ action, resource: row.expected(tmp.path), effect: "deny" as const })]
             expect(policy.rules).toEqual(expected)
             expect(policy.agentRules).toEqual({ reviewer: expected })
           }).pipe(Effect.provide(layers(tmp.path)))
@@ -930,7 +934,7 @@ describe("ManagedSettings service", () => {
       })
       yield* Effect.gen(function* () {
         yield* Config.Service
-        expect((yield* ManagedPolicy.Service).current().rules).toEqual([rule("deny", "cat ~/.ssh/*")])
+        expect((yield* ManagedPolicy.Service).current().rules).toEqual([managedRule(rule("deny", "cat ~/.ssh/*"))])
       }).pipe(Effect.provide(layers(tmp.path)))
     }),
   )

@@ -47,6 +47,7 @@ import {
   InstructionStateTable,
   SessionMessageTable,
   SessionInboxTable,
+  SessionCallTable,
   SessionUsageTable,
   SessionTable,
 } from "@orbit/core/session/sql"
@@ -60,7 +61,7 @@ import { Tool } from "@orbit/core/tool"
 import { ToolOutput } from "@orbit/core/tool-output"
 import { Money } from "@orbit/schema/money"
 import { asc, eq } from "drizzle-orm"
-import { DateTime, Effect, Layer, Schema, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 import { overloaded } from "./lib/provider-failure"
 import { noMemory } from "./lib/memory"
@@ -73,6 +74,10 @@ const options: Array<StreamOptions | undefined> = []
 let instruction: string | Instructions.Unavailable = "Initial context"
 // When set, the provider rejects every request with it.
 let rejection: AIError | undefined
+// Set to answer without a usage report, as a provider that omits usage does.
+let unreported = false
+// When set, the provider holds every request in flight and completes this once it has one.
+let held: Deferred.Deferred<void> | undefined
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
 const model = LanguageModel.make({ id: "generate-model", provider: "test", route: OpenAIChat.route })
@@ -83,6 +88,7 @@ const client = Layer.mock(LLMClient.Service)({
       requests.push(request)
       options.push(requestOptions)
       if (rejection) return Effect.fail(rejection)
+      if (held) return Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never))
       const response = LLMResponse.fromEvents([
         LLMEvent.stepStart({ index: 0 }),
         LLMEvent.textStart({ id: "generate" }),
@@ -91,7 +97,7 @@ const client = Layer.mock(LLMClient.Service)({
         LLMEvent.stepFinish({
           index: 0,
           reason: { normalized: "stop" },
-          usage: { inputTokens: 100, outputTokens: 10 },
+          ...(unreported ? {} : { usage: { inputTokens: 100, outputTokens: 10 } }),
         }),
         LLMEvent.finish({ reason: { normalized: "stop" } }),
       ])
@@ -225,6 +231,7 @@ const durableState = (db: Database.Interface["db"], sessionID: SessionSchema.ID)
       .pipe(Effect.orDie),
     blobs: db.select().from(InstructionBlobTable).orderBy(asc(InstructionBlobTable.hash)).all().pipe(Effect.orDie),
     session: db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie),
+    calls: db.select().from(SessionCallTable).where(eq(SessionCallTable.session_id, sessionID)).all().pipe(Effect.orDie),
   })
 
 const userTexts = (request: LLMRequest) =>
@@ -382,9 +389,14 @@ it.effect(
       expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description: "Lookup" }])
       expect(requests[0]?.toolChoice).toBeUndefined()
       expect(options[0]?.webSocket).toBeUndefined()
-      // The only durable fact is what the call spent, recorded on the Session so turn limits count it.
+      // The only durable fact is what the call spent, recorded on the Session so turn limits count it, in the commit
+      // that ends the call's mark (SessionCall), so no mark is left behind.
       const after = yield* durableState(db, sessionID)
-      expect(after.bus.slice(before.bus.length).map((event) => event.type)).toEqual(["session.side_query.recorded.1"])
+      expect(after.bus.slice(before.bus.length).map((event) => event.type)).toEqual([
+        "session.call.sent.1",
+        "session.side_query.recorded.1",
+        "session.call.ended.1",
+      ])
       expect({ ...after, bus: after.bus.slice(0, before.bus.length), sequence: before.sequence, session: before.session }).toEqual(before)
       const spent = yield* db
         .select()
@@ -436,6 +448,33 @@ it.effect("a generation lowers a prompt's hint and editor note like the main req
       Effect.provideService(SessionReminders.Service, SessionReminders.Service.of({ ...reminders, minimal: true })),
     )
     expect(lean).toEqual(["Original prompt", "Side question"])
+  }),
+)
+
+// D3 (clients-ux-26): a generation whose response reported no usage records the estimate for its request and its reply,
+// so a turn limit counts it instead of reading it as free.
+it.effect("a generation that reported no usage records its estimate", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    unreported = true
+    yield* SessionGenerate.generate({ session, prompt: "Side question" }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.ensuring(Effect.sync(() => (unreported = false))),
+    )
+
+    const spent = yield* db
+      .select()
+      .from(SessionUsageTable)
+      .where(eq(SessionUsageTable.session_id, sessionID))
+      .all()
+      .pipe(Effect.orDie)
+    expect(spent).toHaveLength(1)
+    expect(spent[0]!.tokens_input).toBeGreaterThan(0)
+    // "Transient answer" is 16 characters, four tokens by estimate.
+    expect(spent[0]!.tokens_output).toBe(4)
+    expect(spent[0]!.cost).toBeGreaterThan(0)
   }),
 )
 
@@ -574,11 +613,65 @@ it.effect(
 
       expect(error).toBe(failure)
       expect(requests).toHaveLength(1)
-      expect(yield* durableState(db, sessionID)).toEqual(before)
+      // The refused call records nothing, and its mark ends with it.
+      const after = yield* durableState(db, sessionID)
+      expect(after.bus.slice(before.bus.length).map((event) => event.type)).toEqual([
+        "session.call.sent.1",
+        "session.call.ended.1",
+      ])
+      expect({ ...after, bus: after.bus.slice(0, before.bus.length), sequence: before.sequence }).toEqual(before)
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           rejection = undefined
+        }),
+      ),
+    ),
+  { timeout: 15_000 },
+)
+
+// clients-ux-26 part 1, round 9 (class 7, restart settle): a generation leaves a mark (SessionCall) while its request is
+// in flight, carrying the estimate that a process stopping in it leaves for the next drain. One cut off records that
+// same estimate and ends the mark, so a restart counts the call as an interruption counts it.
+it.effect(
+  "a generation cut off records the estimate its mark carries, and leaves no mark",
+  () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      instruction = "Initial context"
+      const inFlight = yield* Deferred.make<void>()
+      held = inFlight
+      const { db, bus, instructions, session, instances } = yield* setup
+      yield* InstructionState.prepare(db, bus, instructions, sessionID)
+
+      const fiber = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
+        Effect.provideService(Instance.Service, instances),
+        Effect.forkChild,
+      )
+      yield* Deferred.await(inFlight)
+      const marks = yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)
+      expect(marks.map((row) => [row.kind, row.purpose, row.model_id])).toEqual([
+        ["side_query", "session.generate", "generate-model"],
+      ])
+      expect(marks[0]!.tokens_input).toBeGreaterThan(0)
+      expect(marks[0]!.tokens_output).toBeGreaterThan(0)
+
+      yield* Fiber.interrupt(fiber)
+
+      const spent = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(spent.map((row) => [row.source, row.tokens_input, row.tokens_output, row.cost])).toEqual([
+        ["session.generate", marks[0]!.tokens_input, marks[0]!.tokens_output, marks[0]!.cost],
+      ])
+      expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          held = undefined
         }),
       ),
     ),

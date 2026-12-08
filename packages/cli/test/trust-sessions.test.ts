@@ -2,10 +2,13 @@
 // helpers are in fixture/trust-harness.ts; every `orb` here runs without ORBIT_TRUST_PROJECT, so a folder is trusted
 // only when a grant says so, and each test uses a repository of its own.
 import { expect, test } from "bun:test"
+import { Orbit } from "@orbit/client"
+import { Effect, Exit, Scope } from "effect"
 import fs from "node:fs/promises"
 import { EOL } from "node:os"
 import path from "node:path"
 import type { TrustStatus } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { SessionID } from "@orbit/schema/session-id"
 import { holderRefusal, quoted, refusal, unanswered } from "../src/util/trust"
 import { isolatedEnv } from "./fixture/environment"
@@ -24,9 +27,10 @@ import {
   layered,
   orb,
   spawned,
-  succeeded
+  succeeded,
 } from "./fixture/trust-harness"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { startServer } from "../../server/test/fixture/server"
 
 test("a session is checked and trusted in the folder it lives in, wherever the command starts", async () => {
   const repository = await hooked("session-home")
@@ -65,6 +69,251 @@ test("a session is checked and trusted in the folder it lives in, wherever the c
   )
   expect(toolAnswers.slice(answered).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
+}, 240_000)
+
+// FU-M2-089 (classes 3 and 9): the refusal of a session that lives in another folder names that folder in the command
+// it gives, because a bare `orb trust` trusts the folder the command started in, which is not the one refused. A name no
+// quoting makes safe gets no command to paste, only its written-out form. The colours the refusal is printed in are the
+// only escapes in it.
+const adviceLines = (stderr: string) =>
+  ["\x1b[91m\x1b[1m", "\x1b[93m\x1b[1m", "\x1b[0m"]
+    .reduce((text, style) => text.replaceAll(style, ""), stderr)
+    .split(/\r?\n/)
+
+const refusedElsewhere = async (name: string) => {
+  const repository = await hooked(name)
+  const away = await quiet(`${name}-away`)
+  const session = SessionID.create()
+  succeeded(await orb(repository, ["run", "--trust", "--standalone", "--model", model, "--session", session, "say ok"]))
+  const refused = await orb(away, ["run", "--standalone", "--model", model, "--session", session, "say ok"])
+  expect(refused.code).toBe(1)
+  for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
+  return { repository, stderr: refused.stderr }
+}
+
+test("the refusal for a session elsewhere names that folder in its advice", async () => {
+  const refused = await refusedElsewhere("advice-home")
+  expect(quoted(refused.repository)).toBeDefined()
+  expect(refused.stderr).toContain(`\`orb trust ${quoted(refused.repository)}\``)
+  expect(refused.stderr).not.toContain("with `orb trust`,")
+}, 240_000)
+
+test("a folder no quoting makes safe gets no command", async () => {
+  // Each platform's name is one its shells would act on: PowerShell and cmd expand `$(...)` and `%...%`, and a POSIX
+  // shell takes anything in single quotes except the characters that act on a terminal.
+  const name = process.platform === "win32" ? "advice-$(whoami)-%USERNAME%" : "advice-\u001b]0;owned\u0007"
+  const refused = await refusedElsewhere(name)
+  expect(quoted(refused.repository)).toBeUndefined()
+  expect(refused.stderr).not.toContain("with `orb trust`,")
+  expect(refused.stderr).not.toMatch(/`orb trust [^`]+`/)
+  expect(refused.stderr).toContain(plain(refused.repository))
+}, 240_000)
+
+test("the refusal in the start folder keeps orb trust", async () => {
+  const repository = await hooked("advice-start")
+  const refused = await orb(repository, ["run", "--standalone", "--model", model, "say ok"])
+  expect(refused.code).toBe(1)
+  expect(refused.stderr).toContain(`${repository} is not trusted`)
+  expect(refused.stderr).toContain("with `orb trust`,")
+  expect(refused.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
+  for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
+}, 240_000)
+
+// FU-M2-089 (class 3), every door whose refused folder need not be the one the command started in: the folder of the
+// session `run --session` and `loop -s` name, and the folder `orb session import --directory` names. Started in `away`,
+// each refusal names the repository, because a bare `orb trust` would trust `away`; started in the repository itself,
+// the same door keeps the bare command, which trusts that very folder, however the start folder is spelled.
+test("every door names the refused folder in its advice only when it is not the start folder", async () => {
+  const repository = await hooked("advice-doors")
+  const away = await quiet("advice-doors-away")
+  const session = SessionID.create()
+  succeeded(await orb(repository, ["run", "--trust", "--standalone", "--model", model, "--session", session, "say ok"]))
+  const exported = await orb(repository, ["session", "export", session, "--standalone"])
+  succeeded(exported)
+  const file = path.join(root, "work", "advice-doors-export.json")
+  await Bun.write(file, exported.stdout)
+  expect(quoted(repository)).toBeDefined()
+  const doors = [
+    ["run", "--standalone", "--model", model, "--session", session, "say ok"],
+    ["loop", "10s", "check", "--times", "1", "--standalone", "--model", model, "-s", session],
+    ["session", "import", file, "--directory", repository, "--standalone"],
+  ]
+  for (const args of doors) {
+    const elsewhere = await orb(away, args)
+    expect([args[0], elsewhere.code]).toEqual([args[0], 1])
+    expect(elsewhere.stderr).toContain(`${repository} is not trusted`)
+    expect(elsewhere.stderr).toContain(`\`orb trust ${quoted(repository)}\``)
+    expect(elsewhere.stderr).not.toContain("with `orb trust`,")
+    // The start folder as a shell can spell it, which `orb trust` resolves before it trusts the folder.
+    const start = await orb(repository, args, { PWD: `${repository}${path.sep}.${path.sep}` })
+    expect([args[0], start.code]).toEqual([args[0], 1])
+    expect(start.stderr).toContain(`${repository} is not trusted`)
+    expect(start.stderr).toContain("with `orb trust`,")
+    expect(start.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
+    for (const line of [...adviceLines(elsewhere.stderr), ...adviceLines(start.stderr)])
+      expect(line).not.toMatch(/\p{C}/u)
+  }
+}, 240_000)
+
+// Class 9, every refusal text that names a folder. A folder's name comes from the folder the command starts in, a
+// session's stored folder (`run --session`, `loop -s`), `orb session import --directory`, or the folder that holds the
+// file a flow runs, and each name here holds what a terminal or a reader acts on: on POSIX an escape that sets the
+// window's title, a line break, a right-to-left override and the C1 control that starts an escape sequence; on
+// Windows, whose file names take no C0 control, the last two. Each refusal is the one a server's answer leads to: a
+// server older than workspace trust (`unanswered`), a trust question that fails because the folder is gone (`unchecked`,
+// with the server's own words), and a folder that is not trusted (`refusal`, `holderRefusal`). Under --format json,
+// stream-json and result the text is a value that a program reads back with every character it held, so the text
+// itself has to name the folder through `plain`; on stderr each line is also written out as `progress` does.
+const spelled = process.platform === "win32" ? "‮\u009b" : "\u001b]0;owned\u0007\n‮\u009b"
+const unprinted = /[\p{C}\p{Zl}\p{Zp}]/u
+
+// A real server behind a door that answers the trust question as each row needs: as a server older than workspace
+// trust (404) for a folder named `plain-older-…`, as a refusal for one named `plain-refused-…`, and as the server does
+// for the rest.
+const fronted = async () => {
+  const scope = await Effect.runPromise(Scope.make())
+  const config = path.join(root, "work", `plain-config-${SessionID.create()}`)
+  await fs.mkdir(config, { recursive: true })
+  const server = await Effect.runPromise(startServer(config).pipe(Scope.provide(scope)))
+  const door = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      const asked = decodeURIComponent(url.search)
+      const trust = url.pathname === "/api/location/trust" && request.method === "GET"
+      if (trust && asked.includes("plain-older-")) return new Response(undefined, { status: 404 })
+      const answer = await fetch(new URL(url.pathname + url.search, server.base), {
+        method: request.method,
+        headers: { ...Object.fromEntries(request.headers), ...server.headers },
+        body: request.method === "GET" ? undefined : await request.arrayBuffer(),
+      })
+      if (!(trust && asked.includes("plain-refused-") && answer.ok)) return answer
+      return Response.json({ ...(await answer.json()), trusted: false })
+    },
+  })
+  const api = Orbit.make({ baseUrl: server.base, headers: server.headers })
+  return {
+    url: door.url.toString(),
+    api,
+    // A session that lives in `folder`, which is then removed when the row needs a folder that is gone.
+    session: async (folder: string, gone: boolean) => {
+      await fs.mkdir(folder, { recursive: true })
+      const session = await api.session.create({ location: { directory: folder } })
+      const file = path.join(root, "work", `plain-export-${session.id}.json`)
+      await Bun.write(file, JSON.stringify(await api.session.export({ sessionID: session.id })))
+      if (gone) await fs.rm(folder, { recursive: true, force: true })
+      return { id: session.id, file }
+    },
+    [Symbol.asyncDispose]: async () => {
+      await door.stop(true)
+      await Effect.runPromise(Scope.close(scope, Exit.void))
+    },
+  }
+}
+
+const answers = [
+  { answer: "older", says: "older than workspace trust" },
+  { answer: "gone", says: "Could not check whether" },
+  { answer: "refused", says: "is not trusted" },
+] as const
+
+// What a person or a program is shown: each stderr line once the refusal's own colours are removed, or the message of
+// the JSON a json format prints.
+const shown = (result: { stdout: string; stderr: string }, format: string) => {
+  if (format === "default") return adviceLines(result.stderr).join(EOL)
+  const printed = JSON.parse(result.stdout)
+  return typeof printed.error === "string" ? printed.error : printed.error.message
+}
+
+const expectNamedPlainly = (text: string, folder: string, says: string) => {
+  expect(text).toContain(says)
+  expect(text).toContain(plain(folder))
+  for (const line of text.split(EOL)) expect(line).not.toMatch(unprinted)
+}
+
+test("orb run names a folder through plain in every refusal and every format, from the start folder and a session's", async () => {
+  await using door = await fronted()
+  const away = await quiet("plain-away")
+  const rows = await Promise.all(
+    answers.flatMap((row) =>
+      ["start", "session"].map(async (source) => {
+        const folder = path.join(root, "work", `plain-${row.answer}-${source}-${spelled}`)
+        const session = source === "session" ? await door.session(folder, row.answer === "gone") : undefined
+        if (session === undefined && row.answer !== "gone") await fs.mkdir(folder, { recursive: true })
+        return { ...row, source, folder, session }
+      }),
+    ),
+  )
+  const formats = ["default", "json", "stream-json", "result"]
+  const ran = await Promise.all(
+    rows.flatMap((row) =>
+      formats.map(async (format) => ({
+        ...row,
+        format,
+        result: await orb(row.session === undefined ? row.folder : away, [
+          "run",
+          "--server",
+          door.url,
+          ...(format === "default" ? [] : ["--format", format]),
+          ...(row.session === undefined ? [] : ["--session", row.session.id]),
+          "say ok",
+        ]),
+      })),
+    ),
+  )
+  for (const row of ran) {
+    expect([row.answer, row.source, row.format, row.result.code]).toEqual([row.answer, row.source, row.format, 1])
+    expectNamedPlainly(shown(row.result, row.format), row.folder, row.says)
+  }
+}, 240_000)
+
+test("eval --resume, loop -s, session import --directory and a flow's file in another folder name it through plain too", async () => {
+  await using door = await fronted()
+  const away = await quiet("plain-doors-away")
+  const doors = await Promise.all(
+    answers.flatMap((row) => [
+      (async () => {
+        const folder = path.join(root, "work", `plain-${row.answer}-eval-${spelled}`)
+        if (row.answer !== "gone") await fs.mkdir(folder, { recursive: true })
+        const result = await orb(folder, ["eval", suite, "--resume", "run_x", "--server", door.url, "--format", "json"])
+        return { door: "eval --resume", ...row, folder, result, format: "json" }
+      })(),
+      (async () => {
+        const folder = path.join(root, "work", `plain-${row.answer}-loop-${spelled}`)
+        const session = await door.session(folder, row.answer === "gone")
+        const result = await orb(away, ["loop", "10s", "check", "--times", "1", "--server", door.url, "-s", session.id])
+        return { door: "loop -s", ...row, folder, result, format: "default" }
+      })(),
+      (async () => {
+        const folder = path.join(root, "work", `plain-${row.answer}-import-${spelled}`)
+        const session = await door.session(folder, row.answer === "gone")
+        const result = await orb(away, ["session", "import", session.file, "--directory", folder, "--server", door.url])
+        return { door: "session import", ...row, folder, result, format: "default" }
+      })(),
+    ]),
+  )
+  // The folder that holds the file a flow runs, asked after the folder of the run, which the server trusts. A server
+  // that has no answer for it fails the question, and one that refuses it gives the refusal for the file's folder.
+  const holders = await Promise.all(
+    (["older", "refused"] as const).map(async (answer) => {
+      const folder = path.join(root, "work", `plain-${answer}-file-${spelled}`)
+      const file = path.join(folder, "check.yaml")
+      await Bun.write(file, `name: holder\nnodes:\n  - id: tests\n    type: check\n    command: echo ok\n`)
+      const result = await orb(away, ["flow", "run", file, "--server", door.url])
+      return {
+        door: "flow run",
+        answer,
+        says: answer === "older" ? "Could not check whether" : "is not trusted",
+        folder,
+        result,
+        format: "default",
+      }
+    }),
+  )
+  for (const row of [...doors, ...holders]) {
+    expect([row.door, row.answer, row.result.code]).toEqual([row.door, row.answer, 1])
+    expectNamedPlainly(shown(row.result, row.format), row.folder, row.says)
+  }
 }, 240_000)
 
 test("a session in a trusted folder is not refused for the repository the command starts in", async () => {
@@ -663,8 +912,12 @@ test("the refusal for a command that runs a file's agents lists each node with t
   // The file is named from the folder, as the files that are held back are.
   expect(text).toContain(`${path.join("flows", "feature.yaml")} names an \`agent\``)
   expect(text).not.toContain(file)
-  // It says why that matters: the agent's own rules come after the user's and win.
-  expect(text).toContain("an agent's own rules are added after your global rules, where the last match wins")
+  // It says why that matters, and what the agent's own rules cannot lift: they decide over Orbit's built-in rules and
+  // the question no rule wrote, never over the user's top-level deny or ask (`permission/agent-list.test.ts`).
+  expect(text).toContain(
+    "an agent's own rules decide over Orbit's built-in ones and over the question no rule wrote, though never over a deny or an ask in your top-level rules",
+  )
+  expect(text).not.toContain("last match wins")
   // Each node is listed with the agent it names, as written, in two columns.
   expect(text).toMatch(/^ {2}api {9}agent: autopilot$/m)
   expect(text).toMatch(/^ {2}api\/judge {3}agent: reviewer$/m)
@@ -768,6 +1021,28 @@ test("the refusal for the folder that holds the file names that folder to trust 
   const hidden = holderRefusal(status, path.join(outer, "flows", "a\u001b[8m.ts"))
   for (const line of hidden.split(EOL)) expect(line).not.toMatch(/\p{C}/u)
   expect(hidden).toContain(`${path.join("flows", "a")}\\x1b[8m.ts`)
+})
+
+// FU-M2-089 (classes 3 and 9), in this process: a refused folder that is not the one the command started in gets the
+// command that names it, and a name no quoting makes safe gets the words to type, in both refusals that name a folder.
+test("the advice for a refused folder elsewhere names it, or says what to type when no quoting makes its name safe", () => {
+  const status = { directory: outer, trusted: false, persistent: true, withheld: [] } satisfies TrustStatus
+  expect(refusal(status, undefined, undefined, undefined, repo)).toContain(
+    `for good with \`orb trust ${quoted(outer)}\`,`,
+  )
+  // The control: the folder the command started in keeps the bare command.
+  expect(refusal(status, undefined, undefined, undefined, outer)).toContain("for good with `orb trust`,")
+
+  const unsafe = path.join(outer, process.platform === "win32" ? "a-$(whoami)-%USERNAME%" : "a-\u001b]0;owned\u0007")
+  expect(quoted(unsafe)).toBeUndefined()
+  const words =
+    "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)"
+  const refused = refusal({ ...status, directory: unsafe }, undefined, undefined, undefined, repo)
+  expect(refused).toContain(`for good ${words},`)
+  expect(refused).not.toMatch(/`orb trust [^`]+`/)
+  const held = holderRefusal({ ...status, directory: unsafe }, path.join(unsafe, "plan.ts"))
+  expect(held).toContain(`for good ${words},`)
+  expect(held).not.toMatch(/`orb trust [^`]+`/)
 })
 
 // trust-first: a command that would only start work in the folder, such as `orb run` with no file of its own, stops in a

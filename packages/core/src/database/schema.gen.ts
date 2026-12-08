@@ -152,6 +152,24 @@ const schema: Omit<DatabaseMigration.Migration, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_call\` (
+          \`id\` text PRIMARY KEY,
+          \`session_id\` text NOT NULL,
+          \`seq\` integer NOT NULL,
+          \`kind\` text NOT NULL,
+          \`purpose\` text NOT NULL,
+          \`provider_id\` text NOT NULL,
+          \`model_id\` text NOT NULL,
+          \`cost\` real NOT NULL,
+          \`tokens_input\` integer NOT NULL,
+          \`tokens_output\` integer NOT NULL,
+          \`tokens_reasoning\` integer NOT NULL,
+          \`tokens_cache_read\` integer NOT NULL,
+          \`tokens_cache_write\` integer NOT NULL,
+          CONSTRAINT \`fk_session_call_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_inbox\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text NOT NULL,
@@ -257,6 +275,7 @@ const schema: Omit<DatabaseMigration.Migration, "id"> = {
           \`time_archived\` integer,
           \`time_suspended\` integer,
           \`resume_attempts\` integer DEFAULT 0 NOT NULL,
+          \`resume_seq\` integer DEFAULT -1 NOT NULL,
           CONSTRAINT \`fk_session_v2_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)
@@ -306,6 +325,7 @@ const schema: Omit<DatabaseMigration.Migration, "id"> = {
       yield* tx.run(
         `CREATE INDEX \`session_admission_session_idx\` ON \`session_admission\` (\`session_id\`,\`time_created\`);`,
       )
+      yield* tx.run(`CREATE INDEX \`session_call_session_idx\` ON \`session_call\` (\`session_id\`);`)
       yield* tx.run(
         `CREATE INDEX \`session_inbox_session_delivery_seq_idx\` ON \`session_inbox\` (\`session_id\`,\`delivery\`,\`enqueued_seq\`);`,
       )

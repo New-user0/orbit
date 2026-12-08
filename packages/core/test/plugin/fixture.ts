@@ -67,6 +67,7 @@ const permissionLayer = Layer.succeed(
     close: Effect.void,
     ask: (input) => Effect.succeed({ id: input.id ?? Permission.ID.create(), effect: "ask" }),
     assert: () => Effect.void,
+    check: () => Effect.succeed({ effect: "ask", stage: "default" }),
     denied: () => Effect.succeed(false),
     allowed: () => Effect.succeed(false),
     consult: () => Effect.void,

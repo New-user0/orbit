@@ -4,6 +4,7 @@ import { Standalone } from "../src/services/standalone"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { removeTree } from "../../core/test/fixture/remove-tree"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 
@@ -42,7 +43,9 @@ test("standalone server exits when its owner is killed", async () => {
     owner.kill("SIGKILL")
     await owner.exited
     if (running(pid)) process.kill(pid, "SIGKILL")
-    await fs.rm(root, { recursive: true, force: true })
+    // The server's database is in the folder, and on Windows an exited server can still hold it for a moment (EBUSY in
+    // Windows CI run 47364369020), so the removal waits for it and names what still runs past its deadline.
+    await removeTree(root, { parents: [process.pid, owner.pid, pid].filter((id) => id > 0) })
   }
 })
 

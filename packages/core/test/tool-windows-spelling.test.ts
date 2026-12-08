@@ -65,6 +65,8 @@ const executionNode = makeGlobalNode({
       isActive: () => Effect.succeed(false),
       resume: () => Effect.void,
       wake: () => Effect.void,
+      hold: () => Effect.void,
+      release: () => Effect.void,
       interrupt: () => Effect.succeed(false),
       awaitIdle: () => Effect.void,
     }),
@@ -381,8 +383,8 @@ describe.skipIf(process.platform !== "win32")("file tools and Windows spellings 
                 await fs.mkdir(path.join(directory, "src"))
               })
               const names = {
-                env: yield* Effect.promise(() => shortName(directory, ".env")),
-                script: yield* Effect.promise(() => shortName(directory, "deploy-script.sh")),
+                env: shortName(directory, ".env"),
+                script: shortName(directory, "deploy-script.sh"),
               }
               // The volume of the test folder makes 8.3 names, as the system volume does by default.
               expect(names).toEqual({ env: expect.stringContaining("~"), script: expect.stringContaining("~") })
@@ -474,7 +476,7 @@ describe.skipIf(process.platform !== "win32")("a Windows short name in a folder 
               await fs.mkdir(vault)
               await fs.writeFile(path.join(vault, ".env"), "API_KEY=SECRET-MARKER\n")
             })
-            const short = yield* Effect.promise(() => shortName(vault, ".env"))
+            const short = shortName(vault, ".env")
             expect(short).toEqual(expect.stringContaining("~"))
             unlisted.folder = row.listable ? undefined : vault
             yield* withTools(tmp.path, (registry) =>

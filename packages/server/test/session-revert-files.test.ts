@@ -146,6 +146,8 @@ const setup = (trust: { implicit: boolean } = { implicit: true }) =>
               while (script.turns.length > 0) yield* run(sessionID, script.turns.shift()!)
             }),
           interrupt: () => Effect.succeed(false),
+          hold: () => Effect.void,
+          release: () => Effect.void,
           awaitIdle: () => Effect.void,
         })
       }),
