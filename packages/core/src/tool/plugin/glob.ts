@@ -104,42 +104,49 @@ export const Plugin = {
                 permission,
                 directory: location.directory,
                 cwd: root,
-                lead: target.leads,
+                // Where the folder really is when a link leads there: in a trusted project its `leads`, and in an
+                // untrusted one the `place` the link leads out to, which has no `leads` (class 4).
+                lead: FileAccess.realPlace(target),
                 context,
               })
-              const list = (fetch: number): Effect.Effect<readonly FileSystem.Entry[], unknown> =>
-                ripgrep.glob({ cwd: root, pattern: input.pattern, hidden: input.hidden, limit: fetch }).pipe(
-                  Effect.flatMap((found) =>
-                    readable(found, (entry) => entry.path).pipe(
-                      Effect.flatMap((kept) =>
-                        kept.length > limit || found.length < fetch || fetch >= SearchFilter.MAX_FETCH
-                          ? Effect.succeed(kept)
-                          : list(fetch * 2),
+              // A list that stops at the cap while ripgrep's answer was full is `capped`: the files left in are not all
+              // there are, so it is never shown as the whole list.
+              const list = (
+                fetch: number,
+              ): Effect.Effect<{ entries: readonly FileSystem.Entry[]; capped: boolean }, unknown> =>
+                ripgrep
+                  .glob({ cwd: root, pattern: input.pattern, hidden: input.hidden, limit: fetch })
+                  .pipe(
+                    Effect.flatMap((found) =>
+                      readable(found, (entry) => entry.path).pipe(
+                        Effect.flatMap((kept) =>
+                          kept.length > limit || found.length < fetch
+                            ? Effect.succeed({ entries: kept, capped: false })
+                            : fetch >= limit + 1 + SearchFilter.MAX_FETCH
+                              ? Effect.succeed({ entries: kept, capped: true })
+                              : list(fetch * 2),
+                        ),
                       ),
                     ),
-                  ),
-                )
-              const entries = yield* list(limit + 1)
-                .pipe(
-                  Effect.timeoutOrElse({
-                    duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
-                    orElse: () =>
-                      Effect.fail(
-                        new ToolFailure({
-                          message: `The search ran out of time after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds. Search a narrower folder or use a tighter pattern.`,
-                        }),
-                      ),
-                  }),
-                  Effect.map((result) =>
-                    result.map((entry) =>
-                      FileSystem.Entry.make({
-                        ...entry,
-                        path: RelativePath.make(path.relative(location.directory, path.resolve(root, entry.path))),
+                  )
+              const found = yield* list(limit + 1).pipe(
+                Effect.timeoutOrElse({
+                  duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
+                  orElse: () =>
+                    Effect.fail(
+                      new ToolFailure({
+                        message: `The search ran out of time after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds. Search a narrower folder or use a tighter pattern.`,
                       }),
                     ),
-                  ),
-                )
-              return { entries: entries.slice(0, limit), truncated: entries.length > limit }
+                }),
+              )
+              const entries = found.entries.map((entry) =>
+                FileSystem.Entry.make({
+                  ...entry,
+                  path: RelativePath.make(path.relative(location.directory, path.resolve(root, entry.path))),
+                }),
+              )
+              return { entries: entries.slice(0, limit), truncated: entries.length > limit || found.capped }
             }).pipe(
               Effect.map((result) => ({
                 output: result.entries,

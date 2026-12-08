@@ -3,9 +3,13 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { Permission } from "@orbit/core/permission"
+import { PermissionMode } from "@orbit/core/permission/mode"
+import { ProjectTrust } from "@orbit/core/project-trust"
 import { Ripgrep } from "@orbit/core/ripgrep"
 import { SessionErrors } from "@orbit/core/session/error"
 import { FileSystem } from "@orbit/core/filesystem"
+import { RelativePath } from "@orbit/core/schema"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { canLinkFile } from "./fixture/symlink"
 import { testEffect } from "./lib/effect"
 import { calls, done, resultOf, rule, runner, type Runner, type Setup } from "./lib/permission-runner"
@@ -403,11 +407,11 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       })
       const checks = new Map<string, number>()
       const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
-      const denied = permission.denied
-      permission.denied = (input) => {
+      const check = permission.check
+      permission.check = (input) => {
         if (input.action === "Read")
           for (const resource of input.resources) checks.set(resource, (checks.get(resource) ?? 0) + 1)
-        return denied(input)
+        return check(input)
       }
       const result = yield* grepOne(s, "once", { limit: 5 })
       expect(fetches).toEqual([6, 12, 24])
@@ -476,6 +480,126 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       }
     }),
   )
+
+  /**
+   * A ripgrep whose every answer, in each Grep mode and in Glob, fills the room it is given: its first `denied` results
+   * are in `denied.txt` and the later ones in files of 100 results each, `r<index / 100>.txt`, the result at `index` on
+   * line `index + 1`. A few files hold them all, because each file found is checked once and many thousands of checks
+   * would outlast the search timeout. Each limit it is asked for is recorded by mode.
+   */
+  const full = (denied: number) => {
+    const fetches: Record<(typeof MODES)[number] | "glob", number[]> = {
+      content: [],
+      files_with_matches: [],
+      count: [],
+      glob: [],
+    }
+    const answer = <A>(mode: keyof typeof fetches, limit: number, make: (file: RelativePath, index: number) => A) =>
+      Effect.sync(() => {
+        fetches[mode].push(limit)
+        return Array.from({ length: limit }, (_, index) =>
+          make(RelativePath.make(index < denied ? "denied.txt" : `r${Math.floor(index / 100)}.txt`), index),
+        )
+      })
+    const layer = Ripgrep.node.replace(
+      Layer.succeed(
+        Ripgrep.Service,
+        Ripgrep.Service.of({
+          find: () => Effect.succeed([]),
+          glob: (input) => answer("glob", input.limit, (file) => FileSystem.Entry.make({ path: file, type: "file" })),
+          grep: (input) => answer("content", input.limit, (file, index) => row(file, index + 1, true)),
+          files: (input) => answer("files_with_matches", input.limit, (file) => file),
+          count: (input) => answer("count", input.limit, (file) => ({ path: file, count: 1 })),
+        }),
+      ),
+    )
+    return { fetches, layer }
+  }
+
+  // A search that stops at the fetch cap while ripgrep's last answer was full has not seen everything, so its page is
+  // never shown as the end of the search. The page is 5, so each Grep mode and Glob ask for 6, then twice as many up to
+  // 6,144. When the first 9,000 results are in a denied file, no result is left in: each Grep mode says the search
+  // stopped early, where it said only "No matches found", and Glob says its list stops at 0 results. When the first
+  // 6,142 are, the last two results fetched (in r61.txt) are left in: each Grep mode shows them with the offset after
+  // them, 2, and Glob says its list stops at 2 results. Mutations: give the rows at the cap as the whole search
+  // (`capped: false` in Grep's `gather`, or in Glob's `list`); leave `capped` out of a mode's `truncated` or of the
+  // content page's `more`; name the offset after a full page (`offset + limit`) for a short one.
+  for (const cut of [
+    { denied: 9_000, kept: 0, notes: ["the search stopped early", "The list stops at 0 results"] },
+    { denied: 6_142, kept: 2, notes: ["offset: 2", "The list stops at 2 results"] },
+  ])
+    it.live(`a search that stops at the cap with ${cut.kept} results left in says it was cut short`, () =>
+      Effect.gen(function* () {
+        const scripted = full(cut.denied)
+        const s = yield* runner({
+          user: { permissions: [rule("Read", "denied.txt", "deny")] },
+          replace: [scripted.layer],
+        })
+        const found = yield* grepAll(s, { limit: 5 })
+        const before = (yield* s.requests).length
+        yield* s.push(calls({ id: "glob", name: "Glob", input: { pattern: "*", limit: 5 } }), done("glob-done"))
+        yield* s.prompt("list")
+        const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+        const expected = [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144]
+        expect(scripted.fetches).toEqual({
+          content: expected,
+          files_with_matches: expected,
+          count: expected,
+          glob: expected,
+        })
+        for (const mode of MODES)
+          expect({
+            mode,
+            note: found[mode].includes(cut.notes[0]!),
+            kept: found[mode].includes("r61.txt"),
+            denied: found[mode].includes("denied.txt"),
+          }).toEqual({ mode, note: true, kept: cut.kept > 0, denied: false })
+        expect({
+          note: listed.includes(cut.notes[1]!),
+          kept: listed.includes("r61.txt"),
+          denied: listed.includes("denied.txt"),
+        }).toEqual({ note: true, kept: cut.kept > 0, denied: false })
+      }),
+    )
+
+  // The cap is counted past the page, so a page far into the results is fetched as far beyond it as a page at the start.
+  // Here the first 300 results are in a denied file and the page is 100 from offset 5,000: each Grep mode asks for
+  // 5,101, then for 10,202, and shows the 5,001st to the 5,100th readable results (the results 5,300 to 5,399, all in
+  // r53.txt, on lines 5,301 to 5,400) with the offset after them. Glob, with a list of 5,000, asks for 5,001 and then
+  // 10,002, and so lists the results 300 to 5,299. Mutation: count the cap from nothing
+  // (`fetched >= SearchFilter.MAX_FETCH`: one fetch, and the Grep page is empty) in Grep's `gather` or in Glob's `list`.
+  it.live("a page far into the results is fetched past the denied rows before it", () =>
+    Effect.gen(function* () {
+      const scripted = full(300)
+      const s = yield* runner({
+        user: { permissions: [rule("Read", "denied.txt", "deny")] },
+        replace: [scripted.layer],
+      })
+      const found = yield* grepAll(s, { limit: 100, offset: 5_000 })
+      const before = (yield* s.requests).length
+      yield* s.push(calls({ id: "glob", name: "Glob", input: { pattern: "*", limit: 5_000 } }), done("glob-done"))
+      yield* s.prompt("list")
+      const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect(scripted.fetches).toEqual({
+        content: [5_101, 10_202],
+        files_with_matches: [5_101, 10_202],
+        count: [5_101, 10_202],
+        glob: [5_001, 10_002],
+      })
+      for (const mode of MODES)
+        expect({
+          mode,
+          shown: ["r52.txt", "r53.txt", "r54.txt", "denied.txt"].filter((file) => found[mode].includes(file)),
+          next: found[mode].includes("offset: 5100"),
+        }).toEqual({ mode, shown: ["r53.txt"], next: true })
+      expect(
+        ["Line 5300:", "Line 5301:", "Line 5400:", "Line 5401:"].filter((line) => found.content.includes(line)),
+      ).toEqual(["Line 5301:", "Line 5400:"])
+      // Glob's list of 5,000 paths is saved to a file and only its opening is sent, so its fetches above say what it
+      // listed.
+      expect(listed).not.toContain("denied.txt")
+    }),
+  )
 })
 
 describe("permissions-3-p2 G7: a check that fails drops its file", () => {
@@ -491,13 +615,8 @@ describe("permissions-3-p2 G7: a check that fails drops its file", () => {
         input.action === "Read" && input.resources.some((resource) => resource.includes("broken.txt"))
       const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
       const check = permission.check
-      const deniedCheck = permission.denied
       permission.check = (input) =>
         failing(input) ? Effect.fail(new SessionErrors.NotFoundError({ sessionID: input.sessionID })) : check(input)
-      permission.denied = (input) =>
-        failing(input)
-          ? Effect.fail(new SessionErrors.NotFoundError({ sessionID: input.sessionID }))
-          : deniedCheck(input)
       const found = yield* grepAll(s, {})
       for (const mode of MODES)
         expect({ mode, broken: found[mode].includes("broken.txt"), fine: found[mode].includes("fine.txt") }).toEqual({
@@ -505,6 +624,102 @@ describe("permissions-3-p2 G7: a check that fails drops its file", () => {
           broken: false,
           fine: true,
         })
+    }),
+  )
+
+  // §2.3, §2.6 and §2a B.3: each found file is decided by `Permission.check`, which denies every input once the service is
+  // closed (`denied` stays false then). Forced: ripgrep closes the session's Permission service between the root's
+  // checks and the found files' checks, and answers two files. Each Grep mode and Glob then return neither file; the
+  // control, with the service left open, returns both. Mutation: decide each file with `Permission.denied` again (both
+  // files are then returned).
+  for (const tool of [...MODES, "Glob"] as const)
+    for (const close of [true, false])
+      it.live(`${tool}: ${close ? "a service closed before the files are checked keeps none" : "control"}`, () =>
+        Effect.gen(function* () {
+          const closing: { service?: Permission.Interface } = {}
+          const answer = <A>(make: (file: RelativePath) => A) =>
+            Effect.suspend(() => (close && closing.service !== undefined ? closing.service.close : Effect.void)).pipe(
+              Effect.as(["one.txt", "two.txt"].map((file) => make(RelativePath.make(file)))),
+            )
+          const match = (file: RelativePath) =>
+            FileSystem.Match.make({
+              entry: FileSystem.Entry.make({ path: file, type: "file" }),
+              line: 1,
+              offset: 0,
+              text: `${TOKEN} ${file}`,
+              submatches: [{ text: TOKEN, start: 0, end: TOKEN.length }],
+            })
+          const s = yield* runner({
+            replace: [
+              Ripgrep.node.replace(
+                Layer.succeed(
+                  Ripgrep.Service,
+                  Ripgrep.Service.of({
+                    find: () => Effect.succeed([]),
+                    glob: () => answer((file) => FileSystem.Entry.make({ path: file, type: "file" })),
+                    grep: () => answer(match),
+                    files: () => answer((file) => file),
+                    count: () => answer((file) => ({ path: file, count: 1 })),
+                  }),
+                ),
+              ),
+            ],
+          })
+          closing.service = s.permission
+          const before = (yield* s.requests).length
+          yield* s.push(
+            calls(
+              tool === "Glob"
+                ? { id: "search", name: "Glob", input: { pattern: "*" } }
+                : { id: "search", name: "Grep", input: { pattern: TOKEN, outputMode: tool } },
+            ),
+            done("search-done"),
+          )
+          yield* s.prompt("search")
+          const result = resultOf((yield* s.requests)[before + 1], "search") ?? ""
+          expect({ one: result.includes("one.txt"), two: result.includes("two.txt") }).toEqual({
+            one: !close,
+            two: !close,
+          })
+        }),
+      )
+
+  // An ask on a found file never drops it, and neither does don't-ask mode's refusal of that ask: it is the mode's answer
+  // to a question, not a deny of the rules (`stage: "mode"`). With the session in don't-ask, a Grep of `.` still finds the
+  // `.env` beside a readable file in every mode, and Glob lists it. Mutation: drop every file whose check denies at any
+  // stage (the `.env` is then left out).
+  it.live("don't-ask mode's refusal of a found file's ask does not drop it", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        files: { "repo/readable.txt": `${TOKEN} readable\n`, "repo/.env": `${TOKEN} env\n` },
+        // Grep and Glob themselves ask nothing; only the `.env` Read does.
+        user: { permissions: [rule("Grep", "*", "allow"), rule("Glob", "*", "allow")] },
+      })
+      yield* s.inLocation(
+        PermissionMode.Service.use((modes) =>
+          modes.select({ sessionID: s.sessionID, mode: "dont-ask", source: "api" }),
+        ),
+      )
+      const verdict = yield* s.permission.check({
+        action: "Read",
+        resources: [".env"],
+        save: ["*"],
+        metadata: {},
+        sessionID: s.sessionID,
+      })
+      expect(verdict).toMatchObject({ effect: "deny", stage: "mode" })
+      const found = yield* grepAll(s, {})
+      for (const mode of MODES)
+        expect({ mode, env: found[mode].includes(".env"), ok: found[mode].includes("readable.txt") }).toEqual({
+          mode,
+          env: true,
+          ok: true,
+        })
+      const before = (yield* s.requests).length
+      yield* s.push(calls({ id: "glob", name: "Glob", input: { pattern: "*" } }), done("glob-done"))
+      yield* s.prompt("list")
+      const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect({ env: listed.includes(".env"), ok: listed.includes("readable.txt") }).toEqual({ env: true, ok: true })
     }),
   )
 })
@@ -534,6 +749,61 @@ describe("permissions-3-p2: a folder searched through a link", () => {
       yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "linkdir", pattern: "*" } }), done("glob-done"))
       yield* s.prompt("list")
       const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect({ open: listed.includes("open.txt"), secret: listed.includes("secret.s5") }).toEqual({
+        open: true,
+        secret: false,
+      })
+      expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
+    }),
+  )
+
+  // The same link in a project that is not trusted: the link leads out of the project, so the searched folder is named
+  // by the place it leads to (`place`) and has no `leads`. Each found file is still decided by that real place, so the
+  // deny holds in every Grep mode and in Glob, and the readable file beside it is found. No work starts in a folder that
+  // is not trusted, so the project (untrusted by default here, where the core preload would trust it) is trusted for the
+  // session when each step starts, and that trust is revoked while the model's answer is held: the calls then run in a
+  // project that is not trusted, as they do after a person revokes trust during a step. Mutation: give the filter the
+  // folder's `leads` alone (`lead: target.leads` in Grep or in Glob); the denied file is then found.
+  it.live("a deny of the real place holds for a file found through a link out of an untrusted project", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        home: ".",
+        files: { "outside/secret.s5": `${TOKEN} secret\n`, "outside/open.txt": `${TOKEN} open\n` },
+        links: { "repo/linkdir": "outside" },
+        user: { permissions: [rule("*", "*", "allow"), rule("Read", "~/outside/*.s5", "deny")] },
+        replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))],
+      })
+      const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+      /** Runs `step` with the project trusted when it starts and no longer trusted once the model has answered. */
+      const revokedDuring = <A, E>(step: Effect.Effect<A, E>) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* trust.grant({ persist: false, via: "test" })
+            const gate = yield* s.llm.gate()
+            yield* gate.started.pipe(Effect.andThen(trust.revoke()), Effect.andThen(gate.release), Effect.forkScoped)
+            const result = yield* step
+            expect(yield* trust.trusted()).toBe(false)
+            return result
+          }),
+        )
+      const found = yield* revokedDuring(grepAll(s, { path: "linkdir" }))
+      for (const mode of MODES)
+        expect({ mode, open: found[mode].includes("open.txt"), secret: found[mode].includes("secret.s5") }).toEqual({
+          mode,
+          open: true,
+          secret: false,
+        })
+      const listed = yield* revokedDuring(
+        Effect.gen(function* () {
+          const before = (yield* s.requests).length
+          yield* s.push(
+            calls({ id: "glob", name: "Glob", input: { path: "linkdir", pattern: "*" } }),
+            done("glob-done"),
+          )
+          yield* s.prompt("list")
+          return resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+        }),
+      )
       expect({ open: listed.includes("open.txt"), secret: listed.includes("secret.s5") }).toEqual({
         open: true,
         secret: false,

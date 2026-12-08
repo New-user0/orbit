@@ -5,16 +5,20 @@ import { Effect } from "effect"
 import type { Tool } from "../../tool.js"
 import type { Permission } from "../../permission.js"
 
-/** The most results ripgrep is asked for while looking for enough that a Read deny leaves in. */
+/**
+ * How many more results than the page and the one result after it ripgrep is asked for, at most, while looking for
+ * enough that a Read deny leaves in. A search that stops there while ripgrep still had more is marked truncated.
+ */
 export const MAX_FETCH = 5_000
 
 /**
  * What Grep and Glob keep of the results of one call: every file that a Read of it would not be refused, decided without
- * asking anybody (`Permission.denied`), so only a deny drops a file and an ask does not (D5). Each file is checked once a
- * call, by its own path relative to the session folder, 16 at a time. Ripgrep does not follow a link while it walks, so a
- * found file is where it is named, unless the folder searched is itself reached through a link: where that leads is then
- * a lead of each file below it, so a deny written for the real place holds there too (class 4). A check that fails drops
- * its file alone, with one log line (class 7).
+ * asking anybody (`Permission.check`), so only a deny of the rules drops a file and an ask does not (D5), nor don't-ask
+ * mode's refusal of one. Each file is checked once a call, by its own path relative to the session folder, 16 at a time.
+ * Ripgrep does not follow a link while it walks, so a found file is where it is named, unless the folder searched is
+ * itself reached through a link: where that really is is then a lead of each file below it, so a deny written for the
+ * real place holds there too (class 4). A check that fails drops its file alone, with one log line, and a closed service
+ * denies every file (class 7).
  */
 export function make(input: {
   readonly permission: Permission.Interface
@@ -22,7 +26,7 @@ export function make(input: {
   readonly directory: string
   /** The folder ripgrep names its results relative to. */
   readonly cwd: string
-  /** Where `cwd` really is, when a link leads there. */
+  /** Where `cwd` really is (`FileAccess.realPlace`). */
   readonly lead?: string
   readonly context: Pick<Tool.Context, "sessionID" | "agent" | "messageID" | "id">
 }) {
@@ -32,7 +36,7 @@ export function make(input: {
     // the file's name.
     const resource = path.relative(input.directory, path.resolve(input.cwd, file))
     return input.permission
-      .denied({
+      .check({
         action: "Read",
         resources: [resource],
         ...(input.lead === undefined ? {} : { leads: { [resource]: [path.resolve(input.lead, file)] } }),
@@ -43,10 +47,11 @@ export function make(input: {
         source: { type: "tool", messageID: input.context.messageID, id: input.context.id },
       })
       .pipe(
+        Effect.map((result) => result.effect !== "deny" || result.stage === "mode"),
         Effect.catch((error) =>
-          Effect.logWarning("Leaving out a found file whose Read check failed", { file, error }).pipe(Effect.as(true)),
+          Effect.logWarning("Leaving out a found file whose Read check failed", { file, error }).pipe(Effect.as(false)),
         ),
-        Effect.map((denied) => void readable.set(file, !denied)),
+        Effect.map((kept) => void readable.set(file, kept)),
       )
   }
   /** The rows of `rows` whose file (`fileOf`) is kept, in their order. */

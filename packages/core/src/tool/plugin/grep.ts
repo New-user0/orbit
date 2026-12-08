@@ -76,13 +76,21 @@ export const Output = Schema.Union([
 ])
 type EncodedOutput = typeof Matches.Encoded
 
-const pageContent = (lines: string[], next: number | undefined) =>
-  [
-    ...lines,
-    ...(next === undefined
-      ? []
-      : ["", `(Results are truncated. Use \`offset: ${next}\` to see more, or narrow the path or pattern.)`]),
-  ].join("\n")
+const pageContent = (lines: string[], note: string | undefined) =>
+  [...lines, ...(note === undefined ? [] : ["", note])].join("\n")
+
+/**
+ * The note under an empty page of a search that stopped at the fetch cap while ripgrep still had more. No result that
+ * was kept reaches the page, so there is no offset to name.
+ */
+const stopped =
+  "(Results are truncated: the search stopped early because most of what it found is in files that Read rules leave out. Narrow the path or pattern to see more.)"
+
+/** The note under a files or count page that is not the end of the search: the offset that continues it, if any. */
+const truncation = (next: number | undefined) =>
+  next === undefined
+    ? stopped
+    : `(Results are truncated. Use \`offset: ${next}\` to see more, or narrow the path or pattern.)`
 
 /**
  * Format raw search matches into concise model content. Context rows carry no submatches and print with a `-`
@@ -189,28 +197,32 @@ export const Plugin = {
                 permission,
                 directory: location.directory,
                 cwd,
-                lead: type === "directory" ? target.leads : undefined,
+                // Where the folder really is when a link leads there: in a trusted project its `leads`, and in an
+                // untrusted one the `place` the link leads out to, which has no `leads` (class 4).
+                lead: type === "directory" ? FileAccess.realPlace(target) : undefined,
                 context,
               })
               // Ripgrep is asked again, for twice as many, while the rows left in hold fewer results than the page and
               // the one result after it, its last answer was full (`rowsPer` rows for each result it was asked for), and
-              // the cap is not reached. The one timeout covers every fetch and every check.
+              // the cap, counted past the page, is not reached. A search that stops at the cap while ripgrep's answer was
+              // full is `capped`: the rows left in are not all there is, so the page is never shown as the end of the
+              // search. The one timeout covers every fetch and every check.
               const gather = <A, E>(
                 fetch: (limit: number) => Effect.Effect<readonly A[], E>,
                 fileOf: (row: A) => string,
                 results: (rows: readonly A[]) => number,
                 rowsPer = 1,
               ) => {
-                const loop = (fetched: number): Effect.Effect<readonly A[], E> =>
+                const loop = (fetched: number): Effect.Effect<{ rows: readonly A[]; capped: boolean }, E> =>
                   fetch(fetched).pipe(
                     Effect.flatMap((found) =>
                       readable(found, fileOf).pipe(
                         Effect.flatMap((kept) =>
-                          results(kept) >= search.limit ||
-                          found.length < fetched * rowsPer ||
-                          fetched >= SearchFilter.MAX_FETCH
-                            ? Effect.succeed(kept)
-                            : loop(fetched * 2),
+                          results(kept) >= search.limit || found.length < fetched * rowsPer
+                            ? Effect.succeed({ rows: kept, capped: false })
+                            : fetched >= search.limit + SearchFilter.MAX_FETCH
+                              ? Effect.succeed({ rows: kept, capped: true })
+                              : loop(fetched * 2),
                         ),
                       ),
                     ),
@@ -218,35 +230,37 @@ export const Plugin = {
                 return timeout(loop(search.limit))
               }
               if (input.outputMode === "files_with_matches") {
-                const files = (yield* gather(
+                const found = yield* gather(
                   (fetched) => ripgrep.files({ ...search, limit: fetched }),
                   (file) => file,
                   (rows) => rows.length,
-                )).map(relative)
+                )
+                const files = found.rows.map(relative)
                 const page = files.slice(offset, offset + limit)
-                const truncated = files.length > offset + limit
+                const truncated = files.length > offset + limit || found.capped
                 return {
                   output: { files: page },
                   content: pageContent(
                     page.length === 0
                       ? ["No files found"]
                       : [`Found ${page.length} files`, ...page.map((file) => path.resolve(location.directory, file))],
-                    truncated ? offset + limit : undefined,
+                    truncated ? truncation(page.length === 0 ? undefined : offset + page.length) : undefined,
                   ),
                   metadata: { matches: page.length, truncated },
                 }
               }
               if (input.outputMode === "count") {
-                const counts = (yield* gather(
+                const found = yield* gather(
                   (fetched) => ripgrep.count({ ...search, limit: fetched }),
                   (row) => row.path,
                   (rows) => rows.length,
-                )).map((row) => ({
+                )
+                const counts = found.rows.map((row) => ({
                   path: relative(row.path),
                   count: row.count,
                 }))
                 const page = counts.slice(offset, offset + limit)
-                const truncated = counts.length > offset + limit
+                const truncated = counts.length > offset + limit || found.capped
                 const total = page.reduce((sum, row) => sum + row.count, 0)
                 return {
                   output: { counts: page },
@@ -257,20 +271,21 @@ export const Plugin = {
                           `Found ${total} matches in ${page.length} files`,
                           ...page.map((row) => `${path.resolve(location.directory, row.path)}: ${row.count}`),
                         ],
-                    truncated ? offset + limit : undefined,
+                    truncated ? truncation(page.length === 0 ? undefined : offset + page.length) : undefined,
                   ),
                   metadata: { matches: total, truncated },
                 }
               }
               const before = input.before ?? input.context
               const after = input.after ?? input.context
-              const rows = (yield* gather(
+              const found = yield* gather(
                 (fetched) => ripgrep.grep({ ...search, before, after, limit: fetched }),
                 (match) => match.entry.path,
-                (found) => found.filter((row) => row.submatches.length > 0).length,
+                (rows) => rows.filter((row) => row.submatches.length > 0).length,
                 // Ripgrep is given room for the context rows of every match.
                 1 + (before ?? 0) + (after ?? 0),
-              )).map((match) =>
+              )
+              const rows = found.rows.map((match) =>
                 FileSystem.Match.make({
                   ...match,
                   entry: FileSystem.Entry.make({ ...match.entry, path: relative(match.entry.path) }),
@@ -299,7 +314,7 @@ export const Plugin = {
                 `(Results are truncated: showing matches ${offset + 1}-${offset + shown}. Use \`offset: ${offset + shown}\` to see more, or narrow the path or pattern.)`
               const render = (count: number) => {
                 const rendered = absolute.slice(0, cuts[count - 1] ?? 0)
-                const more = count < cuts.length || total > offset + limit
+                const more = count < cuts.length || total > offset + limit || found.capped
                 return toModelContent(rendered, more ? note(count) : undefined)
               }
               // The largest number of matches whose rendered text fits the page budget; always at least one, so
@@ -307,12 +322,11 @@ export const Plugin = {
               const fits = (count: number) => Token.estimate(render(count)) <= MAX_OUTPUT_TOKENS
               const count = fits(cuts.length) ? cuts.length : largest(cuts.length, fits)
               const kept = absolute.slice(0, cuts[count - 1] ?? 0)
-              const truncated = count < cuts.length || total > offset + limit
-              const found = kept.filter((row) => row.submatches.length > 0).length
+              const truncated = count < cuts.length || total > offset + limit || found.capped
               return {
                 output: matches.slice(0, kept.length),
-                content: matches.length === 0 ? toModelContent([]) : render(count),
-                metadata: { matches: found, truncated },
+                content: matches.length === 0 ? toModelContent([], found.capped ? stopped : undefined) : render(count),
+                metadata: { matches: kept.filter((row) => row.submatches.length > 0).length, truncated },
               }
             }).pipe(
               Effect.mapError((error) =>
