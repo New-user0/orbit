@@ -10,6 +10,18 @@ import { ProjectTable } from "../project/sql.js"
 import { AbsolutePath } from "../schema.js"
 import { SessionTable } from "../session/sql.js"
 
+/** The folders of the sessions in no workspace under `projects`, each once. */
+export const folders = Effect.fnUntraced(function* (db: Database.Interface["db"], projects: ReadonlyArray<Project.ID>) {
+  if (projects.length === 0) return []
+  const rows = yield* db
+    .selectDistinct({ directory: SessionTable.directory })
+    .from(SessionTable)
+    .where(and(inArray(SessionTable.project_id, projects), isNull(SessionTable.workspace_id)))
+    .all()
+    .pipe(Effect.orDie)
+  return rows.map((row) => row.directory)
+})
+
 /**
  * The sessions a `worktree.resolved` event moves to its project: those in no workspace under its previous project,
  * `global` or a project without version control that it adopts, whose folder is inside the event's folder (an adopted

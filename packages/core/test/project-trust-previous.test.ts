@@ -532,6 +532,8 @@ describe("sessions under every earlier row follow the grant", () => {
       ids: 1,
     },
     {
+      // The main checkout's first resolve after the grant already takes the linked worktree's session along (round 9),
+      // so both sessions sit under the remote's project when the remote goes.
       name: "a linked worktree opened before the first grant, after a remote came and went",
       make: (main: string, linked: string) =>
         Effect.gen(function* () {
@@ -545,6 +547,7 @@ describe("sessions under every earlier row follow the grant", () => {
           yield* Effect.promise(() => git(main, "remote", "remove", "origin"))
           return linked
         }),
+      ids: 1,
     },
     {
       name: "a linked worktree opened before a remote that git rewrites",
@@ -814,6 +817,30 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           return { target: folder }
         }),
       change: (folder) => repository(folder, url),
+      moves: true,
+    },
+    {
+      // The grant moves from two earlier names, and the session under global is in the range of both moves: the move that
+      // takes it is the only one written.
+      name: "granted again, second cycle: the remote was removed after a grant and trust taken back, with a session under global",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* revoked(folder)
+          yield* database.db
+            .insert(ProjectTable)
+            .values({ id: Project.ID.global, worktree: abs(path.parse(folder).root), sandboxes: [] })
+            .onConflictDoNothing()
+            .run()
+          return { target: folder }
+        }),
+      global: true,
+      change: granted,
       moves: true,
     },
     {
@@ -1131,4 +1158,406 @@ describe("a folder's own path project, before git named it", () => {
       }),
     SLOW,
   )
+})
+
+// Class 3 (re-plan round 9 of foundations-14 part 1): every decision about which working tree a session's folder belongs
+// to asks the rule `Project.resolve` names a folder's repository by (`marker`: a `.git` directory that git passes over
+// does not count; a `.git` file, a `.git` link and a `.hg` end the search), and a resolve moves the sessions of every
+// working tree of its repository that it learns of, not only those inside the resolved folder's path. The first table
+// opens a session in a subfolder of the main checkout before trust, then puts each spelling of a marker in that
+// subfolder; the session moves with the main checkout exactly when resolve names the subfolder by the main checkout
+// (checked in the same row), or when the subfolder is a linked worktree of the same repository. The second pins the
+// folder without version control that a resolve adopts, by the same rule. The third pins the working trees that a
+// resolve of one folder covers, with the controls of another clone of the remote and of a worktree removed before any
+// resolve after the grant.
+describe("a session follows the working tree that resolve names its folder by", () => {
+  const sessionIn = (name: string, project: Project.ID, folder: string) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      yield* database.db
+        .insert(SessionTable)
+        .values({
+          id: SessionID.make(`ses_${name}`),
+          project_id: project,
+          directory: abs(realpathSync.native(folder)),
+          slug: name,
+          version: "test",
+        })
+        .run()
+    })
+  const projectOf = (name: string) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const row = yield* database.db
+        .select()
+        .from(SessionTable)
+        .where(eq(SessionTable.id, SessionID.make(`ses_${name}`)))
+        .get()
+      return row?.project_id
+    })
+  const resolved = (folder: string) =>
+    Effect.gen(function* () {
+      const project = yield* Project.Service
+      return yield* project.resolve(abs(folder))
+    })
+  const granted = (folder: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      yield* trust.grant(folder, { persist: false, via: "test" })
+    })
+  const head = "ref: refs/heads/main\n"
+
+  // `names` is the folder that resolve names the subfolder by once the main checkout is trusted.
+  const spellings: ReadonlyArray<{
+    name: string
+    plant: (sub: string, main: string) => Promise<unknown>
+    moves: boolean
+    names: "main" | "sub"
+  }> = [
+    { name: "a plain subfolder", plant: async () => {}, moves: true, names: "main" },
+    {
+      name: "an empty .git directory, which git passes over",
+      plant: (sub) => fs.mkdir(path.join(sub, ".git")),
+      moves: true,
+      names: "main",
+    },
+    {
+      name: "a .git directory with a HEAD and no objects or refs, which git passes over",
+      plant: async (sub) => {
+        await fs.mkdir(path.join(sub, ".git"))
+        await Bun.write(path.join(sub, ".git", "HEAD"), head)
+      },
+      moves: true,
+      names: "main",
+    },
+    {
+      name: "a .git directory whose HEAD names no ref, which git passes over",
+      plant: async (sub) => {
+        await fs.mkdir(path.join(sub, ".git", "objects"), { recursive: true })
+        await fs.mkdir(path.join(sub, ".git", "refs"))
+        await Bun.write(path.join(sub, ".git", "HEAD"), "not a ref\n")
+      },
+      moves: true,
+      names: "main",
+    },
+    {
+      name: "a .git directory whose commondir names nothing, which git passes over",
+      plant: async (sub) => {
+        await fs.mkdir(path.join(sub, ".git"))
+        await Bun.write(path.join(sub, ".git", "HEAD"), head)
+        await Bun.write(path.join(sub, ".git", "commondir"), "missing\n")
+      },
+      moves: true,
+      names: "main",
+    },
+    {
+      name: "a .git directory whose commondir names the main checkout's, which ends the search",
+      plant: async (sub, main) => {
+        await fs.mkdir(path.join(sub, ".git"))
+        await Bun.write(path.join(sub, ".git", "HEAD"), head)
+        await Bun.write(path.join(sub, ".git", "commondir"), path.join(realpathSync.native(main), ".git") + "\n")
+      },
+      moves: false,
+      names: "sub",
+    },
+    {
+      name: "a .git file whose gitdir is gone, which ends the search",
+      plant: (sub, main) => Bun.write(path.join(sub, ".git"), `gitdir: ${path.join(path.dirname(main), "gone")}\n`),
+      moves: false,
+      names: "sub",
+    },
+    {
+      name: "a .git file that is not a pointer, which ends the search",
+      plant: (sub) => Bun.write(path.join(sub, ".git"), "not a pointer\n"),
+      moves: false,
+      names: "sub",
+    },
+    {
+      // A junction on Windows, which needs no privilege.
+      name: "a .git link to the main checkout's, which ends the search",
+      plant: (sub, main) =>
+        fs.symlink(path.join(realpathSync.native(main), ".git"), path.join(sub, ".git"), "junction"),
+      moves: false,
+      names: "sub",
+    },
+    {
+      name: "a .hg directory, which ends the search",
+      plant: (sub) => fs.mkdir(path.join(sub, ".hg")),
+      moves: false,
+      names: "sub",
+    },
+    {
+      name: "a clone of its own",
+      plant: (sub) => Effect.runPromise(repository(sub)),
+      moves: false,
+      names: "sub",
+    },
+    {
+      name: "a linked worktree of the main checkout",
+      plant: (sub, main) => git(main, "worktree", "add", "--detach", sub),
+      moves: true,
+      names: "sub",
+    },
+    {
+      name: "a subfolder removed since",
+      plant: (sub) => removeTree(sub),
+      moves: true,
+      names: "main",
+    },
+  ]
+
+  for (const row of spellings)
+    it.live(
+      `${row.name}: the session in it ${row.moves ? "moves with" : "stays behind"} the main checkout at the first grant`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const main = path.join(root, "main")
+          const sub = path.join(main, "fixtures", "sub")
+          yield* repository(main)
+          yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
+          const pretrust = (yield* resolved(main)).id
+          yield* sessionIn("r9_main", pretrust, main)
+          yield* sessionIn("r9_sub", pretrust, sub)
+          yield* Effect.promise(() => row.plant(sub, main))
+          yield* granted(main)
+
+          const after = yield* resolved(main)
+
+          expect(after.id).not.toBe(pretrust)
+          expect(yield* projectOf("r9_main")).toBe(after.id)
+          expect(yield* projectOf("r9_sub")).toBe(row.moves ? after.id : pretrust)
+          const named = (yield* resolved(sub)).directory
+          const expected =
+            row.names === "main" ? after.directory : path.join(realpathSync.native(main), "fixtures", "sub")
+          expect([named, path.relative(named, expected)]).toEqual([named, ""])
+        }),
+      SLOW,
+    )
+
+  // A folder opened while it had no repository is a project without version control; a resolve of the repository that
+  // now holds it adopts that project when resolve names the folder by the repository. The events are kept, because a
+  // client moves the sessions of the projects an event adopts by the session's own folder.
+  const persisted = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]),
+      [
+        WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+        Global.node.replace(tempGlobalLayer),
+        Bus.node.replace(Bus.configured({ persist: true })),
+      ],
+    ),
+  )
+  for (const row of [
+    {
+      name: "behind an empty .git directory",
+      plant: (sub: string): Promise<unknown> => fs.mkdir(path.join(sub, ".git")),
+      moves: true,
+    },
+    {
+      name: "behind a .git file that is not a pointer",
+      plant: (sub: string) => Bun.write(path.join(sub, ".git"), "not a pointer\n"),
+      moves: false,
+    },
+  ])
+    persisted.live(
+      `a folder without version control ${row.name}: its session ${row.moves ? "is adopted by" : "stays out of"} the repository around it`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const main = path.join(root, "main")
+          const sub = path.join(main, "fixtures", "sub")
+          yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
+          const plain = (yield* resolved(sub)).id
+          yield* sessionIn("r9_plain", plain, sub)
+          yield* repository(main)
+          yield* Effect.promise(() => row.plant(sub))
+          yield* granted(main)
+
+          const after = yield* resolved(main)
+
+          const database = yield* Database.Service
+          const adopted = (yield* database.db
+            .select()
+            .from(EventTable)
+            .where(eq(EventTable.type, "worktree.resolved.1"))
+            .all()).flatMap((event) => (event.data.adopted as ReadonlyArray<string> | undefined) ?? [])
+
+          expect(after.id).not.toBe(plain)
+          expect(yield* projectOf("r9_plain")).toBe(row.moves ? after.id : plain)
+          expect(adopted).toEqual(row.moves ? [plain] : [])
+        }),
+      SLOW,
+    )
+
+  const url = "https://example.test/owner/trees.git"
+  type Services = Project.Service | Database.Service | WorkspaceTrust.Service
+  // Each row makes the folders and their sessions and returns the folder resolved at the end, the sessions that move to
+  // the ID it gets and those that keep the ID they had.
+  const trees: ReadonlyArray<{
+    name: string
+    make: (root: string) => Effect.Effect<{ target: string; moves: string[]; stays: string[] }, unknown, Services>
+  }> = [
+    {
+      name: "a sibling linked worktree opened before the first grant, and only the main checkout opened after it",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          const pretrust = (yield* resolved(main)).id
+          yield* sessionIn("r9_main", pretrust, main)
+          yield* sessionIn("r9_linked", (yield* resolved(linked)).id, linked)
+          yield* granted(main)
+          return { target: main, moves: ["r9_main", "r9_linked"], stays: [] }
+        }),
+    },
+    {
+      name: "a sibling linked worktree opened before the first grant, only the main checkout opened after it, and the worktree removed then",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* sessionIn("r9_linked", (yield* resolved(linked)).id, linked)
+          yield* granted(main)
+          yield* resolved(main)
+          yield* Effect.promise(() => git(main, "worktree", "remove", linked))
+          return { target: main, moves: ["r9_linked"], stays: [] }
+        }),
+    },
+    {
+      name: "two sibling linked worktrees opened before the first grant, and only the first opened after it",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const first = path.join(root, "first")
+          const second = path.join(root, "second")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", first))
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", second))
+          yield* sessionIn("r9_first", (yield* resolved(first)).id, first)
+          yield* sessionIn("r9_second", (yield* resolved(second)).id, second)
+          yield* granted(main)
+          return { target: first, moves: ["r9_first", "r9_second"], stays: [] }
+        }),
+    },
+    {
+      name: "a sibling linked worktree stays trusted, second cycle: the remote was removed again, and only the main checkout opened",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          yield* repository(main, url)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* granted(main)
+          yield* resolved(linked)
+          yield* Effect.promise(() => git(main, "remote", "remove", "origin"))
+          yield* resolved(linked)
+          yield* Effect.promise(() => git(main, "remote", "add", "origin", url))
+          yield* sessionIn("r9_linked", (yield* resolved(linked)).id, linked)
+          yield* Effect.promise(() => git(main, "remote", "remove", "origin"))
+          return { target: main, moves: ["r9_linked"], stays: [] }
+        }),
+    },
+    {
+      // The session under no project is found by the main checkout's move, which leaves the linked worktree out of its
+      // own tree, so the resolve learns of that tree there and moves it with an event of its own.
+      name: "a linked worktree nested in the main checkout with a session under no project, and only the main checkout opened after the first grant",
+      make: (root) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          const main = path.join(root, "main")
+          const linked = path.join(main, "trees", "linked")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* database.db
+            .insert(ProjectTable)
+            .values({ id: Project.ID.global, worktree: abs(path.parse(main).root), sandboxes: [] })
+            .onConflictDoNothing()
+            .run()
+          yield* sessionIn("r9_global", Project.ID.global, linked)
+          yield* granted(main)
+          return { target: main, moves: ["r9_global"], stays: [] }
+        }),
+    },
+    {
+      name: "control: another clone of the same remote beside the main checkout, which loses the remote",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const other = path.join(root, "other")
+          yield* repository(main, url)
+          yield* repository(other, url)
+          yield* granted(main)
+          yield* granted(other)
+          const shared = (yield* resolved(main)).id
+          expect((yield* resolved(other)).id).toBe(shared)
+          yield* sessionIn("r9_main", shared, main)
+          yield* sessionIn("r9_other", shared, other)
+          yield* Effect.promise(() => git(main, "remote", "remove", "origin"))
+          return { target: main, moves: ["r9_main"], stays: ["r9_other"] }
+        }),
+    },
+    {
+      // A session row can name a folder on a share (one imported from elsewhere). Looking for its tree reads no part of
+      // it, because every name on the way is asked about a share first (class 6), so it has none and stays.
+      name: "control: a session under the main checkout's name from before trust in a folder on a share",
+      make: (root) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          const main = path.join(root, "main")
+          yield* repository(main)
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: SessionID.make("ses_r9_share"),
+              project_id: (yield* resolved(main)).id,
+              directory: abs(
+                process.platform === "win32" ? "\\\\orbit.invalid\\share\\main" : "//orbit.invalid/share/main",
+              ),
+              slug: "share",
+              version: "test",
+            })
+            .run()
+          yield* granted(main)
+          return { target: main, moves: [], stays: ["r9_share"] }
+        }),
+    },
+    {
+      // The rule moves the sessions of the repository's working trees, and a folder the repository no longer lists is none.
+      name: "control: a sibling linked worktree opened before the first grant and removed before the main checkout is opened after it",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* sessionIn("r9_linked", (yield* resolved(linked)).id, linked)
+          yield* Effect.promise(() => git(main, "worktree", "remove", linked))
+          yield* granted(main)
+          return { target: main, moves: [], stays: ["r9_linked"] }
+        }),
+    },
+  ]
+
+  for (const row of trees)
+    it.live(
+      `${row.name}: the sessions of the repository's working trees follow, and no other`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const made = yield* row.make(root)
+          const before = new Map<string, Project.ID | undefined>()
+          for (const name of made.stays) before.set(name, yield* projectOf(name))
+
+          const after = yield* resolved(made.target)
+
+          for (const name of made.moves) expect([name, yield* projectOf(name)]).toEqual([name, after.id])
+          for (const name of made.stays) expect([name, yield* projectOf(name)]).toEqual([name, before.get(name)])
+        }),
+      SLOW,
+    )
 })
