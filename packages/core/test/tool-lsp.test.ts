@@ -25,6 +25,7 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
+import { calls, done, resultOf, rule, runner } from "./lib/permission-runner"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
@@ -516,5 +517,40 @@ describe("language server capabilities", () => {
       })
       expect(capabilities.workspace).toMatchObject({ symbol: {}, configuration: true, workspaceFolders: true })
     }),
+  )
+})
+
+// permissions-3-p2 test 17, §2.7 D7, §4.0 L1 (the LSP part of FU-M2-010): the call is checked as a Read of the file it
+// asks about, and the locations it returns in other files are listed whatever the Read rules say of those files, as the
+// reference's LSP tool does (it filters its results for git-ignored files only). Driven through the runner: a prompt
+// admitted through `Session.prompt`, the real `SessionRunner`, registry, `Permission` and config loader with the fake
+// language server configured in the person's document, and a scripted model that asks for references. Control: the file
+// a call names is still refused under a Read deny. Mutation: filter LSP locations by Read deny (the reference row then
+// lists nothing).
+describe("permissions-3-p2: LSP results and Read rules (D7)", () => {
+  it.live(
+    "references in a file under a Read deny are listed",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          files: { "repo/main.fake": SOURCE, "repo/src/b.fake": "b\n", "repo/denied.fake": SOURCE },
+          user: {
+            lsp: { fake: { command: [process.execPath, server], extensions: [".fake"] } },
+            permissions: [rule("Read", "src/b.fake", "deny"), rule("Read", "denied.fake", "deny")],
+          },
+        })
+        yield* s.push(
+          calls(
+            { id: "refs", name: "LSP", input: { ...at("references", "single"), path: "main.fake" } },
+            { id: "denied", name: "LSP", input: { ...at("references", "single"), path: "denied.fake" } },
+          ),
+          done(),
+        )
+        yield* s.prompt("find references")
+        const next = (yield* s.requests)[1]
+        expect(resultOf(next, "refs")).toBe("1 reference:\n  src/b.fake:3:5")
+        expect(resultOf(next, "denied")).toMatch(/"type":"permission\.rejected"/)
+      }),
+    120_000,
   )
 })

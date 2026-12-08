@@ -76,11 +76,11 @@ type Data = {
 export interface Interface extends State.Transformable<Editor> {
   readonly list: () => Effect.Effect<ReadonlyArray<Tool.Info & { readonly id: string }>>
   /**
-   * The tools offered to one session for one step: those its rules leave enabled and, of those that say when they are
-   * available (`Tool.Options.available`), the ones available to `sessionID`. A snapshot made for no session offers no tool
-   * that says when it is available.
+   * The tools offered to one session for one step: those `hidden` (`Permission.hidden`) does not leave out as a whole
+   * and, of those that say when they are available (`Tool.Options.available`), the ones available to `sessionID`. A
+   * snapshot made for no session offers no tool that says when it is available.
    */
-  readonly snapshot: (permissions?: Permission.Ruleset, sessionID?: SessionSchema.ID) => Effect.Effect<Snapshot>
+  readonly snapshot: (hidden?: Permission.Hidden, sessionID?: SessionSchema.ID) => Effect.Effect<Snapshot>
   /**
    * Checks where a web request to `host` may go, with the settings of `fetch` in Code Mode, and answers with the addresses
    * it must connect to instead of the host (none for a host that is an address). Resolving a name is a request to the
@@ -427,13 +427,13 @@ const layer = Layer.effect(
       reload: state.reload,
       resolveWeb: resolve,
       list: () => Effect.sync(() => Array.from(state.get().tools.values())),
-      snapshot: Effect.fn("Tool.snapshot")((permissions, sessionID) =>
+      snapshot: Effect.fn("Tool.snapshot")((given, sessionID) =>
         Effect.gen(function* () {
           const data = state.get()
           const active = new Map<string, Tool.Info>()
-          const rules = permissions ?? []
+          const hidden = given ?? (() => false)
           for (const [name, tool] of data.tools) {
-            if (whollyDisabled(tool.options?.permission ?? name, rules)) continue
+            if (hidden(tool.options?.permission ?? name)) continue
             const offered = availableTo(tool, sessionID)
             if (Result.isFailure(offered))
               yield* Effect.logError("Hiding a tool whose availability could not be read", {
@@ -448,7 +448,7 @@ const layer = Layer.effect(
           const codeModeTools = new Map(exposed.get("deferred"))
           const namespaces = data.namespaces
           const codeModeInventory = { tools: codeModeTools, namespaces }
-          const codeModeEnabled = !whollyDisabled("Execute", rules)
+          const codeModeEnabled = !hidden("Execute")
           const codeModeTool = codeModeEnabled
             ? CodeModeTool.create(
                 codeModeInventory,
@@ -558,11 +558,6 @@ function availableTo(tool: Tool.Info, sessionID: SessionSchema.ID | undefined) {
   if (available === undefined) return Result.succeed(true)
   if (sessionID === undefined) return Result.succeed(false)
   return Result.try({ try: () => available(sessionID) === true, catch: (cause) => String(cause) })
-}
-
-const whollyDisabled = (action: string, rules: Permission.Ruleset) => {
-  const rule = rules.findLast((rule) => Permission.actionMatches(action, rule.action))
-  return rule?.resource === "*" && rule.effect === "deny"
 }
 
 const addressKinds = {

@@ -70,6 +70,7 @@ const permissionLayer = Layer.succeed(
     check: () => Effect.succeed({ effect: "ask", stage: "default" }),
     denied: () => Effect.succeed(false),
     allowed: () => Effect.succeed(false),
+    hidden: () => Effect.succeed(() => false),
     consult: () => Effect.void,
     reply: () => Effect.void,
     get: () => Effect.succeed(undefined),

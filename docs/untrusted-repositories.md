@@ -830,7 +830,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   directory or a filesystem root never holds. A chain does not inherit: what `~/team/rules.md` imports waits for
   `~/team`. The warning carries the `directory` whose trust would lift it, unset when no grant made from this session
   could. A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
-  trusted or not. Files the model's reads load later never import outside the project, even when it is trusted. `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
+  trusted or not. A file the model's reads load later imports only from where `ProjectTrust.importable` accepts, which includes the folder the session started in while it is trusted: a session started at home, with home trusted for the session, reads a nested file's import of `~/.ssh/config`, as the reference reads an include inside the folder it started in (`test/session-instructions.test.ts`, "a nested file's import of a file in a home session is read"). No instruction file or import is held to the Read rules, as in the reference ("an import of a file under a Read deny is read"). `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
   a NUL in the text are refused, and a missing target, a folder or a pipe is skipped silently. The watch set is the real
   path of each import that was read, and nothing refused is ever subscribed. The managed and local files have their own
   rows above; the managed file's imports from outside wait for the project to be trusted. Proof: the `imports` and `load` blocks of
@@ -4391,9 +4391,18 @@ The program-wide register of every follow-up, these gaps included, with each one
   `-C`) is not checked as a write, and a word shaped like an assignment as an argument (`cat x=~/s`) has its `~` read literally, although
   bash expands it (`paths.test.ts`; `dd if=~/x of=~/y` is expanded, as bash does, and `sed` refuses such a word); both were reverted in round 9 after the placement kept opening holes, and are follow-ups carried by
   `shell-safety-12`. Other writers and interpreters are not modelled.
-- **A search of a folder and Read rules.** Grep and Glob ask the Read rules about the path they search, but not about
-  each file that a search of a folder finds, so a Grep of `.` reads a `.env` in it under a Read deny of `*.env` unless a
-  rule covers the folder. Task `permissions-3` (M6) carries a Read check for each file a search returns.
+- **A search of a folder and Read rules (closed by `permissions-3`).** Grep and Glob ask the Read rules about the path
+  they search, and then about each file a search of a folder finds, by its own path, with no question
+  (`SearchFilter.make` in `tool/plugin/search-filter.ts`): a file that a Read of it would be denied is left out of every
+  Grep mode and of Glob before anything is sorted, counted or paged, and a file whose check fails, or is made after the
+  service has closed, is left out too (class 7, `tool-grep-read-rules.test.ts`). Ripgrep does not follow a link while
+  it walks, so a link in the folder to a denied file is not searched; a folder that is itself reached through a link has
+  each file decided by where the link really leads as well (`FileAccess.realPlace`), in a trusted project and in an
+  untrusted one that the link leads out of (class 4, "a deny of the real place holds for a file found through the link"
+  and "... through a link out of an untrusted project"). Only a deny leaves a file out,
+  as the reference does: an ask on a found file, such as the `.env` ask, neither asks nor stops the search. The `LSP`
+  tool checks only the file it is called on, as the reference does: the places it returns in other files are listed
+  whatever their Read rules say (`tool-lsp.test.ts`, "references in a file under a Read deny are listed").
 - **A share named before anyone is asked (closed for the file tools by `permissions-23`).** `FileAccess.resolve` now
   refuses a UNC, `\\?\Volume{…}` or `\\.\` path with `file.spelling` before any disk is read, unless the path is in
   the project's folder. `ProjectTrust.escapes` reads a link's target one part at a time and names a share as the link
