@@ -1,4 +1,5 @@
 import path from "node:path"
+import { ORBIT_SOURCE } from "../version"
 
 const entrypoint = process.argv[1] ? path.resolve(process.argv[1]) : undefined
 
@@ -7,6 +8,10 @@ export function selfCommand() {
   if (runtime !== "bun" && runtime !== "node" && runtime !== "nodejs") return [process.execPath]
   if (!entrypoint) throw new Error("Failed to resolve CLI entrypoint")
   if (runtime === "node" || runtime === "nodejs") return [process.execPath, ...nodeFlags(), entrypoint]
+  // Bun reads bunfig.toml only from the folder a process starts in, and a source run works in the folder it was started
+  // in (or the one the dev scripts name), so the package's own file, with the JSX preload the source needs, is named.
+  if (ORBIT_SOURCE)
+    return [process.execPath, `--config=${path.join(import.meta.dir, "..", "..", "bunfig.toml")}`, entrypoint]
   return [process.execPath, entrypoint]
 }
 

@@ -8,7 +8,7 @@ import { Commands, Print } from "./commands/commands"
 import { classify } from "./framework/argv"
 import { Runtime } from "./framework/runtime"
 import { Observability } from "@orbit/util/observability"
-import { ORBIT_ARTIFACT, ORBIT_CHANNEL, ORBIT_LOCAL, ORBIT_VERSION } from "./version"
+import { ORBIT_ARTIFACT, ORBIT_CHANNEL, ORBIT_LOCAL, ORBIT_SOURCE, ORBIT_VERSION } from "./version"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { AppProcess } from "@orbit/util/process"
@@ -22,6 +22,15 @@ import { ProgramLookup } from "@orbit/util/program-lookup"
 // Before anything starts a program: this process can be started in a repository that is not trusted yet, and on Windows
 // it would look in that folder before PATH for every program it starts by name. See ProgramLookup.
 ProgramLookup.install()
+
+// Every command works in the folder its process was started in. The dev scripts can only run the source from
+// packages/cli, whose bunfig.toml it needs, so they name the folder the person ran them in here instead. Only a source
+// run reads it: a built binary, which has the build's constants, ignores it. It is taken out of the environment, so
+// nothing this process starts reads it again.
+if (ORBIT_SOURCE && process.env.ORBIT_DEV_DIRECTORY) {
+  process.chdir(process.env.ORBIT_DEV_DIRECTORY)
+  delete process.env.ORBIT_DEV_DIRECTORY
+}
 
 if (process.env.ORBIT_SSH_ASKPASS_PORT) {
   const { askpass } = await import("./ssh-askpass")
@@ -102,6 +111,12 @@ const Handlers = Runtime.handlers(Commands, {
 const line = classify(process.argv.slice(2))
 
 if (line.mode === "usage") {
+  // In the format the line asks for, as a run reports any error it finds before it starts.
+  if (line.format === "json" || line.format === "stream-json") {
+    const { reportRunError } = await import("./run/run")
+    reportRunError({ format: line.format === "json" ? "result" : "stream-json", envelope: true }, line.message)
+    process.exit(1)
+  }
   console.error(line.message)
   process.exit(1)
 }

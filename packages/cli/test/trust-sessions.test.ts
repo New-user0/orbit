@@ -145,7 +145,7 @@ test("every door names the refused folder in its advice only when it is not the 
     expect(elsewhere.stderr).toContain(`\`orb trust ${quoted(repository)}\``)
     expect(elsewhere.stderr).not.toContain("with `orb trust`,")
     // The start folder as a shell can spell it, which `orb trust` resolves before it trusts the folder.
-    const start = await orb(repository, args, { PWD: `${repository}${path.sep}.${path.sep}` })
+    const start = await orb(repository, args, { ORBIT_DEV_DIRECTORY: `${repository}${path.sep}.${path.sep}` })
     expect([args[0], start.code]).toEqual([args[0], 1])
     expect(start.stderr).toContain(`${repository} is not trusted`)
     expect(start.stderr).toContain("with `orb trust`,")
@@ -614,7 +614,7 @@ test("trusting a folder whose project is an outer repository covers the reposito
 test("orb acp writes nothing about the folder it starts in, and keeps stdout for the protocol", async () => {
   const repository = await hooked("acp")
   const cli = path.join(import.meta.dir, "..")
-  // ACP takes the folder from the process itself rather than from PWD, so the process, and the private server it
+  // ACP takes the folder from the process itself, so the process, and the private server it
   // starts, run in the repository. Bun finds its preload for the terminal UI's JSX in the folder it starts in, which
   // here is the repository, so the repository names it.
   await Bun.write(

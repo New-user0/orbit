@@ -62,7 +62,7 @@ test.each([
         cwd: path.join(import.meta.dir, ".."),
         env: isolatedEnv(root, {
           USERPROFILE: root,
-          PWD: workspace,
+          ORBIT_DEV_DIRECTORY: workspace,
           ORBIT_CONFIG: undefined,
           ORBIT_CONFIG_CONTENT: undefined,
         }),

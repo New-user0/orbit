@@ -40,16 +40,15 @@ const server = Bun.serve({
     return new Response("not found", { status: 404 })
   },
 })
-const before = process.env.PWD
+const before = process.cwd()
 
 beforeAll(() => {
-  // The readers take their folder from PWD, as `orb` started in that folder would.
-  process.env.PWD = root
+  // The readers take their folder from the process, as `orb` started in that folder would.
+  process.chdir(root)
 })
 
 afterAll(async () => {
-  if (before === undefined) delete process.env.PWD
-  else process.env.PWD = before
+  process.chdir(before)
   await server.stop(true)
   await removeTree(root)
 })
@@ -125,7 +124,7 @@ test("a reader opens no run store above the project's folder the server names", 
       return new Response("not found", { status: 404 })
     },
   })
-  process.env.PWD = inner
+  process.chdir(inner)
   try {
     const shown = (await import("../src/commands/handlers/flow/show")).default
     const at = { server: Option.some(located.url.origin), standalone: false, trust: false }
@@ -134,7 +133,7 @@ test("a reader opens no run store above the project's folder the server names", 
     project.directory = above
     expect(await failure(shown(run))).toBeUndefined()
   } finally {
-    process.env.PWD = root
+    process.chdir(root)
     await located.stop(true)
   }
 })
@@ -189,7 +188,7 @@ test("resume, replay, eval --resume and clean open no run store above the projec
     }),
     clean: clean({ ...at, run: Option.some(id) }),
   })
-  process.env.PWD = inner
+  process.chdir(inner)
   try {
     const missing = `No run ${id} in this repository`
     // `orb flow clean` starts git no higher than the project's folder either, so it stops before the store.
@@ -200,7 +199,7 @@ test("resume, replay, eval --resume and clean open no run store above the projec
     for (const [name, command] of Object.entries(commands()))
       expect({ name, found: (await failure(command)) !== missing }).toEqual({ name, found: true })
   } finally {
-    process.env.PWD = root
+    process.chdir(root)
     await located.stop(true)
   }
 })

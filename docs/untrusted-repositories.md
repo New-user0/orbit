@@ -1497,6 +1497,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/core/test/session-prompt.test.ts` ("refuses ... when the prompt is admitted"),
   `packages/core/test/session-runner.test.ts` ("structured output"), `packages/cli/test/print.test.ts`
   ("--json-schema") and `packages/cli/test/run/noninteractive.test.ts` ("structured output").
+- Files named on the command line: `-f`, the `files` of a stream-json `user` line and a `--json-schema` file are read by
+  one reader, `readInputFile` (`packages/cli/src/util/input-file.ts`). It resolves the name against the folder the run
+  works in, which is the process's own folder and never the one `PWD` names (class 3); refuses a share or device
+  spelling (`\\host\…`, `\\?\…`, `\\.\…`, a Windows named pipe) before it touches the disk (class 4); opens the file
+  read-only and, where the platform has it, non-blocking, so a FIFO cannot stall the run; and reads only a regular file
+  under the input's limit (10 MiB for an attachment, 1 MiB for a schema), from the handle it checked. Each refusal names
+  the input and the reason, never the file's contents, and a bad file of a stream-json line costs only that line (class
+  7). `-f` and stream-json files are opened only after the trust answer, so an untrusted clone whose file links to one
+  outside sends nothing; in a trusted folder a link is followed, as the person named it. Proof:
+  `packages/cli/test/input-file.test.ts` ("CLI file inputs refuse anything but a regular file without blocking", whose
+  FIFO rows run on POSIX, and "an untrusted clone's linked inputs reach no provider", which needs file links) and
+  `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file

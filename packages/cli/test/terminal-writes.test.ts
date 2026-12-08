@@ -882,11 +882,6 @@ const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: str
     "Mini, which draws its own frames (Mini's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
   ],
   [
-    "run/output-schema.ts",
-    "Bun.file(path)",
-    "the schema file --output-schema names, which it only reads (exists, bytes)",
-  ],
-  [
     "services/standalone.ts",
     '"inherit"',
     "the server's stderr with --print-logs, where it writes log lines that util's logging escapes (util/test/logging.test.ts \"a log value with control characters is written as JSON, in the file and on stderr\")",

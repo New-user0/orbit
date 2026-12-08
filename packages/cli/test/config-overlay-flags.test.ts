@@ -58,7 +58,7 @@ async function orb(
       timeout,
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: workspace,
+        ORBIT_DEV_DIRECTORY: workspace,
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,
@@ -351,7 +351,7 @@ async function sessionIn(directory: string) {
   const preload = Bun.resolveSync("@opentui/solid/preload", path.join(import.meta.dir, ".."))
   await Bun.write(path.join(directory, "bunfig.toml"), `preload = [${JSON.stringify(preload.replaceAll("\\", "/"))}]\n`)
   const first = await orb(["-p", "--output-format", "json", "--model", model.model, "--agents", "{}", "say ok"], {
-    PWD: directory,
+    ORBIT_DEV_DIRECTORY: directory,
   })
   const sessionID = JSON.parse(first.stdout.trim()).sessionID as string
   expect(sessionID).toStartWith("ses")
@@ -387,7 +387,7 @@ test.each([
   ["a trailing separator", (dir: string) => dir + path.sep, true],
   ["a link to it", (dir: string) => dir.replace(/workspace$/, "workspace-link"), process.platform !== "win32"],
 ])(
-  "--continue never drains the session the service runs, with PWD as %s",
+  "--continue never drains the session the service runs, with the start folder as %s",
   async (_, spell, refusal) => {
     const sessionID = await sessionIn(workspace)
     const link = path.join(root, "workspace-link")
@@ -396,7 +396,7 @@ test.each([
     try {
       const run = await whileServiceRuns(sessionID, () =>
         orb(["-p", "--output-format", "json", "--model", model.model, "--agents", "{}", "--continue", "say ok"], {
-          PWD: spell(workspace),
+          ORBIT_DEV_DIRECTORY: spell(workspace),
         }),
       )
 
@@ -432,7 +432,7 @@ test.each([
       orb(
         [...(start === named ? [] : [folders[named as "project"]]), "--agents", "{}", "--continue"],
         {
-          PWD: folders[start as "home" | "project"],
+          ORBIT_DEV_DIRECTORY: folders[start as "home" | "project"],
         },
         folders[start as "home" | "project"],
         // A run that is not refused starts the interface, which has no terminal here and is stopped at the deadline.
@@ -522,7 +522,7 @@ test.each([
 // release() runs once the private server is up, while the interface is still running. The interface needs a terminal,
 // so the run is stopped at the deadline; the folder must be gone by then.
 test("the run's overlay folder is removed while the interface is still up", async () => {
-  const run = await orb(["--agents", '{"h": {"system": "x"}}'], { PWD: workspace }, workspace, 30_000)
+  const run = await orb(["--agents", '{"h": {"system": "x"}}'], { ORBIT_DEV_DIRECTORY: workspace }, workspace, 30_000)
 
   expect(run.stdout + run.stderr).not.toContain("not a file that exists")
   expect(await leftovers()).toEqual([])
@@ -553,7 +553,7 @@ test("orb loop --settings never drives the session the service runs, and keeps t
   try {
     const run = await orb(
       ["loop", "--model", model.model, "--settings", "{}", "--session", sessionID, "--times", "1", "10s", "say ok"],
-      { PWD: workspace },
+      { ORBIT_DEV_DIRECTORY: workspace },
       workspace,
       120_000,
     )

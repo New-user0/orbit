@@ -176,7 +176,7 @@ test("/cost with --file is refused", async () => {
 async function orb(args: string[], env: Record<string, string | undefined> = {}) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root, { USERPROFILE: root, PWD: repo, ORBIT_CONFIG_CONTENT: undefined, ...env }),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: repo, ORBIT_CONFIG_CONTENT: undefined, ...env }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",

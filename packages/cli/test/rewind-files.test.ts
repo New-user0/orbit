@@ -152,7 +152,7 @@ test("rewinds through --continue, in the folder's latest session", async () => {
 async function orb(args: string[]) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root, { USERPROFILE: root, PWD: repo, ORBIT_CONFIG_CONTENT: undefined }),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: repo, ORBIT_CONFIG_CONTENT: undefined }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",

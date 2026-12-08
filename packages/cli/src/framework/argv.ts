@@ -2,8 +2,9 @@ import { PrintBooleanFlags, RootValueFlags, Subcommands, WideningFlags } from ".
 
 export type Classified =
   | { readonly mode: "print" | "root"; readonly args: ReadonlyArray<string> }
-  // A print line that cannot be told apart from one that turns a permission on: nothing starts.
-  | { readonly mode: "usage"; readonly message: string }
+  // A print line that cannot be told apart from one that turns a permission on, or one that gives print a value: nothing
+  // starts. `format` is the `--output-format` the line names, if it names one, so the error can come in that format.
+  | { readonly mode: "usage"; readonly message: string; readonly format?: string }
 
 const valueLong = new Set<string>(RootValueFlags.long)
 const valueShort = new Set<string>(RootValueFlags.short)
@@ -22,7 +23,9 @@ const subcommands = new Set<string>(Subcommands)
  * finding the first word, though, a yes/no/true/false literal right after a bare boolean flag is that flag's value, as
  * the parser reads it on an ordinary line, so `orb --standalone yes serve -p` is still a `serve` line. The tokens from
  * `--` on are never touched. The parser has no optional values, so on a print line, on `orb run` and on the interface
- * a `-r` or `--resume` that ends the line, or is followed by another flag, becomes `--resume=`.
+ * a `-r` or `--resume` that ends the line, or is followed by another flag, becomes `--resume=`. Print never takes a
+ * value: `--print=<value>` (`false` included), `--no-print` and a cluster of short flags that ends in `p=<value>` are
+ * usage errors wherever a bare `-p` would make the line a print line.
  */
 export function classify(argv: ReadonlyArray<string>): Classified {
   const separator = argv.indexOf("--")
@@ -33,7 +36,10 @@ export function classify(argv: ReadonlyArray<string>): Classified {
   const printAt = tokens.findIndex((token) => token.kind === "flag" && token.print)
   const wordAt = tokens.findIndex((token) => token.kind === "word")
   const first = tokens[wordAt]
-  const prints = printAt !== -1 && (first?.kind !== "word" || !subcommands.has(first.text) || printAt < wordAt)
+  const applies = (at: number) => at !== -1 && (first?.kind !== "word" || !subcommands.has(first.text) || at < wordAt)
+  if (applies(tokens.findIndex((token) => token.kind === "flag" && token.valued)))
+    return { mode: "usage", message: "--print takes no value", format: outputFormat(tokens) }
+  const prints = applies(printAt)
   if (prints) {
     // `orb -p --trust false x` would send "false x" with the folder trusted, where `orb run --trust false x` refuses it.
     const ambiguous = tokens.find(
@@ -43,6 +49,7 @@ export function classify(argv: ReadonlyArray<string>): Classified {
       return {
         mode: "usage",
         message: `write --${ambiguous.widens} or --${ambiguous.widens}=false: a word after --${ambiguous.widens} is ambiguous on a print line`,
+        format: outputFormat(tokens),
       }
   }
   if (prints) return { mode: "print", args: [...tokens.flatMap((token) => token.rewritten), ...operands] }
@@ -62,6 +69,8 @@ type Token =
   | {
       readonly kind: "flag"
       readonly print: boolean
+      /** Set on print written with a value, or turned off with `--no-print`: print takes no value. */
+      readonly valued?: boolean
       /** The name of a flag that grants trust or approval when it is bare, set while it is written without a value. */
       readonly widens?: string
       readonly rewritten: ReadonlyArray<string>
@@ -108,16 +117,20 @@ function scan(flags: ReadonlyArray<string>): ReadonlyArray<Token> {
       const negated = equals === -1 && name.startsWith("no-") && Object.hasOwn(PrintBooleanFlags, name.slice(3))
       result.push({
         kind: "flag",
-        print: name === "print" && text !== "--print=false",
+        print: text === "--print",
+        valued: (name === "print" && equals !== -1) || name === "no-print",
         widens: boolean && WideningFlags.includes(name) ? name : undefined,
         rewritten: [negated ? `--${name.slice(3)}=false` : boolean ? `${text}=true` : text],
         resumed: [text],
       })
       continue
     }
-    // A short flag with an inline value takes no word after it.
-    if (/^-[A-Za-z]+=/.test(text)) {
-      result.push({ kind: "flag", print: false, rewritten: [text], resumed: [text] })
+    // A short flag with an inline value takes no word after it. When every letter is a boolean and the last is print,
+    // the value is print's.
+    const inline = /^-([A-Za-z]+)=/.exec(text)?.[1]
+    if (inline !== undefined) {
+      const valued = inline.endsWith("p") && expand(inline).names.length === inline.length
+      result.push({ kind: "flag", print: false, valued, rewritten: [text], resumed: [text] })
       continue
     }
     if (/^-[A-Za-z]+$/.test(text)) {
@@ -140,6 +153,16 @@ function scan(flags: ReadonlyArray<string>): ReadonlyArray<Token> {
     result.push({ kind: "word", text, rewritten: [text], resumed: [text] })
   }
   return result
+}
+
+// The value the line gives `--output-format`, written after it or inline.
+function outputFormat(tokens: ReadonlyArray<Token>) {
+  return tokens.flatMap((token, index) => {
+    const text = token.kind === "flag" ? (token.resumed[0] ?? "") : ""
+    if (text.startsWith("--output-format=")) return [text.slice("--output-format=".length)]
+    const next = tokens[index + 1]
+    return text === "--output-format" && next?.kind === "value" ? next.resumed : []
+  })[0]
 }
 
 // A cluster of short flags: each letter that is a boolean flag becomes its inline long form, and the rest of the cluster
