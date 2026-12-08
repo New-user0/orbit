@@ -3652,7 +3652,10 @@ A client reads and sets a session's permission mode through the server (`server/
   `allow_bypass` (make bypass available, or take it away), `expected` (the mode the selection replaces: when the session
   is in another one, nothing changes and the answer is 409 `ConflictError`) and `scope: "run"` (the server undoes the
   selection when the busy period after it ends, or when it next starts). It answers with the state after the selection.
-  Selecting the mode the session is in publishes nothing. An unknown mode is a 400. Keeping bypass while taking
+  Selecting the mode the session is in publishes nothing, unless the selection also changes `allow_bypass`, has
+  `scope: "run"`, or comes while a `scope: "run"` selection is armed. Such a selection is recorded: the first gives or
+  takes bypass (`core/test/permission/mode-select.test.ts`), the second arms the undo or keeps it armed, and the third
+  disarms it (`core/test/permission/mode-run-scope.test.ts`). An unknown mode is a 400. Keeping bypass while taking
   `allow_bypass` away, by selecting bypass or by selecting plan while the session keeps bypass to return to, is a 400
   `InvalidRequestError` with `kind: "bypass_in_use"`. As at creation, `allow_bypass: true` is recorded only while
   bypass would be available with it, so under a policy that turns bypass off it records nothing and the session does

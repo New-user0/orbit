@@ -315,7 +315,7 @@ export const makeSessionGroup = <
             identifier: "session.permissionMode.set",
             summary: "Set permission mode",
             description:
-              "Select the permission mode of a top-level session and answer with its state after the selection. Selecting the mode it is in changes nothing. A subagent session follows its top-level session and is refused (400, kind child_session). A mode that cannot be used changes nothing: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
+              "Select the permission mode of a top-level session and answer with its state after the selection. Selecting the mode it is in publishes nothing unless the selection also changes allow_bypass, has scope run, or comes while a selection with scope run is armed; such a selection is recorded. A subagent session follows its top-level session and is refused (400, kind child_session). A mode that cannot be used changes nothing: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
           }),
         ),
     )
