@@ -11,7 +11,9 @@ import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionTable } from "@orbit/core/session/sql"
 import { EventTable } from "@orbit/core/event/sql"
 import { ProjectTable } from "@orbit/core/project/sql"
+import { WorktreeTable } from "@orbit/core/worktree/sql"
 import { SessionID } from "@orbit/schema/session-id"
+import { WorkspaceID } from "@orbit/schema/workspace-id"
 import { eq } from "drizzle-orm"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
@@ -1391,12 +1393,24 @@ describe("a session follows the working tree that resolve names its folder by", 
     )
 
   const url = "https://example.test/owner/trees.git"
+  const globalProject = (folder: string) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      yield* database.db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: abs(path.parse(folder).root), sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+    })
   type Services = Project.Service | Database.Service | WorkspaceTrust.Service
   // Each row makes the folders and their sessions and returns the folder resolved at the end, the sessions that move to
-  // the ID it gets and those that keep the ID they had.
+  // the ID it gets and those that keep the ID they had, and, where given, every folder with a worktree row under that ID:
+  // a tree the resolve learns of is moved without a row of its own.
   const trees: ReadonlyArray<{
     name: string
-    make: (root: string) => Effect.Effect<{ target: string; moves: string[]; stays: string[] }, unknown, Services>
+    make: (
+      root: string,
+    ) => Effect.Effect<{ target: string; moves: string[]; stays: string[]; rows?: string[] }, unknown, Services>
   }> = [
     {
       name: "a sibling linked worktree opened before the first grant, and only the main checkout opened after it",
@@ -1410,7 +1424,7 @@ describe("a session follows the working tree that resolve names its folder by", 
           yield* sessionIn("r9_main", pretrust, main)
           yield* sessionIn("r9_linked", (yield* resolved(linked)).id, linked)
           yield* granted(main)
-          return { target: main, moves: ["r9_main", "r9_linked"], stays: [] }
+          return { target: main, moves: ["r9_main", "r9_linked"], stays: [], rows: [main] }
         }),
     },
     {
@@ -1441,7 +1455,7 @@ describe("a session follows the working tree that resolve names its folder by", 
           yield* sessionIn("r9_first", (yield* resolved(first)).id, first)
           yield* sessionIn("r9_second", (yield* resolved(second)).id, second)
           yield* granted(main)
-          return { target: first, moves: ["r9_first", "r9_second"], stays: [] }
+          return { target: first, moves: ["r9_first", "r9_second"], stays: [], rows: [main, first] }
         }),
     },
     {
@@ -1468,19 +1482,63 @@ describe("a session follows the working tree that resolve names its folder by", 
       name: "a linked worktree nested in the main checkout with a session under no project, and only the main checkout opened after the first grant",
       make: (root) =>
         Effect.gen(function* () {
-          const database = yield* Database.Service
           const main = path.join(root, "main")
           const linked = path.join(main, "trees", "linked")
           yield* repository(main)
           yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
-          yield* database.db
-            .insert(ProjectTable)
-            .values({ id: Project.ID.global, worktree: abs(path.parse(main).root), sandboxes: [] })
-            .onConflictDoNothing()
-            .run()
+          yield* globalProject(main)
           yield* sessionIn("r9_global", Project.ID.global, linked)
           yield* granted(main)
           return { target: main, moves: ["r9_global"], stays: [] }
+        }),
+    },
+    {
+      // `.git/orbit` names the repository and nothing else named it before, so the ID the folder had before is its own.
+      // A resolve learns of a working tree only from a session under one of the folder's earlier names, so the session
+      // under no project in the linked worktree waits for a resolve of that tree.
+      name: "control: a sibling linked worktree with a session under the ID .git/orbit names and one under no project, and only the main checkout opened",
+      make: (root) =>
+        Effect.gen(function* () {
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          const named = Project.ID.make("c".repeat(40))
+          yield* repository(main)
+          yield* Effect.promise(() => Bun.write(path.join(main, ".git", "orbit"), named + "\n"))
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          yield* granted(main)
+          expect(yield* resolved(main)).toMatchObject({ id: named, previous: named })
+          yield* globalProject(main)
+          yield* sessionIn("r9_named", named, linked)
+          yield* sessionIn("r9_global", Project.ID.global, linked)
+          return { target: main, moves: [], stays: ["r9_named", "r9_global"] }
+        }),
+    },
+    {
+      // A session in a workspace never moves with a resolve, so it does not make a resolve learn of the tree it is in.
+      name: "control: a sibling linked worktree with a session in a workspace under the name from before trust and one under no project, and only the main checkout opened after the first grant",
+      make: (root) =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          const main = path.join(root, "main")
+          const linked = path.join(root, "linked")
+          yield* repository(main)
+          yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+          const pretrust = (yield* resolved(main)).id
+          yield* globalProject(main)
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: SessionID.make("ses_r9_workspace"),
+              project_id: pretrust,
+              workspace_id: WorkspaceID.make("wrk_r9"),
+              directory: abs(realpathSync.native(linked)),
+              slug: "workspace",
+              version: "test",
+            })
+            .run()
+          yield* sessionIn("r9_global", Project.ID.global, linked)
+          yield* granted(main)
+          return { target: main, moves: [], stays: ["r9_workspace", "r9_global"] }
         }),
     },
     {
@@ -1557,6 +1615,16 @@ describe("a session follows the working tree that resolve names its folder by", 
 
           for (const name of made.moves) expect([name, yield* projectOf(name)]).toEqual([name, after.id])
           for (const name of made.stays) expect([name, yield* projectOf(name)]).toEqual([name, before.get(name)])
+          if (!made.rows) return
+          const database = yield* Database.Service
+          const listed = yield* database.db
+            .select({ directory: WorktreeTable.directory })
+            .from(WorktreeTable)
+            .where(eq(WorktreeTable.project_id, after.id))
+            .all()
+          expect(listed.map((row) => realpathSync.native(row.directory)).toSorted()).toEqual(
+            made.rows.map((folder) => realpathSync.native(folder)).toSorted(),
+          )
         }),
       SLOW,
     )

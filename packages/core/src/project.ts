@@ -172,7 +172,7 @@ const layer = Layer.effect(
         yield* WorktreeFollow.folders(
           db,
           [project.previous, ...(project.earlier ?? [])].filter(
-            (id): id is ID => id !== undefined && id !== ID.global && id !== project.id,
+            (id): id is ID => id !== undefined && id !== project.id,
           ),
         ),
         (folder) => home(folder).pipe(Effect.map(learn)),
