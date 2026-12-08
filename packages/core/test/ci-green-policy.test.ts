@@ -125,8 +125,9 @@ describe("CI is green on every run", () => {
   // Each Windows test job first turns off Defender's real-time monitoring and scheduled signature update, sets that no
   // update starts at startup without an engine, disables and stops Windows Update, and ends a running MpSigStub. The step
   // can never fail the job, and it does so without continue-on-error (the control above): every Defender and Windows
-  // Update command is an entry of one table whose entries are each caught and reported in one line, nothing of the kind
-  // runs outside it, and the script ends with 0.
+  // Update command is an entry of one table whose entries are each caught and reported in one line, and the text outside
+  // the table is pinned exactly, so nothing runs there but the fixed loop, a guarded read of Defender's state, the report
+  // line and an exit with 0.
   test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
       jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
@@ -148,14 +149,20 @@ describe("CI is green on every run", () => {
       "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
     ])
       expect(table?.[1]).toContain(part)
-    // Outside the table a refusal would fail the job: nothing there changes Defender, a service or a process, and
-    // Defender's state is only read inside a try.
-    const outside = run.replace(table?.[0] ?? "", "")
-    expect(outside).not.toMatch(/-MpPreference|-Service\b|wuauserv|MpSigStub|-Process\b|MpCmdRun/i)
-    expect(outside.match(/Get-MpComputerStatus/g)?.length ?? 0).toBe(outside.match(/try \{[^}\n]*Get-MpComputerStatus/g)?.length ?? 0)
-    expect(run).toMatch(/foreach \(\$part in \$parts\.GetEnumerator\(\)\) \{\s*try \{[^\n]*\} catch \{/)
-    expect(run).toContain("refused:")
-    expect(run.trimEnd().split(/\r?\n/).at(-1)).toBe("exit 0")
+    // Outside the table a refusal would fail the job, so the text there is exactly the loop that runs each entry in a
+    // try, the guarded read of real-time monitoring, the report line and the exit.
+    expect(run.replace(table?.[0] ?? "", "")).toBe(
+      [
+        `$done = @(); $refused = @()`,
+        `foreach ($part in $parts.GetEnumerator()) {`,
+        `  try { $null = & $part.Value; $done += $part.Key } catch { $refused += "$($part.Key) ($($_.Exception.Message))" }`,
+        `}`,
+        `$realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }`,
+        `"Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"`,
+        `exit 0`,
+        ``,
+      ].join("\n"),
+    )
   })
 
   // The milestone pull request's head is its integration branch, so a push run there is a second run of the same commit.

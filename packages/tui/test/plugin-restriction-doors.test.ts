@@ -163,10 +163,10 @@ test("a cli.json entry spelled with its 8.3 short name is blocked by the long pa
   if (process.platform !== "win32") return
   const { fixture, marks, real } = await outside()
   await using _ = fixture
-  // The plugin folder's parent, "elsewhere", is longer than eight characters, so it is the part spelled short. The
-  // listing comes from cmd.exe: a PowerShell asked for the short path was still running when the row's 30 s ran out on
-  // a loaded runner (Windows tui 2/2 of run 46846988801). That run killed one dangling child; a wait in the app that
-  // runs out leaves none, so the time went to the PowerShell and not to either app run.
+  // The plugin folder's parent, "elsewhere", is longer than eight characters, so it is the part spelled short. Kernel32
+  // answers the lookup in the test's own process, with no child: a PowerShell asked for the short path was still running
+  // when the row's 30 s ran out on a loaded runner (Windows tui 2/2 of run 46846988801). That run killed one dangling
+  // child; a wait in the app that runs out leaves none, so the time went to the PowerShell and not to either app run.
   const base = path.dirname(path.dirname(real))
   const name = shortName(base, "elsewhere")
   // The volume may not create short names; the row then has nothing to spell.

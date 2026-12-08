@@ -450,27 +450,34 @@ this section was taken on 1.4.2.
   job now samples the processor, hard page faults (`Memory\Page Reads/sec`) and each volume every second and uploads
   the samples as `trace-windows-<package><part>` when the job fails or is cancelled (`check.yml`, "Start the runner
   trace"); a recurrence names its cause from them.
-- The runner's C: disk, throttled with no process of the job behind it. Red Windows jobs in runs 47323726818,
-  47346128474, 47350782541, 47361694167, 47362911299 and 47373225092 waited on C:. The traces of the runner show C:
-  at 0-5% idle with 1-8 requests queued at only 5-10 MB/s for 2 to 9 minutes at a time, while D: stayed idle. The
-  per-process trace of run 47373225092 (`trace-windows-cli-5of6`, `trace-processes.csv`) counts each process's I/O
-  on every disk, so only timing ties a process to C:. From 16:23:42 to 16:24:00 MpSigStub, a Defender signature update,
-  read 11-18 MB/s while C: was 0-1% idle at 10-16 MB/s and D: was idle; at 16:24:17 Defender's engine (MsMpEng) wrote
-  44 MB/s while C: moved 41-59 MB/s from 16:24:14 to 16:24:18. The runner's provisioning agent (provjobd) read 37 MB/s
-  at 16:21:47 and MsMpEng read 36 MB/s at 16:24:07, but C: was idle then, so that I/O was not on C:. C: was then idle
-  for about two minutes, and from 16:26:13 to 16:29:15 it was at most 5% idle, mostly (94% of the samples) with 1-4
-  requests queued at 2-10 MB/s, while all the traced processes together moved a median of 0.17 MB/s. The trace shows
-  that the load came first and the throttle after it; it does not show that the one caused the other. Each Windows test
-  job now starts by turning off Defender's real-time monitoring and its scheduled signature update, setting that no
-  update starts at startup when no engine is present (`SignatureDisableUpdateOnStartupWithoutEngine`), disabling and
-  stopping Windows Update, through which Defender's security intelligence updates are delivered (Microsoft Learn,
+- The runner's C: disk, throttled for minutes at a time. Red Windows jobs in runs 47323726818, 47346128474,
+  47350782541, 47361694167, 47362911299 and 47373225092 waited on C:, which their runner traces show under 10% idle
+  for minutes at a time. The trace of run 47373225092 (`trace-windows-cli-5of6`) has the disks every second
+  (`trace.csv`) and, every 5 s, the eight processes that read and wrote the most over those 5 s
+  (`trace-processes.csv`). A process's counters count every read and write it asks for (files, network, devices), not
+  one disk's, so only timing ties a process to C:. In the three samples covering 16:23:42 to 16:23:57 MpSigStub, a
+  Defender signature update, read 11-12 MB/s while C: was 0-1% idle at 10-16 MB/s and D: 89-100% idle; its next
+  sample, covering 16:23:57 to 16:24:02, read 18 MB/s. In the sample covering 16:24:12 to 16:24:17 Defender's engine
+  (MsMpEng) wrote 44 MB/s, and C: was at up to 59 MB/s from 16:24:14 to 16:24:18. The runner's provisioning agent
+  (provjobd) read 37 MB/s in the sample covering 16:21:42 to 16:21:47 and MsMpEng read 36 MB/s in the one covering
+  16:24:02 to 16:24:07, but C: moved at most 9 MB/s in each second traced in either, so most of that I/O was not on
+  C:. From 16:24:19 to 16:26:02 C: was at least 34% idle in every sample and at least 80% idle in 96 of 103. From
+  16:26:13 to 16:29:15 it was under 10% idle in all 181 samples (above 5% in 10, at most 9.6%); 1-4 requests were
+  queued in 171 of them (94%), and 1-4 were queued at 2-10 MB/s in 159 (88%). D: was at least 80% idle in 174 of
+  those samples. The eight busiest processes of each sample together moved a median of 0.17 MB/s. The trace shows
+  that the load came first and the throttle after it; it does not show that the one caused the other. Each Windows
+  test job now starts by turning off Defender's real-time monitoring and its scheduled signature update, setting that
+  no update starts at startup when no engine is present (`SignatureDisableUpdateOnStartupWithoutEngine`), disabling
+  and stopping Windows Update, through which Defender's security intelligence updates are delivered (Microsoft Learn,
   "Manage how and where Microsoft Defender Antivirus receives updates"), and ending an MpSigStub that is running
-  (`check.yml`, "Turn off Defender's real-time monitoring and signature updates"). The step prints in one line what it
-  did and what Windows refused, and never fails the job; in run 47393571582 every part was done and real-time
-  monitoring read as off. That run, the first with the step, was green and no faster: its Windows jobs took 8904 s
-  (longest 894 s) and their Test steps 6131 s (longest 790 s), against 9016 s (766 s) and 5949 s (636 s) in the green
-  run 47374121642 before it, and the step itself took 3 to 11 s. Whether this ends the throttle is open until the
-  traces of later red jobs, if any, show it. The provisioning agent is the runner's own and is left alone.
+  (`check.yml`, "Turn off Defender's real-time monitoring and signature updates"). The step prints in one line what
+  it did and what Windows refused, and never fails the job; in runs 47393571582 and 47406522892 every part was done
+  in every Windows job and real-time monitoring read as off. Both were green, and neither measured a speed-up. The
+  Windows jobs took 9016 s (longest 766 s) and their Test steps 5949 s (longest 636 s) in the green run 47374121642
+  before the step, 8904 s (894 s) and 6131 s (790 s) in 47393571582, the first with it, and 9531 s (915 s) and
+  6717 s (809 s) in 47406522892, slower than both. The step itself took 3 to 11 s. Whether this ends the throttle is
+  open until the traces of later red jobs, if any, show it. The provisioning agent is the runner's own and is left
+  alone.
 - The tests' own 8.3 short-name lookups ask kernel32 (`GetShortPathNameW`) in the test's process through
   `packages/core/test/fixture/short-name.ts` and start no PowerShell or `cmd.exe`, which a runner reads from C:. They
   are the fixture's `shortName` and `shortPath` and the lookups in core `config/config-trust.test.ts`,

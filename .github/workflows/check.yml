@@ -206,12 +206,14 @@ jobs:
           - { package: simulation }
     steps:
       # The runner's C: disk is throttled for minutes at a time, and every test step that touches it then waits. The
-      # per-process trace of run 47373225092 (cli 5/6) counts each process's I/O on every disk, so only timing ties a
-      # process to C:. From 16:23:42 to 16:24:00 Defender's MpSigStub read 11-18 MB/s while C: was 0-1% idle at 10-16 MB/s
-      # and D: was idle, and at 16:24:17 Defender's engine (MsMpEng) wrote 44 MB/s while C: moved 41-59 MB/s from 16:24:14
-      # to 16:24:18. From 16:26:13 to 16:29:15 C: was then at most 5% idle, mostly with 1-4 requests queued at 2-10 MB/s,
-      # while the traced processes together moved a median of 0.17 MB/s. The trace does not show that the first caused the
-      # second. The tests need no scanning and no new signatures, so each Windows test job first turns off real-time
+      # per-process trace of run 47373225092 (cli 5/6) takes a sample every 5 s, and its counters count every read and
+      # write a process asks for (files, network, devices), not one disk's, so only timing ties a process to C:. In the
+      # samples covering 16:23:42 to 16:23:57 Defender's MpSigStub read 11-12 MB/s while C: was 0-1% idle at 10-16 MB/s,
+      # and in the one covering 16:24:12 to 16:24:17 Defender's engine (MsMpEng) wrote 44 MB/s while C: moved up to
+      # 59 MB/s from 16:24:14 to 16:24:18. From 16:26:13 to 16:29:15 C: was then under 10% idle; 1-4 requests were queued
+      # in 171 of its 181 samples, and 1-4 were queued at 2-10 MB/s in 159, while the eight busiest processes of each
+      # sample together moved a median of 0.17 MB/s. The trace does not show that the first caused the second. The tests
+      # need no scanning and no new signatures, so each Windows test job first turns off real-time
       # monitoring and the scheduled signature update, sets that no update starts at startup when no engine is present
       # (SignatureDisableUpdateOnStartupWithoutEngine), disables and stops Windows Update, through which Defender's
       # security intelligence updates are delivered (Microsoft Learn, "Manage how and where Microsoft Defender Antivirus
