@@ -579,7 +579,8 @@ describe("sessions under every earlier row follow the grant", () => {
 // fails the controls and the three stored-row rows; dropping `earlier` from the moves fails the three stored-row rows;
 // computing `adopted` only for a new row fails the repository row; taking every session in the folder's path range
 // without the containment check fails the sibling control; never writing the worktree row fails every moving row; never
-// finding a nested repository, or the projector ignoring `nested`, fails both nested-clone rows; publishing a move that
+// finding a nested repository, or the projector ignoring `nested`, fails both nested-clone rows; looking only for a nested
+// `.git` fails the nested Mercurial row; publishing a move that
 // names a nested repository without asking again whether it still moves a session fails the nested-clone control and
 // the nested linked worktree row; taking the folder's own repository for a nested one fails every moving row and the
 // nested-clone control.
@@ -844,6 +845,27 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           yield* addRemote(folder)
           yield* Effect.promise(() => fs.mkdir(path.join(inner, "src")))
           yield* bystanderIn(path.join(inner, "src"), shared)
+          return { target: folder, bystander: shared }
+        }),
+      change: removeRemote,
+      moves: true,
+    },
+    {
+      // A subfolder made into a Mercurial repository after a session was opened in it is that repository's now, not the
+      // folder's: its `.hg` ends the search for the session's repository as a nested `.git` does.
+      name: "stays trusted, second cycle: a Mercurial repository nested inside the folder keeps its session under the folder's earlier name",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const inner = path.join(folder, "copies", "inner")
+          yield* repository(folder, url)
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* removeRemote(folder)
+          yield* resolved(folder)
+          yield* addRemote(folder)
+          const shared = yield* resolved(folder)
+          yield* Effect.promise(() => fs.mkdir(path.join(inner, ".hg"), { recursive: true }))
+          yield* bystanderIn(inner, shared)
           return { target: folder, bystander: shared }
         }),
       change: removeRemote,
