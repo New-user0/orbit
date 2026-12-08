@@ -577,7 +577,7 @@ this section was taken on 1.4.2.
   two: one bun process read and wrote 208 MB/s in the sample at 15:36:43 and another 277 MB/s in the one at 15:36:59.
   Those two samples make up almost all of the two processes' averages over the stall (about 8 and 11 MB/s). They are
   far above anything C: moved in those seconds (at most 18 MB/s), and they fall with bursts on D: (111 to 116 MB/s from
-  15:36:41 to 15:36:43, 237 and 115 MB/s at 15:36:55 and 15:36:56), so most of those bytes were not C: traffic.
+  15:36:41 to 15:36:42, 237 and 115 MB/s at 15:36:55 and 15:36:56), so most of those bytes were not C: traffic.
 - The CI-green policy test (`packages/core/test/ci-green-policy.test.ts`) pins the trace's process list and Defender
   state: each is read inside a `try` with `-ErrorAction Stop`, written to `trace-processes.txt` and uploaded beside
   `trace.csv`. It pins the sampler too: it starts before Bun is set up, it reads every process's totals with one
