@@ -63,7 +63,7 @@ export const Info = Schema.Struct({
    * its top-level session's mode. A server that predates the field leaves it out, which reads as default.
    */
   permissionMode: Permission.Mode.pipe(optional),
-  /** Whether bypass may be selected for the session. Absent reads as false. */
+  /** Whether bypass has been made available to the session; policy can still refuse it. Absent reads as false. */
   allowBypass: Schema.Boolean.pipe(optional),
   revert: Revert.pipe(optional),
 }).annotate({ identifier: "Session.Info" })

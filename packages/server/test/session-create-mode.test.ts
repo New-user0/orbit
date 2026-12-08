@@ -1,8 +1,10 @@
 // clients-ux-18, creating a session in a mode (spec §2a.2): `session.create` takes `permission_mode` and `allow_bypass`,
 // and an unavailable mode fails the create before any row or event exists, with the typed 403 or 400 every client reads
-// (classes 12 and 13). Bypass availability is a launch fact carried by the create field, never a config key a folder
-// could supply (class 8). Every row drives the real `session.create` route of the real server.
+// (classes 12 and 13). Bypass availability comes only from the ways `PermissionMode.Inputs.allowBypass` lists, none of
+// them a config key an untrusted folder could supply (class 8). Every row drives the real routes of the real server.
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { Permission } from "@orbit/schema/permission"
+import { Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, modeOf, type ModeServer, selectMode, startModeServer } from "./fixture/mode-http"
 
@@ -117,7 +119,7 @@ test("a configured bypass with allow_bypass false starts the session in default"
       mode: "default",
       allow_bypass: false,
       notice:
-        "The bypass permission mode was not made available when this session was created, so the session started in default.",
+        "The bypass permission mode has not been made available to this session, so the session started in default.",
     })
     // Control (class 14): without `allow_bypass`, the configured bypass applies.
     const configured = await createSession(server)
@@ -125,9 +127,11 @@ test("a configured bypass with allow_bypass false starts the session in default"
   })
 })
 
-// T8: no config key makes bypass available or picks the starting mode under the plan's `session.*` names: the only
-// starting-mode key is `permission_mode` (permissions-5b, withheld from an untrusted folder), and bypass availability
-// comes only from the create field. Whatever the config loader does with the unknown keys, they reach no field.
+// T8: keys under the plan's `session.*` names reach nothing: `session.allow_bypass` gives no bypass and
+// `session.permission_mode` picks no starting mode, whatever the config loader does with the unknown keys. Bypass comes
+// only from the ways `PermissionMode.Inputs.allowBypass` lists: `allow_bypass` at create or with a selection, a create
+// in bypass, or the starting `permission_mode` key, which permissions-5b withholds from an untrusted folder. The table
+// below pins each of them.
 const keys = { session: { allow_bypass: true, permission_mode: "bypass" } }
 
 test("no config key sets allow_bypass", async () => {
@@ -148,12 +152,156 @@ test("no config key sets allow_bypass", async () => {
   })
 })
 
-// Control (class 14): the create field is what makes bypass available.
+// Control (class 14): the create field, without any config, makes bypass available.
 test("no config key sets allow_bypass: control, the create field makes bypass available", async () => {
   await withServer({}, {}, async (server) => {
     const sessionID = await createSession(server, { allow_bypass: true })
     const state = (await modeOf(server, sessionID)).body.data
     expect(state).toMatchObject({ mode: "default", allow_bypass: true })
     expect(state?.available).toContain("bypass")
+  })
+})
+
+// The one table of where bypass availability comes from, by the cells of `PermissionMode.Inputs.allowBypass`'s list:
+// each way it is given (G), the take-away by a selection (T), and each way that gives nothing (N), all through the real
+// create, set and get routes. After its requests each row reads the session's state, then selects bypass, which must
+// answer 200 exactly when the state lists bypass as available. The run's undo, a fork and an import are pinned where
+// they live (T13 in `session-permission-mode.test.ts`, core `permission/mode.test.ts` and `session-transfer.test.ts`).
+// Mutations: the `not_allowed` text that said bypass was decided when the session was created fails the T1 row, whose
+// session was given bypass at creation; dropping the selection's grant fails both G4 rows.
+const notAllowed = "The bypass permission mode has not been made available to this session"
+const policyOff = "The bypass permission mode is turned off by organization policy"
+const given = (mode: string) => ({ mode, allow_bypass: true, bypass: "available" })
+const withheld = (message: string, notice?: string) => ({
+  mode: "default",
+  allow_bypass: false,
+  ...(notice === undefined ? {} : { notice: `${notice}, so the session started in default.` }),
+  bypass: { reason: message === notAllowed ? "not_allowed" : "managed", message },
+})
+const policy = { disable_bypass_permissions: true }
+const ownBypass = { permission_mode: "bypass" }
+const sources: ReadonlyArray<{
+  readonly name: string
+  readonly files: Parameters<typeof modeFiles>[1]
+  readonly rows: ReadonlyArray<{
+    readonly cell: string
+    readonly create?: Record<string, unknown>
+    readonly sets?: ReadonlyArray<Record<string, unknown>>
+    readonly want: ReturnType<typeof given> | ReturnType<typeof withheld>
+  }>
+}> = [
+  {
+    name: "no config",
+    files: {},
+    rows: [
+      { cell: "N1 a plain create", want: withheld(notAllowed) },
+      { cell: "G1 allow_bypass at create", create: { allow_bypass: true }, want: given("default") },
+      { cell: "G2 a create in bypass", create: { permission_mode: "bypass" }, want: given("bypass") },
+      {
+        cell: "G4 allow_bypass selecting default",
+        sets: [{ mode: "default", allow_bypass: true }],
+        want: given("default"),
+      },
+      {
+        cell: "G4 allow_bypass selecting bypass",
+        sets: [{ mode: "bypass", allow_bypass: true }],
+        want: given("bypass"),
+      },
+      {
+        cell: "T1 a selection with allow_bypass false, after allow_bypass at create",
+        create: { allow_bypass: true },
+        sets: [{ mode: "default", allow_bypass: false }],
+        want: withheld(notAllowed),
+      },
+    ],
+  },
+  {
+    name: "the person's own config starts in bypass",
+    files: { user: ownBypass },
+    rows: [
+      { cell: "G3 a configured bypass", want: given("bypass") },
+      {
+        cell: "N4 allow_bypass false at create",
+        create: { allow_bypass: false },
+        want: withheld(notAllowed, notAllowed),
+      },
+    ],
+  },
+  {
+    name: "a trusted project starts in bypass",
+    files: { project: ownBypass },
+    rows: [{ cell: "G3 a trusted project's configured bypass", want: given("bypass") }],
+  },
+  {
+    name: "session.* keys in the person's own and a trusted project's config",
+    files: { user: keys, project: keys },
+    rows: [{ cell: "N2 the session.* keys", want: withheld(notAllowed) }],
+  },
+  {
+    name: "policy turns bypass off",
+    files: { managed: policy },
+    rows: [
+      { cell: "N5 allow_bypass at create", create: { allow_bypass: true }, want: withheld(policyOff) },
+      {
+        cell: "N5 allow_bypass with a selection",
+        sets: [{ mode: "default", allow_bypass: true }],
+        want: withheld(policyOff),
+      },
+    ],
+  },
+  {
+    name: "policy turns bypass off and the person's own config starts in bypass",
+    files: { managed: policy, user: ownBypass },
+    rows: [{ cell: "N5 a configured bypass", want: withheld(policyOff, policyOff) }],
+  },
+]
+
+for (const source of sources)
+  test(`bypass availability comes from these ways and no other: ${source.name}`, async () => {
+    await withServer(source.files, {}, async (server) => {
+      const got: unknown[] = []
+      for (const row of source.rows) {
+        const sessionID = await createSession(server, row.create)
+        const sets: number[] = []
+        for (const payload of row.sets ?? []) sets.push((await selectMode(server, sessionID, payload)).status)
+        const state = Schema.decodeUnknownSync(Permission.ModeState)((await modeOf(server, sessionID)).body.data)
+        const refusal = state.unavailable.find((entry) => entry.mode === "bypass")
+        const selected = await selectMode(server, sessionID, { mode: "bypass" })
+        got.push({
+          cell: row.cell,
+          sets,
+          mode: state.mode,
+          allow_bypass: state.allow_bypass,
+          ...(state.notice === undefined ? {} : { notice: state.notice }),
+          bypass: state.available.includes("bypass")
+            ? "available"
+            : { reason: refusal?.reason, message: refusal?.message },
+          selected:
+            selected.status === 200
+              ? 200
+              : { status: selected.status, reason: selected.body.reason, message: selected.body.message },
+        })
+      }
+      expect(got).toEqual(
+        source.rows.map((row) => ({
+          cell: row.cell,
+          sets: (row.sets ?? []).map(() => 200),
+          ...row.want,
+          selected: typeof row.want.bypass === "string" ? 200 : { status: 403, ...row.want.bypass },
+        })),
+      )
+    })
+  })
+
+// N3: an untrusted folder's starting bypass and `session.*` keys give nothing, because the create is refused
+// (trust-first) before any session exists.
+test("bypass availability comes from these ways and no other: N3 an untrusted project starts in bypass", async () => {
+  await withServer({ project: { ...ownBypass, ...keys } }, { trusted: false }, async (server) => {
+    const refused = await server.request("POST", "/api/session", {
+      location: { directory: server.repo },
+      title: "untrusted",
+    })
+    expect([refused.status, refused.body._tag]).toEqual([403, "UntrustedFolderError"])
+    expect(await listed(server)).toEqual([])
   })
 })

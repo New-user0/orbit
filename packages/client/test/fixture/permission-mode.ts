@@ -23,7 +23,11 @@ export const state = {
   allow_bypass: false,
   available: ["default", "accept-edits", "plan", "dont-ask"],
   unavailable: [
-    { mode: "bypass", reason: "not_allowed", message: "The bypass permission mode was not made available" },
+    {
+      mode: "bypass",
+      reason: "not_allowed",
+      message: "The bypass permission mode has not been made available to this session",
+    },
     { mode: "auto", reason: "unsupported", message: "The auto permission mode cannot be used yet" },
   ],
 }

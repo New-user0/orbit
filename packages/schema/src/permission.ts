@@ -85,7 +85,7 @@ export const ModeState = Schema.Struct({
   mode: Mode,
   /** The top-level session whose mode applies. */
   root: SessionID,
-  /** Whether bypass may be selected for the session. */
+  /** Whether bypass has been made available to the session. `available` says whether a selection would take it now. */
   allow_bypass: Schema.Boolean,
   /** Set when the configured starting mode could not be used, so the session started in default. */
   notice: Schema.String.pipe(optional),

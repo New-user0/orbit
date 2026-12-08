@@ -3663,20 +3663,24 @@ A client reads and sets a session's permission mode through the server (`server/
 - A subagent session follows its top-level session: setting its mode is a 400 `InvalidRequestError` with `kind:
   "child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
 - `POST /api/session` takes `permission_mode` and `allow_bypass` (`server/test/session-create-mode.test.ts`). A mode
-  that cannot be used fails the create before any session is written. Creating in bypass with `allow_bypass: false` is
-  a 400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it
-  is the answer even where policy also turns bypass off (`sdk/test/permission-mode.test.ts`). With `parentID`, either
-  field is a 400 with `kind: "child_session"`. Bypass becomes available through `allow_bypass` (at create or set), a
-  create in bypass, or a configured starting `permission_mode: bypass`: your own config or a trusted project's, never an
-  untrusted folder's (`core/test/permission/mode-trust.test.ts`). A create with `allow_bypass: false` starts a
-  configured bypass in default instead. Keys named `session.allow_bypass` or `session.permission_mode` reach nothing.
+  that cannot be used fails the create before any session is written. Creating in bypass with `allow_bypass: false` is a
+  400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it is
+  the answer even where policy also turns bypass off (`sdk/test/permission-mode.test.ts`). With `parentID`, either field
+  is a 400 with `kind: "child_session"`. Bypass becomes available through `allow_bypass` (at create or set), a create in
+  bypass, or a configured starting `permission_mode: bypass`: your own config or a trusted project's, never an untrusted
+  folder's (`core/test/permission/mode-trust.test.ts`). Each gives it only while the server's environment and policy
+  allow bypass, and a selection with `allow_bypass: false` or the undo of a run's selection takes it away ("bypass
+  availability comes from these ways and no other" in `server/test/session-create-mode.test.ts`). A create with
+  `allow_bypass: false` starts a configured bypass in default instead. Keys named `session.allow_bypass` or
+  `session.permission_mode` reach nothing.
 - A mode that cannot be used is refused with one of two tagged errors, each with `mode`, `reason` and `message`: 403
-  `PermissionModeForbiddenError` when policy forbids it (`managed`: organization policy; `not_allowed`: the session
-  was not given bypass) and 400 `PermissionModeUnavailableError` when it cannot run here (`environment`: the server runs
-  as root outside a sandbox; `unsupported`: auto, which nothing can decide yet). A reason a client does not know is a
-  newer server's, and comes as a 403. The generated promise and effect clients and the SDK hosts hand both to the
-  caller under their tags (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one
-  exception: the effect SDK host's `sessions.create` creates through core, past the route, so it fails with core's
+  `PermissionModeForbiddenError` when policy forbids it (`managed`: organization policy; `not_allowed`: the session was
+  not given bypass, or it was taken away, and its message no longer says this was decided when the session was created)
+  and 400 `PermissionModeUnavailableError` when it cannot run here (`environment`: the server runs as root outside a
+  sandbox; `unsupported`: auto, which nothing can decide yet). A reason a client does not know is a newer server's, and
+  comes as a 403. The generated promise and effect clients and the SDK hosts hand both to the caller under their tags
+  (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one exception: the effect SDK
+  host's `sessions.create` creates through core, past the route, so it fails with core's
   `PermissionMode.UnavailableError`, which carries the same `mode` and `reason`, or, for bypass with `allow_bypass:
   false`, core's `PermissionMode.BypassInUseError`, with the route's message.
 - `PATCH /api/experimental/config` takes `permission_mode`, written to your own global config; `null` removes it

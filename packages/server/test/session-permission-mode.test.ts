@@ -116,7 +116,7 @@ test("get lists the modes a set would accept now and why the others are refused"
   const ring = ["default", "accept-edits", "plan", "bypass", "auto", "dont-ask"]
   // Each refusal carries the core's own text, which a client shows as it is: the reason alone tells a person nothing.
   const texts: Record<string, string> = {
-    not_allowed: "The bypass permission mode was not made available when this session was created",
+    not_allowed: "The bypass permission mode has not been made available to this session",
     unsupported: "The auto permission mode cannot be used yet: nothing here can decide its requests",
     managed: "The bypass permission mode is turned off by organization policy",
   }
@@ -363,7 +363,7 @@ const refusals: ReadonlyArray<{
     status: 403,
     tag: "PermissionModeForbiddenError",
     reason: "not_allowed",
-    message: "The bypass permission mode was not made available when this session was created",
+    message: "The bypass permission mode has not been made available to this session",
   },
   {
     name: "bypass while the server runs as root outside a sandbox is 400 environment",

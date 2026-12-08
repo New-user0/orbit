@@ -107,7 +107,7 @@ type CreateInput = CreateBaseInput &
         parentID?: never
         /** The mode the session starts in. Without one, the Location's configured `permission_mode`, else default. */
         permissionMode?: Permission.Mode
-        /** Whether bypass may be selected later. Starting in bypass implies it. */
+        /** True gives the session bypass and false withholds it, as `PermissionMode.Inputs.allowBypass` lists. */
         allowBypass?: boolean
       }
     // A subagent session follows its top-level session's mode.

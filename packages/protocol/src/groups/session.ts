@@ -244,7 +244,7 @@ export const makeSessionGroup = <
           }),
           allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
             description:
-              "Make the bypass permission mode available to the session without starting in it. Starting in bypass makes it available too.",
+              "true makes the bypass permission mode available to the session without starting in it; starting in bypass, or in a configured permission_mode of bypass, makes it available too. Each gives it only while the server's environment and policy allow bypass. false withholds it: a configured bypass starts the session in default, and starting in bypass is refused (400, kind bypass_in_use).",
           }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
@@ -287,7 +287,7 @@ export const makeSessionGroup = <
           mode: Permission.Mode,
           allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
             description:
-              "Make bypass available to the session (true) or take it away (false) with this selection. Taking it away while selecting bypass is refused (400, kind bypass_in_use).",
+              "Make bypass available to the session (true), recorded only while the server's environment and policy allow bypass, or take it away (false) with this selection. Taking it away while selecting bypass is refused (400, kind bypass_in_use).",
           }),
           expected: Permission.Mode.pipe(Schema.optional).annotate({
             description:

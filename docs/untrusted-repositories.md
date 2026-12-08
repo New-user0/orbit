@@ -2815,20 +2815,26 @@ runs" is a permission.
   in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
   is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
   session's mode at each check (`packages/core/test/permission/mode.test.ts`). Bypass becomes available to a session in
-  three ways: the `allow_bypass` field of `POST /api/session` or of `POST /api/session/:sessionID/permission-mode`, a
-  create that starts in bypass, or a configured starting `permission_mode: bypass` in the person's own config or a
-  trusted project's. Being the starting mode, that key is `withhold("permissions")`, so an untrusted folder's bypass
-  gives neither the mode nor its availability (`mode-trust.test.ts` above). A create with `allow_bypass: false` keeps a
-  configured bypass from applying, and the session starts in default ("a configured bypass with allow_bypass false
-  starts the session in default", whose control pins the configured bypass, and "creating in bypass with allow_bypass
-  false is refused as set refuses it", whose control pins the create in bypass, both in
-  `packages/server/test/session-create-mode.test.ts`). Keys named `session.allow_bypass` or `session.permission_mode`
-  reach nothing, in a project's or the person's `orbit.json` ("no config key sets allow_bypass" there). The API and the
-  SDK hosts set a mode through those two routes (the effect host creates through `Session.create`), and each makes the
-  core's one availability check; a create in bypass with `allow_bypass: false` is refused in core `Session.create`,
-  before availability, so every door refuses it for that reason: the routes as 400 `bypass_in_use`, the effect host as
-  `PermissionMode.BypassInUseError` (`packages/sdk/test/permission-mode.test.ts`); a subagent session cannot set its own
-  (class 12; `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
+  three ways, each only while the server's environment and policy allow bypass: the `allow_bypass` field of `POST
+  /api/session` or of `POST /api/session/:sessionID/permission-mode`, a create that starts in bypass, or a configured
+  starting `permission_mode: bypass` in the person's own config or a trusted project's. A selection with `allow_bypass:
+  false`, or the undo of a run's selection that gave it, takes it away. `PermissionMode.Inputs.allowBypass` in
+  `packages/core/src/permission/mode.ts` keeps this list. Each way in, the take-away by a selection, and each way that
+  gives nothing (a plain create, the `session.*` keys, an untrusted folder, policy) is a row of "bypass availability
+  comes from these ways and no other" in `packages/server/test/session-create-mode.test.ts`; the run's undo is pinned by
+  "a run-scoped selection is reverted by the server" in `packages/server/test/session-permission-mode.test.ts`. Being
+  the starting mode, `permission_mode` is `withhold("permissions")`, so an untrusted folder's bypass gives neither the mode nor
+  its availability (`mode-trust.test.ts` above). A create with `allow_bypass: false` keeps a configured bypass from
+  applying, and the session starts in default ("a configured bypass with allow_bypass false starts the session in
+  default", whose control pins the configured bypass, and "creating in bypass with allow_bypass false is refused as set
+  refuses it", whose control pins the create in bypass, both in `packages/server/test/session-create-mode.test.ts`).
+  Keys named `session.allow_bypass` or `session.permission_mode` reach nothing, in a project's or the person's
+  `orbit.json` ("no config key sets allow_bypass" there). The API and the SDK hosts set a mode through those two routes
+  (the effect host creates through `Session.create`), and each makes the core's one availability check; a create in
+  bypass with `allow_bypass: false` is refused in core `Session.create`, before availability, so every door refuses it
+  for that reason: the routes as 400 `bypass_in_use`, the effect host as `PermissionMode.BypassInUseError`
+  (`packages/sdk/test/permission-mode.test.ts`); a subagent session cannot set its own (class 12;
+  `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
 - The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
   is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
   folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in
