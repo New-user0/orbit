@@ -4,6 +4,7 @@
 // them a config key an untrusted folder could supply (class 8); this file pins those of a create and a selection. Every
 // row drives the real routes of the real server.
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -130,9 +131,10 @@ test("a configured bypass with allow_bypass false starts the session in default"
 
 // T8: keys under the plan's `session.*` names reach nothing: `session.allow_bypass` gives no bypass and
 // `session.permission_mode` picks no starting mode, whatever the config loader does with the unknown keys. Bypass comes
-// only from the ways `PermissionMode.Inputs.allowBypass` lists. At a create or a selection those are `allow_bypass`, a
-// create in bypass, or the starting `permission_mode` key, which permissions-5b withholds from an untrusted folder; the
-// table below pins each of them. The run's undo and an import are the list's other ways, pinned where they live.
+// only from the ways `PermissionMode.Inputs.allowBypass` lists. At a create or a selection those are `allow_bypass`,
+// and a session starting in bypass, requested or (with no mode requested) the configured `permission_mode`, which
+// permissions-5b withholds from an untrusted folder; the table below pins every create and those selections. The run's
+// undo and an import are the list's other ways, pinned where they live.
 const keys = { session: { allow_bypass: true, permission_mode: "bypass" } }
 
 test("no config key sets allow_bypass", async () => {
@@ -163,41 +165,71 @@ test("no config key sets allow_bypass: control, the create field makes bypass av
   })
 })
 
-// The one table of where bypass availability comes from, by the cells of `PermissionMode.Inputs.allowBypass`'s list:
-// each way it is given (G), the take-away by a selection (T), and each way that gives nothing (N), all through the real
-// create, set and get routes. After its requests each row reads the session's state, then selects bypass, which must
-// answer 200 exactly when the state lists bypass as available. The run's undo, a fork and an import are pinned where
-// they live (T13 in `session-permission-mode.test.ts`, core `permission/mode.test.ts` and `session-transfer.test.ts`).
+// The one table of where bypass availability comes from, by the cells of `PermissionMode.Inputs.allowBypass`'s list,
+// all through the real create, set and get routes. A create gives bypass when the session starts in bypass (the mode
+// requested, or with none requested the configured one) or says `allow_bypass: true`, so a source with `creates` lists
+// every create it can see: no mode and each mode of `PermissionMode.ring`, each with `allow_bypass` absent, true and
+// false. The type makes a new mode a missing cell, and each cell's outcome is written out. `rows` adds the selections:
+// the grant (G4) and the take-away (T1). After its requests each cell reads the session's state, then selects bypass,
+// which must answer 200 exactly when the state lists bypass as available; a refused create must leave no session. The
+// run's undo, a fork and an import are pinned where they live (T13 in `session-permission-mode.test.ts`, core
+// `permission/mode.test.ts` and `session-transfer.test.ts`).
 // Mutations: the `not_allowed` text that said bypass was decided when the session was created fails the T1 row, whose
-// session was given bypass at creation; dropping the selection's grant fails both G4 rows.
+// session was given bypass at creation; dropping the selection's grant fails both G4 rows; giving bypass for a
+// configured bypass when another mode is requested fails the absent column of the person's own config; reading
+// availability at creation with bypass given whatever `allow_bypass` says fails its no-mode `false` cell; and
+// recording `allow_bypass` without asking policy fails every cell of the policy source that reads it.
 const notAllowed = "The bypass permission mode has not been made available to this session"
 const policyOff = "The bypass permission mode is turned off by organization policy"
 const given = (mode: string) => ({ mode, allow_bypass: true, bypass: "available" })
-const withheld = (message: string, notice?: string) => ({
-  mode: "default",
+const withheld = (mode: string, message: string, notice?: string) => ({
+  mode,
   allow_bypass: false,
   ...(notice === undefined ? {} : { notice: `${notice}, so the session started in default.` }),
   bypass: { reason: message === notAllowed ? "not_allowed" : "managed", message },
 })
+const refused = (
+  status: number,
+  body: { readonly _tag: string; readonly reason?: string; readonly kind?: string },
+) => ({
+  refused: { status, ...body },
+})
+const inUse = refused(400, { _tag: "InvalidRequestError", kind: "bypass_in_use" })
+const unsupported = refused(400, { _tag: "PermissionModeUnavailableError", reason: "unsupported" })
+const managed = refused(403, { _tag: "PermissionModeForbiddenError", reason: "managed" })
+type Want = ReturnType<typeof given> | ReturnType<typeof withheld> | ReturnType<typeof refused>
+// `allow_bypass` absent, true and false, in that order.
+const allows = [undefined, true, false] as const
 const policy = { disable_bypass_permissions: true }
 const ownBypass = { permission_mode: "bypass" }
 const sources: ReadonlyArray<{
   readonly name: string
   readonly files: Parameters<typeof modeFiles>[1]
-  readonly rows: ReadonlyArray<{
+  readonly creates?: Record<"none" | Permission.Mode, readonly [absent: Want, allowed: Want, withheld: Want]>
+  readonly rows?: ReadonlyArray<{
     readonly cell: string
     readonly create?: Record<string, unknown>
     readonly sets?: ReadonlyArray<Record<string, unknown>>
-    readonly want: ReturnType<typeof given> | ReturnType<typeof withheld>
+    readonly want: Want
   }>
 }> = [
   {
     name: "no config",
     files: {},
+    creates: {
+      none: [withheld("default", notAllowed), given("default"), withheld("default", notAllowed)],
+      default: [withheld("default", notAllowed), given("default"), withheld("default", notAllowed)],
+      "accept-edits": [
+        withheld("accept-edits", notAllowed),
+        given("accept-edits"),
+        withheld("accept-edits", notAllowed),
+      ],
+      plan: [withheld("plan", notAllowed), given("plan"), withheld("plan", notAllowed)],
+      bypass: [given("bypass"), given("bypass"), inUse],
+      auto: [unsupported, unsupported, unsupported],
+      "dont-ask": [withheld("dont-ask", notAllowed), given("dont-ask"), withheld("dont-ask", notAllowed)],
+    },
     rows: [
-      { cell: "N1 a plain create", want: withheld(notAllowed) },
-      { cell: "G1 allow_bypass at create", create: { allow_bypass: true }, want: given("default") },
-      { cell: "G2 a create in bypass", create: { permission_mode: "bypass" }, want: given("bypass") },
       {
         cell: "G4 allow_bypass selecting default",
         sets: [{ mode: "default", allow_bypass: true }],
@@ -212,21 +244,27 @@ const sources: ReadonlyArray<{
         cell: "T1 a selection with allow_bypass false, after allow_bypass at create",
         create: { allow_bypass: true },
         sets: [{ mode: "default", allow_bypass: false }],
-        want: withheld(notAllowed),
+        want: withheld("default", notAllowed),
       },
     ],
   },
   {
+    // A configured bypass is the mode the session starts in only when the create requests none.
     name: "the person's own config starts in bypass",
     files: { user: ownBypass },
-    rows: [
-      { cell: "G3 a configured bypass", want: given("bypass") },
-      {
-        cell: "N4 allow_bypass false at create",
-        create: { allow_bypass: false },
-        want: withheld(notAllowed, notAllowed),
-      },
-    ],
+    creates: {
+      none: [given("bypass"), given("bypass"), withheld("default", notAllowed, notAllowed)],
+      default: [withheld("default", notAllowed), given("default"), withheld("default", notAllowed)],
+      "accept-edits": [
+        withheld("accept-edits", notAllowed),
+        given("accept-edits"),
+        withheld("accept-edits", notAllowed),
+      ],
+      plan: [withheld("plan", notAllowed), given("plan"), withheld("plan", notAllowed)],
+      bypass: [given("bypass"), given("bypass"), inUse],
+      auto: [unsupported, unsupported, unsupported],
+      "dont-ask": [withheld("dont-ask", notAllowed), given("dont-ask"), withheld("dont-ask", notAllowed)],
+    },
   },
   {
     name: "a trusted project starts in bypass",
@@ -236,33 +274,83 @@ const sources: ReadonlyArray<{
   {
     name: "session.* keys in the person's own and a trusted project's config",
     files: { user: keys, project: keys },
-    rows: [{ cell: "N2 the session.* keys", want: withheld(notAllowed) }],
+    rows: [{ cell: "N2 the session.* keys", want: withheld("default", notAllowed) }],
   },
   {
     name: "policy turns bypass off",
     files: { managed: policy },
     rows: [
-      { cell: "N5 allow_bypass at create", create: { allow_bypass: true }, want: withheld(policyOff) },
+      { cell: "N5 allow_bypass at create", create: { allow_bypass: true }, want: withheld("default", policyOff) },
       {
         cell: "N5 allow_bypass with a selection",
         sets: [{ mode: "default", allow_bypass: true }],
-        want: withheld(policyOff),
+        want: withheld("default", policyOff),
       },
     ],
   },
   {
     name: "policy turns bypass off and the person's own config starts in bypass",
     files: { managed: policy, user: ownBypass },
-    rows: [{ cell: "N5 a configured bypass", want: withheld(policyOff, policyOff) }],
+    creates: {
+      none: [
+        withheld("default", policyOff, policyOff),
+        withheld("default", policyOff, policyOff),
+        withheld("default", policyOff, policyOff),
+      ],
+      default: [withheld("default", policyOff), withheld("default", policyOff), withheld("default", policyOff)],
+      "accept-edits": [
+        withheld("accept-edits", policyOff),
+        withheld("accept-edits", policyOff),
+        withheld("accept-edits", policyOff),
+      ],
+      plan: [withheld("plan", policyOff), withheld("plan", policyOff), withheld("plan", policyOff)],
+      bypass: [managed, managed, inUse],
+      auto: [unsupported, unsupported, unsupported],
+      "dont-ask": [withheld("dont-ask", policyOff), withheld("dont-ask", policyOff), withheld("dont-ask", policyOff)],
+    },
   },
 ]
 
 for (const source of sources)
   test(`bypass availability comes from these ways and no other: ${source.name}`, async () => {
+    const creates = source.creates
+    const rows = [
+      ...(creates === undefined
+        ? []
+        : (["none", ...PermissionMode.ring] as const).flatMap((requested) =>
+            allows.map((allow, index) => ({
+              cell: `a create ${requested === "none" ? "with no mode" : `in ${requested}`}, allow_bypass ${allow ?? "absent"}`,
+              create: {
+                ...(requested === "none" ? {} : { permission_mode: requested }),
+                ...(allow === undefined ? {} : { allow_bypass: allow }),
+              },
+              sets: [],
+              want: creates[requested][index],
+            })),
+          )),
+      ...(source.rows ?? []),
+    ]
     await withServer(source.files, {}, async (server) => {
       const got: unknown[] = []
-      for (const row of source.rows) {
-        const sessionID = await createSession(server, row.create)
+      for (const row of rows) {
+        const created = await server.request("POST", "/api/session", {
+          location: { directory: server.repo },
+          title: "permission mode",
+          ...row.create,
+        })
+        if (created.status !== 200) {
+          got.push({
+            cell: row.cell,
+            refused: {
+              status: created.status,
+              _tag: created.body._tag,
+              ...(created.body.kind === undefined ? {} : { kind: created.body.kind }),
+              ...(created.body.reason === undefined ? {} : { reason: created.body.reason }),
+            },
+          })
+          continue
+        }
+        const sessionID = String(created.body.data?.id)
         const sets: number[] = []
         for (const payload of row.sets ?? []) sets.push((await selectMode(server, sessionID, payload)).status)
         const state = Schema.decodeUnknownSync(Permission.ModeState)((await modeOf(server, sessionID)).body.data)
@@ -284,13 +372,19 @@ for (const source of sources)
         })
       }
       expect(got).toEqual(
-        source.rows.map((row) => ({
-          cell: row.cell,
-          sets: (row.sets ?? []).map(() => 200),
-          ...row.want,
-          selected: typeof row.want.bypass === "string" ? 200 : { status: 403, ...row.want.bypass },
-        })),
+        rows.map((row) =>
+          "refused" in row.want
+            ? { cell: row.cell, ...row.want }
+            : {
+                cell: row.cell,
+                sets: (row.sets ?? []).map(() => 200),
+                ...row.want,
+                selected: typeof row.want.bypass === "string" ? 200 : { status: 403, ...row.want.bypass },
+              },
+        ),
       )
+      // A refused create leaves no session behind.
+      expect((await listed(server)).length).toBe(rows.filter((row) => !("refused" in row.want)).length)
     })
   })
 

@@ -86,17 +86,20 @@ export interface Inputs {
   /**
    * Whether bypass has been made available to the session, or, at its creation, whether the create leaves it available.
    * This is the one list of how a top-level session gets bypass and loses it; other comments point here. Only while the
-   * server's environment and policy allow bypass, it is given by `allow_bypass: true` at create, by a create in bypass,
-   * by a configured starting `permission_mode: bypass` (the person's own config or a trusted project's; an untrusted
-   * folder's is withheld) at a create that does not say `allow_bypass: false`, and by `allow_bypass: true` with a
-   * selection. It is taken away by a selection with `allow_bypass: false`. The undo of a run's selection puts it back as
-   * it was before the run, again only while the environment and policy allow bypass: it takes away bypass the run's
+   * server's environment and policy allow bypass, a create gives it when it says `allow_bypass: true` or when the
+   * session starts in bypass: the mode the create requests, or, when it requests none, the configured starting
+   * `permission_mode` (the person's own config or a trusted project's; an untrusted folder's is withheld). A configured
+   * bypass gives nothing to a create that requests another mode, and a create with `allow_bypass: false` gets nothing:
+   * its configured bypass starts the session in default, and its requested bypass is refused. A selection gives it with
+   * `allow_bypass: true` and takes it away with `allow_bypass: false`. The undo of a run's selection puts it back as it
+   * was before the run, again only while the environment and policy allow bypass: it takes away bypass the run's
    * selection gave and gives back bypass the run's selection took away. An import starts as a create that requests no
-   * mode: a configured starting bypass gives it, and the file's own `allowBypass` is never read. A fork starts without
-   * it. Nothing else gives it: no config key names it. Every way but the run's undo, the import and the fork is a row of
-   * "bypass availability comes from these ways and no other" in `packages/server/test/session-create-mode.test.ts`; the
-   * run's undo is T13 in `packages/server/test/session-permission-mode.test.ts`, the import "SessionTransfer.import: the
-   * mode it starts in" in `packages/core/test/session-transfer.test.ts`, and the fork "a fork starts in default" in
+   * mode, so a configured starting bypass gives it, and the file's own `allowBypass` is never read. A fork starts without
+   * it. Nothing else gives it: no config key names it. Every create (no mode and each mode, with `allow_bypass` absent,
+   * true and false) and both selections are cells of "bypass availability comes from these ways and no other" in
+   * `packages/server/test/session-create-mode.test.ts`; the run's undo is T13 in
+   * `packages/server/test/session-permission-mode.test.ts`, the import "SessionTransfer.import: the mode it starts in"
+   * in `packages/core/test/session-transfer.test.ts`, and the fork "a fork starts in default" in
    * `packages/core/test/permission/mode.test.ts`.
    */
   readonly allowBypass: boolean
@@ -432,8 +435,9 @@ export const parse = (value: string, origin: string): Effect.Effect<Permission.M
  * The starting mode of a new top-level session in `location`: the requested one, else the configured `permission_mode`,
  * else default. A requested mode that is unavailable fails; a configured one starts the session in default instead,
  * with one log line and a notice in `state`. Bypass is available to the session when it starts as `Inputs.allowBypass`
- * lists: a request or a configured mode of bypass, or `allowBypass`, gives it unless the server's environment or policy
- * refuses it, and `allowBypass` false withholds it, whether bypass is requested or configured. The Location's config is
+ * lists: starting in bypass (that mode, requested or configured) or `allowBypass` gives it unless the server's
+ * environment or policy refuses it, and `allowBypass` false withholds it. The configured mode is read only when no mode
+ * is requested, so a configured bypass gives nothing to a create that requests another mode. The Location's config is
  * read for its `permission.mode` statements only when a mode that they can turn off is asked for; a requested mode is
  * kept when that config cannot be read, with one log line, since the Location then runs nothing until it can be read.
  */
@@ -463,7 +467,8 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
   const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
   // Bypass is available at creation unless the request takes it away, as a set with `allow_bypass: false` does: bypass
-  // then fails as `not_allowed`, and a configured bypass starts the session in default.
+  // then fails as `not_allowed`, and a configured bypass starts the session in default. `mode` is the mode the session
+  // starts in, so a configured bypass counts only when no mode was requested.
   const inputs = { process: host, policy: policy.current(), entries, allowBypass: input.allowBypass !== false }
   const bypass = availability("bypass", inputs) === undefined
   const allowBypass = (mode === "bypass" || input.allowBypass === true) && bypass

@@ -3666,10 +3666,12 @@ A client reads and sets a session's permission mode through the server (`server/
   that cannot be used fails the create before any session is written. Creating in bypass with `allow_bypass: false` is a
   400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it is
   the answer even where policy also turns bypass off (`sdk/test/permission-mode.test.ts`). With `parentID`, either field
-  is a 400 with `kind: "child_session"`. Bypass becomes available through `allow_bypass` (at create or set), a create in
-  bypass, or a configured starting `permission_mode: bypass` at a create or an import: your own config or a trusted
-  project's, never an untrusted folder's (`core/test/permission/mode-trust.test.ts`), and never the imported file's own
-  `allowBypass` (`core/test/session-transfer.test.ts`). Each gives it only while the server's environment and policy
+  is a 400 with `kind: "child_session"`. Bypass becomes available through `allow_bypass` (at create or set), or a create
+  whose session starts in bypass: the mode it requests, or, when it requests none, a configured starting
+  `permission_mode: bypass`, as an import also starts. A configured bypass is your own config's or a trusted project's,
+  never an untrusted folder's (`core/test/permission/mode-trust.test.ts`), and never the imported file's own
+  `allowBypass` (`core/test/session-transfer.test.ts`). A create that requests another mode gets no bypass from a
+  configured bypass. Each gives it only while the server's environment and policy
   allow bypass, and a selection with `allow_bypass: false` takes it away ("bypass availability comes from these ways and
   no other" in `server/test/session-create-mode.test.ts`). The undo of a run's selection puts it back as it was before
   the run, so it gives back bypass that a run-scoped `allow_bypass: false` took away ("a run-scoped selection is
