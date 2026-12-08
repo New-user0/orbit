@@ -114,14 +114,24 @@ const layer = Layer.effect(
     const announcing = new Set<string>()
 
     // The repository a session's folder belongs to when it is another one inside `folder` (whose real path is `real`): the
-    // nearest `.git` or `.hg` from the session's folder up to `folder` that is not the folder's own.
-    const repository = Effect.fnUntraced(function* (start: AbsolutePath, folder: AbsolutePath, real: AbsolutePath) {
+    // nearest `.git` or `.hg` from the session's folder up to `folder` that is not the folder's own. A linked worktree of the
+    // folder's own repository, whose layout shares the folder's common directory (`common`), is not another one: its
+    // sessions follow the folder, also when only the main checkout is opened again.
+    const repository = Effect.fnUntraced(function* (
+      start: AbsolutePath,
+      folder: AbsolutePath,
+      real: AbsolutePath,
+      common: AbsolutePath | undefined,
+    ) {
       const found = yield* fs
         .up({ targets: [".git", ".hg"], start, stop: folder, mode: "first" })
         .pipe(Effect.orElseSucceed(() => []))
       if (!found[0]) return undefined
       const root = AbsolutePath.make(path.dirname(found[0]))
-      return (yield* fs.resolve(root)) === real ? undefined : root
+      if ((yield* fs.resolve(root)) === real) return undefined
+      if (!common) return root
+      const layout = yield* GitLayout.locate(fs, root)
+      return layout && path.relative(layout.commonDirectory, common) === "" ? undefined : root
     })
 
     const persist = Effect.fnUntraced(function* (project: Resolved) {
@@ -200,11 +210,11 @@ const layer = Layer.effect(
           // One move for each ID the folder had before. The row says once that this folder is this project, but the
           // moves do not wait for it: whatever brought the folder back to a name it had a row under (a remote removed
           // again, trust taken back and given again, a repository made again), the sessions made under another of its
-          // names in between follow it. A move takes only the folder's own sessions: one inside another repository in the
-          // folder, such as a clone of the same remote whose sessions sit under the remote's ID too, or a linked worktree
-          // (which its own directory item moves), stays, and the move names that repository's folder in `nested`. A move
-          // is published, in one transaction with the others, only when it moves a session, which `WorktreeFollow.sessions`
-          // answers as the projector does; the first goes with a new row as well.
+          // names in between follow it. A move takes only the sessions of the folder's own repository, a linked worktree of
+          // it inside the folder included: one inside another repository in the folder, such as a clone of the same remote
+          // whose sessions sit under the remote's ID too, stays, and the move names that repository's folder in `nested`.
+          // A move is published, in one transaction with the others, only when it moves a session, which
+          // `WorktreeFollow.sessions` answers as the projector does; the first goes with a new row as well.
           const first = {
             projectID: item.projectID,
             directory: item.directory,
@@ -223,14 +233,16 @@ const layer = Layer.effect(
             (move) =>
               Effect.gen(function* () {
                 const found = yield* WorktreeFollow.sessions(db, move)
+                if (found.length === 0) return { move, moves: false }
+                const common = (yield* GitLayout.locate(fs, item.directory))?.commonDirectory
                 const nested = [
                   ...new Set(
                     yield* Effect.forEach(new Set(found.map((session) => session.directory)), (start) =>
-                      repository(start, item.directory, directory),
+                      repository(start, item.directory, directory, common),
                     ),
                   ),
                 ].filter((folder): folder is AbsolutePath => folder !== undefined)
-                if (nested.length === 0) return { move, moves: found.length > 0 }
+                if (nested.length === 0) return { move, moves: true }
                 const kept = { ...move, nested }
                 return { move: kept, moves: (yield* WorktreeFollow.sessions(db, kept)).length > 0 }
               }),

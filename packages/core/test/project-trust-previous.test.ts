@@ -467,7 +467,10 @@ describe("sessions under a reused stored row follow the grant", () => {
 // before the first grant keeps its sessions under the row from before trust while its main checkout moved on to a row
 // trust made; a remote that git rewrites names the folder by the written URL while untrusted, which leaves the sessions
 // made before the remote came under the path hash. Mutation: publishing the sessions' move from the first earlier row
-// only (dropping `earlier` from the resolve or the events it publishes) fails every row.
+// only (dropping `earlier` from the resolve or the events it publishes) fails the three rows with two earlier rows.
+// A linked worktree nested inside its main checkout is the main checkout's own repository (fix round 8 of part 1): its
+// sessions follow when only the main checkout is opened after the grant, with or without a remote. Mutation: taking
+// every nested `.git` for another repository, as fix round 6 did, fails both nested rows.
 describe("sessions under every earlier row follow the grant", () => {
   // Resolves `folder` and makes a session there under the ID it gets, as opening it does.
   const opened = (folder: string, name: string) =>
@@ -493,8 +496,41 @@ describe("sessions under every earlier row follow the grant", () => {
       await git(main, "config", "url.https://example.test/.insteadOf", "https://alias.test/")
     })
 
-  // Each row makes the folders and their sessions, grants the main checkout and returns the folder resolved after it.
-  const rows = [
+  // A linked worktree inside its main checkout, opened before the first grant: its sessions sit under the same row from
+  // before trust as the main checkout's, and they follow the main checkout when only the main checkout is opened again.
+  const nested = (remote?: string) => (main: string) =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      const linked = path.join(main, "trees", "linked")
+      yield* repository(main)
+      yield* Effect.promise(() => git(main, "worktree", "add", "--detach", linked))
+      yield* opened(main, "pretrust_main")
+      yield* opened(linked, "pretrust_linked")
+      if (remote) yield* Effect.promise(() => git(main, "remote", "add", "origin", remote))
+      yield* trust.grant(main, { persist: false, via: "test" })
+      return main
+    })
+
+  // Each row makes the folders and their sessions, grants the main checkout and returns the folder resolved after it, with
+  // how many projects hold the sessions before it (two unless `ids` says otherwise).
+  const rows: ReadonlyArray<{
+    name: string
+    make: (
+      main: string,
+      linked: string,
+    ) => Effect.Effect<string, unknown, Project.Service | Database.Service | WorkspaceTrust.Service>
+    ids?: number
+  }> = [
+    {
+      name: "a linked worktree nested inside its main checkout, opened before the first grant, and only the main checkout opened after it",
+      make: nested(),
+      ids: 1,
+    },
+    {
+      name: "a linked worktree nested inside its main checkout, opened before a remote and the first grant, and only the main checkout opened after it",
+      make: nested("https://example.test/owner/nested.git"),
+      ids: 1,
+    },
     {
       name: "a linked worktree opened before the first grant, after a remote came and went",
       make: (main: string, linked: string) =>
@@ -541,7 +577,7 @@ describe("sessions under every earlier row follow the grant", () => {
 
   for (const row of rows)
     it.live(
-      `${row.name}: the sessions under both earlier rows move to the trusted ID`,
+      `${row.name}: the sessions under ${row.ids === 1 ? "the earlier row" : "both earlier rows"} move to the trusted ID`,
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
@@ -554,7 +590,7 @@ describe("sessions under every earlier row follow the grant", () => {
           yield* project.resolve(abs(path.join(root, "main")))
           const sessions = yield* database.db.select().from(SessionTable).all()
 
-          expect(new Set(before.map((session) => session.project_id)).size).toBe(2)
+          expect(new Set(before.map((session) => session.project_id)).size).toBe(row.ids ?? 2)
           expect(before.map((session) => session.project_id)).not.toContain(after.id)
           expect(sessions.map((session) => [session.id, session.project_id])).toEqual(
             before.map((session) => [session.id, after.id]),
@@ -572,18 +608,20 @@ describe("sessions under every earlier row follow the grant", () => {
 // path project from before it had a repository (`adopted`), `global`, and the same in a linked worktree. Each moving row
 // writes exactly one move. A move takes only the sessions of the folder's own repository (fix round 6): a clone nested
 // inside the folder that shares its remote keeps its session under the remote's ID, both when the folder's own session
-// moves beside it and when nothing of the folder's own moves, and a linked worktree nested inside its main checkout is
-// moved by its own folder. The controls pin that a resolve that moves no session writes no event, also when a sibling
+// moves beside it and when nothing of the folder's own moves, and a git repository nested inside a Mercurial folder keeps
+// its own; a linked worktree nested inside its main checkout is the folder's own repository (fix round 8), and moves.
+// The controls pin that a resolve that moves no session writes no event, also when a sibling
 // folder whose path starts with this one's, or a clone nested inside it, holds sessions under an earlier ID. Mutations:
 // publishing the moves only when the worktree row is new fails every moving row; publishing every move on every resolve
 // fails the controls and the three stored-row rows; dropping `earlier` from the moves fails the three stored-row rows;
 // computing `adopted` only for a new row fails the repository row; taking every session in the folder's path range
 // without the containment check fails the sibling control; never writing the worktree row fails every moving row; never
 // finding a nested repository, or the projector ignoring `nested`, fails both nested-clone rows; looking only for a nested
-// `.git` fails the nested Mercurial row; publishing a move that
-// names a nested repository without asking again whether it still moves a session fails the nested-clone control and
-// the nested linked worktree row; taking the folder's own repository for a nested one fails every moving row and the
-// nested-clone control.
+// `.git` fails the nested Mercurial row; publishing a move that names a nested repository without asking again whether
+// it still moves a session fails the nested-clone control; taking the folder's own repository for a nested one fails
+// every moving row and the nested-clone control; taking every nested `.git` that git can read for the folder's own fails
+// the three nested-clone rows; taking every repository inside a folder without a git common directory for the folder's
+// own fails the row of the repository inside a Mercurial folder.
 describe("sessions follow a folder from its earlier names on every resolve", () => {
   const url = "https://example.test/owner/cycled.git"
   const addRemote = (root: string, remote = url) => Effect.promise(() => git(root, "remote", "add", "origin", remote))
@@ -738,6 +776,27 @@ describe("sessions follow a folder from its earlier names on every resolve", () 
           yield* resolved(folder)
           yield* revoked(folder)
           return { target: folder }
+        }),
+      change: granted,
+      moves: true,
+    },
+    {
+      // A Mercurial folder has no git common directory, so any git repository inside it is another one.
+      name: "granted again, second cycle: a git repository nested inside a Mercurial folder keeps its session under the folder's earlier name",
+      make: (folder) =>
+        Effect.gen(function* () {
+          const inner = path.join(folder, "copies", "inner")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(folder, ".hg"), { recursive: true })
+            await Bun.write(path.join(folder, ".hg", "orbit"), "f".repeat(40) + "\n")
+          })
+          yield* granted(folder)
+          yield* resolved(folder)
+          yield* revoked(folder)
+          const earlier = yield* resolved(folder)
+          yield* repository(inner)
+          yield* bystanderIn(inner, earlier)
+          return { target: folder, bystander: earlier }
         }),
       change: granted,
       moves: true,

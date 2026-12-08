@@ -1006,10 +1006,13 @@ Three changes to the project ID of a folder and the sessions that follow it:
   had a repository, and under no project for sessions imported from the old database. This holds in a linked worktree
   too. Orbit records such a move only when it moves a session, and moves only the sessions of the folder's own
   repository: a sibling folder whose path begins with this one's keeps its own, and so does another repository inside
-  the folder, such as a clone of the same remote, whose sessions stay under its own project; a linked worktree inside
-  its main checkout has its sessions moved when Orbit opens the linked worktree itself (`project-trust-previous.test.ts`,
-  "sessions follow a folder from its earlier names on every resolve"). A `worktree.resolved` event now names those
-  inner repositories in a new optional `nested` field, and clients leave the sessions inside them where they are.
+  the folder, such as a clone of the same remote or a git repository inside a Mercurial folder, whose sessions stay
+  under its own project (`project-trust-previous.test.ts`, "sessions follow a folder from its earlier names on every
+  resolve"). A linked worktree inside its main checkout is the main checkout's own repository: its sessions move with
+  the main checkout's, also when only the main checkout is opened after the first grant ("sessions under every earlier
+  row follow the grant", the two "linked worktree nested inside its main checkout" rows). A `worktree.resolved` event now
+  names the other repositories inside the folder in a new optional `nested` field, and clients leave the sessions inside
+  them where they are.
 
 **Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
 worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
