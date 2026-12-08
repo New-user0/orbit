@@ -24,8 +24,10 @@ const atB = scriptedModel(["ok"])
 const user = scriptedModel(["ok"])
 const A = path.join(home, "work", "start-a")
 const B = path.join(home, "work", "pwd-b")
-// The dev folder of C1b, which has no bunfig.toml of its own, as a person's project does not.
+// The dev folder of C1b. It has no node_modules, as a person's project need not, and a bunfig.toml whose preload writes a
+// marker, as a cloned repository's can.
 const D = path.join(home, "work", "dev-d")
+const marker = path.join(home, "dev-d-preload-ran")
 const model = atA.model
 
 beforeAll(async () => {
@@ -55,6 +57,11 @@ beforeAll(async () => {
     await startable(folder)
   }
   await fs.mkdir(D, { recursive: true })
+  await Bun.write(path.join(D, "bunfig.toml"), `preload = ["./mark.ts"]\n`)
+  await Bun.write(
+    path.join(D, "mark.ts"),
+    `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(marker)}, "ran")\n`,
+  )
   await Bun.write(
     path.join(home, "v1.ts"),
     [
@@ -247,6 +254,9 @@ describe("the dev folder variable is honoured only in a source run", () => {
     )
     expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
     expect(result.stdout).toContain(D)
+    // The private server it starts works in D too, yet takes neither D's bunfig.toml nor a package D lacks: the source's
+    // own preload is named by its path, and the folder's preload never runs.
+    expect(await Bun.file(marker).exists()).toBe(false)
   }, 300_000)
 
   test("a run with the build's constants defined ignores ORBIT_DEV_DIRECTORY", async () => {
