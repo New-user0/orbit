@@ -767,10 +767,15 @@ test("expected guards a restore", async () => {
     expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
     await feed.until(() => feed.modes(sessionID).length === 1, "the first selection")
 
-    // Mutation: ignore `expected`, and the restore overwrites accept-edits.
+    // Mutation: ignore `expected`, and the restore overwrites accept-edits. The answer names the session and the mode it
+    // is in, which a client shows; mutation: name the expected mode as the one in force.
     const stale = await selectMode(server, sessionID, { mode: "default", expected: "plan" })
     expect(stale.status).toBe(409)
-    expect(stale.body).toMatchObject({ _tag: "ConflictError" })
+    expect(stale.body).toEqual({
+      _tag: "ConflictError",
+      resource: sessionID,
+      message: `Session ${sessionID} is in the accept-edits permission mode, not plan`,
+    })
     expect(await noModeEvent(server, feed, sessionID, barrier)).toHaveLength(1)
     expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "accept-edits" })
     const current = await selectMode(server, sessionID, { mode: "default", expected: "accept-edits" })
