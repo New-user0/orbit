@@ -45,11 +45,11 @@ afterAll(async () => {
 async function orb(
   args: string[],
   env: Record<string, string | undefined> = {},
-  cwd = path.join(import.meta.dir, ".."),
+  cwd = workspace,
   timeout = 120_000,
 ) {
   // The preload that compiles the interface's JSX comes from the package's bunfig.toml, which Bun reads from the
-  // working folder, and some runs start elsewhere.
+  // working folder, and the runs start in folders of their own.
   const preload = Bun.resolveSync("@opentui/solid/preload", path.join(import.meta.dir, ".."))
   const child = Bun.spawn(
     [process.execPath, "run", "--preload", preload, path.join(import.meta.dir, "../src/index.ts"), ...args],
@@ -58,7 +58,6 @@ async function orb(
       timeout,
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        ORBIT_DEV_DIRECTORY: workspace,
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,

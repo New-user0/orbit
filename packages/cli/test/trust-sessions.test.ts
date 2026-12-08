@@ -236,10 +236,11 @@ test("orb run names a folder through plain in every refusal and every format, fr
   const away = await quiet("plain-away")
   const rows = await Promise.all(
     answers.flatMap((row) =>
-      ["start", "session"].map(async (source) => {
+      // The start folder is the one the process runs in, so it is there: only a session's folder can be gone.
+      (row.answer === "gone" ? ["session"] : ["start", "session"]).map(async (source) => {
         const folder = path.join(root, "work", `plain-${row.answer}-${source}-${spelled}`)
         const session = source === "session" ? await door.session(folder, row.answer === "gone") : undefined
-        if (session === undefined && row.answer !== "gone") await fs.mkdir(folder, { recursive: true })
+        if (session === undefined) await fs.mkdir(folder, { recursive: true })
         return { ...row, source, folder, session }
       }),
     ),
@@ -272,12 +273,26 @@ test("eval --resume, loop -s, session import --directory and a flow's file in an
   const away = await quiet("plain-doors-away")
   const doors = await Promise.all(
     answers.flatMap((row) => [
-      (async () => {
-        const folder = path.join(root, "work", `plain-${row.answer}-eval-${spelled}`)
-        if (row.answer !== "gone") await fs.mkdir(folder, { recursive: true })
-        const result = await orb(folder, ["eval", suite, "--resume", "run_x", "--server", door.url, "--format", "json"])
-        return { door: "eval --resume", ...row, folder, result, format: "json" }
-      })(),
+      // `orb eval --resume` asks about the folder it runs in, which is there, so it has no row for a folder that is gone.
+      ...(row.answer === "gone"
+        ? []
+        : [
+            (async () => {
+              const folder = path.join(root, "work", `plain-${row.answer}-eval-${spelled}`)
+              await fs.mkdir(folder, { recursive: true })
+              const result = await orb(folder, [
+                "eval",
+                suite,
+                "--resume",
+                "run_x",
+                "--server",
+                door.url,
+                "--format",
+                "json",
+              ])
+              return { door: "eval --resume", ...row, folder, result, format: "json" }
+            })(),
+          ]),
       (async () => {
         const folder = path.join(root, "work", `plain-${row.answer}-loop-${spelled}`)
         const session = await door.session(folder, row.answer === "gone")
@@ -460,10 +475,17 @@ test("config in a folder above the repository is never read, not even once a gra
 }, 360_000)
 
 test("orb run --format json reports a trust request that fails as the JSON error any failure before a session exists is", async () => {
+  // The folder the trust request fails for is a session's, removed after it was made: the folder a run starts in is
+  // always there.
+  await using door = await fronted()
+  const away = await quiet("json-trust-away")
   const gone = path.join(root, "work", "no-such-folder")
+  const session = await door.session(gone, true)
+  const run = (format: string) =>
+    orb(away, ["run", "--server", door.url, "--session", session.id, "--format", format, "--model", model, "say ok"])
 
   for (const format of ["json", "stream-json"]) {
-    const result = await orb(gone, ["run", "--standalone", "--format", format, "--model", model, "say ok"])
+    const result = await run(format)
 
     expect(result.code).toBe(1)
     // The message names the folder that could not be checked, rather than leaving a bare status code.
@@ -474,7 +496,7 @@ test("orb run --format json reports a trust request that fails as the JSON error
     })
     expect(result.stderr).not.toContain("ClientError")
   }
-  const result = await orb(gone, ["run", "--standalone", "--format", "result", "--model", model, "say ok"])
+  const result = await run("result")
   expect(result.code).toBe(1)
   expect(JSON.parse(result.stdout)).toMatchObject({
     type: "result",
