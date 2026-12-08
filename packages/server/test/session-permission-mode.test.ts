@@ -114,7 +114,13 @@ test("get and set return the root's state", async () => {
 // core's reason, computed on each read.
 test("get lists the modes a set would accept now and why the others are refused", async () => {
   const ring = ["default", "accept-edits", "plan", "bypass", "auto", "dont-ask"]
-  const refusal = (mode: string, reason: string) => ({ mode, reason, message: expect.any(String) })
+  // Each refusal carries the core's own text, which a client shows as it is: the reason alone tells a person nothing.
+  const texts: Record<string, string> = {
+    not_allowed: "The bypass permission mode was not made available when this session was created",
+    unsupported: "The auto permission mode cannot be used yet: nothing here can decide its requests",
+    managed: "The bypass permission mode is turned off by organization policy",
+  }
+  const refusal = (mode: string, reason: string) => ({ mode, reason, message: texts[reason] })
   await withServer({}, {}, async (server) => {
     const plain = await createSession(server)
     const allowed = await createSession(server, { allow_bypass: true })
@@ -133,18 +139,62 @@ test("get lists the modes a set would accept now and why the others are refused"
     expect(state?.available).toEqual(ring.filter((mode) => mode !== "bypass" && mode !== "auto"))
     expect(state?.unavailable).toEqual([refusal("bypass", "managed"), refusal("auto", "unsupported")])
   })
+  // A `permission.mode` statement in the Location's config turns bypass off as well, and the read names that statement as
+  // the reason. Mutation: decide the read without the Location's config, and bypass reads as `not_allowed` instead.
+  const denied = { experimental: { policies: [{ action: "permission.mode", resource: "bypass", effect: "deny" }] } }
+  await withServer({ user: denied }, {}, async (server) => {
+    const asked = await createSession(server, { allow_bypass: true })
+    const state = (await modeOf(server, asked)).body.data
+    expect(state?.available).toEqual(ring.filter((mode) => mode !== "bypass" && mode !== "auto"))
+    expect(state?.unavailable).toEqual([
+      {
+        mode: "bypass",
+        reason: "managed",
+        message: expect.stringMatching(/^The bypass permission mode is turned off by /),
+      },
+      refusal("auto", "unsupported"),
+    ])
+  })
 })
 
-test("an unknown mode is a 400 and changes nothing", async () => {
+// Class 7, spec 2a.1 step 1: every field of the set is decoded before anything is read. Mutation: decode any one of them
+// as a plain string or any value, and its row reaches the service (an event, a 409, or a 200).
+const undecodable: ReadonlyArray<{ readonly name: string; readonly payload: Record<string, unknown> }> = [
+  { name: "an unknown mode", payload: { mode: "yolo" } },
+  { name: "an unknown expected mode", payload: { mode: "accept-edits", expected: "yolo" } },
+  { name: "an unknown scope", payload: { mode: "accept-edits", scope: "forever" } },
+  { name: "an allow_bypass that is not a boolean", payload: { mode: "accept-edits", allow_bypass: "yes" } },
+]
+
+for (const row of undecodable)
+  test(`an unknown mode is a 400 and changes nothing: ${row.name}`, async () => {
+    await withServer({}, {}, async (server) => {
+      const feed = await server.feed()
+      const sessionID = await createSession(server)
+      const barrier = await createSession(server)
+      const refused = await selectMode(server, sessionID, row.payload)
+      expect(refused.status).toBe(400)
+      expect(await noModeEvent(server, feed, sessionID, barrier)).toEqual([])
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default", allow_bypass: false })
+    })
+  })
+
+// The same for the create fields: nothing is created. Control (class 14): the same create without the field succeeds.
+test("an unknown mode is a 400 and changes nothing: the create fields", async () => {
   await withServer({}, {}, async (server) => {
     const feed = await server.feed()
-    const sessionID = await createSession(server)
-    const barrier = await createSession(server)
-    // Mutation: decode the mode as a plain string, and the request reaches the service.
-    const refused = await selectMode(server, sessionID, { mode: "yolo" })
-    expect(refused.status).toBe(400)
-    expect(await noModeEvent(server, feed, sessionID, barrier)).toEqual([])
-    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default" })
+    const created = () => feed.events.filter((event) => event.type === "session.created").length
+    const before = created()
+    for (const fields of [{ permission_mode: "yolo" }, { allow_bypass: "yes" }])
+      expect(
+        (await server.request("POST", "/api/session", { location: { directory: server.repo }, ...fields })).status,
+      ).toBe(400)
+    const control = await createSession(server)
+    await feed.until(
+      (events) => events.some((event) => event.type === "session.created" && event.data.sessionID === control),
+      "the control session",
+    )
+    expect(created()).toBe(before + 1)
   })
 })
 
@@ -226,6 +276,8 @@ const refusals: ReadonlyArray<{
   readonly status: number
   readonly tag: string
   readonly reason: string
+  /** How the core's own text for the refusal starts. */
+  readonly message: string
 }> = [
   {
     name: "bypass under managed disable_bypass_permissions is 403 managed",
@@ -234,6 +286,7 @@ const refusals: ReadonlyArray<{
     status: 403,
     tag: "PermissionModeForbiddenError",
     reason: "managed",
+    message: "The bypass permission mode is turned off by organization policy",
   },
   {
     name: "bypass on a session that was not given it is 403 not_allowed",
@@ -241,6 +294,7 @@ const refusals: ReadonlyArray<{
     status: 403,
     tag: "PermissionModeForbiddenError",
     reason: "not_allowed",
+    message: "The bypass permission mode was not made available when this session was created",
   },
   {
     name: "bypass while the server runs as root outside a sandbox is 400 environment",
@@ -249,6 +303,7 @@ const refusals: ReadonlyArray<{
     status: 400,
     tag: "PermissionModeUnavailableError",
     reason: "environment",
+    message: "The bypass permission mode cannot be used while the server runs as root",
   },
   {
     name: "auto, which nothing here can decide, is 400 unsupported",
@@ -256,6 +311,7 @@ const refusals: ReadonlyArray<{
     status: 400,
     tag: "PermissionModeUnavailableError",
     reason: "unsupported",
+    message: "The auto permission mode cannot be used yet: nothing here can decide its requests",
   },
   {
     name: "a reason this build does not know is 403",
@@ -264,6 +320,7 @@ const refusals: ReadonlyArray<{
     status: 403,
     tag: "PermissionModeForbiddenError",
     reason: "quota",
+    message: "The dont-ask permission mode is over its quota",
   },
 ]
 
@@ -276,9 +333,20 @@ for (const row of refusals)
       const refused = await selectMode(server, sessionID, row.payload)
       expect(refused.status).toBe(row.status)
       expect(refused.body).toMatchObject({ _tag: row.tag, mode: row.payload.mode, reason: row.reason })
-      expect(typeof refused.body.message).toBe("string")
+      // The core's text, which a client shows as it is. Mutation: answer the reason as the message, and every row fails.
+      expect(String(refused.body.message)).toStartWith(row.message)
       expect(await noModeEvent(server, feed, sessionID, barrier)).toEqual([])
-      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default", allow_bypass: false })
+      const state = (await modeOf(server, sessionID)).body.data
+      expect(state).toMatchObject({ mode: "default", allow_bypass: false })
+      // A read lists the mode as a selection decides it, so a client offers what a set accepts. Mutation: decide the read
+      // without the server's environment, and the root row lists bypass as `not_allowed`. The injected reason is the
+      // stand-in service's alone, so the read does not list it.
+      if (row.replace === undefined)
+        expect(state?.unavailable).toContainEqual({
+          mode: row.payload.mode,
+          reason: row.reason,
+          message: refused.body.message,
+        })
     })
   })
 

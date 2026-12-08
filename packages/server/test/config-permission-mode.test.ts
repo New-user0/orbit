@@ -37,3 +37,25 @@ test("the default mode is writable through config.update", async () => {
     await server.close()
   }
 })
+
+// Class 7: a mode this build does not know is refused when it is decoded, so it never reaches the person's file, where
+// it would fail every later read of it. Control (class 14): a known mode in the same file is written. Mutation: decode
+// the key as a plain string, and the unknown mode is written.
+test("an unknown default mode is a 400 and the global file keeps what it had", async () => {
+  await using tmp = await tmpdir("orbit-mode-config-")
+  await modeFiles(tmp.path, {})
+  const globalFile = path.join(tmp.path, "config", "orbit.json")
+  const server = await startModeServer(tmp.path)
+  try {
+    expect(
+      (await server.request("PATCH", "/api/experimental/config", { permission_mode: "accept-edits" })).status,
+    ).toBeLessThan(300)
+    const refused = await server.request("PATCH", "/api/experimental/config", { permission_mode: "yolo" })
+    expect(refused.status).toBe(400)
+    expect(JSON.parse(await fs.readFile(globalFile, "utf8"))).toMatchObject({ permission_mode: "accept-edits" })
+    const started = await createSession(server)
+    expect((await modeOf(server, started)).body.data).toMatchObject({ mode: "accept-edits", root: started })
+  } finally {
+    await server.close()
+  }
+})
