@@ -402,9 +402,25 @@ it:
   (Windows tui 2/2 of run 46846988801, 30 s, file recorded at 7.5 s): the row read the plugin folder's short path from
   a `powershell -NoProfile` child with a COM object before its two app runs, and that child was still running when the
   row's 30 s ran out (the harness then reported "killed 1 dangling process"; the row starts no other program). The row
-  now takes the short name of the folder's parent from `cmd.exe`'s `dir /x` listing through
-  `packages/core/test/fixture/short-name.ts`, as the core short-name rows do. Here, ten runs each: PowerShell 239 to 354
-  ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+  now takes the short name of the folder's parent from `packages/core/test/fixture/short-name.ts`, as the core
+  short-name rows do; the fixture then read `cmd.exe`'s `dir /x` listing and now asks kernel32 in the test's process
+  (server-load-timeouts). Here, ten runs each: PowerShell 239 to 354 ms, cmd.exe 9 to 63 ms. The row still spells a real short path (`ELSEWH~1`) and fails when the block is dropped.
+- core `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by the real path' (Windows core 2/3
+  of run 47350782541, 10 s, where every other row of its group took 0.25 to 1.6 s): the same cause as the row above.
+  The row read the plugin folder's short path from a `powershell -NoProfile` child with a COM object, and that child
+  was still running when the row's 10 s ran out ("killed 1 dangling process"). It now takes the folder's short name
+  from `packages/core/test/fixture/short-name.ts`, and so does 'the 8.3 short name of the file' row of
+  `config/config-trust.test.ts`, which read it the same way inside its 5 s default. Here, ten runs each: PowerShell
+  322 to 495 ms, cmd.exe 14 to 47 ms; both rows passed 20 runs of `--rerun-each 20` with 2 workers. The supervisor
+  row still spells a real short path (`LONGPL~1`) and fails when its block is dropped.
+- vscode `diff-review.test.ts` 'answers from a review tab > saving the file as it was read is a reject and the tab
+  closes' (Windows vscode of run 47365804018, 59.6 s against its 60 s, after 1.8 s in run 47360586216 on the same
+  source): no question reached the chat within the 30 s `question()` waits, and 29.6 s went before that wait. The rows
+  'saving the proposal ...' (12.0 s, 2.8 s before) and 'tabs the extension closes ...' (28.5 s, 2.4 s before) were slow in
+  the same run and passed. The runner trace shows no load: the processor at 6 to 24 % and no paging from 15:55:40 to
+  15:56:23, while the other worker ran its files at their usual speed. No cause found: the file passed `--rerun-each 4` here (4 runs,
+  356 rows). `asked` now fails with every update the chat saw, so a recurrence says whether the
+  prompt was sent, admitted, failed or still busy.
 - cli `flow-team.test.ts` 'a resumed team reuses the turns that ran and continues from the failed one' (FU-M3-421,
   lead#3 for lead#2 once in a full parallel Linux cli run): the row counted the instruction updates that the server
   freezes into a lead's history as turns. Two forced rows ('a lead whose first git snapshot failed is told of the late
@@ -482,9 +498,8 @@ this section was taken on 1.4.2.
   `packages/core/test/fixture/short-name.ts` and start no PowerShell or `cmd.exe`, which a runner reads from C:. They
   are the fixture's `shortName` and `shortPath` and the lookups in core `config/config-trust.test.ts`,
   `file-access-spelling.test.ts` and `shell-guard.test.ts`, cli `settings-flag.test.ts`, `acp/spelling-rows.ts` and
-  `acp/permission-files.subprocess.test.ts`, flow `git.test.ts`, and vscode `diff-review.test.ts` and
-  `ide-bridge.test.ts`. One remains: core `plugin/supervisor.test.ts` still starts PowerShell for a folder's short
-  name, which #222 moves into the process. The other programs the tests start only to look something up stay, as none
+  `acp/permission-files.subprocess.test.ts`, core `plugin/supervisor.test.ts` (c81adfaa moved it from PowerShell onto
+  the fixture), flow `git.test.ts`, and vscode `diff-review.test.ts` and `ide-bridge.test.ts`. The other programs the tests start only to look something up stay, as none
   is a lookup kernel32 answers as simply: cli `acp/server-ends.subprocess.test.ts` lists a process's children with
   their command lines through PowerShell, and `fixture/remove-tree.ts` lists what holds a folder only after a removal
   has already failed. `fixture/pwsh-started.ts` starts the PowerShell the product itself uses. The 8.3 rows in

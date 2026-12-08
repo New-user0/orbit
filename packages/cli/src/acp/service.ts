@@ -8,6 +8,7 @@ import {
 import { FSUtil } from "@orbit/util/fs-util"
 import { Effect, Option, Ref, Result, Stream } from "effect"
 import { plain } from "@orbit/util/plain"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { withTimestampedFallback } from "@orbit/util/session-title-fallback"
 import type {
   AuthenticateRequest,
@@ -132,7 +133,8 @@ export function make(input: {
   // No session opens in a folder that is not trusted (trust-first, class 12). The server refuses a new one itself, and
   // `ACPPromise` carries that refusal; a session that exists is opened without a route that would refuse, so it is asked
   // here. The editor picks the folder, so the refusal goes back to it as a typed error that names the folder (class 13),
-  // through `plain` (class 9). A server that cannot say fails the request as well (class 7).
+  // through `plain` (class 9), in the server's own words, whose advice names the folder too, because the editor's folder
+  // need not be the one a person's shell is in (class 3). A server that cannot say fails the request as well (class 7).
   const requireTrusted = Effect.fnUntraced(function* (directory: string) {
     const status = yield* ACPPromise.promise((signal) =>
       input.client.location.trust.get({ location: { directory } }, { signal }),
@@ -141,7 +143,7 @@ export function make(input: {
     return yield* new ACPError.UntrustedFolderError({
       directory: status.directory,
       persistent: status.persistent,
-      message: `${plain(status.directory)} is not trusted. Trust it with \`orb trust\`, or start \`orb\` there and answer the question.`,
+      message: untrustedMessage(status),
     })
   })
 

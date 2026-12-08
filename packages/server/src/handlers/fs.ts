@@ -62,12 +62,16 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
             // A write can land outside the Location, through `..`, an absolute path or a link, so the folder it really
             // lands in has to be trusted as well (class 3, class 4). `leads` follows every link in the path, and one that
             // leads nowhere by where it points. Orbit's own temporary folder, where clients stage files, holds nothing a
-            // repository supplies, so a write there needs no grant. The path is read once from the Location's folder, and
-            // the file is written at that same path.
+            // repository supplies, so a write there needs no grant, but only while that folder is this user's own and not
+            // a link: one that another user planted at its name would make wherever it leads a place to write without a
+            // grant (`Global.ownFolder`). The path is read once from the Location's folder, and the file is written at
+            // that same path.
             const file = yield* resolveNamed(location.directory, ctx.query.path, global.home, "path")
             const leads = yield* trust.leads(file)
-            if (!FSUtil.contains(yield* trust.leads(global.tmp), leads))
-              yield* requireTrustedAt(folders, AbsolutePath.make(path.dirname(leads)))
+            const staged =
+              FSUtil.contains(yield* trust.leads(global.tmp), leads) &&
+              (yield* Effect.tryPromise(() => Global.ownFolder(global.tmp)).pipe(Effect.orElseSucceed(() => false)))
+            if (!staged) yield* requireTrustedAt(folders, AbsolutePath.make(path.dirname(leads)))
             const fs = yield* FileSystem.Service
             return yield* fs.write({ path: file, data: ctx.payload })
           }),
@@ -75,4 +79,3 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
       )
   }),
 )
-

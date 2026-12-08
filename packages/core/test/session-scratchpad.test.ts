@@ -1,8 +1,9 @@
 // The scratchpad of a session lineage: where its folder is, what the baseline says of it, how the folder is made, and
 // how it goes with its session. A client chooses the ID of a session it creates, and the ID becomes the name of a
 // folder here, so the hostile IDs are tried as each of the three places that name one (class 5).
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Context, Effect, Layer, Logger } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -229,6 +230,86 @@ describe("the baseline section", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4), the instruction: the model is pointed at a folder only below this user's own folders, by the
+  // check `ensure` makes (`foreignFolder`), so it is never told to keep its files where `ensure` made nothing and another
+  // user may read them. Each cell plants what another user could at the temporary folder or at the folder of sessions (a
+  // link to a folder elsewhere, a link that leads nowhere, a file; a junction on Windows), lets `ensure` refuse, and reads
+  // the baseline: it names no folder. The control, with nothing planted, names the folder. Mutation: naming the folder
+  // without the check fails every cell but the control.
+  for (const at of ["tmp", "sessions"] as const)
+    for (const planted of ["a link to a folder elsewhere", "a link that leads nowhere", "a file", "nothing"] as const)
+      it.live(
+        `${planted === "nothing" ? "names" : "names no"} folder with ${planted} at the ${at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+        () =>
+          scenario((l) =>
+            Effect.gen(function* () {
+              const scratchpad = yield* SessionScratchpad.Service
+              const place = at === "tmp" ? l.tmp : l.sessions
+              yield* Effect.promise(async () => {
+                await fs.mkdir(l.elsewhere, { recursive: true })
+                await fs.rm(place, { recursive: true, force: true })
+                await fs.mkdir(path.dirname(place), { recursive: true })
+                if (planted === "a link to a folder elsewhere") return fs.symlink(l.elsewhere, place, linkType)
+                if (planted === "a link that leads nowhere")
+                  return fs.symlink(path.join(l.root, "missing"), place, linkType)
+                if (planted === "a file") return fs.writeFile(place, "not a folder")
+              })
+              const logged: unknown[] = []
+              yield* scratchpad.ensure(lineage({ id: "ses_x" })).pipe(logging(logged))
+              expect(warnings(logged)).toHaveLength(planted === "nothing" ? 0 : 1)
+              const initial = yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+              if (planted === "nothing") {
+                expect(initial.values).toEqual({ "core/scratchpad": l.folder("ses_x") })
+                expect(initial.text).toContain(l.folder("ses_x"))
+                return
+              }
+              expect(initial.values).toEqual({})
+              expect(initial.text).not.toContain("scratch folder")
+              expect(initial.text).not.toContain(l.tmp)
+            }),
+          ),
+        timeout,
+      )
+
+  // Off Windows another user's folder at the temporary folder's name is refused like a link. A user who is not root meets
+  // one at `/`, which root owns. The control is the cell with nothing planted above.
+  const otherUsers = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  otherUsers(
+    "names no folder when the temporary folder is another user's",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const tmp = path.parse(l.root).root
+        const initial = yield* Effect.gen(function* () {
+          const scratchpad = yield* SessionScratchpad.Service
+          return yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+        }).pipe(provide({ ...l, tmp }))
+        expect(initial.values).toEqual({})
+        expect(initial.text).not.toContain("scratch folder")
+      }),
+    timeout,
+  )
+
+  // Class 7: a temporary folder that cannot be looked at is not the user's own either. With a file where a folder on the
+  // way to it should be, POSIX answers ENOTDIR (Windows reports the path missing). Mutation: taking a failed look for the
+  // user's own folder fails the row.
+  const posix = process.platform === "win32" ? it.live.skip : it.live
+  posix(
+    "names no folder when the temporary folder cannot be looked at",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const file = path.join(l.root, "in-the-way")
+        yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+        const initial = yield* Effect.gen(function* () {
+          const scratchpad = yield* SessionScratchpad.Service
+          return yield* readInitial(scratchpad.source(lineage({ id: "ses_x" })))
+        }).pipe(provide({ ...l, tmp: path.join(file, "tmp") }))
+        expect(initial.values).toEqual({})
+      }),
+    timeout,
+  )
+
   it.live(
     "renders the same section for a root, a subagent, a fork and a subagent of a fork, with the folder of its own key",
     () =>
@@ -401,6 +482,52 @@ describe("making the folder", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4), the making side: off Windows the temporary folder is shared, and the name of Orbit's folder in it
+  // is known to every user, so what stands at the temporary folder or at the folder of sessions may be another user's.
+  // The folder is made only below this user's own folders, by the same check a remove makes (`foreignFolder`), whatever
+  // stands there: a link to a folder elsewhere, a link that leads nowhere, or a file. Each cell makes nothing anywhere,
+  // logs one warning that names the place, leaves what stands there as it is, and is what `foreignFolder` names. The
+  // control is the same layout with the user's own folders. Mutation: dropping the check before the mkdir fails the two
+  // cells of a link to a folder, whose target gets the folder.
+  for (const at of ["tmp", "sessions"] as const)
+    for (const planted of ["a link to a folder elsewhere", "a link that leads nowhere", "a file", "nothing"] as const)
+      it.live(
+        `makes no folder below ${planted} at the ${at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+        () =>
+          scenario((l) =>
+            Effect.gen(function* () {
+              const scratchpad = yield* SessionScratchpad.Service
+              const place = at === "tmp" ? l.tmp : l.sessions
+              const missing = path.join(l.root, "missing")
+              yield* Effect.promise(async () => {
+                await fs.mkdir(l.elsewhere, { recursive: true })
+                // The layer made the temporary folder; what is planted takes the place's place.
+                await fs.rm(place, { recursive: true, force: true })
+                await fs.mkdir(path.dirname(place), { recursive: true })
+                if (planted === "a link to a folder elsewhere") return fs.symlink(l.elsewhere, place, linkType)
+                if (planted === "a link that leads nowhere") return fs.symlink(missing, place, linkType)
+                if (planted === "a file") return fs.writeFile(place, "not a folder")
+              })
+              const logged: unknown[] = []
+              yield* scratchpad.ensure(lineage({ id: "ses_x" })).pipe(logging(logged))
+              if (planted === "nothing") {
+                expect(warnings(logged)).toEqual([])
+                expect((yield* Effect.promise(() => fs.lstat(l.folder("ses_x")))).isDirectory()).toBe(true)
+                expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+                return
+              }
+              expect(warnings(logged)).toHaveLength(1)
+              expect(JSON.stringify(logged)).toContain(JSON.stringify(place))
+              expect(yield* tree(l.elsewhere)).toEqual([])
+              expect(yield* exists(missing)).toBe(false)
+              const found = yield* Effect.promise(() => fs.lstat(place))
+              expect(planted === "a file" ? found.isFile() : found.isSymbolicLink()).toBe(true)
+              expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBe(place)
+            }),
+          ),
+        timeout,
+      )
+
   it.live(
     "logs one line and does not fail when the folder of sessions is a file",
     () =>
@@ -543,24 +670,171 @@ describe("removing the folder with its session", () => {
     timeout,
   )
 
+  // FU-M4-070 (class 4): the folder of sessions is under the temporary folder, which other users share where the system
+  // has users. A remove follows no link: not one that stands at the temporary folder or at the folder of sessions, which
+  // would put every session's folder somewhere else, nor one that stands at a session's folder. Each is left alone with
+  // one warning, and the folder of a victim's session survives. The control is a real session's folder, which goes as
+  // before.
   it.live(
-    "removes a link that stands where the folder should be as a link, and not what it points to",
+    "a scratchpad remove does not follow a link at the sessions folder or at a session folder",
     () =>
-      scenario((l) =>
+      Effect.gen(function* () {
+        for (const at of ["tmp", "sessions", "session"] as const) {
+          const l = yield* layout
+          const victim = path.join(l.root, "victim")
+          const marker = path.join(victim, ...(at === "tmp" ? ["sessions"] : []), "ses_x", "marker")
+          const logged: Array<{ level: string; message: unknown[] }> = []
+          const logger = Logger.make((entry) => logged.push({ level: entry.logLevel, message: [entry.message].flat() }))
+          const warned = () => logged.filter((entry) => entry.level === "Warn")
+          const told = yield* Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const scratchpad = yield* SessionScratchpad.Service
+            yield* Effect.promise(async () => {
+              await Bun.write(marker, "keep")
+              // The layer made the temporary folder; a link takes its place.
+              if (at === "tmp") await fs.rm(l.tmp, { recursive: true, force: true })
+              if (at === "tmp") return fs.symlink(victim, l.tmp, linkType)
+              await fs.mkdir(l.tmp, { recursive: true })
+              if (at === "sessions") return fs.symlink(victim, l.sessions, linkType)
+              await fs.mkdir(l.sessions, { recursive: true })
+              await fs.symlink(path.join(victim, "ses_x"), l.folder("ses_x"), linkType)
+            })
+            if (at === "session") {
+              // The control: a real folder of a session goes with its session, by the same handler.
+              yield* scratchpad.ensure(lineage({ id: "ses_ok" }))
+              yield* deleted(bus, "ses_ok")
+              expect(yield* eventually(exists(l.folder("ses_ok")).pipe(Effect.map((there) => !there)))).toBe(true)
+            }
+            yield* deleted(bus, "ses_x")
+            return yield* eventually(Effect.sync(() => warned().length > 0))
+          }).pipe(provide(l), Effect.provideService(Logger.CurrentLoggers, new Set([logger])))
+          expect(yield* exists(marker)).toBe(true)
+          expect(told).toBe(true)
+          expect(warned()).toHaveLength(1)
+          const named = at === "tmp" ? l.tmp : at === "sessions" ? l.sessions : l.folder("ses_x")
+          expect(warned()[0]!.message.some((part) => typeof part === "object" && part !== null && Object.values(part).includes(named))).toBe(true)
+          // What stands there is left as it is.
+          expect((yield* Effect.promise(() => fs.lstat(named))).isSymbolicLink()).toBe(true)
+        }
+      }),
+    timeout,
+  )
+
+  // FU-M4-070 (class 4): off Windows the temporary folder is shared, so a folder on the way to the scratchpads that is
+  // another user's is refused like a link. A user who is not root meets one at `/`, which root owns; the control is a
+  // folder of the user's own.
+  test.skipIf(process.platform === "win32" || process.getuid!() === 0)(
+    "a folder on the way that is another user's is refused",
+    async () => {
+      expect((await fs.lstat("/")).uid).not.toBe(process.getuid!())
+      expect(await SessionScratchpad.foreignFolder("/")).toBe("/")
+      const own = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-scratchpad-own-"))
+      expect(await SessionScratchpad.foreignFolder(own)).toBeUndefined()
+      await fs.mkdir(path.join(own, "sessions"))
+      expect(await SessionScratchpad.foreignFolder(own)).toBeUndefined()
+      await fs.rm(own, { recursive: true, force: true })
+    },
+  )
+
+  // A missing folder on the way to the scratchpads leaves nothing under it to remove, so it is no reason to warn; a link
+  // or a file there is.
+  it.live("a missing temporary or sessions folder is not taken for another user's", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+      yield* Effect.promise(() => fs.mkdir(l.tmp, { recursive: true }))
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+      // The controls: a file at the folder of sessions, then the folder itself, which is the user's own.
+      yield* Effect.promise(() => fs.writeFile(l.sessions, "not a folder"))
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBe(l.sessions)
+      yield* Effect.promise(async () => {
+        await fs.rm(l.sessions)
+        await fs.mkdir(l.sessions)
+      })
+      expect(yield* Effect.promise(() => SessionScratchpad.foreignFolder(l.tmp))).toBeUndefined()
+    }),
+  )
+
+  // Class 7: a folder on the way that cannot be looked at is not taken for a missing one. With a file where a folder on
+  // the way to the temporary folder should be, POSIX says so with ENOTDIR and the check fails; Windows reports the path
+  // missing, which leaves nothing under it to remove.
+  it.live("a folder on the way that cannot be looked at is not taken for a missing one", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "in-the-way")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const checked = yield* Effect.promise(() =>
+        SessionScratchpad.foreignFolder(path.join(file, "tmp")).then(
+          (folder) => ({ folder }),
+          (error: NodeJS.ErrnoException) => ({ code: error.code }),
+        ),
+      )
+      expect(checked).toEqual(process.platform === "win32" ? { folder: undefined } : { code: "ENOTDIR" })
+    }),
+  )
+
+  // Class 7: a session's folder that cannot be looked at is not taken for a missing one either. With the folder of
+  // sessions closed to its owner, POSIX answers EACCES for the session's folder: the remove fails with one warning and
+  // removes nothing, and once the folder of sessions opens again the same deletion removes it (the control). Root may
+  // look into any folder, so the row runs as a user who is not root. It runs off Windows only: a deny in the folders'
+  // access lists made `lstat` fail with EPERM on a development machine, but not on the Windows CI runner (run
+  // 47365804018).
+  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a closed folder of sessions", () =>
+    it.live(
+      "a session's folder that cannot be looked at is not taken for a missing one",
+      () =>
         Effect.gen(function* () {
-          const bus = yield* Bus.Service
-          const marker = path.join(l.elsewhere, "marker.txt")
-          yield* Effect.promise(async () => {
-            await fs.mkdir(l.sessions, { recursive: true })
-            await fs.mkdir(l.elsewhere, { recursive: true })
-            await Bun.write(marker, "keep")
-            await fs.symlink(l.elsewhere, l.folder("ses_root"), linkType)
-          })
-          yield* deleted(bus, "ses_root")
-          expect(yield* eventually(exists(l.folder("ses_root")).pipe(Effect.map((there) => !there)))).toBe(true)
-          expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("keep")
+          const logged: unknown[] = []
+          // The logger reaches the service's own fiber only when it is in place before the service is built.
+          yield* scenario((l) =>
+            Effect.gen(function* () {
+              const bus = yield* Bus.Service
+              const scratchpad = yield* SessionScratchpad.Service
+              yield* scratchpad.ensure(lineage({ id: "ses_closed" }))
+              const told = yield* Effect.gen(function* () {
+                yield* Effect.promise(() => fs.chmod(l.sessions, 0))
+                yield* deleted(bus, "ses_closed")
+                return yield* eventually(Effect.sync(() => warnings(logged).length > 0))
+              }).pipe(Effect.ensuring(Effect.promise(() => fs.chmod(l.sessions, 0o700))))
+              expect(told).toBe(true)
+              expect(warnings(logged)).toEqual(["session scratchpad not removed"])
+              expect(yield* exists(l.folder("ses_closed"))).toBe(true)
+              yield* deleted(bus, "ses_closed")
+              expect(yield* eventually(exists(l.folder("ses_closed")).pipe(Effect.map((there) => !there)))).toBe(
+                true,
+              )
+            }),
+          ).pipe(logging(logged))
         }),
-      ),
+      timeout,
+    ),
+  )
+
+  // A session that never made its folder leaves nothing to remove, so its deletion logs nothing. Deletions are handled
+  // in order, so the warning of a link deleted after it shows that it was handled, and it is the only warning.
+  it.live(
+    "deleting a session whose folder was never made logs nothing",
+    () =>
+      Effect.gen(function* () {
+        const logged: unknown[] = []
+        // The logger reaches the service's own fiber only when it is in place before the service is built.
+        yield* scenario((l) =>
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            yield* Effect.promise(async () => {
+              await fs.mkdir(l.elsewhere, { recursive: true })
+              await fs.mkdir(l.sessions, { recursive: true })
+              await fs.symlink(l.elsewhere, l.folder("ses_link"), linkType)
+            })
+            yield* deleted(bus, "ses_nofolder")
+            yield* deleted(bus, "ses_link")
+            expect(yield* eventually(Effect.sync(() => warnings(logged).length > 0))).toBe(true)
+          }),
+        ).pipe(logging(logged))
+        expect(warnings(logged)).toEqual([
+          "session scratchpad not removed: a link or not this user's folder stands on its path",
+        ])
+      }),
     timeout,
   )
 

@@ -84,7 +84,7 @@ const HeadlessParams = {
   ),
   maxCost: Flag.float("max-cost").pipe(
     Flag.withSchema(Schema.Finite.check(Schema.isGreaterThan(0))),
-    Flag.withDescription("Stop once the run has cost this many US dollars; needs a model with a known price"),
+    Flag.withDescription("Stop once the run has cost this many US dollars"),
     Flag.optional,
   ),
   maxTokens: Flag.integer("max-tokens").pipe(

@@ -32,6 +32,8 @@ it.live("takes turn options on a prompt and returns them, with the delivery, on 
               return inboxID ? bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID }) : Effect.void
             }).pipe(Effect.asVoid),
           interrupt: () => Effect.succeed(false),
+          hold: () => Effect.void,
+          release: () => Effect.void,
           awaitIdle: () => Effect.void,
         })
       }),
