@@ -257,7 +257,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     (`test/project-git-trust.test.ts`, "Project.resolve keeps a folder's project across the grant when git or Mercurial
     cannot name it"). The provider answers an empty
     branch, status, diff and review base, and reloads on `Trust.Event.Updated`. The watcher finds `HEAD` from the same
-    files.
+    files. The sessions that follow a resolve are judged by the same reader and the same search (`home` in
+    `packages/core/src/project.ts`), in the folders Orbit recorded them in and never in a folder a file names: a session
+    moves with the working tree that resolve names its folder by, and no git starts for it (class 3; the folder of a
+    recorded session on a share is not read, class 6: `test/project-trust-previous.test.ts`, "a session follows the
+    working tree that resolve names its folder by").
   - Snapshot (the undo snapshot of each session step, `packages/core/src/snapshot.ts`): while the folder is not trusted it
     starts no git at all, neither in the folder nor in Orbit's own snapshot directory. `Snapshot.capture` returns no
     snapshot, so undo is unavailable for those steps as it is in a folder without git, and one log line for each Location

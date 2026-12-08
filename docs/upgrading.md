@@ -1008,11 +1008,18 @@ Three changes to the project ID of a folder and the sessions that follow it:
   repository: a sibling folder whose path begins with this one's keeps its own, and so does another repository inside
   the folder, such as a clone of the same remote or a git repository inside a Mercurial folder, whose sessions stay
   under its own project (`project-trust-previous.test.ts`, "sessions follow a folder from its earlier names on every
-  resolve"). A linked worktree inside its main checkout is the main checkout's own repository: its sessions move with
-  the main checkout's, also when only the main checkout is opened after the first grant ("sessions under every earlier
-  row follow the grant", the two "linked worktree nested inside its main checkout" rows). A `worktree.resolved` event now
-  names the other repositories inside the folder in a new optional `nested` field, and clients leave the sessions inside
-  them where they are.
+  resolve"). Which repository a session's folder belongs to is decided as Orbit names the folder's project: a `.git`
+  folder that git passes over, such as an empty one in a test fixture, does not make a subfolder another repository,
+  and its sessions move with the folder's; a `.git` file, a `.git` link and a `.hg` folder do ("a session follows the
+  working tree that resolve names its folder by", the first table, and its rows for a folder without version control).
+  The sessions of the repository's other working trees move too, each with an event of its own: a linked worktree
+  beside the main checkout or inside it, opened before the first grant, follows when only the main checkout (or another
+  linked worktree) is opened after it, and stays with the trusted project when the worktree is removed later. A linked
+  worktree removed before Orbit opens the repository again after the change is no longer one of its working trees, and
+  its sessions stay where they were (the third table of that test, and "sessions under every earlier row follow the
+  grant", the two "linked worktree nested inside its main checkout" rows). A `worktree.resolved` event now names the
+  other repositories and working trees inside the folder in a new optional `nested` field, and clients leave the
+  sessions inside them where they are.
 
 **Affects:** people who keep a hand-written `.git/orbit` and work in linked worktrees of that repository, whose linked
 worktrees now show under the main checkout's project; people who reopen a repository at a path where Orbit knew
