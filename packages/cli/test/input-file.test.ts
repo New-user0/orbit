@@ -50,7 +50,24 @@ beforeAll(async () => {
     const made = Bun.spawn(["mkfifo", path.join(folder, "pipe.fifo")])
     expect(await made.exited).toBe(0)
   }
+  if (windowsLinks) {
+    await fs.symlink(pipeName, path.join(folder, "pipe-link.json"), "file")
+    await fs.symlink(markerShare, path.join(folder, "share-link.json"), "file")
+  }
+  await unopenable()
 })
+
+// A file that cannot be opened, so that its open fails with a code other than "not found": on POSIX a link to itself
+// (ELOOP); on Windows a file whose ACL denies reading its data to everyone (EPERM), since a loop of links there is
+// refused as a chain not followed to its end before anything opens it.
+const locked = windows ? "locked.json" : "loop.json"
+async function unopenable() {
+  if (!windows) return fs.symlink(locked, path.join(folder, locked))
+  await Bun.write(path.join(folder, locked), markerSchema)
+  const icacls = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe")
+  const denied = Bun.spawn([icacls, path.join(folder, locked), "/deny", "*S-1-1-0:(RD)"], { stdout: "ignore" })
+  expect(await denied.exited).toBe(0)
+}
 
 afterAll(async () => {
   await model.stop()
@@ -73,18 +90,28 @@ const pipeServer = windows
   : undefined
 afterAll(() => pipeServer?.close())
 
+// The marker file through the admin share of its drive: reading it goes through SMB to this machine.
+const markerShare = `\\\\localhost\\${markerFile.slice(0, 1)}$\\${markerFile.slice(3)}`
+
 // The share and device spellings of each platform. On Windows the share and the verbatim spelling name the marker file
 // itself, so reading either would send it; the pipe spelling names the pipe above.
 function spellings() {
   if (!windows) return posixSpellings.map((name) => [name, name] as const)
-  const drive = markerFile.slice(0, 1)
-  const rest = markerFile.slice(3)
   return [
     ["\\\\.\\pipe\\…", pipeName],
-    ["\\\\host\\share\\…", `\\\\localhost\\${drive}$\\${rest}`],
+    ["\\\\host\\share\\…", markerShare],
     ["\\\\?\\…", `\\\\?\\${markerFile}`],
   ] as const
 }
+
+// A local name that a file link a clone can ship turns into a share or a device (Windows only has such links). The
+// links are read, never followed: the pipe counts no connection, and the marker that the share would serve is not read.
+// Mutation: dropping the link check from readInputFile connects to the pipe and reads the marker through the share.
+const windowsLinks = windows && canLinkFile
+const linkedRows = [
+  ["a local file link to a named pipe", "pipe-link.json"],
+  ["a local file link to the admin share of the marker", "share-link.json"],
+] as const
 
 type Observed = { code: number | null; stdout: string; stderr: string }
 
@@ -149,6 +176,29 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       300_000,
     )
 
+    test.skipIf(!windowsLinks).each(linkedRows)(
+      "%s is refused before it is opened",
+      async (_label, name) => {
+        const before = model.requests.length
+        const opened = connections.length
+        const result = await run(args(name))
+        refused(result, before)
+        expect(result.stdout + result.stderr).toContain(`${name} is a network or device path`)
+        expect(connections.length - opened).toBe(0)
+      },
+      300_000,
+    )
+
+    // Any other failure to open is named by its code alone: the message of the error names the whole path, and can name
+    // more than the input. Mutation: reporting the error's message prints the absolute path.
+    test("a file that cannot be opened is refused by its reason alone", async () => {
+      const before = model.requests.length
+      const result = await run(args(locked))
+      refused(result, before)
+      expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EPERM" : "ELOOP"})`)
+      expect(result.stdout + result.stderr).not.toContain(path.join(folder, locked))
+    }, 300_000)
+
     // Forced timing: opening a FIFO that no process writes to blocks a reader that opens it the ordinary way, for ever.
     // The row runs `orb` in a child process and fails on its own deadline: five seconds beyond the time the same command
     // took to refuse a directory, which is the same path up to the open.
@@ -186,6 +236,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       ["a missing file", "missing.txt", "not found"],
       ...(windows ? [] : [["a FIFO", "pipe.fifo", "is not a regular file"] as const]),
       ...spellings().map(([label, input]) => [`the spelling ${label}`, input, undefined] as const),
+      ...(windowsLinks ? linkedRows.map(([label, input]) => [label, input, "is a network or device path"] as const) : []),
     ] as const
 
     test.each(kinds)(
@@ -277,6 +328,37 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
       stream.kill()
     }
   }, 300_000)
+
+  // `--json-schema` is read before the trust answer, so a clone that ships `schema.json` as a link to a share or a pipe
+  // must be refused by the reader itself: following the link would connect to a host the clone chose (its SMB server,
+  // which would be sent the person's NTLM hash) before the person decided anything.
+  test.skipIf(!windows).each([
+    ["a named pipe", "untrusted-pipe", () => pipeName],
+    ["the admin share of the marker", "untrusted-share", () => markerShare],
+  ])(
+    "untrusted: a --json-schema link to %s is refused before the trust answer, and nothing is opened",
+    async (_label, name, target) => {
+      const directory = path.join(home, "work", name)
+      await fs.mkdir(directory, { recursive: true })
+      await startable(directory)
+      await fs.symlink(target(), path.join(directory, "schema.json"), "file")
+      const before = model.requests.length
+      const opened = connections.length
+      const result = await startSlot(() =>
+        ended(
+          spawnIn(directory, home, ["-p", "--standalone", "--model", model.model, "--json-schema", "schema.json", "hi"], {
+            env: { PWD: directory, ORBIT_TRUST_PROJECT: undefined },
+          }),
+          "orb -p --json-schema with a linked schema",
+          240_000,
+        ),
+      )
+      refused(result, before)
+      expect(result.stdout + result.stderr).toContain("--json-schema: schema.json is a network or device path")
+      expect(connections.length - opened).toBe(0)
+    },
+    300_000,
+  )
 
   test("control: in a trusted folder the links are followed and the request carries them", async () => {
     const directory = await clone("trusted")

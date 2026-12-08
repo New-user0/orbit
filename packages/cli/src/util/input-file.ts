@@ -8,7 +8,10 @@ import { LinkShare } from "@orbit/util/link-share"
  * file), resolved against `directory`, the folder the run works in. The order is what keeps it from blocking or reaching
  * a host (class 4, class 7):
  * 1. a share or device spelling (`\\host\…`, `\\?\…`, `\\.\…`, which names a Windows pipe) is refused before anything
- *    touches the disk, because opening it connects to whatever it names;
+ *    touches the disk, because opening it connects to whatever it names; so is a path that a link on the way leads to a
+ *    share or a device, or through a chain of links not followed to its end (Windows), found by reading the links alone,
+ *    as `--settings` and core find it: a clone can ship `schema.json` as a link to `\\host\…` or `\\.\pipe\…`, and
+ *    `--json-schema` is read before the trust answer;
  * 2. the file is opened read-only and, where the platform has it, non-blocking, so opening a FIFO returns at once;
  * 3. the open handle must be a regular file no larger than `limit` bytes;
  * 4. only then is it read, from that same handle.
@@ -16,7 +19,7 @@ import { LinkShare } from "@orbit/util/link-share"
  */
 export async function readInputFile(name: string, directory: string, limit: number) {
   const file = path.resolve(directory, name)
-  if (LinkShare.isShare(name))
+  if (LinkShare.isShare(name) || LinkShare.ofSync(file) !== undefined)
     throw new Error(`${name} is a network or device path, which is not read; copy the file to a local folder`)
   const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)).catch(
     (error: NodeJS.ErrnoException) => {
