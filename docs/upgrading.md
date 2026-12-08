@@ -3670,15 +3670,23 @@ Read of it would be denied, in `content`, `files_with_matches` and `count` alike
 session and managed settings all count, written relative or absolute (`tool-grep-read-rules.test.ts`, "each denied file
 is left out of content, files_with_matches and count"). A file is left out before the results are sorted, counted or
 paged, so a page of 10 holds 10 files you may read and the offset it names counts only those (the "a page of 10" rows).
-Grep asks ripgrep for more while the files left in do not fill the page, up to a cap, and the 30 second search
-timeout covers every fetch: a search that runs out fails as before and returns no row ("a timeout with denied rows
-fetched first returns no denied row"). A file whose check fails is left out alone ("a check that fails drops only its
-file"). Only a deny leaves a file out: the built-in ask before reading a `.env` file neither stops a search nor asks
-("control: ... an ask does not stop a search").
+Grep and Glob ask ripgrep for more while the files left in do not fill the page, up to 5,000 results past the page, so
+a page far into the results is filled as one at the start is ("a page far into the results is fetched past the denied
+rows before it"). A search that stops at that cap while ripgrep still had more is never shown as complete: Grep names
+the offset after the files it kept, or, when it kept none, says the search stopped early instead of only "No matches
+found", and Glob says where its list stops ("a search that stops at the cap with 0 results left in says it was cut
+short" and "... with 2 results left in ..."). The 30 second search timeout covers every fetch: a search that runs out
+fails as before and returns no row ("a timeout with denied rows fetched first returns no denied row"). A file whose
+check fails is left out alone ("a check that fails drops only its file"), and a search whose checks run after the
+session's permissions have shut down returns no file ("a service closed before the files are checked keeps none"). Only
+a deny leaves a file out: the built-in ask before reading a `.env` file neither stops a search nor asks ("control: ...
+an ask does not stop a search"), in don't-ask mode as well ("don't-ask mode's refusal of a found file's ask does not
+drop it").
 
 When the folder that Grep or Glob searches is reached through a link, each file found in it is also decided by where the
-link leads, so a deny written for the real place holds there ("a deny of the real place holds for a file found through
-the link"). Glob's question names the folder it searches as resolved in `metadata.root`, the same value as
+link leads, so a deny written for the real place holds there, in a trusted project ("a deny of the real place holds for
+a file found through the link") and in one that is not trusted, where the link leads out of it ("... through a link out
+of an untrusted project"). Glob's question names the folder it searches as resolved in `metadata.root`, the same value as
 `metadata.path`, instead of the call's spelling (`tool-search.test.ts`, "Glob metadata root is the resolved place").
 
 **Affects:** anyone whose Grep calls returned lines of files their Read rules deny, and clients that showed Glob's

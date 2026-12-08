@@ -4380,10 +4380,12 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **A search of a folder and Read rules (closed by `permissions-3`).** Grep and Glob ask the Read rules about the path
   they search, and then about each file a search of a folder finds, by its own path, with no question
   (`SearchFilter.make` in `tool/plugin/search-filter.ts`): a file that a Read of it would be denied is left out of every
-  Grep mode and of Glob before anything is sorted, counted or paged, and a file whose check fails is left out too
-  (`tool-grep-read-rules.test.ts`). Ripgrep does not follow a link while it walks, so a link in the folder to a denied
-  file is not searched; a folder that is itself reached through a link has each file decided by where the link leads
-  as well (class 4, "a deny of the real place holds for a file found through the link"). Only a deny leaves a file out,
+  Grep mode and of Glob before anything is sorted, counted or paged, and a file whose check fails, or is made after the
+  service has closed, is left out too (class 7, `tool-grep-read-rules.test.ts`). Ripgrep does not follow a link while
+  it walks, so a link in the folder to a denied file is not searched; a folder that is itself reached through a link has
+  each file decided by where the link really leads as well (`FileAccess.realPlace`), in a trusted project and in an
+  untrusted one that the link leads out of (class 4, "a deny of the real place holds for a file found through the link"
+  and "... through a link out of an untrusted project"). Only a deny leaves a file out,
   as the reference does: an ask on a found file, such as the `.env` ask, neither asks nor stops the search. The `LSP`
   tool checks only the file it is called on, as the reference does: the places it returns in other files are listed
   whatever their Read rules say (`tool-lsp.test.ts`, "references in a file under a Read deny are listed").
