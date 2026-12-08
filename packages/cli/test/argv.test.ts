@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { classify } from "../src/framework/argv"
 import { runOrb } from "./fixture/orb"
 import { PrintBooleanFlags, RootValueFlags, Subcommands } from "../src/commands/commands"
@@ -183,4 +183,86 @@ test.each(widening)("orb -p %s keeps its inline and bare forms", (flag) => {
   expect(printed(["-p", flag, "--model", "x/y", "fix"])).toEqual(["--print=true", `${flag}=true`, "--model", "x/y", "fix"])
   // On an ordinary line the word is the flag's value, which is what `orb run` does too.
   expect(classify(["run", flag, "false", "fix"]).mode).toBe("root")
+})
+
+// clients-ux-3 C3 (FU-M2-028, spec D5): print is a flag with no value. `-p`, `--print` and a cluster of short flags that
+// holds `p` are a print line; any spelling that gives it a value, `false` included, or turns it off is a usage error
+// with one line, before any server starts. The tokens after `--` are never looked at.
+const printValues = [
+  ["--print=x", "hi"],
+  ["--print=false", "hi"],
+  ["--print=true", "hi"],
+  ["--print=", "hi"],
+  ["-p=1", "hi"],
+  ["-cp=1", "hi"],
+  ["--no-print", "hi"],
+  ["--model", "x/y", "--print=yes", "hi"],
+]
+
+describe("print takes no value", () => {
+  test.each(printValues.map((argv) => [argv]))("%j is a usage error", (argv) => {
+    expect(classify(argv)).toEqual({ mode: "usage", message: "--print takes no value" })
+  })
+
+  test.each([
+    [["-p", "hi"], ["--print=true", "hi"]],
+    [["--print", "hi"], ["--print=true", "hi"]],
+    [["-cp", "hi"], ["--continue=true", "--print=true", "hi"]],
+  ])("%j is a print line", (argv, expected) => {
+    expect(printed(argv)).toEqual(expected)
+  })
+
+  test("a print spelling after -- is an operand", () => {
+    expect(classify(["hi", "--", "--print=x"])).toEqual({ mode: "root", args: ["hi", "--", "--print=x"] })
+  })
+
+  // The real `orb`, pointed at a server that only counts what reaches it: a usage error reaches nothing, and the plain
+  // forms are print lines that connect to it.
+  const reached: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      reached.push(new URL(request.url).pathname)
+      return new Response("Not found", { status: 404 })
+    },
+  })
+  afterAll(() => server.stop(true))
+  const at = () => ["--server", `http://127.0.0.1:${server.port}`]
+
+  test.each(printValues.map((argv) => [argv]))(
+    "orb %j exits 1 with one line before any server starts",
+    async (argv) => {
+      const before = reached.length
+      const result = await runOrb([...at(), ...argv])
+      expect({ code: result.exitCode, stderr: result.stderr.trim(), stdout: result.stdout }).toEqual({
+        code: 1,
+        stderr: "--print takes no value",
+        stdout: "",
+      })
+      expect(reached.length - before).toBe(0)
+    },
+    60_000,
+  )
+
+  test("the usage error comes in the requested output format", async () => {
+    const before = reached.length
+    const result = await runOrb([...at(), "--print=x", "--output-format", "json", "hi"])
+    expect(result.exitCode).toBe(1)
+    const lines = result.stdout.trim().split(/\r?\n/)
+    expect(lines).toHaveLength(1)
+    expect(JSON.stringify(JSON.parse(lines[0] ?? ""))).toContain("--print takes no value")
+    expect(reached.length - before).toBe(0)
+  }, 60_000)
+
+  test.each([[["-p", "hi"]], [["--print", "hi"]], [["-cp", "hi"]]])(
+    "control: orb %j is a print line that reaches the server",
+    async (argv) => {
+      const before = reached.length
+      const result = await runOrb([...at(), ...argv])
+      expect(result.stderr).not.toContain("--print takes no value")
+      expect(reached.length - before).toBeGreaterThan(0)
+    },
+    60_000,
+  )
 })

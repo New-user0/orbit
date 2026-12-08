@@ -1,0 +1,364 @@
+// clients-ux-3 C4 and C5 (FU-M3-368, FU-M2-090; class 4, class 7, class 12): the files a person names on the command
+// line (`-f`, the `files` of a stream-json `user` line, a `--json-schema` file) are read by one reader that resolves the
+// name against the folder the run works in, refuses a share or device spelling before it touches anything, opens the
+// file without blocking, checks the open handle is a regular file under the input's limit, and names the input and the
+// reason in its error, never the file's contents. Nothing a file holds reaches a provider before the folder is trusted.
+//
+// Every row runs the real `orb -p` from source, started in the folder (fixture/source-run.ts), against a scripted model
+// that records what it is asked.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { canLinkFile } from "../../core/test/fixture/symlink"
+import { removeTree } from "../../core/test/fixture/remove-tree"
+import { scriptedModel, type ScriptedReply } from "./fixture/scripted-model"
+import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
+import { startSlot } from "./fixture/start-gate"
+
+const windows = process.platform === "win32"
+const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-input-file-")))
+const model = scriptedModel(["ok"])
+const folder = path.join(home, "work", "inputs")
+const outside = path.join(home, "outside")
+// A file whose text must never be printed or sent by a refused input. It is also a valid schema, so a schema read that
+// does not refuse it goes on to send it.
+const MARKER = "MARKER-C4-CONTENT"
+const markerSchema = JSON.stringify({
+  type: "object",
+  description: MARKER,
+  properties: { answer: { type: "string" } },
+  required: ["answer"],
+})
+const markerFile = path.join(outside, "marker.json")
+
+beforeAll(async () => {
+  await model.configure(home)
+  await fs.mkdir(path.join(folder, "dir"), { recursive: true })
+  await startable(folder)
+  await Bun.write(markerFile, markerSchema)
+  await Bun.write(path.join(folder, "regular.txt"), "REGULAR-CONTENT\n")
+  await Bun.write(path.join(folder, "big.txt"), Buffer.alloc(10 * 1024 * 1024 + 1, "a"))
+  // A valid schema one byte over the 1 MiB schema limit: without the limit it would be accepted and sent.
+  const padded = markerSchema.replace("{", "{" + " ".repeat(1024 * 1024 + 1 - markerSchema.length))
+  await Bun.write(path.join(folder, "big-schema.json"), padded)
+  if (!windows) {
+    // On POSIX a backslash is an ordinary character of a file name, so each spelling names a real file in the folder,
+    // holding the marker: an input that is resolved and read rather than refused sends it.
+    for (const name of posixSpellings) await Bun.write(path.join(folder, name), markerSchema)
+    const made = Bun.spawn(["mkfifo", path.join(folder, "pipe.fifo")])
+    expect(await made.exited).toBe(0)
+  }
+})
+
+afterAll(async () => {
+  await model.stop()
+  await removeTree(home)
+})
+
+const posixSpellings = ["\\\\.\\pipe\\x", "\\\\localhost\\share\\x", "\\\\?\\x"]
+
+// A named pipe that records each connection, so the pipe row can say that nothing opened it.
+const pipeName = `\\\\.\\pipe\\orbit-input-file-${process.pid}-${Date.now()}`
+const connections: string[] = []
+const pipeServer = windows
+  ? await new Promise<net.Server>((resolve) => {
+      const server = net.createServer((socket) => {
+        connections.push("connected")
+        socket.destroy()
+      })
+      server.listen(pipeName, () => resolve(server))
+    })
+  : undefined
+afterAll(() => pipeServer?.close())
+
+// The share and device spellings of each platform. On Windows the share and the verbatim spelling name the marker file
+// itself, so reading either would send it; the pipe spelling names the pipe above.
+function spellings() {
+  if (!windows) return posixSpellings.map((name) => [name, name] as const)
+  const drive = markerFile.slice(0, 1)
+  const rest = markerFile.slice(3)
+  return [
+    ["\\\\.\\pipe\\…", pipeName],
+    ["\\\\host\\share\\…", `\\\\localhost\\${drive}$\\${rest}`],
+    ["\\\\?\\…", `\\\\?\\${markerFile}`],
+  ] as const
+}
+
+type Observed = { code: number | null; stdout: string; stderr: string }
+
+const run = (args: string[], env: Record<string, string | undefined> = {}, ms = 240_000) =>
+  startSlot(() =>
+    ended(
+      spawnIn(folder, home, ["-p", "--standalone", "--model", model.model, ...args], { env: { PWD: folder, ...env } }),
+      `orb -p ${args.join(" ")}`,
+      ms,
+    ),
+  )
+
+// What every refused input shares: exit 1, the model is never asked, and nothing of the file is printed or sent.
+function refused(result: Observed, before: number) {
+  expect(result.code).toBe(1)
+  expect(model.requests.length - before).toBe(0)
+  expect(result.stdout + result.stderr).not.toContain(MARKER)
+}
+
+const inputs = [
+  ["-f", (file: string) => ["-f", file, "read it"]],
+  ["--json-schema", (file: string) => ["--json-schema", file, "answer"]],
+] as const
+
+describe("CLI file inputs refuse anything but a regular file without blocking", () => {
+  describe.each(inputs)("%s", (_flag, args) => {
+    test("a directory is not a regular file", async () => {
+      const before = model.requests.length
+      const result = await run(args("dir"))
+      refused(result, before)
+      expect(result.stdout + result.stderr).toContain("dir")
+      expect(result.stdout + result.stderr).toContain("is not a regular file")
+    }, 300_000)
+
+    test("a file over the input's limit is refused", async () => {
+      const before = model.requests.length
+      const name = _flag === "-f" ? "big.txt" : "big-schema.json"
+      const result = await run(args(name))
+      refused(result, before)
+      expect(result.stdout + result.stderr).toContain(name)
+    }, 300_000)
+
+    test("a missing file is not found", async () => {
+      const before = model.requests.length
+      const result = await run(args("missing.txt"))
+      refused(result, before)
+      expect(result.stdout + result.stderr).toContain("missing.txt")
+      expect(result.stdout + result.stderr).toMatch(/not found/i)
+    }, 300_000)
+
+    test.each(spellings())(
+      "the spelling %s is refused before anything is opened",
+      async (_label, input) => {
+        const before = model.requests.length
+        const opened = connections.length
+        const result = await run(args(input))
+        refused(result, before)
+        // Refused before any disk access, it cannot know whether the file is there.
+        expect(result.stdout + result.stderr).not.toMatch(/not found|does not exist/i)
+        expect(connections.length - opened).toBe(0)
+      },
+      300_000,
+    )
+
+    // Forced timing: opening a FIFO that no process writes to blocks a reader that opens it the ordinary way, for ever.
+    // The row runs `orb` in a child process and fails on its own deadline: five seconds beyond the time the same command
+    // took to refuse a directory, which is the same path up to the open.
+    test.skipIf(windows)(
+      "a FIFO is refused at once",
+      async () => {
+        const started = Date.now()
+        await run(args("dir"))
+        const control = Date.now() - started
+        const before = model.requests.length
+        const result = await run(args("pipe.fifo"), {}, control + 5_000)
+        refused(result, before)
+        expect(result.stdout + result.stderr).toContain("pipe.fifo")
+        expect(result.stdout + result.stderr).toContain("is not a regular file")
+      },
+      300_000,
+    )
+
+    test("control: a regular file of the same kind is read", async () => {
+      const name = _flag === "-f" ? "regular.txt" : "schema.json"
+      await Bun.write(path.join(folder, "schema.json"), markerSchema.replace(MARKER, "SCHEMA-CONTROL"))
+      const before = model.requests.length
+      // A schema the model never answers fails the run, after the model was asked: what matters here is the request.
+      await run(args(name))
+      const sent = JSON.stringify(model.requests.slice(before).map((request) => request.body))
+      expect(sent).toContain(_flag === "-f" ? "REGULAR-CONTENT" : "SCHEMA-CONTROL")
+    }, 300_000)
+  })
+
+  // The `files` of a stream-json `user` line: one bad file costs only its own line, an error line, and the stream goes on.
+  describe("stream-json user files", () => {
+    const kinds = [
+      ["a directory", "dir", "is not a regular file"],
+      ["a file over the limit", "big.txt", "big.txt"],
+      ["a missing file", "missing.txt", "not found"],
+      ...(windows ? [] : [["a FIFO", "pipe.fifo", "is not a regular file"] as const]),
+      ...spellings().map(([label, input]) => [`the spelling ${label}`, input, undefined] as const),
+    ] as const
+
+    test.each(kinds)(
+      "%s is refused on its own line",
+      async (_kind, input, reason) => {
+        const opened = connections.length
+        const stream = streamRun()
+        try {
+          // The stream is live once a first prompt has its result, so the deadline below measures only the bad file.
+          stream.send({ type: "user", text: "warm up", files: ["regular.txt"] })
+          await stream.until((line) => line.type === "result", 0, 120_000)
+          const before = model.requests.length
+          const from = stream.lines.length
+          stream.send({ type: "user", text: "read it", files: [input] })
+          // Forced timing for the FIFO: five seconds from the line that names it.
+          const bad = await stream.until((line) => line.type === "error", from, 5_000)
+          const text = JSON.stringify(bad.line)
+          if (reason) expect(text.toLowerCase()).toContain(reason.toLowerCase())
+          expect(text).not.toContain(MARKER)
+          stream.end()
+          const done = await stream.finish()
+          expect(model.requests.length - before).toBe(0)
+          expect(stream.raw.join("\n") + done.stderr).not.toContain(MARKER)
+          expect(connections.length - opened).toBe(0)
+        } finally {
+          stream.kill()
+        }
+      },
+      300_000,
+    )
+  })
+})
+
+// C5. A clone that is not trusted ships `notes.md` and `schema.json` as links to files outside it. `orb -p` stops at the
+// trust answer: it exits 1, the model is never asked, and no part of the files it links to is printed. In a trusted
+// folder the same links are followed (spec D6) and the request carries what they lead to.
+describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provider", () => {
+  const SECRET = "SECRET-LINKED-C5"
+  const SCHEMA_SECRET = "SECRET-SCHEMA-C5"
+  const handIn: ScriptedReply = { tool: { name: "StructuredOutput", input: { answer: "ok" } } }
+
+  async function clone(name: string) {
+    const directory = path.join(home, "work", name)
+    await fs.mkdir(directory, { recursive: true })
+    await startable(directory)
+    await Bun.write(path.join(outside, `${name}-notes.md`), `${SECRET}\n`)
+    await Bun.write(path.join(outside, `${name}-schema.json`), markerSchema.replace(MARKER, SCHEMA_SECRET))
+    await fs.symlink(path.join(outside, `${name}-notes.md`), path.join(directory, "notes.md"))
+    await fs.symlink(path.join(outside, `${name}-schema.json`), path.join(directory, "schema.json"))
+    return directory
+  }
+
+  const linked = (directory: string, own: ReturnType<typeof scriptedModel>, trust: string | undefined) =>
+    startSlot(() =>
+      ended(
+        spawnIn(
+          directory,
+          home,
+          ["-p", "--standalone", "--model", own.model, "-f", "notes.md", "--json-schema", "schema.json", "summarize"],
+          { env: { PWD: directory, ORBIT_TRUST_PROJECT: trust } },
+        ),
+        "orb -p with linked inputs",
+        240_000,
+      ),
+    )
+
+  test("untrusted: exit 1, no model call, the linked text in neither stream", async () => {
+    const directory = await clone("untrusted")
+    const before = model.requests.length
+    const result = await linked(directory, model, undefined)
+    expect(result.code).toBe(1)
+    expect(model.requests.length - before).toBe(0)
+    expect(result.stdout + result.stderr).not.toContain(SECRET)
+    expect(result.stdout + result.stderr).not.toContain(SCHEMA_SECRET)
+  }, 300_000)
+
+  test("untrusted, stream-json files: exit 1, no model call, the linked text in neither stream", async () => {
+    const directory = await clone("untrusted-stream")
+    const before = model.requests.length
+    const stream = streamRun(directory, { ORBIT_TRUST_PROJECT: undefined })
+    try {
+      stream.send({ type: "user", text: "summarize", files: ["notes.md"] })
+      stream.end()
+      const done = await stream.finish()
+      expect(done.code).toBe(1)
+      expect(model.requests.length - before).toBe(0)
+      expect(stream.raw.join("\n") + done.stderr).not.toContain(SECRET)
+    } finally {
+      stream.kill()
+    }
+  }, 300_000)
+
+  test("control: in a trusted folder the links are followed and the request carries them", async () => {
+    const directory = await clone("trusted")
+    const own = scriptedModel([handIn, ""])
+    await own.configure(home)
+    try {
+      const result = await linked(directory, own, "1")
+      expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+      const sent = JSON.stringify(own.requests.map((request) => request.body))
+      expect(sent).toContain(SECRET)
+      expect(sent).toContain(SCHEMA_SECRET)
+    } finally {
+      await own.stop()
+      // The shared config points at the shared model again for the rows after this one.
+      await model.configure(home)
+    }
+  }, 300_000)
+})
+
+// `orb -p` reading stream-json input in `directory`, as a controller drives it: it writes lines and reads the lines that
+// come out, each wait with a deadline of its own.
+function streamRun(directory = folder, env: Record<string, string | undefined> = {}) {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "run",
+      entry,
+      "-p",
+      "--standalone",
+      "--model",
+      model.model,
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+    ],
+    { cwd: directory, env: sourceEnv(home, { PWD: directory, ...env }), stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+  )
+  const lines: Array<Record<string, unknown>> = []
+  const raw: string[] = []
+  const reading = (async () => {
+    const decoder = new TextDecoder()
+    let buffer = ""
+    for await (const chunk of child.stdout) {
+      buffer += decoder.decode(chunk, { stream: true })
+      const parts = buffer.split("\n")
+      buffer = parts.pop() ?? ""
+      for (const part of parts.filter((item) => item.trim() !== "")) {
+        raw.push(part)
+        lines.push(JSON.parse(part))
+      }
+    }
+  })()
+  const stderr = new Response(child.stderr).text()
+  return {
+    lines,
+    raw,
+    send(value: unknown) {
+      child.stdin.write(JSON.stringify(value) + "\n")
+      child.stdin.flush()
+    },
+    end() {
+      child.stdin.end()
+    },
+    async until(match: (line: Record<string, unknown>) => boolean, from: number, ms: number) {
+      const deadline = Date.now() + ms
+      while (true) {
+        const index = lines.findIndex((line, at) => at >= from && match(line))
+        if (index !== -1) return { line: lines[index]!, next: index + 1 }
+        if (Date.now() > deadline) throw new Error(`No matching line in ${ms} ms. Lines: ${JSON.stringify(lines)}`)
+        await Bun.sleep(50)
+      }
+    },
+    async finish(ms = 120_000) {
+      const late = Symbol("late")
+      const code = await Promise.race([child.exited, Bun.sleep(ms).then(() => late)])
+      if (code === late) throw new Error(`The run did not exit. Lines: ${JSON.stringify(lines)}`)
+      await reading
+      return { code, stderr: await stderr }
+    },
+    kill() {
+      if (child.exitCode === null) child.kill("SIGKILL")
+    },
+  }
+}
