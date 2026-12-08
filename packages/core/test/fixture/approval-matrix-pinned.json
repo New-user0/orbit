@@ -13,7 +13,7 @@
       "pattern": "needle",
       "hidden": true
     },
-    "request": { "action": "Glob", "resources": ["needle"], "metadata": { "root": ".", "path": "{outside}/searched" } },
+    "request": { "action": "Glob", "resources": ["needle"], "metadata": { "root": "{outside}/searched", "path": "{outside}/searched" } },
     "truth": { "folder": "{outside}/searched" }
   },
   {

@@ -262,7 +262,8 @@ test("controls arbitrary tools through scoped SDK overlays", async () => {
             expect.objectContaining({ name: "lookup", description: "Look up a value" }),
           )
           expect(
-            (yield* registry.snapshot([{ action: "simulate_lookup", resource: "*", effect: "deny" }])).definitions,
+            (yield* registry.snapshot(Permission.hiddenBy([[{ action: "simulate_lookup", resource: "*", effect: "deny" }]])))
+              .definitions,
           ).not.toContainEqual(expect.objectContaining({ name: "lookup" }))
           expect(
             yield* toolSet.traits({

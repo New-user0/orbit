@@ -133,6 +133,7 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const vcsInstructions = yield* VcsInstructions.Service
     const registry = yield* Tool.Service
+    const permission = yield* Permission.Service
     const config = yield* Config.Service
     const memory = yield* MemoryInstructions.Service
     const fs = yield* FSUtil.Service
@@ -227,11 +228,13 @@ const layer = Layer.effect(
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
-      // Session permissions narrow discovery the same way they narrow the tool snapshot.
-      const permissions = Permission.merge(agent.info.permissions, session.permissions ?? [])
+      // What this step leaves out, read once from every list of rules and the managed rules, so the tool list, the Code
+      // Mode catalog, the MCP instructions and the agent and skill listings all answer from one set of rules, and a
+      // change made after this applies from the next step. The session was read just above, so it is there.
+      const hidden = yield* permission.hidden(session.id, agent.info.id).pipe(Effect.orDie)
       // The session's own tool list: a tool that works only while something is connected to a session (a desktop
       // browser) is offered only to the session it is connected to.
-      const tools = yield* registry.snapshot(permissions, session.id)
+      const tools = yield* registry.snapshot(hidden, session.id)
       const offered = (name: string) => tools.definitions.some((definition) => definition.name === name)
       const forkSource = session.fork && (yield* store.get(session.fork.sessionID))
       const main = PromptConfigPlugin.mainThread(session, forkSource || undefined)
@@ -254,15 +257,15 @@ const layer = Layer.effect(
             const known = (pinned || (yield* model.default()))?.limit.context
             // A catalog entry with no known window reports 0, which is not a window.
             const contextWindow = known !== undefined && known > 0 ? known : DEFAULT_CONTEXT_WINDOW
-            return yield* skillInstructions.load(permissions, { contextWindow, enabled: offered(SkillTool.name) })
+            return yield* skillInstructions.load(hidden, { contextWindow, enabled: offered(SkillTool.name) })
           }),
           agents: agentInstructions.load({
-            permissions,
+            hidden,
             enabled: offered(AgentInstructions.NAME) || offered(WorkflowTool.name),
             agent: agent.info.id,
           }),
           references: referenceInstructions.load(),
-          mcp: mcpInstructions.load(permissions),
+          mcp: mcpInstructions.load(hidden),
           entries: entries.load(sessionID),
           // The guide is part of Orbit's base prompt on the main thread, so a subagent goes without it, and so does an agent
           // whose own prompt, or a system prompt of the person's, takes the base's place. The index goes wherever the
@@ -355,6 +358,7 @@ export const node = makeLocationNode({
     Location.node,
     McpInstructions.node,
     McpTool.node,
+    Permission.node,
     MemoryInstructions.node,
     ReferenceInstructions.node,
     SessionRunnerModel.node,

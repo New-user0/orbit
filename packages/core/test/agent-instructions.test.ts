@@ -15,7 +15,7 @@ const layer = (list: () => Agent.Info[]) =>
     Agent.node.replace(Layer.mock(Agent.Service, { list: () => Effect.succeed(list()) })),
   ])
 
-const on = { permissions: [] as Permission.Ruleset, enabled: true }
+const on = { hidden: Permission.hiddenBy([]), enabled: true }
 const listed = (text: string) => text.split("\n").filter((line) => line.startsWith("- "))
 
 const run = <A, E>(agents: () => Agent.Info[], body: (service: AgentInstructions.Interface) => Effect.Effect<A, E>) =>
@@ -68,7 +68,7 @@ describe("AgentInstructions", () => {
             ],
             [{ action: "Agent", resource: "session-denied", effect: "deny" }],
           )
-          const initial = yield* service.load({ permissions, enabled: true }).pipe(Effect.flatMap(readInitial))
+          const initial = yield* service.load({ hidden: Permission.hiddenBy([permissions]), enabled: true }).pipe(Effect.flatMap(readInitial))
           expect(listed(initial.text).map((line) => line.split(":")[0])).toEqual(["- asked", "- both"])
         }),
     ),
@@ -111,7 +111,7 @@ describe("AgentInstructions", () => {
         Effect.gen(function* () {
           expect((yield* service.load({ ...on, enabled: false }).pipe(Effect.flatMap(readInitial))).text).toBe("")
           const denied = [{ action: "Agent", resource: "*", effect: "deny" as const }]
-          expect((yield* service.load({ permissions: denied, enabled: true }).pipe(Effect.flatMap(readInitial))).text).toBe("")
+          expect((yield* service.load({ hidden: Permission.hiddenBy([denied]), enabled: true }).pipe(Effect.flatMap(readInitial))).text).toBe("")
         }),
     ),
   )

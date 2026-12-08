@@ -13,7 +13,6 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { AgentPlugin } from "@orbit/core/plugin/agent"
 import { PlanMode } from "@orbit/core/plan-mode"
-import { Permission } from "@orbit/core/permission"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Skill } from "@orbit/core/skill"
 import { SkillInstructions } from "@orbit/core/skill/instructions"
@@ -63,7 +62,7 @@ const agent = (id: string, input: Partial<Agent.Info> = {}) =>
 const listing = (list: Agent.Info[], extra: { agent?: string } = {}) =>
   Effect.gen(function* () {
     const service = yield* AgentInstructions.Service
-    return yield* service.load({ permissions: [], enabled: true, ...extra }).pipe(Effect.flatMap(readInitial))
+    return yield* service.load({ hidden: () => false, enabled: true, ...extra }).pipe(Effect.flatMap(readInitial))
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(AgentInstructions.node, [
@@ -117,7 +116,7 @@ describe("agent listing fields", () => {
       )
       const service = yield* AgentInstructions.Service
       const initial = yield* service
-        .load({ permissions: [], enabled: true })
+        .load({ hidden: () => false, enabled: true })
         .pipe(Effect.flatMap(readInitial))
       expect(initial.text).toContain("- general:")
       expect(initial.text).toContain("Deploy-now")
@@ -172,7 +171,7 @@ describe("agent listing scope", () => {
       yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
       const service = yield* AgentInstructions.Service
       const initial = yield* service
-        .load({ permissions: [] as Permission.Ruleset, enabled: true })
+        .load({ hidden: () => false, enabled: true })
         .pipe(Effect.flatMap(readInitial))
       const line = initial.text.split("\n").find((entry) => entry.startsWith("- explore:"))
       expect(line).toEndWith("(Grep, Glob, Read, WebFetch, WebSearch)")
