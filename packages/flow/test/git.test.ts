@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { Git } from "../src/git"
 import { which } from "@orbit/util/which"
-import { runProgram } from "../../core/test/fixture/run-program"
+import { shortName } from "../../core/test/fixture/short-name"
 import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
@@ -380,13 +380,7 @@ test.skipIf(process.platform !== "win32")("holder reads a start spelled with an 
   const directory = await repository("short-name-repository")
   const inner = path.join(directory, "inner")
   await fs.mkdir(inner, { recursive: true })
-  // The system's own cmd.exe by its full path: a bare name would be looked up in the working folder first (class 10).
-  const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-  const listing = (await runProgram([cmd, "/d", "/c", "dir", "/x", root])).stdout.toString()
-  const short = listing
-    .split(/\r?\n/)
-    .find((line) => line.trimEnd().endsWith(" short-name-repository"))
-    ?.match(/\s([A-Z0-9_-]+~\d+)\s/)?.[1]
+  const short = shortName(root, "short-name-repository")
   // A volume with 8.3 names turned off has no short spelling to test.
   if (short === undefined) return
   const real = await fs.realpath(directory)

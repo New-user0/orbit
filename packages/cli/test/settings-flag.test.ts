@@ -24,10 +24,10 @@ const overlays = path.join(Global.Path.state, "overlays")
 
 // The root spelled with its own 8.3 short name (Windows), or undefined where the volume makes none. Decided at load so a
 // volume without short names reports a skip and not a pass. The project folder does not exist until the e2e rows'
-// beforeAll, so the root (which does) is probed and the rest appended. The name comes from cmd.exe's `dir /x` listing: a
+// beforeAll, so the root (which does) is probed and the rest appended. kernel32 gives the name in this process: a
 // PowerShell asked for the short path with a COM object did not end within 60 s on a Windows runner whose system disk
 // had stalled (cli 5/6 of run 47346128474), as one did in the TUI's plugin-door row before.
-const rootShortName = await shortName(path.dirname(root), path.basename(root))
+const rootShortName = shortName(path.dirname(root), path.basename(root))
 const rootShort = rootShortName === undefined ? undefined : path.join(path.dirname(root), rootShortName)
 
 // The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
