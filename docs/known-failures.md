@@ -532,11 +532,18 @@ this section was taken on 1.4.2.
   Bun, stayed idle. It is the longest such spell in the eight Windows traces kept so far (the next lasted 23 s). The
   samples do not say which process kept C: busy, so the trace now also keeps the processes still running at the end of
   the job, with what each read and wrote, and Defender's state (`trace-processes.txt` in the same artifact, `check.yml`,
-  "Stop the runner trace"). The settings-flag probe now reads the root's short name from the shared fixture
+  "Stop the runner trace"). Each Windows test job also writes, every 5 s, the eight processes that read and wrote the
+  most bytes in those 5 s and the eight that took the most hard page faults (pages read from disk), with their PIDs
+  (`trace-processes.csv` in the same artifact; `check.yml`, "Start the process trace"). A process's IO counts every
+  read and write it asks for (files, network and devices), not the disk alone, and leaves out the pages it reads in a
+  hard fault; Windows Defender's scanner shows under its own name, MsMpEng.exe. A rate needs a process in two samples
+  in a row: a process first seen in a sample loses what it did before that sample, what a process does after its last
+  sample is lost, and a process that lives less than about 5 s never appears, so a sample that lists little does not
+  rule out many short-lived processes. The settings-flag probe now reads the root's short name from the shared fixture
   (`packages/core/test/fixture/short-name.ts`), as the TUI plugin-door row does since a PowerShell probe outlasted its
-  30 s there, and the fixture asks kernel32 in the test's process, with no `cmd.exe` (server-load-timeouts); the 8.3 row
-  still runs, with a real short spelling (`ORE346~1` here, which resolves to the root). The
-  standalone and server-process rows keep their limits.
+  30 s there, and the fixture asks kernel32 in the test's process, with no `cmd.exe` (server-load-timeouts); the 8.3
+  row still runs, with a real short spelling (`ORE346~1` here, which resolves to the root). The standalone and
+  server-process rows keep their limits.
 - Windows cli 3/6 of run 47352319948 (head 8fdd008f): config.test.ts 'serializes migration and updates across
   processes' timed out at 30 s. It took 3.7, 4.3, 12.1 and 23.4 s on Windows in the four runs before (47330404087,
   47340437090, 47338942983, 47346128474). Its two `bun` children load the config module from source with the test's own
@@ -544,6 +551,38 @@ this section was taken on 1.4.2.
   on a Windows runner is on C:. They now keep both caches in the row's folder and share the run's transpiler cache
   (`sharedTranspilerCache()`); the row asserts that Orbit's cache folder is there (dropping the child's
   `XDG_CACHE_HOME` fails it). Here it took 1.7 to 2.4 s in 20 runs with 2 workers; the 30 s limit stays.
+- The first run of the process sampler's pull request (run 47356261638, #221) failed three Windows jobs, each while C:
+  was saturated and D: idle: core 2/3 `plugin/supervisor.test.ts` 'matches a target spelled with its 8.3 short name by
+  the real path' (10.0 s against its 10 s limit, 14:54:31 to 14:54:41, with C: under 5% idle from 14:54:33 to 14:54:38
+  at 34 to 42 MB/s), the same row that failed core 2/3 of run 47350782541; cli 5/6's `settings-flag.test.ts`
+  short-path lookup again (started about 14:54:27, inside a C: stall from 14:54:19 to 14:55:28); and server
+  `trust-grant-install.test.ts` 'a revoke and a second grant ...', whose client requests timed out (27.4 s, ending
+  15:01:09, inside a C: stall from 15:00:44 to 15:01:09). That run's sampler read the Process performance counters,
+  which never listed a bun process, so it named nothing; the sampler now reads every process's totals directly.
+- That pull request's next run (47362911299) failed cli 3/6 `serializes migration and updates across processes` (30 s
+  limit), the row that failed cli 3/6 of run 47352319948, and cli 2/6 'the start gate > the workers of one run share
+  its slots ...' (60 s limit), each inside a C: stall. In cli 3/6's, from 15:29:25 to 15:30:48 (12.1 MB/s, a queue of
+  up to 17, D: idle, the processor down to 0.5%, 100 page reads a second), the processes the sampler listed (the eight
+  with the most bytes and the eight with the most hard faults) together read and wrote 0.5 MB/s and took 5 hard faults
+  a second, so no listed process's own reads, writes or hard faults account for that C: traffic; processes the
+  sampler cannot see (above) are not ruled out. In cli 2/6's, C: was at most 2.7% idle from 15:34:58 to 15:37:04 (14.4
+  MB/s on average, up to 19 requests queued). Each sample's rates cover the 5 s before it. The sample at 15:34:58 had
+  svchost.exe at 17.3 MB/s, while C: moved 1 to 45 MB/s in those seconds. The samples at 15:35:03, 15:35:08 and
+  15:35:13 had MpSigStub.exe, Defender's signature updater, reading 15.1, 12.8 and 24.0 MB/s, while C: moved 12 to 32
+  MB/s a second and 73 MB/s at 15:35:13, with 19 requests queued. The samples at 15:35:13 and 15:35:18 had Defender's
+  engine, MsMpEng.exe, reading 10.8 and 14.2 MB/s (and writing 10.3 MB/s in the first). From 15:35:19 to 15:35:53 C:
+  moved 12.4 MB/s on average while the listed processes together moved 0.5 to 2.1 MB/s in each sample. MsMpEng.exe
+  read 16.8 and 13.7 MB/s again in the samples at 15:35:58 and 15:36:03, while C: moved 10 to 16 MB/s. From 15:36:04 to
+  15:37:04 C: moved 8 to 18 MB/s a second, and the listed processes together moved 0.3 to 1.2 MB/s in every sample but
+  two: one bun process read and wrote 208 MB/s in the sample at 15:36:43 and another 277 MB/s in the one at 15:36:59.
+  Those two samples make up almost all of the two processes' averages over the stall (about 8 and 11 MB/s). They are
+  far above anything C: moved in those seconds (at most 18 MB/s), and they fall with bursts on D: (111 to 116 MB/s from
+  15:36:41 to 15:36:42, 237 and 115 MB/s at 15:36:55 and 15:36:56), so most of those bytes were not C: traffic.
 - The CI-green policy test (`packages/core/test/ci-green-policy.test.ts`) pins the trace's process list and Defender
   state: each is read inside a `try` with `-ErrorAction Stop`, written to `trace-processes.txt` and uploaded beside
-  `trace.csv`.
+  `trace.csv`. It pins the sampler too: it starts before Bun is set up, it reads every process's totals with one
+  `NtQuerySystemInformation` call keyed by PID and start time, it writes the eight busiest by bytes and by hard faults
+  every 5 s, and `trace-processes.csv` is uploaded with the other two. Its launch, its wait and its stop are pinned as
+  exact text: the launch writes and starts it in the background inside one `try` that leaves one warning on failure
+  and ends with 0; the tests start once it has written its header, has ended or 60 s have passed; and the stop ends
+  only the process at the saved PID whose command line names its script, and ends with 0.
