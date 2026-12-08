@@ -542,7 +542,7 @@ describe("permissions-7 T2: accept-edits allows edits only inside the working di
     Effect.gen(function* () {
       const setup = yield* server()
       yield* Effect.gen(function* () {
-        const short = yield* Effect.promise(() => shortName(setup.repo, "long folder name"))
+        const short = shortName(setup.repo, "long folder name")
         const rows: ReadonlyArray<Row> = [
           ...fileRows,
           ...windowsRows,

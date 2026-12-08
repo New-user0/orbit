@@ -201,7 +201,7 @@ describe("the folder question in a working directory", () => {
         await fs.mkdir(long)
         await fs.writeFile(path.join(long, "a.txt"), "long")
       })
-      const short = yield* Effect.promise(() => shortName(l.root, "Working Folder Long"))
+      const short = shortName(l.root, "Working Folder Long")
       // A Windows run whose volume makes no short names fails here, not by checking fewer spellings.
       expect(short).toEqual(expect.stringContaining("~"))
       const upper = path.join(l.root, "WORKING FOLDER LONG")
