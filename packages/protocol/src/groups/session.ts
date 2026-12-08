@@ -260,7 +260,7 @@ export const makeSessionGroup = <
           identifier: "session.create",
           summary: "Create session",
           description:
-            "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
+            "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). Starting in bypass with allow_bypass false is refused before availability is decided (400, kind bypass_in_use). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
         }),
       ),
     )

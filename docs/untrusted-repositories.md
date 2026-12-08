@@ -2809,19 +2809,26 @@ runs" is a permission.
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
-- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass
-  and accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
+- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass and
+  accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
   `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
   in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
-  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its
-  top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`). Whether bypass is available
-  to a session has no config key at all: only the `allow_bypass` field of `POST /api/session` and of
-  `POST /api/session/:sessionID/permission-mode` sets it, and a project's or the person's `orbit.json` that writes
-  `session.allow_bypass` or `session.permission_mode` changes nothing ("no config key sets allow_bypass" in
-  `packages/server/test/session-create-mode.test.ts`). The API and the SDK hosts set a mode through those two routes
-  (the effect host creates through `Session.create`), and each makes the core's one availability check; a subagent
-  session cannot set its own (class 12;
-  `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
+  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
+  session's mode at each check (`packages/core/test/permission/mode.test.ts`). Bypass becomes available to a session in
+  three ways: the `allow_bypass` field of `POST /api/session` or of `POST /api/session/:sessionID/permission-mode`, a
+  create that starts in bypass, or a configured starting `permission_mode: bypass` in the person's own config or a
+  trusted project's. Being the starting mode, that key is `withhold("permissions")`, so an untrusted folder's bypass
+  gives neither the mode nor its availability (`mode-trust.test.ts` above). A create with `allow_bypass: false` keeps a
+  configured bypass from applying, and the session starts in default ("a configured bypass with allow_bypass false
+  starts the session in default", whose control pins the configured bypass, and "creating in bypass with allow_bypass
+  false is refused as set refuses it", whose control pins the create in bypass, both in
+  `packages/server/test/session-create-mode.test.ts`). Keys named `session.allow_bypass` or `session.permission_mode`
+  reach nothing, in a project's or the person's `orbit.json` ("no config key sets allow_bypass" there). The API and the
+  SDK hosts set a mode through those two routes (the effect host creates through `Session.create`), and each makes the
+  core's one availability check; a create in bypass with `allow_bypass: false` is refused in core `Session.create`,
+  before availability, so every door refuses it for that reason: the routes as 400 `bypass_in_use`, the effect host as
+  `PermissionMode.BypassInUseError` (`packages/sdk/test/permission-mode.test.ts`); a subagent session cannot set its own
+  (class 12; `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
 - The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
   is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
   folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in
