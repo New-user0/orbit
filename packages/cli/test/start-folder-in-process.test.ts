@@ -1,0 +1,153 @@
+// clients-ux-3 §2.1 and §2.2 in process (class 3, class 7, class 10): the entry, Mini, the V1 bridge and the command a
+// source run starts its own server with. start-folder.test.ts and argv.test.ts pin each through the real `orb` child;
+// these rows run the same code in this process, where the test run records which of its lines ran. Each file runs in a
+// module registry of its own (`--isolate`), so the entry is loaded here once.
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { removeTree } from "../../core/test/fixture/remove-tree"
+import { runMini } from "../src/mini"
+import { runV1Bridge } from "../src/run/v1"
+import { selfCommand } from "../src/util/process"
+import { entry, sourceEnv } from "./fixture/source-run"
+
+const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-in-process-")))
+const A = path.join(home, "start-a")
+const B = path.join(home, "pwd-b")
+await fs.mkdir(A, { recursive: true })
+await fs.mkdir(B, { recursive: true })
+afterAll(() => removeTree(home))
+
+// What `process.exit` was asked for, thrown so that the code after the call does not run in this process.
+class Exit {
+  constructor(readonly code: number | undefined) {}
+}
+
+// Runs `body` in folder A with PWD naming B, `process.exit` thrown as an Exit, and stdout and stderr captured.
+async function inA(body: () => Promise<unknown>, tty?: boolean) {
+  const stdout: string[] = []
+  const stderr: string[] = []
+  const cwd = process.cwd()
+  const pwd = process.env.PWD
+  const exitCode = process.exitCode
+  const isTTY = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }
+  const exit = spyOn(process, "exit").mockImplementation((code) => {
+    throw new Exit(code === undefined || code === null ? undefined : Number(code))
+  })
+  const stdoutWrite = spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    stdout.push(String(chunk))
+    return true
+  })
+  const stderrWrite = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
+  if (tty !== undefined)
+    for (const stream of [process.stdin, process.stdout])
+      Object.defineProperty(stream, "isTTY", { value: tty, configurable: true, writable: true })
+  process.chdir(A)
+  process.env.PWD = B
+  try {
+    const failure = await body().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    return { failure, stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode, cwd: process.cwd() }
+  } finally {
+    process.chdir(cwd)
+    if (pwd === undefined) delete process.env.PWD
+    else process.env.PWD = pwd
+    process.exitCode = exitCode ?? 0
+    Object.defineProperty(process.stdin, "isTTY", { value: isTTY.stdin, configurable: true, writable: true })
+    Object.defineProperty(process.stdout, "isTTY", { value: isTTY.stdout, configurable: true, writable: true })
+    exit.mockRestore()
+    stdoutWrite.mockRestore()
+    stderrWrite.mockRestore()
+  }
+}
+
+describe("the entry", () => {
+  test("a source run moves to ORBIT_DEV_DIRECTORY first, and a print value is a usage error in the requested format", async () => {
+    const D = path.join(home, "dev-d")
+    await fs.mkdir(D)
+    const argv = process.argv
+    const lookup = process.env.NoDefaultCurrentDirectoryInExePath
+    process.env.ORBIT_DEV_DIRECTORY = D
+    process.argv = [argv[0]!, entry, "--print=x", "--output-format", "json", "hi"]
+    try {
+      const result = await inA(() => import("../src/index.ts"))
+      expect(result.failure).toEqual(new Exit(1))
+      // The folder the variable names, not the one the process started in or the one PWD names; and the variable is gone,
+      // so nothing this process starts reads it again.
+      expect(result.cwd).toBe(D)
+      expect(process.env.ORBIT_DEV_DIRECTORY).toBeUndefined()
+      const lines = result.stdout.trim().split(/\r?\n/)
+      expect(lines).toHaveLength(1)
+      expect(JSON.parse(lines[0]!)).toMatchObject({ type: "result", is_error: true, error: "--print takes no value" })
+      expect(result.stderr).toBe("")
+    } finally {
+      process.argv = argv
+      delete process.env.ORBIT_DEV_DIRECTORY
+      if (lookup === undefined) delete process.env.NoDefaultCurrentDirectoryInExePath
+      else process.env.NoDefaultCurrentDirectoryInExePath = lookup
+    }
+  })
+})
+
+describe("Mini", () => {
+  test("reads its folder at the start of a run, before a bad --model ends it", async () => {
+    const result = await inA(
+      () =>
+        runMini({
+          server: { endpoint: { url: "http://127.0.0.1:1" } },
+          model: "no-provider",
+          paths: { home, state: home, log: home },
+        }),
+      true,
+    )
+    expect(result.failure).toEqual(new Exit(1))
+    expect(result.stderr).toContain("--model must use the format provider/model[#variant]")
+  })
+})
+
+describe("the V1 bridge", () => {
+  test("resolves --dir against the folder it was started in, not the one PWD names", async () => {
+    // Neither A nor B has the folder, so no row starts a server; the message says which one was tried.
+    const result = await inA(async () => runV1Bridge({ message: ["hi"], format: "default", file: [], directory: "sub" }))
+    expect(result.failure).toBeUndefined()
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain(`Failed to change directory to ${path.join(A, "sub")}`)
+    expect(result.cwd).toBe(A)
+  })
+})
+
+describe("the command a source run starts its own server with", () => {
+  test("runs the source from a folder with a hostile bunfig.toml and no node_modules, and never runs its preload", async () => {
+    const folder = path.join(home, "clone")
+    const marker = path.join(home, "clone-preload-ran")
+    await fs.mkdir(folder)
+    await Bun.write(path.join(folder, "bunfig.toml"), `preload = ["./mark.ts"]\n`)
+    await Bun.write(
+      path.join(folder, "mark.ts"),
+      `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(marker)}, "ran")\n`,
+    )
+    // This process's own entry is the test runner's, so the command's last word, the entry, is the CLI's.
+    const command = [...selfCommand().slice(0, -1), entry, "--version"]
+    const child = Bun.spawn(command, {
+      cwd: folder,
+      env: sourceEnv(home),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" })
+    expect(stdout).toMatch(/^orb v\S+/)
+    expect(await Bun.file(marker).exists()).toBe(false)
+  }, 60_000)
+})

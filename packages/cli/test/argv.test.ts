@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { classify } from "../src/framework/argv"
+import { classify, type Classified } from "../src/framework/argv"
 import { runOrb } from "./fixture/orb"
 import { PrintBooleanFlags, RootValueFlags, Subcommands } from "../src/commands/commands"
 
@@ -216,6 +216,34 @@ describe("print takes no value", () => {
     expect(classify(["hi", "--", "--print=x"])).toEqual({ mode: "root", args: ["hi", "--", "--print=x"] })
   })
 
+  // A cluster whose letters are not all booleans ends with the letter that takes the value, which is not print: `-m`
+  // takes `p=x` as the model.
+  test("control: -mp=x gives the value to -m, not to print", () => {
+    expect(classify(["-mp=x", "hi"])).toEqual({ mode: "root", args: ["-mp=x", "hi"] })
+  })
+
+  // Where a bare -p would not make the line a print line, a print spelling with a value is the subcommand's to read.
+  test.each<[string[], Classified]>([
+    [["run", "hi", "--print=x"], { mode: "root", args: ["run", "hi", "--print=x"] }],
+    [["serve", "-p=4096"], { mode: "root", args: ["serve", "-p=4096"] }],
+    [["--print=x", "run", "hi"], { mode: "usage", message: "--print takes no value" }],
+  ])("after a subcommand, %j is left to it; before one, it is a usage error", (argv, expected) => {
+    expect(classify(argv)).toEqual(expected)
+  })
+
+  test.each([
+    [["--print=x", "--output-format", "json", "hi"], "--print takes no value", "json"],
+    [["--output-format=stream-json", "--print=x", "hi"], "--print takes no value", "stream-json"],
+    [
+      ["-p", "--trust", "false", "x", "--output-format=json"],
+      "write --trust or --trust=false: a word after --trust is ambiguous on a print line",
+      "json",
+    ],
+    [["--print=x", "hi"], "--print takes no value", undefined],
+  ])("the usage error of %j names the output format the line asks for", (argv, message, format) => {
+    expect(classify(argv)).toStrictEqual({ mode: "usage", message, format })
+  })
+
   // The real `orb`, pointed at a server that only counts what reaches it: a usage error reaches nothing, and the plain
   // forms are print lines that connect to it.
   const reached: string[] = []
@@ -245,9 +273,9 @@ describe("print takes no value", () => {
     60_000,
   )
 
-  test("the usage error comes in the requested output format", async () => {
+  test.each(["json", "stream-json"])("the usage error comes in the requested output format, %s", async (format) => {
     const before = reached.length
-    const result = await runOrb([...at(), "--print=x", "--output-format", "json", "hi"])
+    const result = await runOrb([...at(), "--print=x", "--output-format", format, "hi"])
     expect(result.exitCode).toBe(1)
     const lines = result.stdout.trim().split(/\r?\n/)
     expect(lines).toHaveLength(1)
