@@ -1,7 +1,7 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Exit, Layer } from "effect"
+import { Effect, Exit, Layer, Scope } from "effect"
 import type { LLMRequest } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
 import { Location } from "@orbit/core/location"
@@ -51,7 +51,9 @@ const withdrawn = (text: string) =>
   Math.max(
     -1,
     ...[
-      ...text.matchAll(/Withdrawn since the last listing, so do not start them:(?:\\n- [^\\"]+)*?\\n- general(?=\\n|")/g),
+      ...text.matchAll(
+        /Withdrawn since the last listing, so do not start them:(?:\\n- [^\\"]+)*?\\n- general(?=\\n|")/g,
+      ),
       ...text.matchAll(/No agents can be started any more\. These agent types were listed before: [^"]*\bgeneral\b/g),
     ].map((match) => match.index),
   )
@@ -189,6 +191,27 @@ describe("permissions-3-p2 V1 to V8: a whole-tool deny hides the tool at every d
         expect(resultOf(requests[1], "skill")).toMatch(REFUSED)
       }),
     )
+
+  // A policy is asked only about a name: a statement that refuses the shell as a whole, followed by one that allows part
+  // of it, leaves the shell offered, as a list's deny of `*` followed by an allow hides nothing. The skill statement
+  // beside them shows the policies are in force. Mutation: ask the policies about the tool as a whole (`*`) too; the
+  // deny of `Bash:*` is then the last match and the shell is hidden.
+  it.live("a policy that refuses a tool as a whole and then allows part of it leaves the tool offered", () =>
+    Effect.gen(function* () {
+      const s = yield* start({
+        user: {
+          experimental: {
+            policies: [
+              { action: "permission", resource: "Bash:*", effect: "deny" },
+              { action: "permission", resource: "Bash:git *", effect: "allow" },
+              { action: "permission", resource: "Skill:vis-skill", effect: "deny" },
+            ],
+          },
+        },
+      })
+      expect(offered(yield* look(s))).toEqual({ ...all, skill: false })
+    }),
+  )
 
   // V4 only for that agent: the managed rules for another agent hide nothing from build.
   it.live("a managed agents.<name>.permissions deny for another agent hides nothing from this one", () =>
@@ -365,8 +388,10 @@ describe("permissions-3-p2 §2a A3: a step's doors answer from the rules of the 
   // Forced at the moment between the step's choice of its agent and its read of the rules: a session that names no agent
   // runs as the default the step chose (build), and the session's own Permission is wrapped so that the step's read
   // first makes `locked`, whose rules deny the shell, the default. The step still runs as build, so its doors answer from
-  // build's rules and the shell is offered. Mutation: read the rules without the step's agent (the read then takes the
-  // new default's rules and hides the shell from a step that runs as build).
+  // build's rules and the shell is offered. The change is held in a scope that stays open to the end of the row (a
+  // transform is removed when its scope closes), and the row reads back that `locked` is then the default. Mutation: read
+  // the rules without the step's agent (the read then takes the new default's rules and hides the shell from a step that
+  // runs as build).
   it.live("a default agent chosen after the step chose its agent does not hide that step's tools", () =>
     Effect.gen(function* () {
       const s = yield* start({
@@ -382,15 +407,16 @@ describe("permissions-3-p2 §2a A3: a step's doors answer from the rules of the 
       const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
       const read = permission.hidden
       const change = { fired: false }
+      const scope = yield* Scope.make()
       permission.hidden = (sessionID, agent) =>
         Effect.gen(function* () {
           if (!change.fired) {
             change.fired = true
-            yield* Effect.scoped(
-              s.inLocation(
+            yield* s
+              .inLocation(
                 Agent.Service.use((agents) => agents.transform((editor) => editor.default(Agent.ID.make("locked")))),
-              ),
-            )
+              )
+              .pipe(Scope.provide(scope))
           }
           return yield* read(sessionID, agent)
         })
@@ -398,7 +424,9 @@ describe("permissions-3-p2 §2a A3: a step's doors answer from the rules of the 
       yield* s.push(done("no-agent"))
       yield* s.sessions.prompt({ sessionID: created.id, text: "look" })
       yield* s.sessions.wait(created.id).pipe(Effect.timeout("60 seconds"))
-      expect(change.fired).toBe(true)
+      const chosen = yield* s.inLocation(Agent.Service.use((agents) => agents.resolve()))
+      yield* Scope.close(scope, Exit.void)
+      expect({ fired: change.fired, default: chosen?.id }).toEqual({ fired: true, default: Agent.ID.make("locked") })
       expect(offered((yield* s.requests)[before]).shell).toBe(true)
     }),
   )

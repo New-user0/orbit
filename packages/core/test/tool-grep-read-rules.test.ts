@@ -255,11 +255,14 @@ describe("permissions-3-p2 G4: a denied file does not count toward a page", () =
 describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
   // Test 14 (forced timing): ripgrep answers the first fetch at once with only denied rows, a full page of them, and never
   // answers the second. No row of a denied file is ever returned, and the call fails with the timeout message (until
-  // sweep-m6-b-grep returns the kept rows on a timeout, which then filters them too). Mutations: apply the timeout to the
-  // first fetch only (the call then never ends); skip the filter on the timeout path (a denied row is returned).
+  // sweep-m6-b-grep returns the kept rows on a timeout, which then filters them too). Glob, called in the same step, is
+  // answered the same way and fails with its own timeout message. Mutations: apply the timeout to the first fetch only
+  // (the call then never ends), in Grep's `gather` or in Glob's `list`; skip the filter on the timeout path (a denied row
+  // is returned).
   it.live("a timeout with denied rows fetched first returns no denied row", () =>
     Effect.gen(function* () {
       const fetches: number[] = []
+      const globFetches: number[] = []
       const deniedRow = (index: number) =>
         FileSystem.Match.make({
           entry: FileSystem.Entry.make({ path: `held${index}.s1` as FileSystem.Entry["path"], type: "file" }),
@@ -270,7 +273,17 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
         })
       const ripgrep = Ripgrep.Service.of({
         find: () => Effect.succeed([]),
-        glob: () => Effect.succeed([]),
+        glob: (input) =>
+          Effect.suspend(() => {
+            globFetches.push(input.limit)
+            return globFetches.length === 1
+              ? Effect.succeed(
+                  Array.from({ length: input.limit }, (_, index) =>
+                    FileSystem.Entry.make({ path: `held${index}.s1` as FileSystem.Entry["path"], type: "file" }),
+                  ),
+                )
+              : Effect.never
+          }),
         grep: (input) =>
           Effect.suspend(() => {
             fetches.push(input.limit)
@@ -286,10 +299,24 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
         user: { permissions: [rule("Read", "*.s1", "deny")] },
         replace: [Ripgrep.node.replace(Layer.succeed(Ripgrep.Service, ripgrep))],
       })
-      const result = yield* grepOne(s, "held", { limit: 5 })
+      const before = (yield* s.requests).length
+      yield* s.push(
+        calls(
+          { id: "held", name: "Grep", input: { pattern: TOKEN, limit: 5 } },
+          { id: "held-glob", name: "Glob", input: { pattern: "*", limit: 5 } },
+        ),
+        done("held-done"),
+      )
+      yield* s.prompt("search")
+      const next = (yield* s.requests)[before + 1]
+      const result = resultOf(next, "held") ?? ""
+      const listed = resultOf(next, "held-glob") ?? ""
       expect(result).not.toContain("held0")
       expect(result).toContain("Search timed out after 30 seconds")
       expect(fetches.length).toBeGreaterThanOrEqual(2)
+      expect(listed).not.toContain("held0")
+      expect(listed).toContain("The search ran out of time after 30 seconds")
+      expect(globFetches.length).toBeGreaterThanOrEqual(2)
     }),
   )
 })
@@ -559,6 +586,20 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
           kept: listed.includes("r61.txt"),
           denied: listed.includes("denied.txt"),
         }).toEqual({ note: true, kept: cut.kept > 0, denied: false })
+        // What a client is told (the stored result's metadata) says the same: every call was cut short.
+        const truncated = Object.fromEntries(
+          (yield* s.sessions.messages({ sessionID: s.sessionID, type: "assistant", order: "asc" }))
+            .flatMap((message) => (message.type === "assistant" ? message.content : []))
+            .flatMap((part) =>
+              part.type === "tool" && part.state.status === "completed"
+                ? [[part.id, part.state.metadata?.truncated] as const]
+                : [],
+            ),
+        )
+        expect(truncated).toEqual({
+          ...Object.fromEntries(MODES.map((mode) => [`grep-${mode}`, true])),
+          glob: true,
+        })
       }),
     )
 
@@ -754,6 +795,37 @@ describe("permissions-3-p2: a folder searched through a link", () => {
         secret: false,
       })
       expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
+    }),
+  )
+
+  // The other spelling of the same file: a deny written for the link's own path from the session folder
+  // (`linkdir/*.s5`), which the real place does not match, holds for a file found through the link, in every Grep mode
+  // and in Glob. Mutation: decide each found file by the path ripgrep gave it (`secret.s5`, relative to the folder
+  // searched) rather than by its path from the session folder; neither that nor the real place matches, and the denied
+  // file is found.
+  it.live("a deny of the link's own path holds for a file found through the link", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        home: ".",
+        files: { "outside/secret.s5": `${TOKEN} secret\n`, "outside/open.txt": `${TOKEN} open\n` },
+        links: { "repo/linkdir": "outside" },
+        user: { permissions: [rule("external_directory", "*", "allow"), rule("Read", "linkdir/*.s5", "deny")] },
+      })
+      const found = yield* grepAll(s, { path: "linkdir" })
+      for (const mode of MODES)
+        expect({ mode, open: found[mode].includes("open.txt"), secret: found[mode].includes("secret.s5") }).toEqual({
+          mode,
+          open: true,
+          secret: false,
+        })
+      const before = (yield* s.requests).length
+      yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "linkdir", pattern: "*" } }), done("glob-done"))
+      yield* s.prompt("list")
+      const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
+      expect({ open: listed.includes("open.txt"), secret: listed.includes("secret.s5") }).toEqual({
+        open: true,
+        secret: false,
+      })
     }),
   )
 
