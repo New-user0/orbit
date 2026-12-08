@@ -77,7 +77,12 @@ const Resolved = durable({
 export const Event = { Updated, Resolved, Definitions: inventory(Updated, Resolved) }
 
 export function adopt(
-  session: { readonly id: string; readonly projectID: string; readonly directory: string; readonly workspaceID?: string },
+  session: {
+    readonly id: string
+    readonly projectID: string
+    readonly directory: string
+    readonly workspaceID?: string
+  },
   event: {
     readonly projectID: string
     readonly directory: string

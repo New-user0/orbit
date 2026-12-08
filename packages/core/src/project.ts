@@ -227,9 +227,9 @@ const layer = Layer.effect(
           project.previous,
           ...(project.earlier ?? []),
           ID.global,
-          ...(yield* Effect.filter(rows, (row) => inside(row.real).pipe(Effect.map((found) => found !== undefined)))).map(
-            (row) => row.projectID,
-          ),
+          ...(yield* Effect.filter(rows, (row) =>
+            inside(row.real).pipe(Effect.map((found) => found !== undefined)),
+          )).map((row) => row.projectID),
         ]),
       ].filter((id): id is ID => id !== undefined && id !== project.id)
       const sessions = yield* Effect.forEach(
@@ -275,7 +275,12 @@ const layer = Layer.effect(
       )
       for (const session of moving)
         if (!trees.some((tree) => same(tree.real, session.tree)))
-          trees.push({ directory: AbsolutePath.make(session.tree), real: session.tree, row: false, strategy: undefined })
+          trees.push({
+            directory: AbsolutePath.make(session.tree),
+            real: session.tree,
+            row: false,
+            strategy: undefined,
+          })
       // A missing directory row means this directory's resolution is a new durable fact. The row insert commits
       // atomically with the event, so a crash between checks retries on the next resolve instead of stranding the
       // announcement. The in-flight set keeps concurrent resolves from publishing the same fact twice.

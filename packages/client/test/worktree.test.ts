@@ -15,7 +15,9 @@ describe("Worktree.adopt", () => {
       projectID: "repository",
       subpath: undefined,
     })
-    expect(Worktree.adopt({ id: "ses_any", projectID: "directory-nested", directory: "/repo/packages/app" }, event)).toEqual({
+    expect(
+      Worktree.adopt({ id: "ses_any", projectID: "directory-nested", directory: "/repo/packages/app" }, event),
+    ).toEqual({
       projectID: "repository",
       subpath: "packages/app",
     })
@@ -57,12 +59,16 @@ describe("Worktree.adopt", () => {
   })
 
   test("normalizes aliases and rejects paths that leave the repository", () => {
-    expect(Worktree.adopt({ id: "ses_any", projectID: "directory-nested", directory: "/repo/alias/../packages/app" }, event)).toEqual({
+    expect(
+      Worktree.adopt({ id: "ses_any", projectID: "directory-nested", directory: "/repo/alias/../packages/app" }, event),
+    ).toEqual({
       projectID: "repository",
       subpath: "packages/app",
     })
     expect(Worktree.adopt({ id: "ses_any", projectID: "global", directory: "/repo/../other" }, event)).toBeUndefined()
-    expect(Worktree.adopt({ id: "ses_any", projectID: "global", directory: "/app" }, { ...event, directory: "/" })).toEqual({
+    expect(
+      Worktree.adopt({ id: "ses_any", projectID: "global", directory: "/app" }, { ...event, directory: "/" }),
+    ).toEqual({
       projectID: "repository",
       subpath: "app",
     })
@@ -73,7 +79,13 @@ describe("Worktree.adopt", () => {
   // spelling, and no session the event leaves out, so client and server agree. Mutation: falling through to the folder
   // rule when the event names its sessions fails every expectation here.
   test("moves exactly the sessions an event names", () => {
-    const named = { ...event, sessions: [{ id: "ses_listed", path: "packages/app" }, { id: "ses_root", path: "" }] }
+    const named = {
+      ...event,
+      sessions: [
+        { id: "ses_listed", path: "packages/app" },
+        { id: "ses_root", path: "" },
+      ],
+    }
     expect(Worktree.adopt({ id: "ses_listed", projectID: "other", directory: "c:/outside/link" }, named)).toEqual({
       projectID: "repository",
       subpath: "packages/app",
@@ -82,8 +94,12 @@ describe("Worktree.adopt", () => {
       projectID: "repository",
       subpath: undefined,
     })
-    expect(Worktree.adopt({ id: "ses_left", projectID: "previous", directory: "/repo/packages/app" }, named)).toBeUndefined()
-    expect(Worktree.adopt({ id: "ses_left", projectID: "global", directory: "/repo" }, { ...named, sessions: [] })).toBeUndefined()
+    expect(
+      Worktree.adopt({ id: "ses_left", projectID: "previous", directory: "/repo/packages/app" }, named),
+    ).toBeUndefined()
+    expect(
+      Worktree.adopt({ id: "ses_left", projectID: "global", directory: "/repo" }, { ...named, sessions: [] }),
+    ).toBeUndefined()
   })
 
   test("decodes existing durable events without adopted project IDs", () => {
