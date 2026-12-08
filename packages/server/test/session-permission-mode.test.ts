@@ -293,6 +293,8 @@ test("a child follows its root and cannot set its own", async () => {
       const answer = await server.request("POST", "/api/session", { parentID: root, ...fields })
       expect(answer.status).toBe(400)
       expect(answer.body).toMatchObject({ _tag: "InvalidRequestError", kind: "child_session" })
+      // Mutation: leave the parent out of the text, and the person is not told whose mode the child follows.
+      expect(String(answer.body.message)).toContain(root)
     }
     const control = await createSession(server, { parentID: root })
     await feed.until(
