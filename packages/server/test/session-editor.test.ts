@@ -27,6 +27,8 @@ it.live("takes an editor field on a prompt, rejects a malformed one, and keeps i
           resume: () => Effect.void,
           wake: (sessionID) => bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id }).pipe(Effect.asVoid),
           interrupt: () => Effect.succeed(false),
+          hold: () => Effect.void,
+          release: () => Effect.void,
           awaitIdle: () => Effect.void,
         })
       }),

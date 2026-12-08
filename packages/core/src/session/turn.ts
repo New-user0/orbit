@@ -21,9 +21,12 @@ export interface Current {
   readonly boundary: number | undefined
   /**
    * The latest options the turn's prompts carried, with the sequence and time of the prompt that set them: a limit
-   * counts what happened after that point.
+   * counts what happened after that point. A wake-up continues an earlier turn's options and spend, but counts its
+   * steps only after `stepsAfter`, the sequence of its own boundary.
    */
-  readonly options: (Options & { readonly seq: number; readonly time: DateTime.Utc }) | undefined
+  readonly options:
+    | (Options & { readonly seq: number; readonly time: DateTime.Utc; readonly stepsAfter?: number })
+    | undefined
   /** The model a fallback notice named in this turn, until the Session switches model again. */
   readonly fallback: Model.Ref | undefined
   /**
@@ -204,8 +207,9 @@ export const current: (
 /**
  * Input that no user prompt began wakes the Session into a turn: a background subagent's or shell job's completion
  * notice, a plan reminder, any synthetic message. That turn carries no options of its own, so it continues the limits of
- * the turn that ended before it, counted from that turn's own prompt: the wake-up cannot spend what the original turn
- * had left and then some. A user prompt first starts a turn of its own.
+ * the turn that ended before it. Its cost and tokens count from that turn's own prompt, so the wake-up cannot spend
+ * what the original turn had left and then some, while its steps count from its own boundary, as a new prompt's would.
+ * A user prompt first starts a turn of its own.
  */
 const wakeUpOptions = Effect.fnUntraced(function* (
   db: DatabaseService,
@@ -251,7 +255,8 @@ const wakeUpOptions = Effect.fnUntraced(function* (
     .get()
     .pipe(Effect.orDie)
   if (!prompt) return undefined
-  return (yield* current(db, sessionID, { seq: prompt.seq + 1 })).options
+  const options = (yield* current(db, sessionID, { seq: prompt.seq + 1 })).options
+  return options && { ...options, stepsAfter: boundary }
 })
 
 export interface Usage {
@@ -264,19 +269,6 @@ export interface Usage {
   readonly cost: number
   /** Input, cache write, output and reasoning tokens. */
   readonly tokens: number
-  /**
-   * Responses and usage records, the Session's own or a subagent's, whose price is unknown: a finished response or
-   * record with no recorded cost or no tokens at all, any response or record with tokens and a cost of zero, a
-   * response that failed with no recorded cost. They add nothing (or nothing real) to `cost`, so a cost limit must not
-   * read them as free.
-   */
-  readonly unknown: number
-  /**
-   * Finished responses and usage records that reported no tokens at all (a provider that omits usage), and responses
-   * that failed with no token record. They add nothing to `tokens`, so a token limit must not read them as free. A
-   * priced response with tokens and a zero cost is unknown for cost only.
-   */
-  readonly unknownTokens: number
 }
 
 /**
@@ -311,7 +303,8 @@ export const settleStep = (sessionID: SessionSchema.ID, messageID: string) => {
 export const usage = Effect.fn("SessionTurn.usage")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  since: { readonly seq: number; readonly time: DateTime.Utc },
+  /** `stepsAfter`, when set, moves the start of the step count (a wake-up's own boundary) but not that of the spend. */
+  since: { readonly seq: number; readonly time: DateTime.Utc; readonly stepsAfter?: number },
   /** A response the runner is about to continue in the same logical step, which is not a step yet. */
   continuing?: string,
 ) {
@@ -323,15 +316,6 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
   )`
   const ended = sql`json_extract(m.data, '$.finish') IN ('stop', 'length', 'tool-calls', 'content-filter')`
   const tokens = sql`coalesce(json_extract(m.data, '$.tokens.input'), 0) + coalesce(json_extract(m.data, '$.tokens.cache.write'), 0) + coalesce(json_extract(m.data, '$.tokens.output'), 0) + coalesce(json_extract(m.data, '$.tokens.reasoning'), 0)`
-  const read = sql`${tokens} + coalesce(json_extract(m.data, '$.tokens.cache.read'), 0)`
-  // Spend whose price is unknown: a finished response with no cost or no tokens, any response with tokens and a zero
-  // cost (a model with no price, or a free one), and a failed one that recorded no cost.
-  const unpriced = sql`(${ended} AND (json_extract(m.data, '$.cost') IS NULL OR ${read} = 0))
-    OR (${read} > 0 AND coalesce(json_extract(m.data, '$.cost'), 0) = 0)
-    OR (json_extract(m.data, '$.finish') = 'error' AND json_extract(m.data, '$.cost') IS NULL)`
-  // Spend whose size is unknown: a finished response that reported no tokens, and a failed one with no token record.
-  const untokened = sql`(${ended} AND ${read} = 0)
-    OR (json_extract(m.data, '$.finish') = 'error' AND json_extract(m.data, '$.tokens') IS NULL)`
   // A text-only reply that was cut off is continued, in the same logical step, by the escalation or resume notice
   // recorded after it and before the Session's next response. A cut-off that holds a tool part (a call, an input the cap
   // cut off, or a hosted call) is a step of its own.
@@ -348,20 +332,12 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
           (SELECT min(a.seq) FROM session_message AS a WHERE a.session_id = m.session_id AND a.type = 'assistant' AND a.seq > m.seq),
           9223372036854775807))`
   const messages = yield* db
-    .get<{
-      steps: number | null
-      cost: number | null
-      tokens: number | null
-      unknown: number | null
-      unknown_tokens: number | null
-    }>(
+    .get<{ steps: number | null; cost: number | null; tokens: number | null }>(
       sql`${descendants}
         SELECT
-          sum(CASE WHEN m.session_id = ${sessionID} AND ${ended} AND NOT (${continued}) AND NOT (m.id IS ${continuing ?? null} AND ${textOnly}) THEN 1 ELSE 0 END) AS steps,
+          sum(CASE WHEN m.session_id = ${sessionID} AND m.seq > ${since.stepsAfter ?? since.seq} AND ${ended} AND NOT (${continued}) AND NOT (m.id IS ${continuing ?? null} AND ${textOnly}) THEN 1 ELSE 0 END) AS steps,
           sum(coalesce(json_extract(m.data, '$.cost'), 0)) AS cost,
-          sum(${tokens}) AS tokens,
-          sum(CASE WHEN ${unpriced} THEN 1 ELSE 0 END) AS unknown,
-          sum(CASE WHEN ${untokened} THEN 1 ELSE 0 END) AS unknown_tokens
+          sum(${tokens}) AS tokens
         FROM session_message AS m
         WHERE m.type = 'assistant'
           AND ((m.session_id = ${sessionID} AND m.seq > ${since.seq})
@@ -370,15 +346,13 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
     .pipe(Effect.orDie)
   // Read from the projected table: the event log is empty unless the Bus persists, which CLI servers do not. Every
   // kind counts: the retried attempts, side queries and generations that billed this Session are recorded beside the
-  // compaction and title spend, and a record that carries no cost or no tokens is as unknown as a response is.
+  // compaction and title spend.
   const recorded = yield* db
-    .get<{ cost: number | null; tokens: number | null; unknown: number | null; unknown_tokens: number | null }>(
+    .get<{ cost: number | null; tokens: number | null }>(
       sql`${descendants}
         SELECT
           sum(cost) AS cost,
-          sum(tokens_input + tokens_cache_write + tokens_output + tokens_reasoning) AS tokens,
-          sum(CASE WHEN cost = 0 THEN 1 ELSE 0 END) AS unknown,
-          sum(CASE WHEN tokens_input + tokens_cache_read + tokens_cache_write + tokens_output + tokens_reasoning = 0 THEN 1 ELSE 0 END) AS unknown_tokens
+          sum(tokens_input + tokens_cache_write + tokens_output + tokens_reasoning) AS tokens
         FROM session_usage
         WHERE (session_id = ${sessionID} AND seq > ${since.seq})
           OR (session_id IN (SELECT id FROM descendants) AND time_created >= ${time})`,
@@ -389,14 +363,12 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
     steps: messages?.steps ?? 0,
     cost: (messages?.cost ?? 0) + (recorded?.cost ?? 0) + pending.cost,
     tokens: (messages?.tokens ?? 0) + (recorded?.tokens ?? 0) + pending.tokens,
-    unknown: (messages?.unknown ?? 0) + (recorded?.unknown ?? 0) + pending.unknown,
-    unknownTokens: (messages?.unknown_tokens ?? 0) + (recorded?.unknown_tokens ?? 0) + pending.unknownTokens,
   } satisfies Usage
 })
 
 /** The reported-but-unrecorded responses of the Session and its descendants whose row carries no cost yet. */
 const openUsage = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, descendants: SQL) {
-  const sum = { cost: 0, tokens: 0, unknown: 0, unknownTokens: 0 }
+  const sum = { cost: 0, tokens: 0 }
   if (open.size === 0) return sum
   const family = new Set<string>([
     sessionID,
@@ -413,37 +385,23 @@ const openUsage = Effect.fnUntraced(function* (db: DatabaseService, sessionID: S
     // Once the step has ended the row holds the usage, and counting it here as well would count it twice.
     if (row && row.cost !== null) continue
     const tokens = entry.spent.tokens
-    const total = tokens.input + tokens.cache.write + tokens.output + tokens.reasoning
     sum.cost += entry.spent.cost
-    sum.tokens += total
-    if (entry.spent.cost === 0 || total + tokens.cache.read === 0) sum.unknown += 1
-    if (total + tokens.cache.read === 0) sum.unknownTokens += 1
+    sum.tokens += tokens.input + tokens.cache.write + tokens.output + tokens.reasoning
   }
   return sum
 })
 
 /**
- * The limit the turn has reached, as the error that ends it (`limit.cost-unknown` or `limit.tokens-unknown` when a limit
- * cannot be checked, which is a refusal rather than a limit that was reached), or undefined when it may go on. A limit
- * that cannot be checked fails here instead of reading missing spend as free: `priced` says whether the model about to
- * run has a price, and `spent.unknown` and `spent.unknownTokens` whether anything already spent lacks a cost or a
- * token count.
+ * The limit the turn has reached, as the error that ends it, or undefined when it may go on. All spend counts: a model
+ * with no price is priced where it is resolved (`SessionContext.resolveModel`), and a call that reported no tokens
+ * records an estimate, so no limit is refused as uncountable. `limit.cost-unknown` and `limit.tokens-unknown` are no
+ * longer returned; refusals that older versions stored with them still decode.
  */
-export function exceeded(options: Options, spent: Usage, priced: boolean) {
+export function exceeded(options: Options, spent: Usage) {
   if (options.maxSteps !== undefined && spent.steps >= options.maxSteps)
     return {
       type: "limit.steps",
       message: `The turn reached its limit of ${options.maxSteps} ${options.maxSteps === 1 ? "step" : "steps"}.`,
-    }
-  if (options.maxCost !== undefined && !priced)
-    return {
-      type: "limit.cost-unknown",
-      message: `The turn has a cost limit of $${options.maxCost}, but the model has no price, so its spend cannot be counted.`,
-    }
-  if (options.maxCost !== undefined && spent.unknown > 0)
-    return {
-      type: "limit.cost-unknown",
-      message: `The turn has a cost limit of $${options.maxCost}, but ${spent.unknown} of its responses or usage records carried no usable cost, so its spend cannot be counted.`,
     }
   if (options.maxCost !== undefined && spent.cost >= options.maxCost)
     return {
@@ -454,11 +412,6 @@ export function exceeded(options: Options, spent: Usage, priced: boolean) {
     return {
       type: "limit.tokens",
       message: `The turn reached its limit of ${options.maxTokens} tokens after using ${spent.tokens}.`,
-    }
-  if (options.maxTokens !== undefined && spent.unknownTokens > 0)
-    return {
-      type: "limit.tokens-unknown",
-      message: `The turn has a limit of ${options.maxTokens} tokens, but ${spent.unknownTokens} of its responses or usage records reported no tokens, so its usage cannot be counted.`,
     }
   return undefined
 }
@@ -479,7 +432,6 @@ after the ancestor's turn ended still belongs to it), which is the prompt that t
 export const ancestorLimit = Effect.fn("SessionTurn.ancestorLimit")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  priced: boolean,
 ) {
   const parentOf = (id: SessionSchema.ID) =>
     db
@@ -515,7 +467,7 @@ export const ancestorLimit = Effect.fn("SessionTurn.ancestorLimit")(function* (
     below = id
     const turn = (yield* current(db, id, { time: admitted })).options
     if (turn?.maxCost === undefined && turn?.maxTokens === undefined) continue
-    const limit = exceeded(turn, { ...(yield* usage(db, id, turn)), steps: 0 }, priced)
+    const limit = exceeded(turn, { ...(yield* usage(db, id, turn)), steps: 0 })
     if (limit) return limit
   }
   return undefined

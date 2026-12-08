@@ -9,7 +9,7 @@ import type { Document, Entry } from "@orbit/schema/config"
 import type { Session } from "@orbit/schema/session"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
-import { Effect, Option } from "effect"
+import { Effect, Option, Predicate } from "effect"
 import { Config } from "../config.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
 import { ToolNames } from "../tool/names.js"
@@ -149,8 +149,19 @@ export const mainThreadOf = Effect.fn("PromptConfigPlugin.mainThreadOf")(functio
   const session = yield* ctx.session.get({ sessionID }).pipe(Effect.option)
   if (Option.isNone(session)) return Option.none<boolean>()
   if (!session.value.fork) return Option.some(mainThread(session.value))
-  const source = yield* ctx.session.get({ sessionID: session.value.fork.sessionID }).pipe(Effect.option)
-  return Option.some(mainThread(session.value, Option.getOrUndefined(source)))
+  // Only a source that is gone makes the fork a main conversation. A lookup that fails for another reason says nothing
+  // about the source, so the answer is not known, as for the fork itself (class 7). The host passes the core error
+  // through, so it is told by its tag.
+  const source = yield* ctx.session.get({ sessionID: session.value.fork.sessionID }).pipe(
+    Effect.map(Option.some),
+    Effect.catchIf(
+      (error) => Predicate.isTagged(error, "Session.NotFoundError"),
+      () => Effect.succeed(Option.none<Session.Info>()),
+    ),
+    Effect.option,
+  )
+  if (Option.isNone(source)) return Option.none<boolean>()
+  return Option.some(mainThread(session.value, Option.getOrUndefined(source.value)))
 })
 
 /**

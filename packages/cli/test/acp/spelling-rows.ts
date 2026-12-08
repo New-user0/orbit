@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { junctionSpellings, junctionTemporary } from "../../../core/test/fixture/legacy-junction"
-import { runProgram } from "../../../core/test/fixture/run-program"
+import { shortPath } from "../../../core/test/fixture/short-name"
 import {
   APPROVAL_ROW_LIMIT,
   approval,
@@ -35,13 +35,9 @@ const present = await Promise.all(
 // Each spelling of the workspace folder, from the folder the run is made in (`root`, below the temporary folder).
 // The 8.3 short name of the workspace folder, as the volume makes it. A volume that makes none fails the row visibly,
 // as a short name that equals the long one would decide nothing.
-const shortWorkspace = async (root: string) => {
+const shortWorkspace = (root: string) => {
   const folder = path.join(root, "workspace")
-  const short = (
-    await runProgram(["cmd", "/d", "/c", `for %I in ("${folder}") do @echo %~sI`], { windowsVerbatimArguments: true })
-  ).stdout
-    .toString()
-    .trim()
+  const short = shortPath(folder) ?? ""
   if (short === "" || short.toLowerCase() === folder.toLowerCase())
     throw new Error("this volume makes no 8.3 short names")
   return short
@@ -62,7 +58,7 @@ export const realSpellings: ReadonlyArray<{
     ? [
         {
           name: "the 8.3 short name of the workspace folder",
-          spelled: async (root: string) => path.join(root, path.basename(await shortWorkspace(root))),
+          spelled: (root: string) => path.join(root, path.basename(shortWorkspace(root))),
         },
         { name: "the 8.3 short name of the workspace folder and the ones above it", spelled: shortWorkspace },
       ]

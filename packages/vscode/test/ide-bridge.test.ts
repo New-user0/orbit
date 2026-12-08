@@ -11,6 +11,7 @@ import { permissionItem } from "../src/controller"
 import { startBridge, type Bridge, type DiffService, type EditorSelection } from "../src/ide-bridge"
 import { contained, disk, Review, tooLargeNotice, type Disk, type Host, type Tab } from "../src/review"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const cleanup: Array<() => Promise<unknown> | unknown> = []
@@ -668,13 +669,7 @@ test("a diff to open that a client sends before its hello opens nothing and answ
 })
 
 describe("opens a diff the terminal UI asks for from the request's place and patch, with an Orbit title", () => {
-  const short = async () => {
-    const result = await runProgram(
-      [process.env.ComSpec ?? "cmd.exe", "/d", "/s", "/c", `"for %I in ("${world.inside}") do @echo %~sI"`],
-      { windowsVerbatimArguments: true },
-    )
-    return result.stdout.toString().trim()
-  }
+  const short = () => shortPath(world.inside) ?? ""
   const rows: Array<{ name: string; fields: () => Frame | Promise<Frame>; left: string; right: string; read?: () => string; windows?: boolean }> = [
     { name: "inside", fields: () => ({}), left: text, right: proposal, read: () => world.inside },
     {
@@ -693,7 +688,7 @@ describe("opens a diff the terminal UI asks for from the request's place and pat
     },
     {
       name: "short",
-      fields: async () => ({ place: (await short()) || world.inside }),
+      fields: () => ({ place: short() || world.inside }),
       left: text,
       right: proposal,
       read: () => world.inside,

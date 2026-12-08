@@ -5,7 +5,9 @@ import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { ServerConnection } from "../../../services/server-connection"
 import { bypassDecision, printBypassNotice } from "../../../util/managed-bypass"
-import { requireTrust, trustedProject } from "../../../util/trust"
+import { directory, requireTrust, trustedProject } from "../../../util/trust"
+
+export { directory }
 
 /** The server a flow command asks about trust and runs its agents on, as `--server`, `--standalone` and `--trust` pick it. */
 export const connect = Effect.fn("cli.flow.connect")(function* (input: {
@@ -135,11 +137,6 @@ export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (file: 
   })
   return { imports: importsModule(file) ? file : undefined, defines }
 })
-
-// The dev script runs from packages/cli, so like `orb run` the user's directory comes from PWD.
-export function directory() {
-  return process.env.PWD ?? process.cwd()
-}
 
 /** `key=value` pairs, or a JSON object, merged in order. */
 export function parseInput(values: ReadonlyArray<string>) {

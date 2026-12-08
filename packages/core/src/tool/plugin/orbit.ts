@@ -7,6 +7,7 @@ import { Model } from "@orbit/schema/model"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { Session } from "@orbit/schema/session"
 import { plain } from "@orbit/util/plain"
+import { trustCommand } from "@orbit/util/trust-advice"
 import { Effect, Schema } from "effect"
 import { WorkspaceTrust } from "../../workspace-trust.js"
 
@@ -133,10 +134,11 @@ export const Plugin = {
               Effect.mapError(
                 (error) =>
                   new ToolFailure({
-                    // The refusal names the folder the destination really is, as the session's folder reads it.
+                    // The refusal names the folder the destination really is, as the session's folder reads it, and so
+                    // does its advice: the destination is by construction not the folder the session is in (class 3).
                     message:
                       error instanceof WorkspaceTrust.UntrustedError
-                        ? `${plain(error.directory)} is not trusted, so the session stays where it is. The person can trust it with \`orb trust\`, or by starting \`orb\` there.`
+                        ? `${plain(error.directory)} is not trusted, so the session stays where it is. The person can trust it ${trustCommand(error.directory)}, or by starting \`orb\` there.`
                         : `Unable to move session to ${input.directory}`,
                     error,
                   }),

@@ -3048,8 +3048,8 @@ describe("Config global config re-entry", () => {
       Effect.promise(async () => {
         const parent = path.dirname(folder)
         const names = [
-          await shortName(path.dirname(parent), path.basename(parent)),
-          await shortName(parent, path.basename(folder)),
+          shortName(path.dirname(parent), path.basename(parent)),
+          shortName(parent, path.basename(folder)),
         ]
         if (names[0] === undefined || names[1] === undefined)
           throw new Error(`this volume makes no 8.3 short names for ${folder}`)

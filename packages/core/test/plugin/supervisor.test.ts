@@ -1,7 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
-import { dlopen, FFIType } from "bun:ffi"
 import { Schema, Context, Deferred, Duration, Effect, Layer, LayerMap, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { define } from "@orbit/plugin/effect/plugin"
@@ -24,6 +23,7 @@ import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
+import { shortName } from "../fixture/short-name"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
@@ -334,19 +334,6 @@ describe("PluginSupervisor", () => {
         )
         return root
       })
-    // The 8.3 short name of an existing folder (every part of it short, as Scripting.FileSystemObject's ShortPath gives
-    // it), or undefined when this machine cannot report one. It asks kernel32 in this process and starts no PowerShell:
-    // on a Windows runner a PowerShell start reads its .NET libraries from the runner's C: disk. With a PowerShell the row
-    // took a median of 3.2 s there (the row above, which builds one plugin list to this row's two, 0.3 s), and once 10 s.
-    const shortName = (folder: string) => {
-      const kernel32 = dlopen("kernel32.dll", {
-        GetShortPathNameW: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.u32 },
-      })
-      const buffer = Buffer.alloc(32_768 * 2)
-      const length = kernel32.symbols.GetShortPathNameW(Buffer.from(`${folder}\0`, "utf16le"), buffer, 32_768)
-      kernel32.close()
-      return buffer.toString("utf16le", 0, length * 2) || undefined
-    }
     const exists = (file: string) => Effect.promise(() => Bun.file(file).exists())
     const inventory = (restrictions: ConfigManaged.Restrictions, operations: ConfigPluginSource.Operation[]) =>
       Effect.gen(function* () {
@@ -538,9 +525,12 @@ describe("PluginSupervisor", () => {
         if (process.platform !== "win32") return
         const tmp = (yield* tmpdirScoped()).path
         const long = yield* plugin(tmp, "longpluginname", "corp.long")
-        const short = shortName(long)
+        const name = shortName(tmp, "longpluginname")
         // The volume may not create short names; the row then has nothing to spell.
-        if (short === undefined || short.toLowerCase() === long.toLowerCase()) return
+        if (name === undefined) return
+        const short = path.join(tmp, name)
+        // A spelling that is the long path itself would decide nothing.
+        expect(short.toLowerCase()).not.toBe(long.toLowerCase())
         const add = { type: "add" as const, target: short, options: {} }
         const blocked = yield* inventory({ plugins: { block: [long] } }, [add])
         expect(failedTargets(blocked)).toEqual([short])

@@ -4,21 +4,19 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { InvalidRequestError, UntrustedFolderError } from "@orbit/protocol/errors"
-import { plain } from "@orbit/util/plain"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Effect } from "effect"
 
 /**
  * The refusal of work in a folder that is not trusted. It names the folder, through `plain` because a clone picks its
- * own name (class 9), and says how to trust it, so every client can show it as it comes (class 13).
+ * own name (class 9), and says how to trust it with the command that names that folder, because the folder a client's
+ * shell is in need not be the refused one (class 3), so every client can show it as it comes (class 13).
  */
 export function untrustedFolder(input: { readonly directory: string; readonly persistent: boolean }) {
-  const folder = plain(input.directory)
   return new UntrustedFolderError({
     directory: AbsolutePath.make(input.directory),
     persistent: input.persistent,
-    message: input.persistent
-      ? `${folder} is not trusted. Trust it with \`orb trust\`, or start \`orb\` there and answer the question.`
-      : `${folder} is not trusted. It is a home directory or a filesystem root, which Orbit never trusts for good: start \`orb\` there to trust it until Orbit restarts.`,
+    message: untrustedMessage(input),
   })
 }
 

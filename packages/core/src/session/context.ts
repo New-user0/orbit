@@ -35,6 +35,7 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionScratchpad } from "./scratchpad.js"
 import { SessionStore } from "./store.js"
+import { SessionUsage } from "./usage.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -136,7 +137,25 @@ const layer = Layer.effect(
     const memory = yield* MemoryInstructions.Service
     const fs = yield* FSUtil.Service
 
-    const resolveModel = (session: SessionSchema.Info) => models.resolve(session, model.available)
+    // Every request and every recorder of its spend resolves its model here, so a model with no price is priced here:
+    // at the rate of the default model, or at the fixed tier when that has no price either. Its spend then counts toward
+    // a cost limit instead of ending the turn. A free default model charges nothing, so it is no rate for a model whose
+    // price is unknown: that one takes the fixed tier too, and an unknown cost never counts as zero.
+    const resolveModel = (session: SessionSchema.Info) =>
+      models.resolve(session, model.available).pipe(
+        Effect.flatMap((resolved) =>
+          SessionUsage.priced(resolved.cost)
+            ? Effect.succeed(resolved)
+            : model.default().pipe(
+                Effect.map((fallback) => ({
+                  ...resolved,
+                  cost: fallback?.cost.some((cost) => cost.tier === undefined && (cost.input > 0 || cost.output > 0))
+                    ? fallback.cost
+                    : SessionUsage.FIXED_TIER,
+                })),
+              ),
+        ),
+      )
 
     // The Session's own variant is dropped for side work: a thinking variant costs more and rejects a forced tool choice.
     const leastReasoning = (session: SessionSchema.Info, info: Model.Info | undefined, pinned?: Model.VariantID) =>
@@ -210,7 +229,9 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const permissions = Permission.merge(agent.info.permissions, session.permissions ?? [])
-      const tools = yield* registry.snapshot(permissions)
+      // The session's own tool list: a tool that works only while something is connected to a session (a desktop
+      // browser) is offered only to the session it is connected to.
+      const tools = yield* registry.snapshot(permissions, session.id)
       const offered = (name: string) => tools.definitions.some((definition) => definition.name === name)
       const forkSource = session.fork && (yield* store.get(session.fork.sessionID))
       const main = PromptConfigPlugin.mainThread(session, forkSource || undefined)

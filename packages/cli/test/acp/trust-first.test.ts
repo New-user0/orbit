@@ -53,7 +53,10 @@ describe("acp trust-first over the wire", () => {
     // The agent subscribes to the server's events when it starts, apart from any session. On a cold Windows runner that
     // request reached the server after the first refusal below, where it read as a request made after the answer
     // (`Received: "/api/event"`). Waiting for it here leaves the check below unchanged.
-    await acp.until(() => acp.server.requests.some((request) => request.path === "/api/event"), "the agent's event stream")
+    await acp.until(
+      () => acp.server.requests.some((request) => request.path === "/api/event"),
+      "the agent's event stream",
+    )
 
     for (const method of ["session/load", "session/resume"] as const) {
       const before = acp.server.requests.length
@@ -76,6 +79,34 @@ describe("acp trust-first over the wire", () => {
     // Each asked about the folder the saved session works in.
     expect(asked).toEqual(["/workspace", "/workspace"])
   })
+
+  // The editor picks the folder, which need not be the one a person's shell is in, so the advice names it: a bare
+  // `orb trust` would trust the shell's folder (class 3). A name no quoting makes safe gets no command (class 9).
+  // Mutation: dropping the folder from `trustCommand`'s command fails the first row.
+  for (const row of [
+    { name: "a plain name", directory: "/projects/app", advice: "Trust it with `orb trust /projects/app`" },
+    {
+      name: "a name with a terminal escape",
+      directory: "/projects/app\u001b]0;owned\u0007",
+      advice: "Trust it by typing `orb trust` and the folder",
+    },
+  ])
+    test(`the refusal of an editor's folder with ${row.name} names it in its advice only when it is safe to paste`, async () => {
+      await using acp = await startWire({
+        fetch: (request) =>
+          request.path === "/api/location/trust"
+            ? Response.json({ directory: row.directory, trusted: false, persistent: true, withheld: [], changed: [] })
+            : undefined,
+      })
+      acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+      await acp.initialize()
+      const error = await rpcError(
+        acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [] }),
+      )
+      expect(error).toMatchObject({ code: -32600, data: { type: "untrusted_folder", directory: row.directory } })
+      expect(error.message).toContain(row.advice)
+      expect(error.message).not.toContain("\u001b")
+    })
 
   test("session/load opens a session in a trusted folder: the control for the row above", async () => {
     await using acp = await startWire()

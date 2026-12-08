@@ -20,8 +20,9 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
-import { SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { SessionCallTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
+import { SessionCall } from "@orbit/core/session/call"
 import { SessionTitle } from "@orbit/core/session/title"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
@@ -633,6 +634,8 @@ for (const [name, stream, records] of [
         .all()
         .pipe(Effect.orDie)
       expect(rows.map((row) => row.source)).toEqual(Array(records).fill("title"))
+      // Either way the call's mark ends with it (SessionCall).
+      expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
       if (records === 0) return
       expect(rows[0]!.tokens_input).toBeGreaterThan(0)
       expect(rows[0]!.tokens_output).toBeGreaterThan(0)
@@ -640,6 +643,45 @@ for (const [name, stream, records] of [
       // The record names the model that wrote the title (clients-ux-23 part 2).
       expect(rows.map((row) => row.provider_id)).toEqual(Array(records).fill("test"))
       expect(rows.every((row) => row.model_id === "title-model" || row.model_id === "title-small")).toBe(true)
+    }),
+  )
+
+// D3 (clients-ux-26): a title whose response reported no usage records the estimate for its request and what it
+// streamed. Control: a response that reports usage records what it reported.
+for (const reported of [false, true])
+  it.effect(`a title that reported ${reported ? "usage records it" : "no usage records its estimate"}`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_unreported_${reported}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Title this session")
+      titleStream = () =>
+        Stream.make(
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textDelta({ id: "title", text: "A title with no usage report" }),
+          LLMEvent.stepFinish({
+            index: 0,
+            reason: { normalized: "stop" },
+            ...(reported ? { usage: { nonCachedInputTokens: 7, outputTokens: 3 } } : {}),
+          }),
+          LLMEvent.finish({ reason: { normalized: "stop" } }),
+        )
+
+      yield* (yield* SessionTitle.Service).generate(sessionID)
+
+      const { db } = yield* Database.Service
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows.map((row) => row.source)).toEqual(["title"])
+      if (reported) return expect(rows[0]).toMatchObject({ tokens_input: 7, tokens_output: 3 })
+      expect(rows[0]!.tokens_input).toBeGreaterThan(0)
+      // "A title with no usage report" is 28 characters, seven tokens by estimate.
+      expect(rows[0]!.tokens_output).toBe(7)
+      expect(rows[0]!.cost).toBeGreaterThan(0)
     }),
   )
 
@@ -690,3 +732,81 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
   }),
 )
+
+// clients-ux-26 part 1, round 9 (class 7, restart settle): a title leaves a mark (SessionCall) while its request is in
+// flight, carrying the estimate that a process stopping in it leaves for the next drain. A title cut off records that
+// same estimate and ends the mark, so a restart counts the call as an interruption counts it. The mark's reply is the
+// request's own cap when a hook sets one, else the model's output limit. A title that has its usage report when it is
+// cut off records that report. Whichever way it ends, a title is recorded as a usage row (not a side query's).
+for (const [name, end, cap] of [
+  ["it is interrupted", "interrupt", undefined],
+  ["it is interrupted under a hook's reply cap", "interrupt", 32],
+  ["it is interrupted after its usage was reported", "reported", undefined],
+  ["its process stops", "stop", undefined],
+] as const)
+  it.effect(`a title cut off records the estimate its mark carries, and leaves no mark, when ${name}`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_marked_${end}_${cap ?? "limit"}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Title this session")
+      const reported = yield* Deferred.make<void>()
+      titleStream = () =>
+        end === "reported"
+          ? Stream.concat(
+              Stream.make(
+                LLMEvent.textDelta({ id: "title", text: "Cut" }),
+                LLMEvent.stepFinish({
+                  index: 0,
+                  reason: { normalized: "stop" },
+                  usage: { nonCachedInputTokens: 7, outputTokens: 3 },
+                }),
+              ),
+              Stream.unwrap(Deferred.succeed(reported, undefined).pipe(Effect.as(Stream.never))),
+            )
+          : Stream.never
+      if (cap !== undefined) {
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.register("session", "title", (event) =>
+          Effect.sync(() => {
+            event.options.maxTokens = cap
+          }),
+        )
+      }
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const sent = yield* Deferred.make<SessionEvent.CallSent["data"]>()
+      yield* bus.subscribe(SessionEvent.CallSent).pipe(
+        Stream.runForEach((event) => Deferred.succeed(sent, event.data)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const title = yield* SessionTitle.Service
+      const fiber = yield* title.generate(sessionID).pipe(Effect.forkChild)
+      const mark = yield* Deferred.await(sent)
+      expect(mark).toMatchObject({ sessionID, kind: "title", purpose: "title" })
+      expect(mark.tokens.input).toBeGreaterThan(0)
+      expect(mark.tokens.output).toBe(cap ?? 32_000)
+
+      if (end === "reported") yield* Deferred.await(reported)
+      if (end === "stop")
+        // As a stopped process leaves it: the mark, with no call of this process holding it.
+        yield* bus.publish(SessionEvent.CallSent, { ...mark, callID: "call_left_by_a_stopped_process" })
+      yield* Fiber.interrupt(fiber)
+      if (end === "stop") {
+        yield* db.delete(SessionUsageTable).where(eq(SessionUsageTable.session_id, sessionID)).run().pipe(Effect.orDie)
+        yield* SessionCall.settle(db, bus, sessionID)
+      }
+
+      const rows = yield* db
+        .select()
+        .from(SessionUsageTable)
+        .where(eq(SessionUsageTable.session_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows.map((row) => [row.kind, row.source, row.tokens_input, row.tokens_output])).toEqual([
+        ["usage", "title", ...(end === "reported" ? [7, 3] : [mark.tokens.input, mark.tokens.output])],
+      ])
+      if (end !== "reported") expect(rows[0]!.cost).toBe(mark.cost)
+      expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
+    }),
+  )
