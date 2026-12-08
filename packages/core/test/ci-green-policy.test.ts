@@ -120,6 +120,51 @@ describe("CI is green on every run", () => {
     expect(upload.with?.["retention-days"]).toBe(7)
   })
 
+  // In the per-process trace of run 47373225092, MpSigStub (a Defender signature update) read while C: was 0-1% idle, and
+  // Defender's engine wrote while C: moved 41-59 MB/s, about two minutes before C: was throttled for three (check.yml).
+  // Each Windows test job first turns off Defender's real-time monitoring and scheduled signature update, sets that no
+  // update starts at startup without an engine, disables and stops Windows Update, and ends a running MpSigStub. The step
+  // can never fail the job, and it does so without continue-on-error (the control above): every Defender and Windows
+  // Update command is an entry of one table whose entries are each caught and reported in one line, and the text outside
+  // the table is pinned exactly, so nothing runs there but the fixed loop, a guarded read of Defender's state, the report
+  // line and an exit with 0.
+  test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
+    }
+    const first = workflow.jobs.windows!.steps[0]!
+    expect(first.name).toBe("Turn off Defender's real-time monitoring and signature updates")
+    expect(first.shell).toBe("powershell")
+    expect(first.if).toBeUndefined()
+    const run = first.run ?? ""
+    // The table: one entry a line, a label and its commands in braces.
+    const table = run.match(/^\$parts = \[ordered\]@\{\n((?: {2}'[^'\n]+' = \{ [^\n]* \}\n)+)\}\n/m)
+    expect(table).not.toBeNull()
+    for (const part of [
+      "Set-MpPreference -DisableRealtimeMonitoring $true",
+      "Set-MpPreference -SignatureDisableUpdateOnStartupWithoutEngine $true",
+      "Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0",
+      "Set-Service wuauserv -StartupType Disabled",
+      "Stop-Service wuauserv -Force -NoWait",
+      "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
+    ])
+      expect(table?.[1]).toContain(part)
+    // Outside the table a refusal would fail the job, so the text there is exactly the loop that runs each entry in a
+    // try, the guarded read of real-time monitoring, the report line and the exit.
+    expect(run.replace(table?.[0] ?? "", "")).toBe(
+      [
+        `$done = @(); $refused = @()`,
+        `foreach ($part in $parts.GetEnumerator()) {`,
+        `  try { $null = & $part.Value; $done += $part.Key } catch { $refused += "$($part.Key) ($($_.Exception.Message))" }`,
+        `}`,
+        `$realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }`,
+        `"Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"`,
+        `exit 0`,
+        ``,
+      ].join("\n"),
+    )
+  })
+
   // The milestone pull request's head is its integration branch, so a push run there is a second run of the same commit.
   test("the CI workflow runs on push to main only, so a commit is checked once", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {

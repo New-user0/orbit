@@ -351,7 +351,7 @@ describe("FileAccess in a project that is not trusted", () => {
       return Effect.gen(function* () {
         const { project, outside } = yield* layout
         yield* Effect.promise(() => fs.symlink(outside, path.join(project, "linked folder"), "junction"))
-        const short = yield* Effect.promise(() => shortName(project, "linked folder"))
+        const short = shortName(project, "linked folder")
         expect(short).toEqual(expect.stringContaining("~"))
         yield* Effect.gen(function* () {
           const access = yield* FileAccess.Service
