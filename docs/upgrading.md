@@ -3683,6 +3683,63 @@ edited a field of a rule in an agent's `permissions` in place.
 **What to do:** Nothing, except in such a plugin: replace the rule with an edited copy instead. A client that sends
 `origin` with a rule sees it dropped.
 
+### A tool that a list of rules denies as a whole is not offered, managed rules included
+
+A step no longer offers the model a tool that any one list of rules denies as a whole: the list's last rule for the tool
+is a deny of `*`. The lists are the agent's own rules, each config document's, the session's, and the managed rules with
+the managed rules for that agent. The tool leaves the tool list and the Code Mode catalog, and an MCP server's
+instructions leave the request when none of its tools is left. An `Agent <type> deny` in any of those lists takes the
+type out of the agent listing, and a `skill <id> deny` takes the skill out of the skill listing. Before, only the
+agent's and the session's rules counted, merged into one list where the last rule won, so a managed deny hid nothing and
+a project's later `Bash * allow` showed a shell that your own document denied (`permission/visibility.test.ts`, "a deny
+in ... hides each door", "a project's later allow does not show a tool the person's document denies wholly" and
+"Explore's built-in deny hides each door, and the person's later allow does not show it"). A deny with content
+(`Bash rm *`) hides nothing, and neither does a list whose own last rule for the tool allows ("controls").
+
+Each step reads the rules once, so every listing of a step agrees with its tool list, and a change applies from the next
+step: a managed deny written while a prompt waits hides the tool from that prompt's step, and the agent listing then
+withdraws the agent in a message after the first listing ("a managed change hides the tool on the next step", "a change
+fired before a step's snapshot is read is seen whole by it and by the next step"). A call to a tool that a step offered
+before the deny landed is still refused ("a hidden tool's call is refused").
+
+**Affects:** people and organizations that deny whole tools, agent types or skills, managed settings in particular. Code
+built on `@orbit/core` that passed a ruleset to `Tool.Service.snapshot` or to the `load` of `SkillInstructions`,
+`McpInstructions` or `AgentInstructions`: each takes the predicate that `Permission.Service.hidden` returns now, and
+`Permission.hiddenBy` builds one from lists of rules.
+
+**What to do:** Nothing.
+
+### Grep leaves out files that a Read deny covers
+
+Grep now asks your Read rules about each file a search of a folder finds, as Glob does, and leaves out every file that a
+Read of it would be denied, in `content`, `files_with_matches` and `count` alike. The rules of your documents, the
+session and managed settings all count, written relative or absolute (`tool-grep-read-rules.test.ts`, "each denied file
+is left out of content, files_with_matches and count"). A file is left out before the results are sorted, counted or
+paged, so a page of 10 holds 10 files you may read and the offset it names counts only those (the "a page of 10" rows).
+Grep and Glob ask ripgrep for more while the files left in do not fill the page, up to 5,000 results past the page, so
+a page far into the results is filled as one at the start is ("a page far into the results is fetched past the denied
+rows before it"). A search that stops at that cap while ripgrep still had more is never shown as complete: Grep names
+the offset after the files it kept, or, when it kept none, says the search stopped early instead of only "No matches
+found", and Glob says where its list stops ("a search that stops at the cap with 0 results left in says it was cut
+short" and "... with 2 results left in ..."). The 30 second search timeout covers every fetch: a search that runs out
+fails as before and returns no row ("a timeout with denied rows fetched first returns no denied row"). A file whose
+check fails is left out alone ("a check that fails drops only its file"), and a search whose checks run after the
+session's permissions have shut down returns no file ("a service closed before the files are checked keeps none"). Only
+a deny leaves a file out: the built-in ask before reading a `.env` file neither stops a search nor asks ("control: ...
+an ask does not stop a search"), in don't-ask mode as well ("don't-ask mode's refusal of a found file's ask does not
+drop it").
+
+When the folder that Grep or Glob searches is reached through a link, each file found in it is also decided by where the
+link leads, so a deny written for the real place holds there, in a trusted project ("a deny of the real place holds for
+a file found through the link") and in one that is not trusted, where the link leads out of it ("... through a link out
+of an untrusted project"). Glob's question names the folder it searches as resolved in `metadata.root`, the same value as
+`metadata.path`, instead of the call's spelling (`tool-search.test.ts`, "Glob metadata root is the resolved place").
+
+**Affects:** anyone whose Grep calls returned lines of files their Read rules deny, and clients that showed Glob's
+`metadata.root`.
+
+**What to do:** Nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

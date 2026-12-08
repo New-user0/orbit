@@ -99,7 +99,7 @@ import { testEffect } from "./effect"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { Expected } from "./session-message"
-import { permissionLayer } from "./permission"
+import { permissionNode } from "./permission"
 import { overloaded } from "./provider-failure"
 import { tempGlobalLayer } from "../fixture/global"
 import { SessionContext } from "@orbit/core/session/context"
@@ -245,7 +245,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
 
 class RunnerState extends Context.Service<RunnerState, ReturnType<typeof makeRunnerState>>()("test/SessionRunner") {}
 
-const permission = permissionLayer({ assert: () => Effect.void })
+const permission = permissionNode({ assert: () => Effect.void })
 // These tools stand in for leaves that ask for themselves, so the registry gate leaves them alone.
 const transformTools = (registry: Tool.Interface, tools: Readonly<Record<string, ToolInfo>>, options?: Tool.Options) =>
   registry.transform((editor) =>
@@ -461,12 +461,9 @@ const makeLayer = (persist: boolean, production?: LspDiagnostics.Interface) =>
         load: () => Effect.succeed(Instructions.empty),
       })
       const skillInstructions = Layer.mock(SkillInstructions.Service, {
-        load: (permissions) => {
-          // `setup` tags each agent's ruleset with a `skill` rule naming that agent.
-          const baseline = permissions
-            .filter((rule) => rule.action === "skill")
-            .map((rule) => state.skillBaselines.get(Agent.ID.make(rule.resource)))
-            .findLast((text) => text !== undefined)
+        load: (hidden) => {
+          // `setup` tags each agent with a deny that names it, of an action no tool has, which `hidden` reads back.
+          const baseline = [...state.skillBaselines].find(([id]) => hidden("test-agent-tag", id))?.[1]
           return Effect.succeed(
             baseline === undefined
               ? Instructions.empty
@@ -680,10 +677,10 @@ const setup = Effect.gen(function* () {
     editor.update(Agent.ID.make("build"), (agent) => {
       agent.mode = "primary"
     })
-    // Skill instructions receive only a ruleset, so tag each agent with a rule naming itself for the mock.
+    // Skill instructions receive only what the step hides, so tag each agent with a deny naming itself for the mock.
     for (const id of ["build", "reviewer"]) {
       editor.update(Agent.ID.make(id), (agent) => {
-        agent.permissions.push({ action: "skill", resource: id, effect: "allow" })
+        agent.permissions.push({ action: "test-agent-tag", resource: id, effect: "deny" })
       })
     }
   })

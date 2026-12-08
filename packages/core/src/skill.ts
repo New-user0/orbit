@@ -30,8 +30,9 @@ export type Name = Skill.Name
 
 export { Event } from "@orbit/schema/skill"
 
-export const available = (skills: ReadonlyArray<Info>, permissions: Permission.Ruleset) =>
-  skills.filter((skill) => Permission.evaluate("skill", skill.id, permissions).effect !== "deny")
+/** The skills that a step's `hidden` (`Permission.hidden`) does not leave out. */
+export const available = (skills: ReadonlyArray<Info>, hidden: Permission.Hidden) =>
+  skills.filter((skill) => !hidden("skill", skill.id))
 
 export const toModelOutput = (skill: Info, files: ReadonlyArray<string>) => {
   const directory = path.dirname(skill.path)

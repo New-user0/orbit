@@ -45,7 +45,7 @@ import path from "node:path"
 import { testEffect } from "./lib/effect"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { promptLocationNode } from "./fixture/prompt-location"
-import { permissionLayer } from "./lib/permission"
+import { permissionNode } from "./lib/permission"
 import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
@@ -60,7 +60,7 @@ if (process.env.RECORD === "true") {
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
 const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
 const client = LLMClient.layer.pipe(Layer.provide(executor))
-const permission = permissionLayer()
+const permission = permissionNode()
 const model = OpenAIChat.route
   .with({
     endpoint: { baseURL: "https://api.openai.com/v1" },

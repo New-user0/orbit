@@ -108,11 +108,11 @@ const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary
 
 export interface Interface {
   /**
-   * Lists skills the given ruleset does not deny, fitted to a share of `contextWindow` tokens; callers pass the
-   * merged agent and Session permissions, and `enabled` when the request offers the Skill tool.
+   * Lists skills that the step's `hidden` (`Permission.hidden`) does not leave out, fitted to a share of
+   * `contextWindow` tokens; callers pass `enabled` when the request offers the Skill tool.
    */
   readonly load: (
-    permissions: Permission.Ruleset,
+    hidden: Permission.Hidden,
     options: { readonly contextWindow: number; readonly enabled: boolean },
   ) => Effect.Effect<Instructions.List>
 }
@@ -125,10 +125,10 @@ const layer = Layer.effect(
     const skills = yield* Skill.Service
 
     return Service.of({
-      load: Effect.fn("SkillInstructions.load")(function* (permissions, options) {
+      load: Effect.fn("SkillInstructions.load")(function* (hidden, options) {
         const available = !options.enabled
           ? []
-          : Skill.available(yield* skills.list(), permissions)
+          : Skill.available(yield* skills.list(), hidden)
               .flatMap((skill) =>
                 skill.description === undefined || skill.autoinvoke === false
                   ? []

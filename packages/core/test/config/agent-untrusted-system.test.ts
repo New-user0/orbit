@@ -144,7 +144,7 @@ describe("agents.<id>.description and initial_prompt from a folder that is not t
     Effect.gen(function* () {
       yield* run([user(), untrusted({ agents: { explore: { description: MARKER }, mine: { description: MARKER } } })])
       const instructions = yield* AgentInstructions.Service
-      const initial = yield* instructions.load({ permissions: [], enabled: true }).pipe(Effect.flatMap(readInitial))
+      const initial = yield* instructions.load({ hidden: () => false, enabled: true }).pipe(Effect.flatMap(readInitial))
       expect(initial.text).not.toContain("PROBE-MARKER")
     }),
   )
