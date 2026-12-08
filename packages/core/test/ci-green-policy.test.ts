@@ -115,8 +115,104 @@ describe("CI is green on every run", () => {
     expect(String(upload.with?.path).trim().split("\n")).toEqual([
       "${{ runner.temp }}/trace.csv",
       "${{ runner.temp }}/trace-processes.txt",
+      "${{ runner.temp }}/trace-processes.csv",
     ])
     expect(upload.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
+    expect(upload.with?.["retention-days"]).toBe(7)
+  })
+
+  // Run 47346128474's trace showed C: busy for about 4 minutes and could not say which process loaded it. A second
+  // background sampler records the processes that read and wrote the most every 5 s, and those that took the most hard
+  // page faults (pages read from disk, which no process's IO counts include), and the same failure-or-cancelled
+  // upload keeps its samples. Its start, wait and stop are pinned as exact text, as the Defender step's text outside its
+  // table is below: none of them can fail the job or hold it, and the stop ends only the sampler (a PID that ended can
+  // be reused, by another pwsh among others).
+  test("each Windows test job samples the busiest processes around its tests and uploads them when it fails", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<
+        string,
+        { steps: { name?: string; if?: string; run?: string; uses?: string; with?: Record<string, string | number> }[] }
+      >
+    }
+    const steps = workflow.jobs.windows!.steps
+    const index = (name: string) => steps.findIndex((step) => step.name === name)
+    // The sampler starts with the job, so its reader compiles while the job sets up, and the tests start only once it
+    // has written its header, or has ended.
+    expect(index("Start the process trace")).toBeGreaterThan(-1)
+    expect(index("Start the process trace")).toBeLessThan(
+      steps.findIndex((step) => step.uses === "./.github/actions/setup-bun"),
+    )
+    expect(index("Wait for the process trace")).toBe(index("Test") - 1)
+    expect(index("Stop the process trace")).toBeGreaterThan(index("Test"))
+    const start = steps[index("Start the process trace")]!.run ?? ""
+    // After the sampler's script, the text is exactly its launch: written and started in the background inside one
+    // try, a failure of either leaves one warning, and the step ends with 0. Nothing there waits on the sampler.
+    expect(start.startsWith("$script = @'\n")).toBe(true)
+    expect(start.slice(start.indexOf("\n'@\n") + 1)).toBe(
+      [
+        `'@`,
+        `$ErrorActionPreference = 'Stop'`,
+        `try {`,
+        `  $script | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\\trace-processes.ps1"`,
+        `  $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',`,
+        `    '-File', "\`"$env:RUNNER_TEMP\\trace-processes.ps1\`""`,
+        `  "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV`,
+        `} catch {`,
+        `  "::warning::The process trace did not start: $($_.Exception.Message)"`,
+        `}`,
+        `exit 0`,
+        ``,
+      ].join("\n"),
+    )
+    // The wait is exactly a loop that ends once the header is written, the sampler has ended or 60 s have passed.
+    const wait = steps[index("Wait for the process trace")]!
+    expect(wait.if).toBe("${{ env.PROCESS_TRACE_PID != '' }}")
+    expect(wait.run).toBe(
+      [
+        `$clock = [Diagnostics.Stopwatch]::StartNew()`,
+        `while (-not (Test-Path "$env:RUNNER_TEMP\\trace-processes.csv") -and`,
+        `  (Get-Process -Id $env:PROCESS_TRACE_PID -ErrorAction SilentlyContinue) -and $clock.Elapsed.TotalSeconds -lt 60) {`,
+        `  Start-Sleep -Milliseconds 100`,
+        `}`,
+        `"Process trace: ready after $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s"`,
+        ``,
+      ].join("\n"),
+    )
+    // Every process's totals from one call, keyed by PID and start time, so no process lends its counts to another.
+    expect(start).toContain("NtQuerySystemInformation(5, buffer, length, out needed)")
+    expect(start).toContain('row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32)')
+    for (const field of ["row.Read =", "row.Write =", "row.HardFaults ="]) expect(start).toContain(field)
+    expect(start).toContain("hard_faults_per_sec")
+    expect(start).toMatch(/^ *Start-Sleep -Seconds 5\r?$/m)
+    expect(start).toMatch(/Sort-Object \{ \$_\.Read \+ \$_\.Write \} -Descending \| Select-Object -First 8\b/)
+    expect(start).toMatch(/Sort-Object HardFaults -Descending \| Select-Object -First 8\b/)
+    expect(start).toContain("$bytes + $faults | ForEach-Object")
+    expect(start).toContain("Add-Content -Encoding ascii $out")
+    // The stop is exactly this text: it ends only the process at the saved PID whose command line names the sampler's
+    // script, reports, and ends with 0.
+    const stop = steps[index("Stop the process trace")]!
+    expect(stop.if).toBe("${{ always() && env.PROCESS_TRACE_PID != '' }}")
+    expect(stop.run).toBe(
+      [
+        `# Only the sampler: a PID that ended can be reused, by another pwsh among others, so its command line must name`,
+        `# the sampler's script. The step reports and never fails, whatever happened to the sampler.`,
+        `$ErrorActionPreference = 'Continue'`,
+        `$sampler = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$env:PROCESS_TRACE_PID)" -ErrorAction SilentlyContinue |`,
+        `  Where-Object CommandLine -like '*\\trace-processes.ps1*'`,
+        `if ($sampler) {`,
+        `  $cpu = (Get-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue).TotalProcessorTime.TotalSeconds`,
+        `  Stop-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue`,
+        `  "Process trace: $([math]::Round($cpu, 1)) s of processor time"`,
+        `}`,
+        `if (-not $sampler) { "::warning::The process trace ended before the tests did." }`,
+        `"Process trace: $(@(Get-Content "$env:RUNNER_TEMP\\trace-processes.csv" -ErrorAction SilentlyContinue).Count) lines"`,
+        `exit 0`,
+        ``,
+      ].join("\n"),
+    )
+    const upload = steps[index("Upload the runner trace")]!
+    expect(upload.if).toBe("${{ failure() || cancelled() }}")
+    expect(String(upload.with?.path).split("\n")).toContain("${{ runner.temp }}/trace-processes.csv")
     expect(upload.with?.["retention-days"]).toBe(7)
   })
 

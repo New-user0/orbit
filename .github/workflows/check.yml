@@ -238,6 +238,114 @@ jobs:
           "Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"
           exit 0
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4
+      # minutes while D: stayed idle (docs/known-failures.md, runner-c-busy). Every 5 s this sampler writes the
+      # eight processes that read and wrote the most bytes in those 5 s, and the eight that took the most hard page
+      # faults (pages read from disk, which no process's IO counts include), with their PIDs. One NtQuerySystemInformation
+      # call reads every process's running totals, keyed by PID and start time. The Process performance counters cannot:
+      # their name#n instances move when a process of the same name exits, and in run 47356261638 they never once named
+      # a bun process. Process V2 keys by PID but took 5 to 9 s of processor time per sample. A process's IO counts every
+      # read and write it asks for (files, network, devices), not the disk alone; only the kernel's disk events (ETW,
+      # recorded by wpr) give a process's disk use, at far greater cost and with a viewer to read them. A rate needs a
+      # process in two samples in a row: one first seen in a sample loses what it did before it, what a process does
+      # after its last sample is lost, and a process that lives less than about 5 s never appears, so many short-lived
+      # processes are not ruled out. It runs in the background (Start-Process), like typeperf, and appends each sample,
+      # so stopping it loses none. It starts with the job, so that its reader compiles while the job sets up (below). A
+      # failure to write or start it leaves one warning and never fails the job; the steps after it then skip.
+      - name: Start the process trace
+        shell: pwsh
+        run: |
+          $script = @'
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class ProcessTrace {
+            [DllImport("ntdll.dll")]
+            static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int needed);
+            public sealed class Totals {
+              public string Key; public string Name; public long Id;
+              public long Read; public long Write; public long Operations; public long HardFaults;
+            }
+            // SystemProcessInformation (5): one SYSTEM_PROCESS_INFORMATION per process, at the 64-bit offsets read here.
+            public static List<Totals> Read() {
+              int length = 1 << 21;
+              while (true) {
+                IntPtr buffer = Marshal.AllocHGlobal(length);
+                try {
+                  int needed;
+                  int status = NtQuerySystemInformation(5, buffer, length, out needed);
+                  if (status == unchecked((int)0xC0000004)) { length = Math.Max(needed + (1 << 16), length * 2); continue; }
+                  if (status != 0) throw new InvalidOperationException("NtQuerySystemInformation: 0x" + status.ToString("X8"));
+                  List<Totals> rows = new List<Totals>();
+                  int offset = 0;
+                  while (true) {
+                    IntPtr entry = IntPtr.Add(buffer, offset);
+                    IntPtr name = Marshal.ReadIntPtr(entry, 64);
+                    Totals row = new Totals();
+                    row.Id = Marshal.ReadInt64(entry, 80);
+                    row.Key = row.Id + ":" + Marshal.ReadInt64(entry, 32);
+                    row.Name = name == IntPtr.Zero ? "Idle" : Marshal.PtrToStringUni(name, Marshal.ReadInt16(entry, 56) / 2);
+                    row.HardFaults = (uint)Marshal.ReadInt32(entry, 16);
+                    row.Operations = Marshal.ReadInt64(entry, 208) + Marshal.ReadInt64(entry, 216);
+                    row.Read = Marshal.ReadInt64(entry, 232);
+                    row.Write = Marshal.ReadInt64(entry, 240);
+                    rows.Add(row);
+                    int next = Marshal.ReadInt32(entry, 0);
+                    if (next == 0) return rows;
+                    offset += next;
+                  }
+                } finally {
+                  Marshal.FreeHGlobal(buffer);
+                }
+              }
+            }
+          }
+          "@
+          $out = "$env:RUNNER_TEMP\trace-processes.csv"
+          'time,process,pid,read_bytes_per_sec,write_bytes_per_sec,io_operations_per_sec,hard_faults_per_sec' |
+            Set-Content -Encoding ascii $out
+          $last = @{}
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ($true) {
+            $seconds = $clock.Elapsed.TotalSeconds
+            $clock.Restart()
+            $time = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $now = [ProcessTrace]::Read()
+            $rates = foreach ($row in $now) {
+              $before = $last[$row.Key]
+              if ($before -and $row.Id -ne 0) {
+                [pscustomobject]@{
+                  Name = $row.Name
+                  Id = $row.Id
+                  Read = [long](($row.Read - $before.Read) / $seconds)
+                  Write = [long](($row.Write - $before.Write) / $seconds)
+                  Operations = [long](($row.Operations - $before.Operations) / $seconds)
+                  HardFaults = [long](($row.HardFaults - $before.HardFaults) / $seconds)
+                }
+              }
+            }
+            $last = @{}
+            foreach ($row in $now) { $last[$row.Key] = $row }
+            $bytes = @($rates | Sort-Object { $_.Read + $_.Write } -Descending | Select-Object -First 8)
+            $faults = @($rates | Where-Object HardFaults -gt 0 | Sort-Object HardFaults -Descending | Select-Object -First 8 |
+              Where-Object { $bytes -notcontains $_ })
+            $bytes + $faults | ForEach-Object {
+              "$time,`"$($_.Name)`",$($_.Id),$($_.Read),$($_.Write),$($_.Operations),$($_.HardFaults)"
+            } | Add-Content -Encoding ascii $out
+            Start-Sleep -Seconds 5
+          }
+          '@
+          $ErrorActionPreference = 'Stop'
+          try {
+            $script | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.ps1"
+            $sampler = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-NonInteractive',
+              '-File', "`"$env:RUNNER_TEMP\trace-processes.ps1`""
+            "PROCESS_TRACE_PID=$($sampler.Id)" >> $env:GITHUB_ENV
+          } catch {
+            "::warning::The process trace did not start: $($_.Exception.Message)"
+          }
+          exit 0
       - uses: ./.github/actions/setup-bun
       # The tests compare file contents byte for byte, so checkouts keep the line endings agents wrote.
       - name: Configure git
@@ -364,6 +472,19 @@ jobs:
           $trace = Start-Process typeperf -WindowStyle Hidden -PassThru -ArgumentList '-cf',
             "`"$env:RUNNER_TEMP\trace-counters.txt`"", '-si', '1', '-f', 'CSV', '-o', "`"$env:RUNNER_TEMP\trace.csv`"", '-y'
           "TRACE_PID=$($trace.Id)" >> $env:GITHUB_ENV
+      # The sampler writes its header once Add-Type has compiled its reader. Started just before the tests, that took 3
+      # to 22 s (run 47373225092); started with the job, it is usually done by now. The tests start once it samples, or
+      # once it has ended, so every sample covers them.
+      - name: Wait for the process trace
+        if: ${{ env.PROCESS_TRACE_PID != '' }}
+        shell: pwsh
+        run: |
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while (-not (Test-Path "$env:RUNNER_TEMP\trace-processes.csv") -and
+            (Get-Process -Id $env:PROCESS_TRACE_PID -ErrorAction SilentlyContinue) -and $clock.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 100
+          }
+          "Process trace: ready after $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s"
       # The full suite, as on Linux: Windows semantics (path.win32, .exe heads, UNC paths, junctions, program lookup in
       # the working folder) are only exercised here. Git Bash runs it, as the core tests expect.
       - name: Test
@@ -405,6 +526,23 @@ jobs:
                 AntivirusSignatureLastUpdated, QuickScanStartTime, FullScanStartTime | Out-String -Width 300
             } catch { "Defender status: $($_.Exception.Message)" }
           } | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\trace-processes.txt"
+      - name: Stop the process trace
+        if: ${{ always() && env.PROCESS_TRACE_PID != '' }}
+        shell: pwsh
+        run: |
+          # Only the sampler: a PID that ended can be reused, by another pwsh among others, so its command line must name
+          # the sampler's script. The step reports and never fails, whatever happened to the sampler.
+          $ErrorActionPreference = 'Continue'
+          $sampler = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$env:PROCESS_TRACE_PID)" -ErrorAction SilentlyContinue |
+            Where-Object CommandLine -like '*\trace-processes.ps1*'
+          if ($sampler) {
+            $cpu = (Get-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue).TotalProcessorTime.TotalSeconds
+            Stop-Process -Id $sampler.ProcessId -ErrorAction SilentlyContinue
+            "Process trace: $([math]::Round($cpu, 1)) s of processor time"
+          }
+          if (-not $sampler) { "::warning::The process trace ended before the tests did." }
+          "Process trace: $(@(Get-Content "$env:RUNNER_TEMP\trace-processes.csv" -ErrorAction SilentlyContinue).Count) lines"
+          exit 0
       - name: Upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -432,6 +570,7 @@ jobs:
           path: |
             ${{ runner.temp }}/trace.csv
             ${{ runner.temp }}/trace-processes.txt
+            ${{ runner.temp }}/trace-processes.csv
           if-no-files-found: warn
           retention-days: 7
       - name: Check timings
