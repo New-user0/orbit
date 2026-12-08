@@ -10,6 +10,7 @@ export const permissionLayer = (overrides: Partial<Permission.Interface> = {}) =
   Layer.mock(Permission.Service, {
     close: Effect.void,
     denied: () => Effect.succeed(false),
+    check: () => Effect.succeed({ effect: "allow", stage: "allow" }),
     consult: () => Effect.void,
     // Leaves every tool in. A suite whose steps must leave out what the rules deny builds `permissionNode`.
     hidden: () => Effect.succeed(() => false),

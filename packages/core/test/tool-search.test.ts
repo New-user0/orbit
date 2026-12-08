@@ -71,9 +71,11 @@ const withTools = <A, E, R>(
         Permission.node.replace(
           permissionLayer({
             // A deny of the person's rules, decided without a question.
-            denied: (input) =>
+            check: (input) =>
               Effect.succeed(
-                input.resources.some((resource) => Permission.evaluate(input.action, resource, rules).effect === "deny"),
+                input.resources.some((resource) => Permission.evaluate(input.action, resource, rules).effect === "deny")
+                  ? { effect: "deny" as const, stage: "floor" as const }
+                  : { effect: "allow" as const, stage: "allow" as const },
               ),
             assert: (input) =>
               Effect.sync(() => {
