@@ -155,6 +155,41 @@ describe("permissions-3-p2 V1 to V8: a whole-tool deny hides the tool at every d
       }),
     )
 
+  // §2a A.4: the listings agree with `check`, whose policy stage refuses a call that an `experimental.policies` statement
+  // names, the person's or the organization's (the managed settings file's statements are the organization's). One row
+  // per source: the agent and the skill a statement refuses are left out of the listings, every other door is offered,
+  // and the calls to them are refused. Mutation: build `hidden` from the rules alone (the round 1 code); the listings
+  // then offer `general` and the skill.
+  const refusals = {
+    experimental: {
+      policies: [
+        { action: "permission", resource: "Agent:general", effect: "deny" },
+        { action: "permission", resource: "Skill:vis-skill", effect: "deny" },
+      ],
+    },
+  }
+  for (const source of [
+    { name: "the person's document", setup: { user: refusals } },
+    { name: "the organization's managed settings", setup: { managed: refusals } },
+  ] satisfies ReadonlyArray<{ readonly name: string; readonly setup: Setup }>)
+    it.live(`a policy statement in ${source.name} leaves the agent and the skill it refuses out of the listings`, () =>
+      Effect.gen(function* () {
+        const s = yield* start(source.setup)
+        yield* s.push(
+          calls(
+            { id: "spawn", name: "Agent", input: { agent: "general", description: "probe", prompt: "probe" } },
+            { id: "skill", name: "Skill", input: { id: "vis-skill" } },
+          ),
+          done(),
+        )
+        yield* s.prompt("try")
+        const requests = yield* s.requests
+        expect(offered(requests[0])).toEqual({ ...all, agent: false, skill: false })
+        expect(resultOf(requests[1], "spawn")).toMatch(REFUSED)
+        expect(resultOf(requests[1], "skill")).toMatch(REFUSED)
+      }),
+    )
+
   // V4 only for that agent: the managed rules for another agent hide nothing from build.
   it.live("a managed agents.<name>.permissions deny for another agent hides nothing from this one", () =>
     Effect.gen(function* () {

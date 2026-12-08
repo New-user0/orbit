@@ -221,9 +221,10 @@ export interface Interface {
   /**
    * What one step of the session leaves out of what it offers the model: every tool, agent or skill that a list of rules
    * (the agent's own, each config document's, the session's), the managed rules or the managed rules for the agent deny
-   * (`hiddenBy`). The rules are read once, so every door of a step answers from one set of them, the old or the new, and
-   * a change made after that applies from the next step. A call that names a hidden tool anyway is still refused by
-   * `assert`.
+   * (`hiddenBy`), and every agent or skill that a configuration policy refuses by name. The rules are read once, so
+   * every door of a step answers from one set of them, the old or the new, and a change made after that applies from the
+   * next step; the policies are the ones in force when a listing asks. A call that names a hidden tool anyway is still
+   * refused by `assert`.
    */
   readonly hidden: (
     sessionID: SessionSchema.ID,
@@ -864,13 +865,20 @@ const layer = Layer.effect(
     const hidden = Effect.fn("Permission.hidden")(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const current = managed.current()
       const configuredRules = yield* configured(sessionID, agentID)
-      return PermissionMatch.hiddenBy([
+      const ruled = PermissionMatch.hiddenBy([
         ...configuredRules.lists,
         [
           ...current.rules,
           ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
         ],
       ])
+      // A configuration policy that refuses one agent or skill refuses its call at `check`'s policy stage, so the
+      // listings leave it out too (class 8). Only a name is asked: a policy's last match for the tool as a whole (`*`)
+      // would hide a tool a later statement allows part of, as a list's deny of `*` followed by an allow hides nothing.
+      return ((action, name) =>
+        ruled(action, name) ||
+        (name !== undefined &&
+          refusedByPolicy({ action, resources: [name] }) !== undefined)) satisfies PermissionMatch.Hidden
     })
 
     function request(input: AssertInput, result: Result): Request {
