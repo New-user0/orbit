@@ -14,6 +14,12 @@ import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(Git.node))
 
+// The rows that build a remote start about 30 programs from the disk git is installed on, which on a Windows runner is
+// its C: disk. When something else keeps that disk busy each start waits on it: in run 47323726818 the clone row was
+// stopped at its 5 s limit, and the fetch row, which does all of the clone row's work and more, took 6.63 s in the same
+// busy minute, against medians of 0.94 s and 1.98 s over 28 Windows runs. Twice 6.63 s, rounded up to 5 s, is 15 s.
+const REMOTE_ROW_LIMIT = 15_000
+
 describe("Git", () => {
   it.live("discovers repository metadata without a work tree", () =>
     Effect.gen(function* () {
@@ -52,10 +58,7 @@ describe("Git", () => {
         expect(yield* read(path.join(target, "README.md"))).toBe("one\n")
       }),
     ),
-    // About 16 git processes: 0.76 to 1.16 s in the Windows core shards of five CI runs, 0.95 s at worst in 30 local runs,
-    // and a timeout at 5 s in run 47323726818. A row that timed out at the default gets twice its worst time plus the
-    // longest stall measured in any row (7.2 s, docs/known-failures.md), rounded up to a whole 5 s.
-    10_000,
+    REMOTE_ROW_LIMIT,
   )
 
   it.live("fetches, checks out, and resets remote changes", () =>
@@ -77,7 +80,8 @@ describe("Git", () => {
         expect(yield* git.history.branch(repository)).toBe("feature/docs")
         expect(yield* read(path.join(target, "README.md"))).toBe("feature\n")
       }),
-    ), 10_000,
+    ),
+    REMOTE_ROW_LIMIT,
   )
 })
 

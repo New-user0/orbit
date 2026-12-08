@@ -313,8 +313,10 @@ it:
   to a whole 5 s. A row that timed out at 5 s in those 50 runs has twice its p95 plus the longest stall the run showed
   in any row (7.2 s), rounded up. No limit was lowered and no assertion changed. The config-trust rows (FU-M3-387) took
   at most 1.6 s, so they keep 5 s. `git.test.ts` 'clones a remote and reads checkout metadata' had stayed at 5 s (0.76
-  to 1.16 s in the Windows core shards of runs 47308607712 to 47317101240) and timed out at 5 s in run 47323726818;
-  by the same rule it has 10 s, as 'fetches, checks out, and resets remote changes' beside it does.
+  to 1.16 s in the Windows core shards of runs 47308607712 to 47317101240) and timed out at 5 s in run 47323726818.
+  'fetches, checks out, and resets remote changes', which does all of the clone row's work and more, took 6.63 s in the
+  same busy minute of that job, more than half its 10 s. Both rows now share twice 6.63 s, rounded up to a whole 5 s:
+  15 s (`REMOTE_ROW_LIMIT`). Their fixture (`gitRemote`) starts both repositories on `main`, two git starts fewer.
 - core `falls back to local logging when OTLP initialization fails` (`effect/observability.test.ts`): its child had a
   cache folder of its own and transpiled Effect from nothing on every run (0.4 s alone, over 5 s on a loaded runner). It
   shares the run's transpiler cache now, as every `bun` child of a core worker does (`packages/core/test/preload.ts`
