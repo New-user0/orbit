@@ -2640,8 +2640,10 @@ each took it from the `PWD` variable when it was set, so a program that started 
 but passed on its own `PWD` ran the agent, checked trust and read `-f` files in the wrong project. `PWD` is not read at
 all now. A relative `-f` name is read from the start folder too.
 
-When you run Orbit from its source, the `dev` and `dev:live` scripts name the folder you ran them in as
-`ORBIT_DEV_DIRECTORY`, and the source run moves there before anything else. A built `orb` ignores that variable.
+When you run Orbit from its source, the `dev` script (and `dev:live`, which runs it) names the folder Bun runs it from,
+the repository root, as `ORBIT_DEV_DIRECTORY`, and the source run moves there before anything else. The `dev` script
+needs only Bun, so `bun run dev` works from PowerShell and cmd as well as from a POSIX shell. A built `orb` ignores that
+variable.
 
 **Affects:** programs and scripts that start `orb` with a working folder different from the `PWD` they pass, and
 people who run Orbit from its source.
@@ -2665,14 +2667,16 @@ started the terminal UI, any other `--print=<value>` sent a message, and `-p=<va
 
 The files that `-f`, the `files` of a stream-json `user` line and a `--json-schema` file name are now read by one
 reader. It refuses a network or device spelling (`\\host\share\…`, `\\?\…`, `\\.\…`, which includes a Windows named
-pipe) before it opens anything, opens the file without waiting (so a FIFO is refused at once instead of stopping the
-run until something writes to it), and refuses anything but a regular file. A `--json-schema` file may be at most
-1 MiB; an attachment stays at 10 MiB. A missing schema file is now reported as "was not found" rather than "does not
-exist", and each error names the file and the reason, never what the file holds. A bad file in a stream-json `user`
-line costs only that line, which gets an error line.
+pipe) before it opens anything, and on Windows it refuses a local name that a link leads to a share or a device in the
+same way, without following the link. It opens the file without waiting (so a FIFO is refused at once instead of
+stopping the run until something writes to it), and refuses anything but a regular file. A `--json-schema` file may be
+at most 1 MiB; an attachment stays at 10 MiB. A missing schema file is now reported as "was not found" rather than
+"does not exist", a file that cannot be opened for another reason as "could not be opened" with the error code, and
+each error names the file and the reason, never what the file holds. A bad file in a stream-json `user` line costs
+only that line, which gets an error line.
 
-**Affects:** people and scripts that pass a directory, a device, a share path or a FIFO to these flags, a schema file
-over 1 MiB, and programs that match the old error text.
+**Affects:** people and scripts that pass a directory, a device, a share path, a link to a share or a device, or a FIFO
+to these flags, a schema file over 1 MiB, and programs that match the old error text.
 
 **What to do:** Pass a regular file on a local drive; copy a file from a share first.
 
