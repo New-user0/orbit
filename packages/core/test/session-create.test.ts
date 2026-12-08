@@ -200,7 +200,14 @@ describe("Session.create", () => {
             .where(eq(EventTable.aggregate_id, created.projectID))
             .get()
             .pipe(Effect.orDie),
-        ).toMatchObject({ data: { adopted: expect.arrayContaining([child.projectID]) } })
+        ).toMatchObject({
+          data: {
+            sessions: expect.arrayContaining([
+              { id: child.id, path: "packages/app" },
+              { id: alias.id, path: "packages/app" },
+            ]),
+          },
+        })
         expect(project.id).toBe(Project.ID.make(Hash.fast("git-remote:github.com/owner/adopted")))
         expect(repeat.id).toBe(project.id)
         expect(page.data.map((item) => item.id)).toEqual(expect.arrayContaining([created.id, child.id]))

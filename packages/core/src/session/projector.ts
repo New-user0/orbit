@@ -1,6 +1,6 @@
 export * as SessionProjector from "./projector.js"
 
-import { and, asc, desc, eq, gt, gte, lt, lte, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema, Stream } from "effect"
 import path from "path"
 import { Database } from "../database/database.js"
@@ -27,11 +27,13 @@ import {
 } from "./sql.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { Slug } from "../util/slug.js"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Money } from "@orbit/schema/money"
 import { Worktree } from "@orbit/schema/worktree"
+import { Project } from "@orbit/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
-import { WorktreeFollow } from "../worktree/follow.js"
+import { ProjectTable } from "../project/sql.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -75,12 +77,7 @@ const decodeFileLines = Schema.decodeUnknownOption(
  */
 const changedLines = Effect.fnUntraced(function* (
   db: DatabaseService,
-  event: {
-    readonly sessionID: SessionSchema.ID
-    readonly assistantMessageID: SessionMessage.ID
-    readonly id: string
-    readonly metadata?: Readonly<Record<string, Schema.Json>>
-  },
+  event: { readonly sessionID: SessionSchema.ID; readonly assistantMessageID: SessionMessage.ID; readonly id: string; readonly metadata?: Readonly<Record<string, Schema.Json>> },
 ) {
   const none = { added: 0, removed: 0 }
   const files = event.metadata?.files
@@ -102,17 +99,11 @@ const changedLines = Effect.fnUntraced(function* (
       return decoded._tag === "Some" && decoded.value.id === event.id ? [decoded.value] : []
     })
     .at(0)
-  if (call?.state.status !== "running" || !["Edit", "Write", "Patch"].includes(ToolNames.canonical(call.name)))
-    return none
-  return files
-    .flatMap((file) => {
-      const counts = decodeFileLines(file)
-      return counts._tag === "Some" ? [counts.value] : []
-    })
-    .reduce(
-      (total, counts) => ({ added: total.added + counts.additions, removed: total.removed + counts.deletions }),
-      none,
-    )
+  if (call?.state.status !== "running" || !["Edit", "Write", "Patch"].includes(ToolNames.canonical(call.name))) return none
+  return files.flatMap((file) => {
+    const counts = decodeFileLines(file)
+    return counts._tag === "Some" ? [counts.value] : []
+  }).reduce((total, counts) => ({ added: total.added + counts.additions, removed: total.removed + counts.deletions }), none)
 })
 
 // Terminal events for active projections stay on the parent, so forks copy only settled rows. Session.fork asks the
@@ -647,20 +638,65 @@ const layer = Layer.effectDiscard(
     // are untouched: the session did not move, its directory got identified.
     yield* bus.project(Worktree.Event.Resolved, (event) =>
       Effect.gen(function* () {
+        const move = (sessionID: SessionSchema.ID, relative: string) =>
+          db
+            .update(SessionTable)
+            .set({
+              project_id: event.data.projectID,
+              path: RelativePath.make(relative.replaceAll("\\", "/")),
+              // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
+              time_updated: sql`${SessionTable.time_updated}`,
+            })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        // The resolve names the sessions it moved, by the repository of each session's real folder, which the projection
+        // cannot read. An event written before it did names them by its earlier projects and its folder, as below.
+        if (event.data.sessions) {
+          yield* Effect.forEach(event.data.sessions, (session) => move(session.id, session.path), { discard: true })
+          return
+        }
+        const candidates = [
+          ...new Set(
+            [event.data.previous, Project.ID.global, ...(event.data.adopted ?? [])].filter(
+              (id) => id !== event.data.projectID,
+            ),
+          ),
+        ]
+        if (candidates.length === 0) return
+        const rows = yield* db
+          .select({
+            id: SessionTable.id,
+            directory: SessionTable.directory,
+            projectID: SessionTable.project_id,
+            canonical: ProjectTable.worktree,
+          })
+          .from(SessionTable)
+          .innerJoin(ProjectTable, eq(SessionTable.project_id, ProjectTable.id))
+          .where(
+            and(
+              inArray(SessionTable.project_id, candidates),
+              isNull(SessionTable.workspace_id),
+              or(
+                event.data.adopted?.length ? inArray(SessionTable.project_id, event.data.adopted) : undefined,
+                and(
+                  gte(SessionTable.directory, event.data.directory),
+                  lte(SessionTable.directory, AbsolutePath.make(event.data.directory + "\uffff")),
+                ),
+              ),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
         yield* Effect.forEach(
-          yield* WorktreeFollow.sessions(db, event.data),
-          (row) =>
-            db
-              .update(SessionTable)
-              .set({
-                project_id: event.data.projectID,
-                path: RelativePath.make(path.relative(event.data.directory, row.directory).replaceAll("\\", "/")),
-                // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
-                time_updated: sql`${SessionTable.time_updated}`,
-              })
-              .where(eq(SessionTable.id, row.id))
-              .run()
-              .pipe(Effect.orDie),
+          rows,
+          (row) => {
+            const directory = event.data.adopted?.includes(row.projectID)
+              ? row.canonical
+              : AbsolutePath.make(path.resolve(row.directory))
+            if (!FSUtil.contains(event.data.directory, directory)) return Effect.void
+            return move(row.id, path.relative(event.data.directory, directory))
+          },
           { discard: true },
         )
       }),

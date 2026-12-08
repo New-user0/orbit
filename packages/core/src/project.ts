@@ -2,13 +2,15 @@ export * as Project from "./project.js"
 
 import { Context, Effect, Layer, Schema } from "effect"
 import { ChildProcess } from "effect/unstable/process"
-import { and, asc, desc, eq, gte, isNull, lte, sql } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm"
+import { realpathSync } from "fs"
 import path from "path"
-import { AbsolutePath } from "./schema.js"
+import { AbsolutePath, RelativePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { Worktree } from "@orbit/schema/worktree"
 import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
 import { Git } from "./git.js"
 import { GitAccess } from "./git/access.js"
 import { GitLayout } from "./git/layout.js"
@@ -17,8 +19,8 @@ import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { Hash } from "@orbit/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject } from "./project/sql.js"
+import { SessionTable } from "./session/sql.js"
 import { WorkspaceTrust } from "./workspace-trust.js"
-import { WorktreeFollow } from "./worktree/follow.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -102,7 +104,6 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
 }
 
 interface Home {
-  readonly holder: AbsolutePath
   readonly real: string
   readonly common?: string
 }
@@ -121,7 +122,6 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
 
     const announcing = new Set<string>()
-
     const persist = Effect.fnUntraced(function* (project: Resolved) {
       const previous = yield* db
         .select({ canonical: ProjectTable.worktree })
@@ -146,145 +146,181 @@ const layer = Layer.effect(
         if (row) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(row))
       }
       if (!project.vcs) return project
-      // The working trees whose sessions this resolve moves: the canonical folder and the resolved one, each with its row,
-      // and every other working tree of the same repository (the same common directory) that it learns of, without a
-      // row: one where a session under one of the folder's earlier names was opened, and one found inside a tree (a
-      // linked worktree in its main checkout). Every decision here about which tree a folder belongs to asks `home`, the
-      // rule `resolve` itself names a folder's repository by, so a session moves with the tree that resolve names its
-      // folder by, and with no other.
-      const own = yield* home(project.directory)
-      const rows: Array<{ directory: AbsolutePath; strategy?: string }> = [{ directory: project.canonical }]
-      if (project.directory !== project.canonical)
-        rows.push({ directory: project.directory, strategy: project.vcs.type === "git" ? "git" : undefined })
-      const trees: Array<{ directory: AbsolutePath; strategy?: string; real: string; row: boolean }> =
-        yield* Effect.forEach(rows, (tree) =>
-          Effect.gen(function* () {
-            const real = (yield* home(tree.directory))?.real ?? (yield* fs.resolve(tree.directory))
-            return { ...tree, real, row: true }
-          }),
-        )
-      const learn = (found: Home | undefined) => {
-        if (!found?.common || !own?.common || !same(found.common, own.common)) return
-        if (trees.some((tree) => same(tree.real, found.real))) return
-        trees.push({ directory: found.holder, real: found.real, row: false })
+      // §2a: a session belongs to the repository it was made in, the same common directory by real path (a main checkout
+      // and its linked worktrees; a Mercurial folder is its own). When the folder's ID changes, every session of this
+      // repository under another ID moves to it, and no other. Which repository a folder belongs to is asked of its real
+      // path by `home`, the rule `resolve` names a folder's repository by, never of how its path is spelled (class 4).
+      // `home` reads the disk at every level of a folder, so it is asked only about folders inside a working tree of the
+      // repository, which a real path answers with one call.
+      const reads: LinkShare.Reads = new Map()
+      const reals = new Map<string, string | undefined>()
+      const realOf = Effect.fnUntraced(function* (directory: string) {
+        if (reals.has(directory)) return reals.get(directory)
+        // A stored folder can be on a share (one imported from elsewhere), which is not read, so its sessions stay where
+        // they are. The real path is the one the system gives, spelled as the disk names it (case, 8.3 short names), as
+        // `GitLayout` spells a working tree; a folder that is gone, or whose name the disk refuses, keeps its path, as
+        // `fs.resolve` does, and `home` then answers for it as for any path.
+        const resolved = path.resolve(directory)
+        const real = (yield* LinkShare.blocked(fs, resolved, reads))
+          ? undefined
+          : yield* Effect.try(() => realpathSync.native(resolved)).pipe(Effect.orElseSucceed(() => resolved))
+        reals.set(directory, real)
+        return real
+      })
+      const homes = new Map<string, Home | undefined>()
+      const homeOf = Effect.fnUntraced(function* (real: string) {
+        if (homes.has(real)) return homes.get(real)
+        const found = yield* home(real)
+        homes.set(real, found)
+        return found
+      })
+      const repository = (found: Home | undefined) => found?.common ?? found?.real
+      const own = repository(yield* homeOf((yield* realOf(project.directory)) ?? project.directory))
+      const ours = (found: Home | undefined) => {
+        const key = repository(found)
+        return own !== undefined && key !== undefined && same(key, own)
       }
-      yield* Effect.forEach(
-        yield* WorktreeFollow.folders(
-          db,
-          [project.previous, ...(project.earlier ?? [])].filter(
-            (id): id is ID => id !== undefined && id !== ID.global && id !== project.id,
-          ),
-        ),
-        (folder) => home(folder).pipe(Effect.map(learn)),
+      const rows = yield* Effect.forEach(
+        [
+          ...(yield* db
+            .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree })
+            .from(ProjectTable)
+            .all()
+            .pipe(Effect.orDie)),
+          ...(yield* db
+            .select({ projectID: WorktreeTable.project_id, directory: WorktreeTable.directory })
+            .from(WorktreeTable)
+            .all()
+            .pipe(Effect.orDie)),
+        ],
+        (row) => realOf(row.directory).pipe(Effect.map((real) => ({ ...row, real }))),
       )
-      const taken = new Set<string>()
-      // A missing directory row means this directory's resolution is a new durable
-      // fact. The row insert commits atomically with the event, so a crash between
-      // checks retries on the next resolve instead of stranding the announcement.
-      // The in-flight set keeps concurrent resolves from publishing the same fact
-      // twice. `trees` grows while it is walked, with the trees that the moves find.
+      // The working trees of the repository that Orbit knows of: the canonical folder, the resolved one, and every folder
+      // with a row under an ID that names one of those two. Every resolve of a working tree writes a row for its canonical
+      // folder as well as for itself, so a linked worktree's row shares an ID with a row of its main checkout.
+      const known = yield* Effect.forEach([project.canonical, project.directory], (folder) =>
+        realOf(folder).pipe(Effect.map((real) => real ?? folder)),
+      )
+      const named = new Set(
+        rows.flatMap((row) => {
+          const real = row.real
+          return real !== undefined && known.some((folder) => same(folder, real)) ? [row.projectID] : []
+        }),
+      )
+      const roots = yield* Effect.filter(
+        [
+          ...new Set([
+            ...known,
+            ...rows.flatMap((row) => (row.real !== undefined && named.has(row.projectID) ? [row.real] : [])),
+          ]),
+        ],
+        (root) => homeOf(root).pipe(Effect.map(ours)),
+      )
+      // Whether a folder lies in a working tree of this repository, by the rule `resolve` names a folder's repository by.
+      const inside = Effect.fnUntraced(function* (real: string | undefined) {
+        if (real === undefined || !roots.some((root) => FSUtil.contains(root, real))) return undefined
+        const found = yield* homeOf(real)
+        return found !== undefined && ours(found) ? found : undefined
+      })
+      const earlier = [
+        ...new Set([
+          project.previous,
+          ...(project.earlier ?? []),
+          ID.global,
+          ...(yield* Effect.filter(rows, (row) => inside(row.real).pipe(Effect.map((found) => found !== undefined)))).map(
+            (row) => row.projectID,
+          ),
+        ]),
+      ].filter((id): id is ID => id !== undefined && id !== project.id)
+      const sessions = yield* Effect.forEach(
+        yield* db
+          .select({ id: SessionTable.id, projectID: SessionTable.project_id, directory: SessionTable.directory })
+          .from(SessionTable)
+          .where(and(inArray(SessionTable.project_id, earlier), isNull(SessionTable.workspace_id)))
+          .all()
+          .pipe(Effect.orDie),
+        (session) =>
+          Effect.gen(function* () {
+            const real = yield* realOf(session.directory)
+            return { ...session, real, found: yield* inside(real) }
+          }),
+      )
+      // Memory notes come along only from a name that no other repository uses now: a stored row or a session of it in a
+      // folder of another repository keeps them where that repository reads them (§2a step 5).
+      const elsewhere = yield* Effect.filter(
+        [...rows, ...sessions].flatMap((entry) =>
+          entry.projectID === project.previous && entry.real !== undefined ? [entry.real] : [],
+        ),
+        (real) => homeOf(real).pipe(Effect.map((found) => found !== undefined && !ours(found))),
+      )
+      const carried = elsewhere.length > 0 ? undefined : project.previous
+      const moving = sessions.flatMap((session) =>
+        session.found && session.real !== undefined
+          ? [{ id: session.id, real: session.real, tree: session.found.real }]
+          : [],
+      )
+      // The working trees this resolve announces: the canonical folder and the resolved one, each with its row, and every
+      // other working tree of the repository that holds a session that moves, without a row. Each tree's event names the
+      // sessions it moves, with their folder relative to the tree's real path.
+      const trees = yield* Effect.forEach([...new Set([project.canonical, project.directory])], (directory) =>
+        Effect.gen(function* () {
+          const real = (yield* realOf(directory)) ?? directory
+          return {
+            directory,
+            real: (yield* homeOf(real))?.real ?? real,
+            row: true,
+            strategy: directory !== project.canonical && project.vcs?.type === "git" ? "git" : undefined,
+          }
+        }),
+      )
+      for (const session of moving)
+        if (!trees.some((tree) => same(tree.real, session.tree)))
+          trees.push({ directory: AbsolutePath.make(session.tree), real: session.tree, row: false, strategy: undefined })
+      // A missing directory row means this directory's resolution is a new durable fact. The row insert commits
+      // atomically with the event, so a crash between checks retries on the next resolve instead of stranding the
+      // announcement. The in-flight set keeps concurrent resolves from publishing the same fact twice.
       for (const tree of trees) {
-        const item = { ...tree, projectID: project.id }
-        const key = item.projectID + "\u0000" + item.directory
+        const key = project.id + "\u0000" + tree.directory
         if (announcing.has(key)) continue
         announcing.add(key)
         yield* Effect.gen(function* () {
           const fresh =
-            item.row &&
+            tree.row &&
             !(yield* db
               .select({ directory: WorktreeTable.directory })
               .from(WorktreeTable)
-              .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
+              .where(and(eq(WorktreeTable.project_id, project.id), eq(WorktreeTable.directory, tree.directory)))
               .get()
               .pipe(Effect.orDie))
-          const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
-          const markerless = yield* db
-            .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
-            .from(ProjectTable)
-            .where(
-              and(
-                isNull(ProjectTable.vcs),
-                gte(ProjectTable.worktree, directory),
-                lte(ProjectTable.worktree, AbsolutePath.make(directory + "\uffff")),
-              ),
-            )
-            .all()
-            .pipe(Effect.orDie)
-          // A project without version control is adopted when resolve names its folder by this tree now.
-          const adopted = yield* Effect.filter(markerless, (candidate) =>
-            Effect.gen(function* () {
-              if (candidate.id === item.projectID) return false
-              if (!FSUtil.contains(directory, candidate.directory)) return false
-              const found = yield* home(candidate.directory)
-              return found !== undefined && same(found.real, item.real)
-            }),
+          const moved = moving
+            .filter((session) => trees.find((candidate) => same(candidate.real, session.tree)) === tree)
+            .map((session) => ({
+              id: session.id,
+              path: RelativePath.make(path.relative(tree.real, session.real).replaceAll("\\", "/")),
+            }))
+          if (!fresh && moved.length === 0) return
+          yield* bus.publish(
+            Worktree.Event.Resolved,
+            { projectID: project.id, directory: tree.directory, previous: carried ?? ID.global, sessions: moved },
+            fresh
+              ? {
+                  commit: () =>
+                    db
+                      .insert(WorktreeTable)
+                      .values({ project_id: project.id, directory: tree.directory, strategy: tree.strategy })
+                      .onConflictDoNothing()
+                      .run()
+                      .pipe(Effect.orDie, Effect.asVoid),
+                }
+              : undefined,
           )
-          // One move for each ID the folder had before. The row says once that this folder is this project, but the
-          // moves do not wait for it: whatever brought the folder back to a name it had a row under (a remote removed
-          // again, trust taken back and given again, a repository made again), the sessions made under another of its
-          // names in between follow it. A move takes only the sessions in this tree: a session whose folder resolve names
-          // by another tree inside it, such as a clone of the same remote whose sessions sit under the remote's ID too, a
-          // Mercurial repository or a linked worktree of this repository, stays out of it, and the move names that tree's
-          // folder in `nested`; a linked worktree of this repository is a tree of its own, moved by its own event. No
-          // session of this tree lies inside such a folder, because `home` would have found that folder's marker first.
-          // A move is published, in one transaction with the others, only when it moves a session that no earlier move
-          // of this resolve took, which `WorktreeFollow.sessions` answers as the projector does; the first goes with a
-          // new row as well.
-          const first = {
-            projectID: item.projectID,
-            directory: item.directory,
-            previous: project.previous ?? ID.global,
-            ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
-          }
-          const moves = yield* Effect.forEach(
-            [
-              first,
-              ...(project.earlier ?? []).map((previous) => ({
-                projectID: item.projectID,
-                directory: item.directory,
-                previous,
-              })),
-            ],
-            (move) =>
-              Effect.gen(function* () {
-                const found = yield* WorktreeFollow.sessions(db, move)
-                const homes = yield* Effect.forEach(new Set(found.map((session) => session.directory)), home)
-                homes.forEach(learn)
-                // A session whose folder has no tree (the search for one failed) is this tree's, as it lies inside it.
-                const nested = [
-                  ...new Set(homes.flatMap((tree) => (tree && !same(tree.real, item.real) ? [tree.holder] : []))),
-                ]
-                const kept = nested.length === 0 ? move : { ...move, nested }
-                const taking = (nested.length === 0 ? found : yield* WorktreeFollow.sessions(db, kept)).filter(
-                  (session) => !taken.has(session.id),
-                )
-                taking.forEach((session) => taken.add(session.id))
-                return { move: kept, moves: taking.length > 0 }
-              }),
-          )
-          const [head, ...rest] = moves.filter((entry) => entry.moves || (entry === moves[0] && fresh))
-          if (!head) return
-          yield* bus.publishAll([
-            [
-              Worktree.Event.Resolved,
-              head.move,
-              head === moves[0] && fresh
-                ? {
-                    commit: () =>
-                      db
-                        .insert(WorktreeTable)
-                        .values({ project_id: item.projectID, directory: item.directory, strategy: item.strategy })
-                        .onConflictDoNothing()
-                        .run()
-                        .pipe(Effect.orDie, Effect.asVoid),
-                  }
-                : undefined,
-            ],
-            ...rest.map((entry) => [Worktree.Event.Resolved, entry.move] as const),
-          ])
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
       }
-      return project
+      return {
+        ...project,
+        previous: carried,
+        earlier: earlier.filter((id) => id !== carried && id !== ID.global),
+      }
     })
 
     const list = Effect.fn("Project.list")(function* () {
@@ -531,17 +567,16 @@ const layer = Layer.effect(
         return yield* marker(above)
       })
 
-    // The working tree that holds `directory`, by the rule `resolve` names a folder's repository by (`marker`): the folder
-    // around its `.git` or `.hg` as `directory` spells it (`holder`), that folder's real path, and for a git layout the
-    // common directory that a main checkout shares with its linked worktrees. A folder with no tree, or one the disk
-    // will not search, has none.
+    // The working tree that holds `directory`, a real path, by the rule `resolve` names a folder's repository by
+    // (`marker`): the real path of the folder around its `.git` or `.hg`, and for a git layout the common directory that a
+    // main checkout shares with its linked worktrees. A folder with no tree, or one the disk will not search, has none.
     const home = (directory: string): Effect.Effect<Home | undefined> =>
       Effect.gen(function* () {
         const found = yield* marker(directory)
         if (!found) return undefined
-        const holder = found.type === "git" ? found.holder : AbsolutePath.make(path.dirname(found.native))
+        const holder = found.type === "git" ? found.holder : path.dirname(found.native)
         const layout = found.type === "git" ? found.layout : undefined
-        return { holder, real: layout?.worktree ?? (yield* fs.resolve(holder)), common: layout?.commonDirectory }
+        return { real: layout?.worktree ?? (yield* fs.resolve(holder)), common: layout?.commonDirectory }
       })
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath) {
@@ -589,18 +624,17 @@ const layer = Layer.effect(
         // A repository that git cannot name, with no remote and no commit yet, keeps the name it has while untrusted and is
         // never put in `global`, the project that every such folder would share with its sessions and memory.
         const named = id ?? before?.id ?? ID.global
-        // The folder's sessions follow it from that name and from the row from before trust whenever git names it otherwise.
-        // This looks only at what the names are now, not at how the folder got here: a grant after a revoke, and a folder
-        // that stayed trusted while its remote went or its repository was replaced, move the same sessions. Both IDs can
-        // hold sessions: a linked worktree opened before the first grant keeps its sessions under the row from before trust
-        // while the main checkout's moved on to a row trust made. Each move takes only the sessions of this folder's own
-        // repository, so another clone that shares a remote's ID keeps its own, beside this folder or inside it. A shipped
-        // `.git/orbit` names the ID but does not drop the sessions made before trust.
+        // The folder's sessions follow it from that name and from the row from before trust whenever git names it otherwise,
+        // and `persist` adds every other ID with a stored row in a working tree of this repository (a first commit, an old
+        // remote), so a remote added, added back or replaced moves them too. Each move takes only the sessions of this
+        // folder's own repository, so another clone that shares a remote's ID keeps its own, beside this folder or inside
+        // it. A shipped `.git/orbit` names the ID but does not drop the sessions made before trust.
         // `previous` also takes the folder's memory notes along (`Location.previousProjectID`), so it is never the stored row
         // trust made (`preferred`), which names the folder while its config names no remote: it is the remote that config
         // names when git rewrites the URL, the row from before trust, or the folder's path. The stored row can be the project
         // of every clone of a remote, or of the repository that was at this path before, whose other clones still read their
-        // notes under it: only the sessions inside this folder leave it, through `earlier`.
+        // notes under it: only the sessions inside this folder leave it, through `earlier`. `persist` drops `previous` too
+        // when another repository still uses it, as another clone of a written remote does.
         const sole = [before?.remote ?? before?.pretrust ?? before?.own, before?.pretrust]
         const [moved, ...also] = yield* Effect.filter(
           [...new Set([...sole, before?.id])].filter(

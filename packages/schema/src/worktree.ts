@@ -2,8 +2,9 @@ export * as Worktree from "./worktree.js"
 
 import { Schema } from "effect"
 import { durable, ephemeral, inventory } from "./event.js"
-import { AbsolutePath, optional } from "./schema.js"
+import { AbsolutePath, RelativePath, optional } from "./schema.js"
 import { Project } from "./project.js"
+import { SessionID } from "./session-id.js"
 
 export const StrategyID = Schema.Trim.pipe(Schema.check(Schema.isNonEmpty()), Schema.brand("Worktree.StrategyID"))
 export type StrategyID = typeof StrategyID.Type
@@ -65,24 +66,31 @@ const Resolved = durable({
     directory: AbsolutePath,
     previous: Project.ID,
     adopted: optional(Schema.Array(Project.ID)),
-    // Repositories inside `directory`, such as another clone of the same remote, whose sessions stay where they are.
-    nested: optional(Schema.Array(AbsolutePath)),
+    // The sessions the resolve moved, each with its folder relative to the working tree's real path. The server decides
+    // them by the repository each session's real folder belongs to, which neither the projection nor a client can
+    // read, so both move exactly these. An event written before this field moves the sessions it names by `previous`,
+    // `global` and `adopted` whose folder lies inside `directory`.
+    sessions: optional(Schema.Array(Schema.Struct({ id: SessionID, path: RelativePath }))),
   },
 })
 
 export const Event = { Updated, Resolved, Definitions: inventory(Updated, Resolved) }
 
 export function adopt(
-  session: { readonly projectID: string; readonly directory: string; readonly workspaceID?: string },
+  session: { readonly id: string; readonly projectID: string; readonly directory: string; readonly workspaceID?: string },
   event: {
     readonly projectID: string
     readonly directory: string
     readonly previous: string
     readonly adopted?: ReadonlyArray<string>
-    readonly nested?: ReadonlyArray<string>
+    readonly sessions?: ReadonlyArray<{ readonly id: string; readonly path: string }>
   },
 ) {
   if (session.workspaceID) return
+  if (event.sessions) {
+    const moved = event.sessions.find((entry) => entry.id === session.id)
+    return moved ? { projectID: event.projectID, subpath: moved.path || undefined } : undefined
+  }
   if (
     session.projectID !== event.previous &&
     session.projectID !== Project.ID.global &&
@@ -102,16 +110,11 @@ export function adopt(
   const directory = normalize(session.directory)
   const root = normalize(event.directory)
   const windows = /^\/[a-z]:/i.test(root)
-  const fold = (value: string) => (windows ? value.toLowerCase() : value)
-  const key = fold(directory)
-  const inside = (folder: string) => {
-    const parent = fold(normalize(folder))
-    return key === parent || key.startsWith(parent + "/")
-  }
-  if (!inside(event.directory)) return
-  if (event.nested?.some(inside)) return
+  const key = windows ? directory.toLowerCase() : directory
+  const parent = windows ? root.toLowerCase() : root
+  if (key !== parent && !key.startsWith(parent + "/")) return
   return {
     projectID: event.projectID,
-    subpath: key === fold(root) ? undefined : directory.slice(root.length + 1),
+    subpath: key === parent ? undefined : directory.slice(root.length + 1),
   }
 }
