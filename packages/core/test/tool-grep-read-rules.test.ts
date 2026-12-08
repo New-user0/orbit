@@ -328,7 +328,11 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       const s = yield* runner({
         replace: [
           scripted(fetches, () =>
-            ["a.txt", "b.txt", "c.txt"].flatMap((file) => [row(file, 1, false), row(file, 2, true), row(file, 3, false)]),
+            ["a.txt", "b.txt", "c.txt"].flatMap((file) => [
+              row(file, 1, false),
+              row(file, 2, true),
+              row(file, 3, false),
+            ]),
           ),
         ],
       })
@@ -344,7 +348,9 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
     Effect.gen(function* () {
       const fetches: number[] = []
       const s = yield* runner({
-        replace: [scripted(fetches, (limit) => Array.from({ length: limit }, (_, index) => row(`f${index}.txt`, 1, true)))],
+        replace: [
+          scripted(fetches, (limit) => Array.from({ length: limit }, (_, index) => row(`f${index}.txt`, 1, true))),
+        ],
       })
       const result = yield* grepOne(s, "full", { limit: 5 })
       expect(result).toContain("offset: 5")
@@ -364,7 +370,11 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
         replace: [
           scripted(fetches, (limit) =>
             Array.from({ length: limit }, (_, index) => (index < 3 ? "denied.txt" : `f${index}.txt`)).flatMap(
-              (file, index) => [row(file, 3 * index + 1, false), row(file, 3 * index + 2, true), row(file, 3 * index + 3, false)],
+              (file, index) => [
+                row(file, 3 * index + 1, false),
+                row(file, 3 * index + 2, true),
+                row(file, 3 * index + 3, false),
+              ],
             ),
           ),
         ],
@@ -407,6 +417,63 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
         Array.from({ length: 24 }, (_, index) => checks.get(index < 8 ? `d${index}.s1` : `r${index}.txt`)),
       ).toEqual(Array.from({ length: 24 }, () => 1))
       expect([...checks.values()].every((count) => count === 1)).toBe(true)
+    }),
+  )
+
+  // Ripgrep is asked again only until a fetch has asked it for `SearchFilter.MAX_FETCH` (5,000) results or more, however
+  // full its answers are. Here every answer of Grep's content search and of Glob is full and every row is in one denied
+  // file, so each asks for 6, then twice as many up to 6,144, and returns nothing found. A fetch past that never answers,
+  // so a search that went on would end in the 30 s timeout. Mutations: drop the cap from Grep's refetch (`gather`) or
+  // from Glob's (`list`).
+  it.live("a search whose every answer is full and denied stops at the fetch cap", () =>
+    Effect.gen(function* () {
+      const grepFetches: number[] = []
+      const globFetches: number[] = []
+      const full = <A>(fetches: number[], limit: number, make: () => A) =>
+        Effect.suspend(() => {
+          fetches.push(limit)
+          return limit > 6_144 ? Effect.never : Effect.succeed(Array.from({ length: limit }, make))
+        })
+      const s = yield* runner({
+        user: { permissions: [rule("Read", "*.s1", "deny")] },
+        replace: [
+          Ripgrep.node.replace(
+            Layer.succeed(
+              Ripgrep.Service,
+              Ripgrep.Service.of({
+                find: () => Effect.succeed([]),
+                glob: (input) =>
+                  full(globFetches, input.limit, () =>
+                    FileSystem.Entry.make({ path: "d.s1" as FileSystem.Entry["path"], type: "file" }),
+                  ),
+                grep: (input) => full(grepFetches, input.limit, () => row("d.s1", 1, true)),
+                files: () => Effect.succeed([]),
+                count: () => Effect.succeed([]),
+              }),
+            ),
+          ),
+        ],
+      })
+      const before = (yield* s.requests).length
+      yield* s.push(
+        calls(
+          { id: "grep-cap", name: "Grep", input: { pattern: TOKEN, limit: 5 } },
+          { id: "glob-cap", name: "Glob", input: { pattern: "*", limit: 5 } },
+        ),
+        done("cap-done"),
+      )
+      yield* s.prompt("search")
+      const next = (yield* s.requests)[before + 1]
+      const expected = [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144]
+      expect({ grep: grepFetches, glob: globFetches }).toEqual({ grep: expected, glob: expected })
+      for (const id of ["grep-cap", "glob-cap"]) {
+        const result = resultOf(next, id) ?? ""
+        expect({ id, timedOut: /timed out|ran out of time/.test(result), denied: result.includes("d.s1") }).toEqual({
+          id,
+          timedOut: false,
+          denied: false,
+        })
+      }
     }),
   )
 })
