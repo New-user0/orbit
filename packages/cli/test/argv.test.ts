@@ -273,13 +273,31 @@ describe("print takes no value", () => {
     60_000,
   )
 
-  test.each(["json", "stream-json"])("the usage error comes in the requested output format, %s", async (format) => {
+  // Each usage error a line can give, in each format that reports a run as JSON: exactly one result line on stdout that
+  // carries the message as its error, nothing on stderr, exit 1, and the server never reached. Mutations: dropping
+  // either format from index.ts prints the text line on stderr instead; dropping `format` from the ambiguity error in
+  // argv.ts does the same for its rows.
+  test.each([
+    [["--print=x", "--output-format", "json", "hi"], "--print takes no value"],
+    [["--print=x", "--output-format", "stream-json", "hi"], "--print takes no value"],
+    [
+      ["-p", "--output-format", "json", "--trust", "false", "hi"],
+      "write --trust or --trust=false: a word after --trust is ambiguous on a print line",
+    ],
+    [
+      ["-p", "--output-format=stream-json", "--trust", "false", "hi"],
+      "write --trust or --trust=false: a word after --trust is ambiguous on a print line",
+    ],
+  ])("orb %j reports its usage error as one result line", async (argv, message) => {
     const before = reached.length
-    const result = await runOrb([...at(), "--print=x", "--output-format", format, "hi"])
-    expect(result.exitCode).toBe(1)
+    const result = await runOrb([...at(), ...argv])
     const lines = result.stdout.trim().split(/\r?\n/)
-    expect(lines).toHaveLength(1)
-    expect(JSON.stringify(JSON.parse(lines[0] ?? ""))).toContain("--print takes no value")
+    expect({ code: result.exitCode, stderr: result.stderr.trim(), lines: lines.length }).toEqual({
+      code: 1,
+      stderr: "",
+      lines: 1,
+    })
+    expect(JSON.parse(lines[0] ?? "")).toMatchObject({ type: "result", is_error: true, error: message })
     expect(reached.length - before).toBe(0)
   }, 60_000)
 
