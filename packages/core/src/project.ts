@@ -159,9 +159,8 @@ const layer = Layer.effect(
       // tree. For a part that is not there, or a name the disk refuses (one line in the log), it is the real path of the
       // deepest part that is, a link that leads nowhere followed to where it leads, with the rest of the path after it.
       const settle = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> =>
-        fs.realPath(file).pipe(
-          Effect.map((real) => ({ real: FSUtil.normalizePath(real), there: FSUtil.normalizePath(real) })),
-          Effect.catchReason("PlatformError", "NotFound", () => beyond(file, depth)),
+        fs.real(file).pipe(
+          Effect.flatMap((real) => (real === undefined ? beyond(file, depth) : Effect.succeed({ real, there: real }))),
           Effect.catch((cause) =>
             Effect.logWarning("placing a recorded folder by the nearest folder that is there", {
               folder: path.dirname(file),

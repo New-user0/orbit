@@ -1,5 +1,10 @@
 import path from "path"
+import { realpathSync } from "fs"
+import { mkdtemp, mkdir, rm, symlink } from "fs/promises"
+import { tmpdir } from "os"
 import { describe, expect, test } from "bun:test"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect, Layer } from "effect"
 import { FSUtil } from "../src/fs-util.js"
 import { xdgBase } from "../src/path.js"
 
@@ -111,4 +116,34 @@ describe("FSUtil.fullyAbsolute", () => {
       expect(xdgBase(input, platform)).toBe(expected ? input : undefined)
     })
   test("an unset XDG base folder names none", () => expect(xdgBase(undefined)).toBeUndefined())
+})
+
+// `real` answers the real path the system gives, undefined for a path that is not there, and an error for a name the
+// disk refuses (side fix round 2 of foundations-14 part 1, which places recorded session folders by it). Mutations:
+// answering undefined for every failure fails the refused-name expectation; the part-by-part `realpath` keeps a link in
+// the answer on no platform but keeps the spelled case on Windows, which fails the case expectation there.
+describe("FSUtil.real", () => {
+  test("gives the real path, undefined for a path that is not there, and an error for a name the disk refuses", async () => {
+    const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-real-")))
+    try {
+      const folder = path.join(root, "Folder")
+      await mkdir(folder)
+      await symlink(folder, path.join(root, "link"), "junction")
+      const answer = async (file: string) => {
+        const result = await Effect.runPromise(
+          FSUtil.Service.use((fs) => fs.real(file)).pipe(
+            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
+            Effect.result,
+          ),
+        )
+        return result._tag === "Success" ? result.success : "error"
+      }
+      expect(await answer(path.join(root, "link"))).toBe(folder)
+      expect(await answer(path.join(root, "missing", "deeper"))).toBeUndefined()
+      expect(await answer(path.join(root, "a".repeat(40_000)))).toBe("error")
+      if (process.platform === "win32") expect(await answer(folder.toUpperCase())).toBe(folder)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
