@@ -113,23 +113,21 @@ const layer = Layer.effect(
     // could not. So however a root came to keep a mode its Location refuses (a move into it, a policy change not
     // delivered yet, leaving plan), it never runs wider than that Location allows; the revocation pass below then
     // records the move. A move changes only the moved session's Location, so a child can ask from the folder its root
-    // has left: the root's folder decides. When that folder's services cannot start, the mode is unknown (undefined).
+    // has left: the root's folder decides. The policy and that folder's config entries it read come back with the mode,
+    // so a read of the state lists the modes from the same folder as the mode in force (class 3). When that folder's
+    // services cannot start, the mode is unknown (undefined).
     const deciding = Effect.fnUntraced(function* (row: Row) {
       const decide = Effect.gen(function* () {
         const activation = yield* Plugin.Service
         const selection = yield* Agent.Service
         const settings = yield* Config.Service
         yield* activation.awaitActivation
-        if ((yield* selection.select(row.agent ?? undefined)).id === PlanMode.agent)
-          return { plan: true, mode: "plan" as const }
+        const plan = (yield* selection.select(row.agent ?? undefined)).id === PlanMode.agent
+        const read = { policy: policy.current(), entries: yield* settings.entries() }
+        if (plan) return { plan: true, mode: "plan" as const, read }
         const kept = yield* stored(row)
-        const refused = PermissionMode.availability(kept, {
-          process: host,
-          policy: policy.current(),
-          entries: yield* settings.entries(),
-          allowBypass: true,
-        })
-        return { plan: false, mode: refused === undefined ? kept : "default" }
+        const refused = PermissionMode.availability(kept, { process: host, ...read, allowBypass: true })
+        return { plan: false, mode: refused === undefined ? kept : "default", read }
       })
       const ref = LocationServiceMap.canonical(
         Location.Ref.make({
@@ -163,13 +161,13 @@ const layer = Layer.effect(
     // Whether a top-level row runs as the plan agent, and its mode in force. Every reader of a root's mode (resolve,
     // state, and select's no-op check) takes it from here. When the root's Location cannot decide, the row reads as what
     // it records itself, never wider than default: plan when its own agent is plan, the kept mode when that is narrower
-    // (dont-ask), and default for a kept accept-edits, auto or bypass.
+    // (dont-ask), and default for a kept accept-edits, auto or bypass. Its folder's read is then unknown too.
     const inForce = Effect.fnUntraced(function* (row: Row) {
       const decided = yield* deciding(row)
       if (decided !== undefined) return decided
-      if (row.agent === PlanMode.agent) return { plan: true, mode: "plan" as const }
+      if (row.agent === PlanMode.agent) return { plan: true, mode: "plan" as const, read: undefined }
       const kept = yield* stored(row)
-      return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const) }
+      return { plan: false, mode: width[kept] < width.default ? kept : ("default" as const), read: undefined }
     })
 
     // A chain that the walk gives up on (`SessionRoot.of`) was not written by Orbit and reads as default.
@@ -180,8 +178,9 @@ const layer = Layer.effect(
         find,
         Config.experimental(yield* config.entries(), "subagent_depth") ?? 1,
       )
-      const mode: Permission.Mode = walked.ended ? (yield* inForce(walked.last)).mode : "default"
-      return { root: walked.last, mode, chain: walked.chain }
+      const decided = walked.ended ? yield* inForce(walked.last) : undefined
+      const mode: Permission.Mode = decided?.mode ?? "default"
+      return { root: walked.last, mode, chain: walked.chain, read: decided?.read }
     })
 
     // A change of policy reaches this Location as `config.updated` (a managed settings reload publishes it too). Each
@@ -386,11 +385,13 @@ const layer = Layer.effect(
       state: Effect.fn("PermissionMode.state")(function* (sessionID) {
         const walked = yield* walk(sessionID)
         const notice = PermissionMode.notice(walked.root.id)
-        // Decided as a selection of the root would decide each mode now.
+        // Decided as a selection of the root would decide each mode now, with the policy and config the root's folder read
+        // for its mode in force, so a child in a folder its root has left lists what a set on the root accepts. Only when
+        // that folder could not decide (its services did not start, or the walk gave up on the chain) is this Location's
+        // read used.
         const inputs = {
           process: host,
-          policy: policy.current(),
-          entries: yield* config.entries(),
+          ...(walked.read ?? { policy: policy.current(), entries: yield* config.entries() }),
           allowBypass: walked.root.allow_bypass === true,
         }
         const decided = PermissionMode.ring.map((mode) => ({ mode, refused: PermissionMode.availability(mode, inputs) }))

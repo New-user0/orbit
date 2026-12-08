@@ -157,6 +157,73 @@ test("get lists the modes a set would accept now and why the others are refused"
   })
 })
 
+// Row 26, class 3: a child reads its root's state, and the root's folder decides all of it, the list as well as the mode,
+// as it decides a set on the root. A move changes only the moved session's folder, so a child made before its root moved
+// away asks from the folder the root left. Here the root, given bypass, moves into a repository whose orbit.json turns
+// bypass off; the child stays in the server's repository, which does not. Mutation: list the modes with the config of the
+// Location that asks (the child lists bypass as available while a set on the root is refused as `managed`). Control
+// (class 14): root and child in one folder list the same modes, and bypass is available and selected. The plan rows
+// select plan on the root first, so the root's folder decides its mode by its agent: the list still comes from there
+// (mutation: return no read with a plan root's mode, and the moved plan row lists bypass as available).
+for (const moved of [true, false])
+  for (const plan of [false, true])
+    test(`get lists the modes a set would accept now and why the others are refused: a child lists its root's folder's (${moved ? "root moved away" : "control, one folder"}${plan ? ", root in plan" : ""})`, async () => {
+      await withServer({}, {}, async (server) => {
+        const other = path.join(server.root, "other")
+        await fs.mkdir(other)
+        const init = Bun.spawn(["git", "init", "--quiet", other], { stdout: "ignore", stderr: "ignore" })
+        expect(await init.exited).toBe(0)
+        await Bun.write(
+          path.join(other, "orbit.json"),
+          JSON.stringify({
+            experimental: { policies: [{ action: "permission.mode", resource: "bypass", effect: "deny" }] },
+          }),
+        )
+        const feed = await server.feed()
+        const root = await createSession(server, { allow_bypass: true })
+        const child = await createSession(server, { parentID: root })
+        if (plan) expect((await selectMode(server, root, { mode: "plan" })).status).toBe(200)
+        if (moved) {
+          expect((await server.request("POST", `/api/session/${root}/move`, { directory: other })).status).toBe(204)
+          await feed.until(
+            (events) => events.some((event) => event.type === "session.moved" && event.data.sessionID === root),
+            "the root's move",
+          )
+        }
+        // The fixture: the child stays in the server's repository, and the root is where the row puts it.
+        const placed = async (sessionID: string) =>
+          (await server.request("GET", `/api/session/${sessionID}`)).body.data as unknown as {
+            location: { directory: string }
+          }
+        expect(path.basename((await placed(child)).location.directory)).toBe("repo")
+        expect(path.basename((await placed(root)).location.directory)).toBe(moved ? "other" : "repo")
+
+        const ofRoot = (await modeOf(server, root)).body.data
+        const ofChild = (await modeOf(server, child)).body.data
+        expect(ofChild).toMatchObject({ mode: plan ? "plan" : "default", root, allow_bypass: true })
+        expect({ available: ofChild?.available, unavailable: ofChild?.unavailable }).toEqual({
+          available: ofRoot?.available,
+          unavailable: ofRoot?.unavailable,
+        })
+        const set = await selectMode(server, root, { mode: "bypass" })
+        if (!moved) {
+          expect(ofChild?.available).toContain("bypass")
+          expect(set.status).toBe(200)
+          expect((await modeOf(server, child)).body.data).toMatchObject({ mode: "bypass", root })
+          return
+        }
+        expect(ofChild?.available).not.toContain("bypass")
+        expect(ofChild?.unavailable).toContainEqual({
+          mode: "bypass",
+          reason: "managed",
+          message: expect.stringMatching(/^The bypass permission mode is turned off by /),
+        })
+        // What the list says is what a set on the root decides.
+        expect(set.status).toBe(403)
+        expect(set.body).toMatchObject({ _tag: "PermissionModeForbiddenError", mode: "bypass", reason: "managed" })
+      })
+    })
+
 // Class 7, spec 2a.1 step 1: every field of the set is decoded before anything is read. Mutation: decode any one of them
 // as a plain string or any value, and its row reaches the service (an event, a 409, or a 200).
 const undecodable: ReadonlyArray<{ readonly name: string; readonly payload: Record<string, unknown> }> = [
@@ -628,22 +695,67 @@ test("a set during a pending ask re-checks it once", async () => {
   })
 })
 
-test("two sets in flight end in one order", async () => {
-  await withServer({}, {}, async (server) => {
-    const feed = await server.feed()
-    const sessionID = await createSession(server)
-    // Both are sent in the same tick, so they reach the selection lock together.
-    const answers = await Promise.all([
-      selectMode(server, sessionID, { mode: "accept-edits" }),
-      selectMode(server, sessionID, { mode: "dont-ask" }),
-    ])
-    expect(answers.map((answer) => answer.status)).toEqual([200, 200])
-    await feed.until(() => feed.modes(sessionID).length >= 2, "both selections")
-    const order = feed.modes(sessionID).map((event) => event.data.mode)
-    expect(order.toSorted()).toEqual(["accept-edits", "dont-ask"])
-    expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: order.at(-1) })
+// T11, forced timing: the first set is held inside the selection lock, at its check (`holdNextCheck`: after its read of
+// the policy and before its decision), and the second is released into the service against it (`holdingReads` holds it
+// just before the service's select, outside the lock, until the first is held). The second must wait for the first: it
+// neither answers nor publishes while the first is held, and once the first is released the two events arrive in the
+// order the lock took them. The restore row sends two restores carrying the same `expected` the same way: the first is
+// held at its read of the mode `expected` is compared with, so the second can only read it once the first has committed,
+// and exactly one restore is applied; the other gets 409. Mutation: run a selection outside
+// `PermissionMode.locks.withLock` (both rows: the second set answers while the first is held, and the second restore is
+// applied too). The wait for an answer that must not come is bounded, so only the mutation depends on its length.
+const restores = [false, true] as const
+for (const restore of restores)
+  test(`two sets in flight end in one order${restore ? ": two restores with the same expected, one applies" : ""}`, async () => {
+    const holds: Array<ReadHold> = []
+    await withServer({}, { replace: holdingReads(holds) }, async (server) => {
+      const feed = await server.feed()
+      const sessionID = await createSession(server)
+      const barrier = await createSession(server)
+      if (restore) expect((await selectMode(server, sessionID, { mode: "accept-edits" })).status).toBe(200)
+      // Starts the Location's services, so that nothing but the first set reads the policy while its check is armed.
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({
+        mode: restore ? "accept-edits" : "default",
+      })
+      const before = (await noModeEvent(server, feed, sessionID, barrier)).length
+      const [first, second] = restore
+        ? [
+            { mode: "default", expected: "accept-edits" },
+            { mode: "dont-ask", expected: "accept-edits" },
+          ]
+        : [{ mode: "accept-edits" }, { mode: "dont-ask" }]
+
+      const check = server.holdNextCheck()
+      const firstAnswer = selectMode(server, sessionID, first)
+      await check.reached
+      // The held check is the first selection's own, made under the session's selection lock.
+      expect([...PermissionMode.selecting].some((id) => id === sessionID)).toBe(true)
+      const entering = { sessionID, at: "select" as const, reached: deferred(), release: deferred() }
+      holds.push(entering)
+      const secondAnswer = selectMode(server, sessionID, second)
+      await Effect.runPromise(Deferred.await(entering.reached))
+      open(entering.release)
+      const early = await Promise.race([secondAnswer.then(() => "answered"), Bun.sleep(1_000).then(() => "waiting")])
+      expect(early).toBe("waiting")
+      expect(feed.modes(sessionID)).toHaveLength(before)
+
+      check.release()
+      const answers = await Promise.all([firstAnswer, secondAnswer])
+      if (!restore) {
+        expect(answers.map((answer) => answer.status)).toEqual([200, 200])
+        await feed.until(() => feed.modes(sessionID).length >= before + 2, "both selections")
+        expect(feed.modes(sessionID).map((event) => event.data.mode)).toEqual(["accept-edits", "dont-ask"])
+        expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "dont-ask" })
+        return
+      }
+      expect(answers.map((answer) => answer.status)).toEqual([200, 409])
+      expect(answers[1]?.body).toMatchObject({ _tag: "ConflictError" })
+      expect(
+        (await noModeEvent(server, feed, sessionID, barrier)).slice(before).map((event) => event.data.mode),
+      ).toEqual(["default"])
+      expect((await modeOf(server, sessionID)).body.data).toMatchObject({ mode: "default" })
+    })
   })
-})
 
 test("expected guards a restore", async () => {
   await withServer({}, {}, async (server) => {
