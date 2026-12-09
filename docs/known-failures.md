@@ -556,10 +556,13 @@ this section was taken on 1.4.2.
   close their output end their status lines when they fail too. The two `standalone.test.ts` 'ends without waiting'
   rows keep their 5 s bound and now time only the stop: from when the server is ready, or from when the 300 ms timeout
   interrupts its start. An awaited 6 s in the close path fails both (6.1 s). `runner-stall-policy.test.ts` pins each row
-  to its limit, the deadlines inside the rows and the formula, and fails a status-line row that runs a real command and
-  sleeps or sets a timer for a fixed number of milliseconds (`wait`, `Bun.sleep`, `setTimeout`), `EXIT_WINDOW` being
-  the one named exception. Not covered: a stall longer than 23 s, such as those of 4 December; and rows in other files
-  that start a program under the 5 s default limit, which stay exposed to a stall like these.
+  to its limit, the deadlines inside the rows and the formula. It also fails a status-line row that runs a real command
+  and sleeps or sets a timer (`wait`, `Bun.sleep`, `Bun.sleepSync`, `setTimeout`, `setInterval`, with a callback nested
+  up to two levels of brackets) for milliseconds written in the row as a number or arithmetic on numbers (`8_500`,
+  `2 * 1000`, `1e3`). It does not catch a delay passed through a name: `EXIT_WINDOW` is one, and a named constant such
+  as `const SETTLE = 8_500; await wait(SETTLE)` would pass too. Not covered: a stall longer than 23 s, such as those of
+  4 December; and rows in other files that start a program under the 5 s default limit, which stay exposed to a stall
+  like these.
 
 ## runner-c-busy
 

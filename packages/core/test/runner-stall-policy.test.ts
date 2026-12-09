@@ -4,9 +4,9 @@ import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from 
 
 // The rows that start a process or a server under a fixed limit, and met a stall of a Windows runner's C: disk or share
 // a file with one that did, take their package's measured limit (fixture/runner-stall.ts). Each row here is pinned to
-// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. No
-// status-line row that runs a real command sleeps a fixed time or ends its work on a fixed timer
-// (docs/known-failures.md, server-load-timeouts).
+// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. A
+// status-line row that runs a real command fails here when it sleeps or sets a timer for a number of milliseconds
+// written in the row (docs/known-failures.md, server-load-timeouts).
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
@@ -66,10 +66,14 @@ const rows = [
   })),
 ]
 
-// A delay of a fixed number of milliseconds, in the source with its spaces taken out: a sleep (`await wait(8_500)`,
-// `await Bun.sleep(8_500)`) or a timer (`setTimeout(dispose, 9_000)`, `setTimeout(resolve, 1_200)`). The one delay a
-// row that waits may still take is the named `EXIT_WINDOW`, after the marker that shows the command reached its step.
-const FIXED = /(?:wait|Bun\.sleep)\(\d[\d_]*\)|setTimeout\([^)]*,\d[\d_]*\)/g
+// A delay whose milliseconds are written in the row as a number or arithmetic on numbers, in the source with its spaces
+// taken out: a sleep (`await wait(8_500)`, `wait(2 * 1000)`, `wait(1e3)`, `Bun.sleep(8_500)`, `Bun.sleepSync(1000)`)
+// or a timer whose callback nests up to two levels of brackets (`setTimeout(dispose, 9_000)`,
+// `setTimeout(() => resolve(undefined), 8_500)`, `setInterval(() => { x = 1 }, 9_000)`). It does not catch a delay
+// passed through a name: the rows' `EXIT_WINDOW`, the 500 ms watch after the marker that shows the command reached its
+// step, is one, and a named constant such as `const SETTLE = 8_500; await wait(SETTLE)` would pass too.
+const FIXED =
+  /(?:wait|Bun\.sleep(?:Sync)?)\([\d_.*+e]+\)|set(?:Timeout|Interval)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,[\d_.*+e]+\)/g
 
 test("each package's stall limit is twice the measured stall and its slowest row's normal time, rounded up to 5 s", () => {
   const limit = (slowest: number) => Math.ceil((2 * (runnerStall.seconds + slowest)) / 5) * 5_000
