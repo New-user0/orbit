@@ -8,12 +8,14 @@ import { ToolNames } from "../tool/names.js"
 import { Gitignore } from "./gitignore.js"
 
 // Native `Read(…)` and `Edit(…)` rules (permissions-3a). A pattern follows the rules of a `.gitignore` file, as the
-// `ignore` library reads them with its default options, so case is ignored on every platform; `Gitignore` runs what the
-// library makes of a pattern in bounded time. Where a pattern is anchored depends on how it starts, after a leading `!`:
-// `//` is the filesystem root (on Windows `//c/x` is `C:\x`), `~/` is the home folder, `/` is the folder of the document
-// the rule came from, and anything else is the session folder, where a name with no slash in it matches at any depth. A
-// subject outside the anchor's folder never matches. A `!` rule takes back what the earlier rules of its list with the
-// same action, effect and anchor matched, as a later `!` line of one `.gitignore` file does.
+// `ignore` library reads them with its default options, so case is ignored on every platform; `Gitignore` writes the
+// library's expression for a pattern and runs it in bounded time. Where a pattern is anchored depends on how it starts,
+// after a leading `!`: `//` is the filesystem root, `~/` is the home folder, `/` is the folder of the document the rule
+// came from, and anything else is the session folder, where a name with no slash in it matches at any depth. On Windows
+// `//c/` is the root of the drive, and what follows it is a pattern from there, as the reference reads it: `//c/.env`
+// names a `.env` at any depth of the drive, and `//c//x` the one `C:\x`. A subject outside the anchor's folder never
+// matches. A `!` rule takes back what the earlier rules of its list with the same action, effect and anchor matched, as a
+// later `!` line of one `.gitignore` file does.
 
 /** The folders of the Location a request is decided in, which the anchors of a native path rule stand for. */
 export interface Folders {
@@ -27,42 +29,46 @@ export interface Folders {
 /** The longest pattern a native path rule may have, in characters. A longer one matches nothing. */
 export const LENGTH = 1_024
 
-type Anchor = "root" | "home" | "origin" | "session"
+type Anchor = "root" | "drive" | "home" | "origin" | "session"
 
 interface Compiled {
   readonly anchor: Anchor
+  /** For a `drive` anchor, the drive's letter in lower case. */
+  readonly drive?: string
   readonly pattern: Gitignore.Pattern
 }
 
 /**
  * A native rule's pattern compiled: its anchor and the automaton for the path below that anchor. Nothing for a pattern
- * longer than `LENGTH` and for one that is no rule (a comment), which match nothing. Each pattern is compiled once while
- * the table holds it.
+ * longer than `LENGTH` and for one that is no rule (a comment), which match nothing. The compiled form is kept with the
+ * rule itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists
+ * hold together (class 7).
  */
 export function compile(rule: Permission.Rule): Compiled | undefined {
-  const pattern = rule.resource
-  if (compiled.has(pattern)) return compiled.get(pattern)
-  const result = build(pattern)
-  // A table that fills is emptied, so what many patterns can hold is bounded.
-  if (compiled.size >= COMPILED) compiled.clear()
-  compiled.set(pattern, result)
+  const known = compiled.get(rule)
+  if (known !== undefined) return known ?? undefined
+  const result = build(rule.resource)
+  compiled.set(rule, result ?? null)
   return result
 }
 
-const COMPILED = 4_096
-const compiled = new Map<string, Compiled | undefined>()
+const compiled = new WeakMap<Permission.Rule, Compiled | null>()
 
 function build(pattern: string): Compiled | undefined {
   if (pattern.length > LENGTH) return undefined
   const negative = pattern.startsWith("!")
   const rest = negative ? pattern.slice(1) : pattern
-  const [anchor, body]: readonly [Anchor, string] = rest.startsWith("//")
-    ? ["root", rest.slice(1)]
-    : rest.startsWith("~/")
-      ? ["home", rest.slice(1)]
-      : rest.startsWith("/")
-        ? ["origin", rest]
-        : ["session", rest.startsWith("./") ? rest.slice(2) : rest]
+  const drive = process.platform === "win32" ? /^\/\/([a-z])\//i.exec(rest) : null
+  const [anchor, body]: readonly [Anchor, string] =
+    drive !== null
+      ? ["drive", rest.slice(4)]
+      : rest.startsWith("//")
+        ? ["root", rest.slice(1)]
+        : rest.startsWith("~/")
+          ? ["home", rest.slice(1)]
+          : rest.startsWith("/")
+            ? ["origin", rest]
+            : ["session", rest.startsWith("./") ? rest.slice(2) : rest]
   // A folder pattern already covers what is below it, so a trailing `/**` goes, unless nothing is before it.
   const text = body
     .replace(/(?<=.)\/\*\*$/, "")
@@ -70,7 +76,8 @@ function build(pattern: string): Compiled | undefined {
     // character no file name holds, and `matches` writes each `?` of a path as that character.
     .replace(/(?<!\\)((?:\\\\)*)\\\?/g, `$1${QUESTION}`)
   const result = Gitignore.compile(`${negative ? "!" : ""}${text}`)
-  return result === undefined ? undefined : { anchor, pattern: result }
+  if (result === undefined) return undefined
+  return drive === null ? { anchor, pattern: result } : { anchor, drive: drive[1]!.toLowerCase(), pattern: result }
 }
 
 // What a literal `?` is written as on both sides of a match: NUL, which no file name on any platform holds.
@@ -100,26 +107,48 @@ export function matches(
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
   const taken = new Map<string, Taken>()
+  // Where each anchor stands and what a subject is below it, worked out once per check rather than once per rule.
+  const roots = new Map<string, string>()
+  const places = new Map<string, string | undefined>()
+  const anchorOf = (rule: Permission.Rule, own: Compiled) => {
+    if (own.anchor !== "origin") return own.anchor === "drive" ? `drive\0${own.drive}` : own.anchor
+    if (folders === undefined) return "origin"
+    const document = `${rule.origin?.source}\0${rule.origin?.scope}\0${rule.origin?.document}`
+    const known = roots.get(document)
+    if (known !== undefined) return known
+    const root = `origin\0${rootOf(rule.origin, folders)}`
+    roots.set(document, root)
+    return root
+  }
+  const below = (anchor: string, subject: string) => {
+    const key = `${anchor}\0${subject}`
+    if (places.has(key)) return places.get(key)
+    const inside = relative(anchor, subject, folders)?.replaceAll("?", QUESTION)
+    const place = inside !== undefined && ignore.isPathValid(inside) ? inside : undefined
+    places.set(key, place)
+    return place
+  }
   return (index: number, subject: string) => {
     const rule = rules[index]!
     // A `!` rule matches nothing itself, so it is compiled only once a rule before it matches.
     if (rule.resource.startsWith("!")) return false
     const own = compile(rule)
     if (own === undefined) return false
-    const below = relative(own.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
-    if (below === undefined || !ignore.isPathValid(below)) return false
-    const hits = Gitignore.hits(own.pattern, below)
+    const anchor = anchorOf(rule, own)
+    const place = below(anchor, subject)
+    if (place === undefined) return false
+    const hits = Gitignore.hits(own.pattern, place)
     if (!hits.includes(true)) return false
-    made.takers ??= takersOf(rules, folders)
-    const group = `${rule.effect}\0${groupOf(rule, own.anchor, folders)}`
+    made.takers ??= takersOf(rules, anchorOf)
+    const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchor}`
     const takers = made.takers.get(group) ?? []
-    const key = `${group}\0${below}`
+    const key = `${group}\0${place}`
     const state = taken.get(key) ?? { from: takers.length, after: [] }
     taken.set(key, state)
     const levels = takenFrom(
       takers,
       state,
-      below,
+      place,
       takers.findIndex((taker) => taker.index > index),
     )
     // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the
@@ -153,30 +182,25 @@ function takenFrom(takers: ReadonlyArray<Taker>, state: Taken, below: string, fi
   return state.after[first]
 }
 
-// The native `!` path rules of a list, in its order, by the effect and group (`groupOf`) whose matches they take back.
-function takersOf(rules: ReadonlyArray<Permission.Rule>, folders: Folders | undefined) {
+// The native `!` path rules of a list, in its order, by the effect, action and anchor whose matches they take back: the
+// rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for and a `//c/` one by its drive.
+function takersOf(
+  rules: ReadonlyArray<Permission.Rule>,
+  anchorOf: (rule: Permission.Rule, own: Compiled) => string,
+) {
   const found = rules.flatMap((rule, index) => {
     if (rule.origin?.syntax !== "native") return []
     const taker = compile(rule)
     if (taker?.pattern.negative !== true) return []
-    return [{ index, pattern: taker.pattern, group: `${rule.effect}\0${groupOf(rule, taker.anchor, folders)}` }]
+    const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchorOf(rule, taker)}`
+    return [{ index, pattern: taker.pattern, group }]
   })
   return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>
 }
 
-// The rules one `.gitignore` file would hold together: one action and one anchor, a `/x` one by the folder it stands for.
-function groupOf(rule: Permission.Rule, anchor: Anchor, folders: Folders | undefined) {
-  const root = anchor === "origin" && folders !== undefined ? rootOf(rule.origin, folders) : anchor
-  return `${ToolNames.canonical(rule.action)}\0${root}`
-}
-
-// The subject from the anchor's folder, with `/` between its parts, or nothing when it is not below that folder.
-function relative(
-  anchor: Anchor,
-  origin: Permission.Origin | undefined,
-  subject: string,
-  folders: Folders | undefined,
-) {
+// The subject from the anchor's folder (`anchorOf` in `list`), with `/` between its parts, or nothing when it is not
+// below that folder.
+function relative(anchor: string, subject: string, folders: Folders | undefined) {
   const place = path.isAbsolute(subject)
     ? path.resolve(subject)
     : folders === undefined
@@ -184,8 +208,16 @@ function relative(
       : path.resolve(folders.directory, subject)
   if (place === undefined) return undefined
   if (anchor === "root") return posix(place).slice(1)
-  if (folders === undefined) return undefined
-  const root = anchor === "home" ? folders.home : anchor === "origin" ? rootOf(origin, folders) : folders.directory
+  const root = anchor.startsWith("drive\0")
+    ? `${anchor.slice(6)}:\\`
+    : folders === undefined || anchor === "origin"
+      ? undefined
+      : anchor === "home"
+        ? folders.home
+        : anchor === "session"
+          ? folders.directory
+          : anchor.slice(7)
+  if (root === undefined) return undefined
   // The platform's own `relative`, which ignores case on Windows. What is not below the root (empty, `..` first, or
   // another drive) the caller's `isPathValid` refuses.
   const inside = path.relative(root, place)
@@ -237,13 +269,21 @@ function posix(place: string) {
 /**
  * A `//` pattern that matches the absolute path `place` and nothing else: every character the matcher reads as more than
  * itself is escaped, and every whitespace character is written as a class of itself. A `!` or `#` is a name anywhere but
- * at the start of a pattern, which this one never is. A folder is saved as the result followed by `/**`.
+ * at the start of a pattern, which this one never is. A folder is saved as the result followed by `/**`. Lint reads
+ * the result as the reference reads a saved rule, so a name with a `*` mid-name (`a\*b`) is dropped, and its save asks
+ * again.
  */
 export function exact(place: string) {
-  const parts = posix(path.resolve(place)).split("/").slice(1)
   // The library drops whitespace (any `\s`: a tab, a no-break space, a byte order mark) that ends a pattern, and reads a
   // backslash before whitespace as a space, so `\` cannot escape it; in a class it is itself.
-  return `//${parts.map((part) => part.replace(/[\\*?[\]]/g, "\\$&").replace(/\s/g, "[$&]")).join("/")}`
+  const parts = posix(path.resolve(place))
+    .split("/")
+    .slice(1)
+    .map((part) => part.replace(/[\\*?[\]]/g, "\\$&").replace(/\s/g, "[$&]"))
+  // On Windows one part after `//c/` is a name at any depth of the drive, so a place at the top of a drive is written
+  // from the drive's root: `//c//x`.
+  if (process.platform === "win32" && parts.length === 2 && parts[1] !== "") return `//${parts[0]}//${parts[1]}`
+  return `//${parts.join("/")}`
 }
 
 /** What is wrong with a native path rule, said in words a person can act on. */
@@ -281,7 +321,8 @@ export function lint(rule: Permission.Rule): Problem[] {
   if (pattern === "") return [{ kind: "empty", message: "the pattern is empty, so it would match nothing" }]
   if (pattern.length > LENGTH)
     return [{ kind: "length", message: `the pattern is longer than ${LENGTH} characters, so it would match nothing` }]
-  const drive = /^([A-Za-z]):[\\/]/.exec(pattern)
+  // A drive path matches nothing, after an anchor or a `!` too (`//C:/x`, `/C:/x`, `!C:/x`).
+  const drive = /^(!?)(?:\/\/?|\.\/)?([A-Za-z]):[\\/]/.exec(pattern)
   const found = [
     ...(pattern.includes(":*")
       ? [{ kind: "colon" as const, message: "`:*` belongs to command rules; a path pattern cannot hold it" }]
@@ -302,7 +343,7 @@ export function lint(rule: Permission.Rule): Problem[] {
       ? [
           {
             kind: "drive" as const,
-            message: `a drive path matches nothing; write //${drive[1]!.toLowerCase()}/${pattern.slice(3).replaceAll("\\", "/")}`,
+            message: `a drive path matches nothing; write ${drive[1]}//${drive[2]!.toLowerCase()}/${pattern.slice(drive[0].length).replaceAll("\\", "/")}`,
           },
         ]
       : // What is left once each escape is taken out: a backslash there separates folders, which the matcher reads as an escape.
@@ -320,22 +361,9 @@ export function lint(rule: Permission.Rule): Problem[] {
   ]
 }
 
-// Whether the pattern's `*`s sit only where a path pattern does not take one: it holds a `*`, and none of its `*`s is at
-// either end, in `**`, after `/` or before `.`. One `*` in such a place keeps the whole pattern, so `docs/*draft*v2` and
-// `**/a*b` are kept and `a*b` is not. An escaped `*` is a name.
+// Whether the pattern's `*`s sit only where a path pattern does not take one, as the reference decides it on the text as
+// written, with no notion of an escape: it holds a `*`, and the text neither starts nor ends with one nor holds `**`,
+// `/*`, `*.` or `*)`. So `docs/*draft*v2`, `**/a*b` and `a\**b` are kept, and `a*b`, `a\*b` and `a/\*b` are not.
 function misplaced(pattern: string) {
-  const chars = [...pattern.replace(/\\./g, "__")]
-  const stars = chars.flatMap((char, index) => (char === "*" ? [index] : []))
-  return (
-    stars.length > 0 &&
-    !stars.some(
-      (index) =>
-        index === 0 ||
-        index === chars.length - 1 ||
-        chars[index - 1] === "*" ||
-        chars[index + 1] === "*" ||
-        chars[index - 1] === "/" ||
-        chars[index + 1] === ".",
-    )
-  )
+  return pattern.includes("*") && !/^\*|\*$|\*\*|\/\*|\*\.|\*\)/.test(pattern)
 }
