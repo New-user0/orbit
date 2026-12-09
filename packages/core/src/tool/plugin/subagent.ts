@@ -11,6 +11,7 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { PlanMode } from "../../plan-mode.js"
 import { Session } from "../../session.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -76,6 +77,7 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
   const config = yield* Config.Service
   const permission = yield* Permission.Service
   const models = yield* Model.Service
+  const runnerModels = yield* SessionRunnerModel.Service
 
   const resolveModel = Effect.fn("SubagentTool.resolveModel")(function* (input: string) {
     const ref = yield* Effect.try({
@@ -166,10 +168,51 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
         },
       })
       .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
-    return { parent, agent }
+    // A child that names no model of its own runs on the model the parent's turn is on: the turn's fallback once it has
+    // switched, unless that fallback no longer resolves. The runner then returns the parent's turn to the Session's
+    // model, so the child takes that one too. The check is the runner's own resolution, and the warning names no model,
+    // since a model ID comes from config. It is an effect the caller runs only for a child that inherits, so a call that
+    // names a model, or whose agent does, neither reads the turn nor warns about a model it does not run on.
+    const inherited = sessions.turnFallback(parent.id).pipe(
+      Effect.mapError((error) => new ToolFailure({ message: `Could not read the turn of ${parent.id}`, error })),
+      Effect.flatMap((fallback) =>
+        fallback === undefined
+          ? Effect.succeed(parent.model)
+          : runnerModels.resolve({ ...parent, model: fallback }, models.available).pipe(
+              Effect.as(fallback),
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "the turn's fallback model no longer resolves, so a subagent runs on the session's",
+                ).pipe(
+                  Effect.annotateLogs({ sessionID: parent.id, messageID: context.messageID }),
+                  Effect.as(parent.model),
+                ),
+              ),
+            ),
+      ),
+    )
+    return { parent, agent, inherited }
   })
 
-  return { resolveModel, admit }
+  /**
+   * The model a continued child that inherits moves to: `inherited`, the model the parent's turn is on, as for a new
+   * child. A parent that names no model runs on the Location's default, which a child can only be given by its ref, so a
+   * child on another model moves to the ref the default resolves to. Undefined leaves the child where it is: it follows
+   * the default already, or the default does not resolve, which fails the parent's own turn as well.
+   */
+  const inheritedBy = Effect.fn("SubagentTool.inheritedBy")(function* (
+    parent: SessionSchema.Info,
+    child: SessionSchema.Info,
+    inherited: Model.Ref | undefined,
+  ) {
+    if (inherited !== undefined || child.model === undefined) return inherited
+    return yield* runnerModels.resolve(parent, models.available).pipe(
+      Effect.map((resolved) => resolved.ref),
+      Effect.orElseSucceed(() => undefined),
+    )
+  })
+
+  return { resolveModel, admit, inheritedBy }
 })
 
 export const Plugin = {
@@ -193,8 +236,6 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const { parent, agent } = yield* spawn.admit(context, input.agent)
-
               const existing =
                 input.sessionID === undefined
                   ? undefined
@@ -210,12 +251,40 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A child still running, by its job or its execution, takes the prompt into the turn it is in, on its own
+              // agent and model. Admission checks the agent the call names, so a call that names another agent is
+              // refused before anything is checked, asked or queued: the prompt reaches only an agent admission checked.
+              // An idle child is switched to the named agent below, so its new run is on the admitted agent too.
+              const running =
+                existing !== undefined &&
+                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+              if (running) {
+                const own = (yield* agents.select(existing.agent)).id
+                if (own !== input.agent) {
+                  const reason = `Session ${existing.id} is still running as agent ${own}, so it cannot be continued as agent ${input.agent}. Continue it as ${own}, or wait until it finishes.`
+                  return yield* new ToolFailure({
+                    message: reason,
+                    error: new Permission.BlockedError({ rules: [], permission: name, resources: [input.agent, own], reason }),
+                  })
+                }
+              }
+              const { parent, agent, inherited } = yield* spawn.admit(context, input.agent)
               const override = input.model === undefined ? undefined : yield* spawn.resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
-              if (existing !== undefined) {
+              // A child whose agent names no model inherits again when a continuation starts a new run of it, as a new
+              // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
+              // only for the turn that switched. A child that moves to such an agent keeps the model its previous agent
+              // gave it. A running child keeps its model whatever the call names: the prompt only joins its turn.
+              if (existing !== undefined && !running) {
                 const switched = existing.agent !== agent.id
-                const model = override ?? (switched ? agent.model : undefined)
+                const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
+                const model =
+                  override ??
+                  (switched ? agent.model : undefined) ??
+                  (agent.model === undefined && given === undefined
+                    ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
+                    : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
                   model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
@@ -226,7 +295,6 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
               const child =
                 existing ??
                 (yield* sessions
@@ -234,7 +302,7 @@ export const Plugin = {
                     parentID: context.sessionID,
                     title: input.description,
                     agent: Agent.ID.make(input.agent),
-                    model,
+                    model: override ?? agent.model ?? (yield* inherited),
                   })
                   .pipe(
                     Effect.mapError(

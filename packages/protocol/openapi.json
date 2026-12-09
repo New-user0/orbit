@@ -22474,6 +22474,9 @@
           },
           "recent": {
             "type": "string"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
           }
         },
         "required": ["type", "id", "time", "status", "reason", "summary", "recent"],

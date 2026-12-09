@@ -765,6 +765,7 @@ export namespace Compaction {
       reason: Schema.Literals(["auto", "manual"]),
       recent: Schema.String,
       inputID: SessionMessage.ID.pipe(optional),
+      model: SessionMessage.CompactionRunning.fields.model,
     },
   })
   export type Started = typeof Started.Type

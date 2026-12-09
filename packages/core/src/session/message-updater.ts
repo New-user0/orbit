@@ -464,6 +464,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             reason: event.data.reason,
             summary: "",
             recent: event.data.recent ?? "",
+            model: event.data.model,
             time: { created },
           }),
         ),

@@ -39,6 +39,7 @@ import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { llmClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
+import type { SessionRunnerModel } from "./model.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
 import { SessionMessageBudget } from "./message-budget.js"
@@ -139,7 +140,7 @@ const layer = Layer.effect(
     const estimate = (loaded: SessionContext.Loaded) =>
       SessionCompaction.estimateContext(loaded, reminders.minimal, toolOutput.root)
     const steps = yield* SessionStep.make
-    // Title generation starts once input is visible and must not delay model execution.
+    // Title generation starts once promoted input passes the first limit check, and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     const drain = Effect.fn("SessionRunner.drain")(function* (input: Parameters<Interface["drain"]>[0]) {
@@ -148,6 +149,22 @@ const layer = Layer.effect(
       let continuing = input.continuation !== undefined
       let step = input.continuation?.step ?? 1
       let entering = true
+      // The model a manual compaction delivered now runs on. One that joins the turn runs on the model the turn is on,
+      // its fallback included: one at a boundary of a turn that goes on, and a steered one delivered after the turn's
+      // last response, before the idle marker, where a steer behind it joins that turn too. A queued one delivered after
+      // the turn's last response begins the next turn, so it runs on the Session's model, as that turn will; after an
+      // idle marker the turn holds no fallback. It is resolved before the Started event, which records it, so a restart
+      // that cuts the compaction off prices it at this model whatever the turn or the Session names by then.
+      const compactionModel = (item: { readonly delivery: "steer" | "queue" }) =>
+        Effect.gen(function* () {
+          const session = yield* store.get(sessionID)
+          if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+          return yield* onTurnModel(
+            session,
+            continuing || item.delivery === "steer" ? yield* SessionTurn.current(db, sessionID) : undefined,
+            context.resolveModel,
+          )
+        })
       // Failed automatic compactions in the running turn. In memory only: a restart tries again, which fails safe.
       const breaker = { failures: 0 }
       const promotable = input.promotable ?? "input"
@@ -193,35 +210,75 @@ const layer = Layer.effect(
                 return DrainResult.Reloaded({ force, continuation: continuing ? { step } : undefined })
               }
               // Location entry and idle boundaries allow queued controls, not necessarily queued prompts.
-              const pending = yield* SessionInbox.serialized(
+              const takes = entering || !continuing ? "input" : "steer"
+              const next = yield* SessionInbox.serialized(
                 sessionID,
                 Effect.gen(function* () {
-                  const next = yield* SessionInbox.nextPromotable(
-                    db,
-                    sessionID,
-                    entering || !continuing ? "input" : "steer",
-                  )
+                  const item = yield* SessionInbox.nextPromotable(db, sessionID, takes)
+                  if (item?.type !== "move") return item
                   // A compaction or move is a person's request, so it settles a staged revert before it is delivered.
-                  if (next?.type === "compaction" || next?.type === "move")
-                    yield* SessionInbox.settleRevert(db, bus, sessionID)
-                  if (next?.type === "compaction")
-                    yield* bus.publishAll([
-                      [SessionEvent.InboxDelivered, { sessionID, inboxID: next.id }],
-                      [SessionEvent.Compaction.Started, { sessionID, reason: "manual", recent: "", inputID: next.id }],
-                    ])
-                  if (next?.type === "move")
-                    yield* restore(
-                      Effect.gen(function* () {
-                        yield* modelTransport.close(sessionID)
-                        yield* bus.publishAll([
-                          [SessionEvent.InboxDelivered, { sessionID, inboxID: next.id }],
-                          [SessionEvent.Moved, { sessionID, ...next.payload }],
-                        ])
-                      }),
-                    )
-                  return next
+                  yield* SessionInbox.settleRevert(db, bus, sessionID)
+                  yield* restore(
+                    Effect.gen(function* () {
+                      yield* modelTransport.close(sessionID)
+                      yield* bus.publishAll([
+                        [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
+                        [SessionEvent.Moved, { sessionID, ...item.payload }],
+                      ])
+                    }),
+                  )
+                  return item
                 }),
               )
+              // A compaction's model is resolved before its Started event, which records it. Resolving can wait on a
+              // credential refresh, a provider package install or the model catalog, so it runs interruptibly and
+              // outside the inbox lock. The boundary then takes the item again: the model depends only on its delivery,
+              // so a compaction that replaced it with other instructions takes that model, while a cancel or a move
+              // between steer and queue meanwhile leaves the boundary to decide again. An interrupt while it resolves
+              // cancels the compaction, as it would once the compaction runs.
+              const pending =
+                next?.type === "compaction"
+                  ? yield* Effect.gen(function* () {
+                      const model = yield* restore(compactionModel(next)).pipe(Effect.exit)
+                      const cancelled = Exit.isFailure(model) && Cause.hasInterruptsOnly(model.cause)
+                      const delivered = yield* SessionInbox.serialized(
+                        sessionID,
+                        Effect.gen(function* () {
+                          const item = yield* SessionInbox.nextPromotable(db, sessionID, takes)
+                          if (item?.type !== "compaction" || item.delivery !== next.delivery) return undefined
+                          yield* SessionInbox.settleRevert(db, bus, sessionID)
+                          // A model that does not resolve records none, and the compaction fails with its error as it runs.
+                          yield* bus.publishAll([
+                            [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
+                            cancelled
+                              ? [
+                                  SessionEvent.Compaction.Failed,
+                                  {
+                                    sessionID,
+                                    reason: "manual",
+                                    inputID: item.id,
+                                    error: { type: "aborted", message: "Compaction cancelled" },
+                                  },
+                                ]
+                              : [
+                                  SessionEvent.Compaction.Started,
+                                  {
+                                    sessionID,
+                                    reason: "manual",
+                                    recent: "",
+                                    inputID: item.id,
+                                    model: Exit.isSuccess(model) ? model.value.ref : undefined,
+                                  },
+                                ],
+                          ])
+                          return { ...item, model }
+                        }),
+                      )
+                      if (cancelled) return yield* Effect.failCause(model.cause)
+                      return delivered
+                    })
+                  : next
+              if (next && !pending) continue
               if (!continuing && pending?.delivery !== "steer") {
                 entering = true
                 step = 1
@@ -234,7 +291,7 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session)
+                    const model = yield* pending.model
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(
                       db,
@@ -297,10 +354,6 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  if (promoted.delivered > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
-                    yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
-                      onlyIfMissing: true,
-                    })
                   // Only the person's new input refills the allowance. A notice steered into the turn (a finished
                   // subagent or background job, a client's synthetic message) keeps the running count, so background
                   // work cannot give an agent more steps than it was configured with. A notice that waited while the
@@ -309,7 +362,9 @@ const layer = Layer.effect(
                   return {
                     _tag: "Ready" as const,
                     selection: selected,
-                    context: yield* loadSelected(selected, (yield* SessionTurn.current(db, sessionID)).fallback),
+                    context: yield* loadSelected(selected, yield* SessionTurn.current(db, sessionID)),
+                    title:
+                      promoted.delivered > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session),
                   }
                 }),
               )
@@ -322,7 +377,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const stopped = yield* runStep(next.context, next.selection, step, breaker)
+        const stopped = yield* runStep(next.context, next.selection, step, breaker, next.title)
         // A turn that stops at the agent's step allowance never reaches the turn-end checks, so it is checked here.
         if (stopped === "limited") yield* requireOutput(sessionID, yield* SessionTurn.current(db, sessionID))
         continuing = stopped === "continue" || (stopped === "ended" && (yield* endTurn(sessionID)))
@@ -473,9 +528,39 @@ const layer = Layer.effect(
       return { _tag: "Resumed" as const }
     })
 
-    // The turn's fallback model, once a notice has named one, replaces the Session's model for every load.
-    const loadSelected = (selected: SessionContext.Selection, fallback: Model.Ref | undefined) =>
-      context.load(fallback ? { ...selected, session: { ...selected.session, model: fallback } } : selected)
+    const loadSelected = (selected: SessionContext.Selection, current: SessionTurn.Current) =>
+      onTurnModel(selected.session, current, (session) => context.load({ ...selected, session }))
+
+    // Fallback notices whose model stopped resolving, so each is logged once and not at every load of its turn.
+    const lostFallbacks = new Set<SessionMessage.ID>()
+    /**
+     * Runs `use` on the Session as its turn sees it: the turn's fallback model, once a notice has named one, replaces the
+     * Session's model. A fallback that no longer resolves (its provider or model went away after the switch) returns the
+     * turn to the Session's model, as a new prompt would, so the step goes on instead of failing. The warning names the
+     * Session and the notice and no model, since a model ID comes from config.
+     */
+    const onTurnModel = <A>(
+      session: SessionSchema.Info,
+      current: SessionTurn.Current | undefined,
+      use: (session: SessionSchema.Info) => Effect.Effect<A, SessionRunnerModel.Error>,
+    ) => {
+      const fallback = current?.fallback
+      if (!fallback) return use(session)
+      return use({ ...session, model: fallback }).pipe(
+        Effect.catch(() =>
+          Effect.gen(function* () {
+            const notice = current.fallbackNotice
+            if (notice && !lostFallbacks.has(notice)) {
+              lostFallbacks.add(notice)
+              yield* Effect.logWarning("the turn's fallback model no longer resolves, so it goes on with the session's").pipe(
+                Effect.annotateLogs({ sessionID: session.id, messageID: notice }),
+              )
+            }
+            return yield* use(session)
+          }),
+        ),
+      )
+    }
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
@@ -483,8 +568,11 @@ const layer = Layer.effect(
       firstSelection: SessionContext.Selection,
       step: number,
       breaker: { failures: number },
+      titleDue: boolean,
     ) {
       const sessionID = first.session.id
+      // Whether input this step's boundary promoted still waits for the Session's title.
+      let untitled = titleDue
       let assistantMessageID = SessionMessage.ID.create()
       let retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let overloads = 0
@@ -509,7 +597,8 @@ const layer = Layer.effect(
         current: SessionTurn.Current,
       ) {
         overloads = outcome.overloaded ? overloads + 1 : 0
-        if (overloads < FALLBACK_AFTER_OVERLOADS || current.fallback) return false
+        // A subagent has no fallback of its own: it keeps retrying the model it runs on, which its parent's turn chose.
+        if (overloads < FALLBACK_AFTER_OVERLOADS || current.fallback || loaded.session.parentID) return false
         const fallback = yield* context.resolveFallback(loaded.session, current.options?.fallbackModel)
         if (!fallback) return false
         yield* bus.publish(SessionEvent.Synthetic, {
@@ -530,7 +619,7 @@ const layer = Layer.effect(
           initial ??
           (yield* Effect.gen(function* () {
             selection = yield* prepareContext(sessionID)
-            return yield* loadSelected(selection, current.fallback)
+            return yield* loadSelected(selection, current)
           }))
         initial = undefined
         // Before automatic compaction, so its estimate measures the wrappers the request will carry. A result that carries
@@ -544,7 +633,7 @@ const layer = Layer.effect(
               Config.latest(yield* config.entries(), "tool_output")?.max_message_chars ?? ToolOutput.MAX_MESSAGE_CHARS,
           })
         )
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
         if (compacted) {
           compacted = false
           yield* report(before, estimate(before), true, breaker)
@@ -552,9 +641,14 @@ const layer = Layer.effect(
         // Before compaction, so no compaction or request starts once the turn is over a limit it set.
         const limit = yield* turnLimit(sessionID, current.options)
         if (limit) return yield* new StepFailedError({ error: limit })
+        // Only once the check lets the turn's first request go, so nothing at all is sent for a turn it refuses.
+        if (untitled) {
+          untitled = false
+          yield* FiberMap.run(titles, sessionID, title.generate(sessionID), { onlyIfMissing: true })
+        }
         // A restart's notice, once the check lets the recovered turn go on, so that this request carries it.
         if (yield* continueAfterRestart(sessionID, current.boundary))
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
         const output = yield* outputFor(before, current)
         // Old tool results go before the automatic check, so the check measures what the request will carry and a
         // clearing that frees enough spares the compaction. Only a main session clears (a subagent's work is short and
@@ -573,7 +667,7 @@ const layer = Layer.effect(
             pressure: breaker.failures < SessionContextWindow.BREAKER_LIMIT && compaction.due(before),
           }))
         ) {
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
           yield* report(before, estimate(before), true, breaker)
         }
         if (!autoChecked) {
@@ -608,7 +702,7 @@ const layer = Layer.effect(
         if (!collected) {
           collected = true
           if (yield* reminders.collect({ loaded: before, step }))
-            loaded = yield* loadSelected(selection, current.fallback)
+            loaded = yield* loadSelected(selection, current)
         }
         // With automatic compaction off, only the person compacts, so a request that cannot fit is refused here.
         const window = compaction.thresholds(loaded)
@@ -786,7 +880,7 @@ const layer = Layer.effect(
       breaker: { readonly failures: number },
     ) {
       const selected = yield* context.select(sessionID)
-      const loaded = yield* loadSelected(selected, (yield* SessionTurn.current(db, sessionID)).fallback)
+      const loaded = yield* loadSelected(selected, yield* SessionTurn.current(db, sessionID))
       yield* report(loaded, estimate(loaded), true, breaker)
     }, (effect, sessionID) =>
       effect.pipe(
@@ -806,11 +900,15 @@ const layer = Layer.effect(
       // completed checkpoint, and settle newest first to match event projection.
       // A compaction's spend is recorded when its call reports usage, so a call the death cut off recorded nothing,
       // though it was probably billed, and it carried the whole context. A running row after the latest idle marker
-      // records the estimate of its request: the size of the stored history it covered, priced at the Session's model,
-      // at the fixed tier when that no longer resolves. It is sized on the Session's model, or on its latest response's
-      // when the Session names none; with no model at all nothing can be sized or sent, so it fails with no spend and a
-      // log line. A row before the marker or behind a completed checkpoint belongs to an ended busy period, so it fails
-      // with no spend.
+      // records the estimate of its request: the size of the stored history it covered, priced at the model its Started
+      // event recorded it ran on. That is a fact history cannot give back later, since a person's model switch after the
+      // row changes what the turn and the Session name. A row recorded before that field is priced, with a log line, at
+      // the model found as its drain found it (onTurnModel): the turn's fallback when a fallback notice switched the
+      // turn and the fallback still resolves, otherwise the Session's model as it stood when the row started (a
+      // person's switch after the row names that one as its previous model). A model that no longer resolves is priced
+      // at the fixed tier. The row is sized on its model, or on the latest response's when the Session names none; with
+      // no model at all nothing can be sized or sent, so it fails with no spend and a log line. A row before the marker
+      // or behind a completed checkpoint belongs to an ended busy period, so it fails with no spend.
       const rows = yield* db
         .select()
         .from(SessionMessageTable)
@@ -830,15 +928,35 @@ const layer = Layer.effect(
       if (!session) return
       const messages = yield* store.context(sessionID)
       const busy = messages.findLastIndex((message) => message.type === "idle") + 1
-      const resolved = yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined))
-      const model =
-        resolved?.ref ??
-        session.model ??
-        messages.findLast((message): message is SessionMessage.Assistant => message.type === "assistant")?.model
+      // Only a row after the latest idle marker records spend, and only the turn since that marker can hold a fallback.
+      const current = yield* SessionTurn.current(db, sessionID)
+      const responded = messages.findLast(
+        (message): message is SessionMessage.Assistant => message.type === "assistant",
+      )?.model
       for (const row of rows) {
         const message = yield* SessionHistory.decodeMessageRow(row)
         if (message.type !== "compaction") continue
         const index = messages.findIndex((item) => item.id === message.id)
+        const recorded = message.status === "running" ? message.model : undefined
+        const switched = messages
+          .slice(index + 1)
+          .find((item): item is SessionMessage.ModelSelected => item.type === "model-switched")
+        const owner = recorded
+          ? { ...session, model: recorded }
+          : switched
+            ? { ...session, model: switched.previous }
+            : session
+        if (index >= busy && !recorded)
+          yield* Effect.logWarning(
+            "a compaction cut off by a restart recorded no model, so it is priced at the model its history names",
+          ).pipe(Effect.annotateLogs({ sessionID, compactionID: message.id }))
+        const resolved =
+          index >= busy
+            ? yield* onTurnModel(owner, recorded ? undefined : current, context.resolveModel).pipe(
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined
+        const model = resolved?.ref ?? owner.model ?? responded
         const spent =
           index >= busy && model
             ? SessionUsage.estimate(resolved?.cost ?? SessionUsage.FIXED_TIER, {
