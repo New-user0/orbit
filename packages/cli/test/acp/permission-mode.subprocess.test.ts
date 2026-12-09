@@ -64,6 +64,45 @@ describe("acp permission mode option", () => {
     expect(currentValue(updated, "mode")).toBe("plan")
   }, 60_000)
 
+  // Rows the build adds. Plan is the plan agent, so the server's change shows as the agent's event: the option is read
+  // again on it and pushed. Mutation: read the mode again only on the mode's own event (no update arrives).
+  test("choosing plan pushes the permission option in plan", async () => {
+    await using fixture = await createAcpFixture()
+    const acp = fixture.spawn()
+    await initialize(acp)
+    const session = await newSession(acp, fixture.home)
+    expectOk(
+      await acp.request<SetSessionConfigOptionResponse>("session/set_config_option", {
+        sessionId: session.sessionId,
+        configId: "permission_mode",
+        value: "plan",
+      }),
+    )
+    await acp.waitForNotification<SessionNotification>(
+      "session/update",
+      (params) =>
+        params.sessionId === session.sessionId &&
+        params.update.sessionUpdate === "config_option_update" &&
+        params.update.configOptions.some((option) => option.id === "permission_mode" && option.currentValue === "plan"),
+    )
+  }, 60_000)
+
+  // A value that is not a permission mode is refused before the server is asked. Mutation: send it on (the server's
+  // decode error comes back instead).
+  test("a value that is not a permission mode is refused", async () => {
+    await using fixture = await createAcpFixture()
+    const acp = fixture.spawn()
+    await initialize(acp)
+    const session = await newSession(acp, fixture.home)
+    const answer = await acp.request<SetSessionConfigOptionResponse>("session/set_config_option", {
+      sessionId: session.sessionId,
+      configId: "permission_mode",
+      value: "everything",
+    })
+    expect(answer.result).toBeUndefined()
+    expect(answer.error?.message).toContain("mode not found: everything")
+  }, 60_000)
+
   // Control (class 14): a mode the session may use is selected, and the option follows the server's event.
   test("control: choosing accept-edits succeeds and the option updates on the event", async () => {
     await using fixture = await createAcpFixture()

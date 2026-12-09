@@ -205,7 +205,6 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
     "text",
     'no caller: nothing in the CLI calls createTimelineHost (this file, "createTimelineHost has no caller")',
   ],
-  ["util/managed-bypass.ts", "notice", "Orbit: one of the notices of this file"],
 ]
 
 // The callees that write to a terminal, as `member` names them: the streams' own `write`, every `console` method,

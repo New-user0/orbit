@@ -6,6 +6,9 @@ import { readStdin } from "./util/io"
 import { createMiniHost, INTERACTIVE_INPUT_ERROR, usingInteractiveStdin } from "./mini-host"
 import { parseSessionTargetModel, resolveSessionTarget, type SessionTargetPreparation } from "./session-target"
 import { Env } from "./env"
+import type { Requested } from "./permission-flags"
+import { selectLaunchMode } from "./permission-launch"
+import { printModeNotice } from "./util/managed-bypass"
 
 export type MiniCommandInput = {
   server: {
@@ -21,6 +24,8 @@ export type MiniCommandInput = {
   replay?: boolean
   replayLimit?: number
   demo?: boolean
+  /** The permission modes the launch's flags ask for (`requested` in permission-flags.ts). */
+  mode?: Requested
   tuiConfig?: MiniFrontendInput["tuiConfig"]
   config?: MiniFrontendInput["config"]
   paths: { home: string; state: string; log: string }
@@ -44,6 +49,8 @@ export async function runMini(input: MiniCommandInput) {
       const requested = parseModel(input.model)
       const model = requested ? { providerID: requested.providerID, modelID: requested.id } : undefined
       const prepare = prepareTarget(input.agent)
+      // The launch's mode flags apply to the first session Mini creates or opens, and to no later one.
+      const launch = { mode: input.mode }
       const resolveTarget = async (initial: OrbitClient, signal: AbortSignal) => {
         const resolved = await resolveMiniTarget({
           sdk: initial,
@@ -61,11 +68,25 @@ export async function runMini(input: MiniCommandInput) {
               environment,
               prepare,
               signal,
-            }).catch((error) => {
-              if (error instanceof Error && error.message === "Session not found")
-                throw new MiniInputError(error.message)
-              throw error
-            }),
+              mode: launch.mode ? { requested: launch.mode, notice: (text) => printModeNotice(text) } : undefined,
+            })
+              .then(async (target) => {
+                if (launch.mode && target.resume)
+                  await selectLaunchMode({
+                    client,
+                    sessionID: target.session.id,
+                    requested: launch.mode,
+                    current: () => client.session.permissionMode.get({ sessionID: target.session.id }),
+                    notice: (text) => printModeNotice(text),
+                  })
+                launch.mode = undefined
+                return target
+              })
+              .catch((error) => {
+                if (error instanceof Error && error.message === "Session not found")
+                  throw new MiniInputError(error.message)
+                throw error
+              }),
         })
         const target = resolved.value
         return {

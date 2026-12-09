@@ -1,0 +1,128 @@
+import {
+  isConflictError,
+  isPermissionModeForbiddenError,
+  isPermissionModeUnavailableError,
+  type OrbitClient,
+  type PermissionModeState,
+} from "@orbit/client/promise"
+import { progress } from "@orbit/flow/plain"
+import type { Permission } from "@orbit/schema/permission"
+import { EOL } from "node:os"
+import type { Requested } from "./permission-flags"
+import { errorMessage } from "./util/error"
+
+/** What `--auto` prints once per launch until it selects auto mode. */
+export const AUTO_NOTICE =
+  "--auto skips every permission prompt for now, the same as --dangerously-skip-permissions. A later release makes it select auto mode, which asks a classifier first."
+
+/**
+ * What a launch prints when the server refuses its bypass candidate because policy turns bypass off: the launch goes on
+ * in the next candidate, or, with none left, in the mode the session would have had without the flag.
+ */
+export function managedNotice(next: Permission.Mode | undefined) {
+  return `This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So --auto, --yolo and --dangerously-skip-permissions are ignored and this run ${next === undefined ? "keeps asking" : `starts in the ${next} permission mode`}.`
+}
+
+/**
+ * Tries each candidate in order with `attempt` and answers with the first one the server accepts. Only a policy refusal
+ * of bypass moves on to the next candidate, after `notice`; when none is left, `attempt` runs once without a mode. Every
+ * other failure is thrown as it came, so a refusal carries the server's own reason and a launch never runs in a mode
+ * wider than it asked for.
+ */
+export async function firstAccepted<A>(
+  candidates: ReadonlyArray<Permission.Mode>,
+  attempt: (mode: Permission.Mode | undefined) => Promise<A>,
+  notice: (text: string) => void,
+): Promise<{ readonly value: A; readonly mode: Permission.Mode | undefined }> {
+  const [mode, ...rest] = candidates
+  if (mode === undefined) return { value: await attempt(undefined), mode }
+  const outcome = await attempt(mode).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  )
+  if ("value" in outcome) return { value: outcome.value, mode }
+  if (mode !== "bypass" || !isPermissionModeForbiddenError(outcome.error) || outcome.error.reason !== "managed")
+    throw outcome.error
+  notice(managedNotice(rest[0]))
+  return firstAccepted(rest, attempt, notice)
+}
+
+/**
+ * Applies a launch's request to a session that exists, with `scope: "run"` for a run that puts the mode back when it
+ * ends. Answers with the mode it selected, or undefined when it selected none. A request that only makes bypass
+ * available selects the mode the session is in. A refusal is thrown with the server's reason; any other failure, such as
+ * an older server without the mode routes, means the mode cannot be confirmed, and the launch stops.
+ */
+export async function selectLaunchMode(input: {
+  readonly client: OrbitClient
+  readonly sessionID: string
+  readonly requested: Requested
+  readonly scope?: "run"
+  readonly current: () => Promise<PermissionModeState>
+  readonly notice: (text: string) => void
+}) {
+  const selected = await firstAccepted(
+    input.requested.candidates,
+    async (mode) => {
+      const target = mode ?? (input.requested.allowBypass ? (await input.current()).mode : undefined)
+      if (target === undefined) return undefined
+      await input.client.session.permissionMode.set({
+        sessionID: input.sessionID,
+        mode: target,
+        ...(input.requested.allowBypass ? { allow_bypass: true } : {}),
+        ...(input.scope ? { scope: input.scope } : {}),
+      })
+      return target
+    },
+    input.notice,
+  ).catch((error: unknown) => {
+    throw confirmable(error)
+  })
+  return selected.value
+}
+
+/** Reads the session's permission state, failing with the line a launch stops with when it cannot. */
+export const readMode = (client: OrbitClient, sessionID: string) =>
+  client.session.permissionMode.get({ sessionID }).catch((error: unknown) => {
+    throw confirmable(error)
+  })
+
+/**
+ * After a run on a session that exists: puts back the mode and bypass availability the session had before the run, unless
+ * it already has them (the server undid the run's selection first). The restore names the mode the run selected, so a
+ * selection another client made during the run is left alone, with one line that says so.
+ */
+export async function restoreMode(input: {
+  readonly client: OrbitClient
+  readonly sessionID: string
+  readonly before: PermissionModeState
+  readonly selected: Permission.Mode
+}) {
+  const now = await input.client.session.permissionMode.get({ sessionID: input.sessionID }).catch(() => undefined)
+  if (now?.mode === input.before.mode && now.allow_bypass === input.before.allow_bypass) return
+  const failed = await input.client.session.permissionMode
+    .set({
+      sessionID: input.sessionID,
+      mode: input.before.mode,
+      allow_bypass: input.before.allow_bypass,
+      expected: input.selected,
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+  if (failed === undefined) return
+  process.stderr.write(
+    (isConflictError(failed)
+      ? "Another client changed the permission mode of this session during the run, so the run left it as that client set it."
+      : `Could not put back the permission mode this session had before the run: ${progress(errorMessage(failed))}`) +
+      EOL,
+  )
+}
+
+// A refusal keeps the server's reason. Anything else (a route an older server does not have, a failed request) is a mode
+// the launch cannot confirm.
+function confirmable(error: unknown) {
+  if (isPermissionModeForbiddenError(error) || isPermissionModeUnavailableError(error)) return error
+  return new Error(`Cannot confirm the permission mode this launch asks for: ${errorMessage(error)}`)
+}

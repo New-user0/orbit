@@ -523,7 +523,6 @@ async function run(input: {
     jsonSchema: input.jsonSchema,
     envelope: input.envelope,
     turn: input.options,
-    auto: false,
     attached: input.attached ?? false,
     compatibility: input.compatibility,
     renderTool: input.renderTool ?? (() => Promise.resolve()),

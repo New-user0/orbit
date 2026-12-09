@@ -8,7 +8,8 @@ import { ServerConnection } from "../../services/server-connection"
 import { errorMessage } from "../../util/error"
 import { findResumeSession, latestSessionOf } from "../../session-target"
 import { ConfigOverlay } from "../../config-overlay"
-import { bypassDecision, printBypassNotice } from "../../util/managed-bypass"
+import type { Permission } from "@orbit/schema/permission"
+import { requested } from "../../permission-flags"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 import { trustRefusal } from "../../util/trust"
 import { directory } from "./flow/execute"
@@ -55,9 +56,11 @@ type HeadlessInput = {
   readonly fallbackModel: Option.Option<string>
   readonly toolLabels: boolean
   readonly promptSuggestions: boolean
+  readonly permissionMode: Option.Option<Permission.Mode>
   readonly auto: boolean
   readonly yolo: boolean
   readonly dangerouslySkipPermissions: boolean
+  readonly allowDangerouslySkipPermissions: boolean
   readonly rewindFiles: Option.Option<string>
   /** Stop in any untrusted folder, even one that holds nothing back (`orb -p`). */
   readonly strict?: boolean
@@ -179,13 +182,6 @@ export function headlessInput(input: HeadlessInput) {
         messageID: rewind,
         report: (message, sessionID) => reportRunError({ format, envelope }, message, sessionID),
       })
-    // Before the first prompt, and in the format that was asked for, like the trust refusal above.
-    const bypass = yield* bypassDecision(
-      client,
-      directory(),
-      input.auto || input.yolo || input.dangerouslySkipPermissions,
-    )
-    printBypassNotice(bypass.notice, format, envelope)
     const mcpOnly = yield* mcpConfigRefusal(client, directory(), applied.named)
     if (mcpOnly !== undefined) return reportRunError({ format, envelope }, mcpOnly)
     yield* Effect.promise(() =>
@@ -215,7 +211,8 @@ export function headlessInput(input: HeadlessInput) {
         fallbackModel: Option.getOrUndefined(input.fallbackModel),
         labels: input.toolLabels,
         suggestions: input.promptSuggestions,
-        auto: bypass.auto,
+        // The server decides which of these it accepts, after the folder's trust was settled above.
+        mode: requested(input),
       }),
     )
   })

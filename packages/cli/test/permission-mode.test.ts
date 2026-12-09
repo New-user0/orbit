@@ -906,3 +906,232 @@ for (const flags of [["--permission-mode", "accept-edits"], []])
     if (state === undefined) throw new Error(`orb mini asked no model. Screen:\n${screen.join("").slice(-4000)}`)
     expect(state).toMatchObject({ mode: flags.length ? "accept-edits" : "default" })
   })
+
+// Rows the build adds beside the spec's, one for each path of the doors that no row above takes, so that each line that
+// decides behaviour has a test that fails when it breaks.
+
+// The interface applies a launch's mode in clients-ux-20; until then these two flags stop it before it connects, rather
+// than be ignored. Mutation: drop the check (the interface starts and the flag means nothing).
+for (const flags of [["--permission-mode", "plan"], ["--allow-dangerously-skip-permissions"]])
+  test(`orb ${flags[0]} stops the interface until the interface applies the mode`, async () => {
+    await using t = await launch()
+    const done = await t.run(flags)
+    expect(done.code).toBe(1)
+    expect(linesOf(done.stderr, /not applied by the interactive interface yet/)).toHaveLength(1)
+    expect(t.seen).toEqual([])
+  })
+
+// A selection the server refuses on a session that exists is reported with the server's reason, as a create's is, and
+// nothing runs. Mutation: read every failure of the selection as "cannot confirm" (the reason is lost).
+test("orb -p -r X --permission-mode auto is refused with the server's reason, and X keeps its mode", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const done = await t.run(["-p", "-r", sessionID, "--permission-mode", "auto", "say ok"])
+  expect(done.code).toBe(1)
+  expect(linesOf(done.stderr, /auto permission mode cannot be used yet/)).toHaveLength(1)
+  expect(t.prompts()).toEqual([])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
+
+// `--allow-dangerously-skip-permissions` alone on a session that exists keeps its mode and makes bypass available for
+// the run; the run puts that back too. Mutation: select nothing when no mode is named (no selection is sent).
+test("orb -p -r X --allow-dangerously-skip-permissions makes bypass available for the run only", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const done = await t.run(["-p", "-r", sessionID, "--allow-dangerously-skip-permissions", "say ok"])
+  expect(done.code).toBe(0)
+  expect(t.selections(sessionID).map((selection) => selection.body)).toContainEqual(
+    expect.objectContaining({ mode: "default", allow_bypass: true, scope: "run" }),
+  )
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default", allow_bypass: false })
+})
+
+// A fork is a new session: it gets the flag's mode for good, and the session it came from keeps its own. Mutation: give
+// the fork's selection `scope: "run"` (the server undoes it when the run's work ends).
+test("orb -p -r X --fork --permission-mode accept-edits leaves the fork in accept-edits and X in default", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const done = await t.run(["-p", "-r", sessionID, "--fork", "--permission-mode", "accept-edits", "say ok"])
+  expect(done.code).toBe(0)
+  const forks = t.seen.filter((request) => request.method === "POST" && request.path.endsWith(`/${sessionID}/fork`))
+  expect(forks).toHaveLength(1)
+  const fork = String(forks[0]!.answer?.data?.id)
+  expect(t.selections(fork).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
+  expect(await modeNow(t, fork)).toMatchObject({ mode: "accept-edits" })
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
+
+// A restore the server fails is said in one line, and the run still ends as it would have. The input ends before any
+// prompt, so no busy period follows and only the run's restore could put X back. Mutation: drop the line.
+test("a restore that fails says so in one line", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t, "accept-edits")
+  t.stub((request) =>
+    request.path === `/api/session/${sessionID}/permission-mode` && request.body?.expected !== undefined
+      ? Response.json({ message: "down" }, { status: 503 })
+      : undefined,
+  )
+  const run = t.start(
+    [
+      "-p",
+      "-r",
+      sessionID,
+      "--permission-mode",
+      "plan",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+    ],
+    { stdin: true },
+  )
+  await run.until((line) => line.type === "init")
+  await run.end()
+  const done = await run.finish()
+  expect(done.code).toBe(0)
+  expect(linesOf(done.stderr, /Could not put back the permission mode/)).toHaveLength(1)
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "plan" })
+})
+
+// SIGTERM ends the process without the run's own end, so the run puts X back before it exits. Bun cannot send a signal
+// to a child on Windows, so this row runs on Linux. Mutation: drop the SIGTERM listener (X stays in plan).
+test.skipIf(process.platform === "win32")("SIGTERM puts X back before the run exits", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t, "accept-edits")
+  const run = t.start(
+    [
+      "-p",
+      "-r",
+      sessionID,
+      "--permission-mode",
+      "plan",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+    ],
+    { stdin: true },
+  )
+  await run.until((line) => line.type === "init")
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "plan" })
+  ;(await run.child).kill("SIGTERM")
+  const done = await run.finish()
+  expect(done.code).toBe(143)
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "accept-edits" })
+})
+
+// A stream-json input run prints a selection made during the run as a `permission_mode` line, as a run with one prompt
+// does (T13). Mutation: drop the line in the stream driver.
+test("a stream-json input run prints a permission_mode line for a selection during the run", async () => {
+  await using t = await launch()
+  const gate = Promise.withResolvers<void>()
+  t.script.steps.push(held(gate.promise, TestLLM.text("Done here.", "text-held")))
+  const run = t.start(
+    ["-p", "--permission-mode", "accept-edits", "--input-format", "stream-json", "--output-format", "stream-json"],
+    { stdin: true },
+  )
+  const init = await run.until((line) => line.type === "init")
+  expect(init.permission_mode).toBe("accept-edits")
+  await run.send({ type: "user", text: "work" })
+  await run.during(t.script.stepped(1))
+  expect((await selectMode(t.server, t.created(), { mode: "dont-ask" })).status).toBe(200)
+  const line = await run.until((each) => each.type === "permission_mode")
+  expect(line).toMatchObject({ mode: "dont-ask", timestamp: expect.any(Number) })
+  gate.resolve()
+  await run.until((each) => each.type === "result")
+  await run.end()
+  expect((await run.finish()).code).toBe(0)
+})
+
+// The notice of a configured mode that could not start belongs to the run that made the session: a later run on it says
+// nothing. Mutation: print the notice for a session that exists too.
+test("T17 row: a run on the session afterwards does not print the notice again", async () => {
+  await using t = await launch({ user: { permission_mode: "bypass" }, managed: { disable_bypass_permissions: true } })
+  const first = await t.run(["-p", "say ok"])
+  expect(linesOf(first.stderr, /so the session started in default/)).toHaveLength(1)
+  const sessionID = t.created()
+  expect((await modeNow(t, sessionID))?.notice).toContain("so the session started in default")
+  const again = await t.run(["-p", "-r", sessionID, "say ok"])
+  expect(again.code).toBe(0)
+  expect(linesOf(again.stderr, /so the session started in default/)).toEqual([])
+})
+
+// `orb loop` prints the launch's notices once, with its first run; the later runs select the mode again and say nothing.
+// Mutation: print them with every run (two notices).
+test("orb loop --auto prints its notice once over two runs", async () => {
+  await using t = await launch()
+  const done = await t.run(["loop", "10s", "say ok", "--times", "2", "--auto"])
+  expect(done.code).toBe(0)
+  expect(t.prompts()).toHaveLength(2)
+  expect(linesOf(done.stderr, AUTO_NOTICE)).toHaveLength(1)
+})
+
+// T10 row: Mini opening a session that exists selects the flag's mode on it, and keeps it (an interactive launch does not
+// put the mode back). Mutation: drop the selection for an opened session (X stays in default).
+test("T10 row: orb mini -s X --permission-mode accept-edits selects the mode on the session it opens", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const gate = Promise.withResolvers<void>()
+  t.script.steps.push(held(gate.promise, TestLLM.text("ok", "text-mini")))
+  const release = await takeStartSlot()
+  const screen: string[] = []
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "run",
+      "src/index.ts",
+      "mini",
+      "-s",
+      sessionID,
+      "--permission-mode",
+      "accept-edits",
+      "--prompt",
+      "say ok",
+      "--server",
+      t.url,
+    ],
+    {
+      cwd: path.join(import.meta.dir, ".."),
+      env: isolatedEnv(t.root, {
+        USERPROFILE: t.root,
+        ORBIT_DEV_DIRECTORY: t.repo,
+        ORBIT_CONFIG: undefined,
+        ORBIT_CONFIG_CONTENT: undefined,
+      }),
+      terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
+    },
+  )
+  const state = await Promise.race([
+    t.script.stepped(2).then(() => modeNow(t, sessionID)),
+    child.exited.then(() => undefined),
+    Bun.sleep(180_000).then(() => undefined),
+  ]).finally(async () => {
+    release()
+    gate.resolve()
+    child.kill("SIGKILL")
+    await child.exited
+    child.terminal?.close()
+  })
+  if (state === undefined) throw new Error(`orb mini asked no model. Screen:\n${screen.join("").slice(-4000)}`)
+  expect(state).toMatchObject({ mode: "accept-edits" })
+  expect(t.creates()).toEqual([])
+  expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
+})
+
+// The V1 bridge's `dangerouslySkipPermissions` asks the server for bypass as the flag does. Mutation: pass false for it
+// (the session is created in default).
+test("the V1 bridge's dangerouslySkipPermissions creates its session in bypass", async () => {
+  await using t = await launch()
+  const { runV1Bridge } = await import("../src/run/v1")
+  const exitCode = process.exitCode
+  await runV1Bridge({
+    message: ["say ok"],
+    format: "json",
+    file: [],
+    server: t.url,
+    directory: t.repo,
+    dangerouslySkipPermissions: true,
+  })
+  process.exitCode = exitCode
+  expect(t.creates()).toEqual([expect.objectContaining({ mode: "bypass", allowBypass: true, status: 200 })])
+})

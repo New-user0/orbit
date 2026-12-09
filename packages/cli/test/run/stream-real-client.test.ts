@@ -37,7 +37,6 @@ async function drive(url: string) {
     sessionID,
     location,
     thinking: false,
-    auto: false,
     attached: true,
     envelope: { cwd: "/work", version: "test" },
     stdin,
@@ -131,7 +130,6 @@ describe("the silence watchdog follows the keepalive comments", () => {
       sessionID,
       location,
       thinking: false,
-      auto: false,
       attached: true,
       envelope: { cwd: "/work", version: "test" },
       stdin: {

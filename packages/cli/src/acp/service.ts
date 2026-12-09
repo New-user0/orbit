@@ -8,6 +8,7 @@ import {
 import { FSUtil } from "@orbit/util/fs-util"
 import { Effect, Option, Ref, Result, Stream } from "effect"
 import { plain } from "@orbit/util/plain"
+import { Permission } from "@orbit/schema/permission"
 import { untrustedMessage } from "@orbit/util/trust-advice"
 import { withTimestampedFallback } from "@orbit/util/session-title-fallback"
 import type {
@@ -41,7 +42,13 @@ import type {
 } from "@agentclientprotocol/sdk"
 import { ORBIT_VERSION } from "../version"
 import type { ACPCatalog, Catalog } from "./catalog"
-import { configOptions, currentModel, DEFAULT_VARIANT_VALUE, parseModelSelection } from "./config-option"
+import {
+  configOptions,
+  currentModel,
+  DEFAULT_VARIANT_VALUE,
+  parseModelSelection,
+  type Selection,
+} from "./config-option"
 import type { ACPConnection } from "./connection"
 import { ACPDirectories } from "./directories"
 import { ACPError } from "./error"
@@ -105,6 +112,8 @@ export function make(input: {
         return yield* selectModel(attached, yield* requireEffort(catalog, value, current))
       case "mode":
         return yield* selectMode(attached, value)
+      case "permission_mode":
+        return yield* selectPermissionMode(attached, value)
       default:
         return yield* new ACPError.InvalidConfigOptionError({ configId })
     }
@@ -121,6 +130,23 @@ export function make(input: {
     if (!catalog.modes.some((mode) => mode.id === modeID)) return yield* new ACPError.InvalidModeError({ mode: modeID })
     yield* Ref.update(attached.selection, (selection) => ({ ...selection, modeID }))
     yield* ACPPromise.promise(() => input.client.session.switchAgent({ sessionID: attached.id, agent: modeID }))
+  })
+
+  // The server decides the selection and answers a refusal with its reason, which goes back to the editor. An editor never
+  // makes bypass available (no `allow_bypass`), so choosing bypass works only for a session that already has it. The
+  // answer carries the new state and the agent, since plan is the plan agent; the session's own state follows the
+  // server's events, which push the same change to the editor.
+  const selectPermissionMode = Effect.fnUntraced(function* (attached: Attached, value: string) {
+    const mode = Permission.Mode.literals.find((literal) => literal === value)
+    if (mode === undefined) return yield* new ACPError.InvalidModeError({ mode: value })
+    const state = yield* ACPPromise.promise(() =>
+      input.client.session.permissionMode.set({ sessionID: attached.id, mode }),
+    )
+    const session = yield* ACPPromise.promise(() => input.client.session.get({ sessionID: attached.id }))
+    return {
+      permission: { mode: state.mode, available: state.available },
+      ...(session.agent ? { modeID: session.agent } : {}),
+    } satisfies Selection
   })
 
   const getSession = Effect.fnUntraced(function* (sessionID: string, cwd: string) {
@@ -173,10 +199,14 @@ export function make(input: {
         const start =
           moved?.type === "location-switched" ? (moved.previous?.location.directory ?? attached.cwd) : attached.cwd
         // Each message carries on from what the one before left open of the model's text.
-        return Effect.reduce(messages, () => ({ texts: ACPTranslate.texts, cwd: start }), (state, message) => {
-          const cwd = message.type === "location-switched" ? message.location.directory : state.cwd
-          return replayMessage(attached, message, state.texts, cwd).pipe(Effect.map((texts) => ({ texts, cwd })))
-        })
+        return Effect.reduce(
+          messages,
+          () => ({ texts: ACPTranslate.texts, cwd: start }),
+          (state, message) => {
+            const cwd = message.type === "location-switched" ? message.location.directory : state.cwd
+            return replayMessage(attached, message, state.texts, cwd).pipe(Effect.map((texts) => ({ texts, cwd })))
+          },
+        )
       }),
     )
 
@@ -323,8 +353,13 @@ export function make(input: {
       const attached = yield* input.sessions.require(params.sessionId)
       const value = params.value
       if (typeof value !== "string") return yield* new ACPError.InvalidConfigOptionError({ configId: params.configId })
-      yield* withReload(attached, selectOption(attached, params.configId, value))
-      return { configOptions: yield* currentOptions(attached) }
+      const patch = yield* withReload(attached, selectOption(attached, params.configId, value))
+      return {
+        configOptions: configOptions(yield* input.catalog.get(attached.cwd), {
+          ...(yield* Ref.get(attached.selection)),
+          ...patch,
+        }),
+      }
     }),
     setSessionMode: Effect.fnUntraced(function* (params) {
       const attached = yield* input.sessions.require(params.sessionId)

@@ -41,7 +41,12 @@ type Entry = {
   readonly selected: Queue.Queue<Selection>
 }
 
-type SelectedEvent = Extract<OrbitEvent, { type: "session.model.selected" | "session.agent.selected" }>
+type SelectedEvent = Extract<
+  OrbitEvent,
+  {
+    type: "session.model.selected" | "session.agent.selected" | "session.permission.mode.selected" | "config.updated"
+  }
+>
 
 export const make = Effect.fnUntraced(function* (input: {
   readonly client: OrbitClient
@@ -54,20 +59,44 @@ export const make = Effect.fnUntraced(function* (input: {
   const registeredMcp = new Map<string, Set<string>>()
   const connected = yield* Deferred.make<void>()
 
+  // The session's permission mode as the server reads it now. A server that cannot say (an older one, a failed read)
+  // gives nothing, and the editor gets no permission option until it can.
+  const readPermission = (sessionID: string) =>
+    Effect.promise(() =>
+      input.client.session.permissionMode.get({ sessionID }).then(
+        (state) => ({ mode: state.mode, available: state.available }),
+        () => undefined,
+      ),
+    )
+  const refreshPermission = (entry: Entry) =>
+    readPermission(entry.attached.id).pipe(
+      Effect.flatMap((permission) => (permission ? Queue.offer(entry.selected, { permission }) : Effect.void)),
+      Effect.forkIn(entry.scope),
+      Effect.asVoid,
+    )
+
   // Subscribe before any attach so a switch right after `sessions.set` reaches the session.
   yield* Stream.fromAsyncIterable(input.client.event.subscribe(), (cause) => cause).pipe(
     Stream.tap((event) => (event.type === "server.connected" ? Deferred.succeed(connected, undefined) : Effect.void)),
     Stream.filter(
       (event): event is SelectedEvent =>
-        event.type === "session.model.selected" || event.type === "session.agent.selected",
+        event.type === "session.model.selected" ||
+        event.type === "session.agent.selected" ||
+        event.type === "session.permission.mode.selected" ||
+        event.type === "config.updated",
     ),
     Stream.runForEach((event) => {
+      // The permission mode is read again whenever it may have changed: a selection, plan (which is an agent) and a
+      // config change, which can change what a selection would take.
+      if (event.type === "config.updated")
+        return Effect.forEach(sessions.values(), refreshPermission, { discard: true })
       const entry = sessions.get(event.data.sessionID)
       if (!entry) return Effect.void
+      if (event.type === "session.permission.mode.selected") return refreshPermission(entry)
       return Queue.offer(
         entry.selected,
         event.type === "session.model.selected" ? { model: event.data.model } : { modeID: event.data.agent },
-      )
+      ).pipe(Effect.andThen(event.type === "session.agent.selected" ? refreshPermission(entry) : Effect.void))
     }),
     Effect.ignore,
     Effect.ensuring(Deferred.succeed(connected, undefined)),
@@ -151,7 +180,11 @@ export const make = Effect.fnUntraced(function* (input: {
         attached: {
           id: session.id,
           cwd,
-          selection: yield* Ref.make<Selection>({ model: session.model, modeID: session.agent }),
+          selection: yield* Ref.make<Selection>({
+            model: session.model,
+            modeID: session.agent,
+            permission: yield* readPermission(session.id),
+          }),
         },
         scope: Scope.forkUnsafe(scope),
         selected: yield* Queue.unbounded<Selection>(),

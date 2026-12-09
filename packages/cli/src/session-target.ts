@@ -1,5 +1,8 @@
 import type { LocationGetOutput, ModelRef, OrbitClient, SessionInfo } from "@orbit/client/promise"
+import type { Permission } from "@orbit/schema/permission"
 import { Model } from "@orbit/schema/model"
+import type { Requested } from "./permission-flags"
+import { firstAccepted } from "./permission-launch"
 import { errorMessage } from "./util/error"
 
 const SESSION_PAGE_LIMIT = 50
@@ -42,6 +45,11 @@ export async function resolveSessionTarget(input: {
   environment?: Readonly<Record<string, string>>
   prepare: SessionTargetPreparation
   signal?: AbortSignal
+  /**
+   * The permission modes a launch asks for. A session this creates starts in the first one the server accepts, and a
+   * policy refusal of bypass moves on to the next after `notice`. A session that exists is left to the caller.
+   */
+  mode?: { readonly requested: Requested; readonly notice: (text: string) => void }
 }): Promise<SessionTarget> {
   const selection = await selectSession(input)
   const selected = selection.session
@@ -60,21 +68,26 @@ export async function resolveSessionTarget(input: {
     agent: input.agent ?? selected?.agent,
     signal: input.signal,
   })
+  const create = (mode: Permission.Mode | undefined) =>
+    input.client.session.create(
+      {
+        id: input.session,
+        agent: prepared.agent,
+        model: prepared.model,
+        location: { directory: location.directory },
+        permission_mode: mode,
+        ...(input.mode?.requested.allowBypass ? { allow_bypass: true } : {}),
+      },
+      ...requestOptions(input.signal),
+    )
   const session =
     selected ??
-    (await input.client.session
-      .create(
-        {
-          id: input.session,
-          agent: prepared.agent,
-          model: prepared.model,
-          location: { directory: location.directory },
-        },
-        ...requestOptions(input.signal),
-      )
-      .catch((error) => {
+    (await firstAccepted(input.mode?.requested.candidates ?? [], create, (text) => input.mode?.notice(text)).then(
+      (created) => created.value,
+      (error) => {
         throw new SessionTargetMutationError(error)
-      }))
+      },
+    ))
   if (input.environment !== undefined)
     await input.client.session
       .environment({ sessionID: session.id, variables: input.environment }, ...requestOptions(input.signal))

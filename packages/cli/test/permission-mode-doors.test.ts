@@ -138,8 +138,9 @@ describe("every door that sets a mode refuses an unavailable one", () => {
       }).pipe(Effect.scoped),
     )
 
-  // What `orb`, `run`, `loop`, flow and eval print for a refused --auto, --yolo or --dangerously-skip-permissions (class
-  // 13), asked of a real server as `bypassDecision` asks it. The server answers only yes or no, and its no covers the root
+  // What the interface (`orb`), flow and eval print for a refused --auto, --yolo or --dangerously-skip-permissions (class
+  // 13), asked of a real server as `bypassDecision` asks it. `orb -p`, `run`, `loop` and Mini ask the server for the mode
+  // itself and print its own reason (the CLI row below). The server answers only yes or no, and its no covers the root
   // guard and a `permission.mode` statement of any scope as well as the managed keys, so the notice blames no single cause
   // (not the organization's managed settings for a refusal they did not make) and names the root guard's remedy. Mutation:
   // print the notice that blames managed settings, or drop the remedy from it, and every refused row fails.
@@ -302,8 +303,13 @@ describe("every door that sets a mode refuses an unavailable one", () => {
     })
   })
 
-  test.todo("orb, orb -p, orb run and orb loop with --auto, --yolo or --dangerously-skip-permissions (clients-ux-19)")
-  test.todo("ACP session/set_mode (clients-ux-19)")
+  // clients-ux-19 turns on the CLI and ACP rows, which run the real `orb` and `orb acp` as children:
+  // - `orb -p`, `orb run` and `orb loop` with --auto, --yolo or --dangerously-skip-permissions create the session in
+  //   bypass (permission-mode.test.ts T2); managed settings refuse it, and the launch goes on in the next candidate with
+  //   one notice (T4); a root server refuses it with the line naming ORBIT_SANDBOXED=1 (T5); auto is refused with the
+  //   server's reason (T6); `orb mini --permission-mode` creates the session in the mode (T10).
+  // - ACP's `permission_mode` option lists only what the server would take, and choosing bypass, which ACP never makes
+  //   available, is answered with the server's refusal (acp/permission-mode.subprocess.test.ts).
   test.todo("the TUI mode ring (clients-ux-20)")
   test.todo("the Mini mode ring (clients-ux-33)")
   test.todo("VS Code (clients-ux-21)")

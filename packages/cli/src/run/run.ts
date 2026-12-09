@@ -6,7 +6,7 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { readStdin } from "../util/io"
 import { ServerConnection } from "../services/server-connection"
-import { parseSessionTargetModel, resolveSessionTarget } from "../session-target"
+import { parseSessionTargetModel, resolveSessionTarget, type SessionTarget } from "../session-target"
 import { toolInlineInfo, toolOutputText } from "@orbit/tui/mini/tool"
 import { envelopeResultLine, markResultWritten } from "./format"
 import { runNonInteractivePrompt, wroteResult } from "./noninteractive"
@@ -15,7 +15,10 @@ import { UI } from "./ui"
 import { Env } from "../env"
 import { errorMessage } from "../util/error"
 import { readInputFile } from "../util/input-file"
+import { printModeNotice } from "../util/managed-bypass"
 import { ORBIT_VERSION } from "../version"
+import type { Requested } from "../permission-flags"
+import { AUTO_NOTICE, readMode, restoreMode, selectLaunchMode } from "../permission-launch"
 
 export type RunCommandInput = {
   server: ServerConnection.Resolved
@@ -39,7 +42,10 @@ export type RunCommandInput = {
   maxCost?: number
   maxTokens?: number
   fallbackModel?: string
-  auto?: boolean
+  /** The permission modes the launch's flags ask for (`requested` in permission-flags.ts). */
+  mode?: Requested
+  /** An earlier run of the same launch printed its notices already (`orb loop`). */
+  quiet?: boolean
   /** `orb -p`: init and result lines, the enriched result, and the schema text mode. `orb run --format` has none. */
   envelope?: boolean
   /** With the stream-json envelope: text, reasoning and tool input fragments as they stream. */
@@ -153,6 +159,9 @@ async function execute(
                 },
               }),
         }
+  const notice = (text: string) => {
+    if (!input.quiet) printModeNotice(text, input.format, input.envelope)
+  }
   const target = await resolveSessionTarget({
     client,
     location: prepared.directory ? { directory: prepared.directory } : undefined,
@@ -165,6 +174,7 @@ async function execute(
       : undefined,
     agent: input.agent,
     environment: input.server.service ? Env.session() : undefined,
+    mode: input.mode ? { requested: input.mode, notice } : undefined,
     prepare: async (next) => {
       const selected =
         next.model ??
@@ -193,85 +203,157 @@ async function execute(
   // `/context` reports the session the run resolved and sends nothing to the model. Stream input reads its own lines.
   if (!input.stream && contextCommand(prepared.message)) return printContext(input, client, target.session.id)
   if (!input.stream && costCommand(prepared.message)) return printCost(input, client, { id: target.session.id, location: target.location })
-  const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
-  const variant = target.model?.variant
-  if (!target.resume && input.title !== undefined) {
-    await client.session.update({
-      sessionID: target.session.id,
-      title: input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : ""),
-    })
-  }
+  const launch = await launchMode(input, client, target, notice)
+  // SIGTERM would end the process before the `finally` below, so the mode is put back first.
+  const terminated = () => void launch.restore().finally(() => process.exit(143))
+  if (launch.restores) process.on("SIGTERM", terminated)
+  try {
+    const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
+    const variant = target.model?.variant
+    if (!target.resume && input.title !== undefined) {
+      await client.session.update({
+        sessionID: target.session.id,
+        title: input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : ""),
+      })
+    }
 
-  // The model of the init line is the one the run asks for, or the default of the folder when it asks for none.
-  const initModel =
-    input.envelope && input.format === "stream-json"
-      ? (model ??
-        (await client.model
-          .default({ location: { directory: target.location.directory } })
-          .then((result) => (result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined))
-          .catch(() => undefined)))
-      : undefined
-  if (input.stream && input.envelope) {
-    process.exitCode = await runStream({
-      client,
-      sessionID: target.session.id,
-      location: target.location,
-      agent: target.agent,
-      model,
-      variant,
-      thinking: input.thinking ?? false,
-      partial: input.partial,
-      labels: input.labels,
-      suggestions: input.suggestions,
-      jsonSchema: input.jsonSchema,
-      turn,
-      auto: input.auto ?? false,
-      attached: options.attached ?? true,
-      envelope: {
-        cwd: target.location.directory,
+    // The model of the init line is the one the run asks for, or the default of the folder when it asks for none.
+    const initModel =
+      input.envelope && input.format === "stream-json"
+        ? (model ??
+          (await client.model
+            .default({ location: { directory: target.location.directory } })
+            .then((result) =>
+              result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined,
+            )
+            .catch(() => undefined)))
+        : undefined
+    if (input.stream && input.envelope) {
+      process.exitCode = await runStream({
+        client,
+        sessionID: target.session.id,
+        location: target.location,
         agent: target.agent,
-        model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
-        version: ORBIT_VERSION,
-      },
-      first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
-      // A terminal is not a stream of inputs: the message on the command line is then the only input.
-      stdin: process.stdin.isTTY ? undefined : process.stdin,
-      resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root)),
-    }).catch((error) => {
-      reportRunError(input, errorMessage(error), target.session.id)
-      return 1
-    })
-    return
-  }
-  await runNonInteractivePrompt({
-    client,
-    sessionID: target.session.id,
-    location: target.location,
-    message: prepared.message,
-    files: prepared.files,
-    agent: target.agent,
-    model,
-    variant,
-    thinking: input.thinking ?? false,
-    format: input.format,
-    envelope: input.envelope
-      ? {
+        model,
+        variant,
+        thinking: input.thinking ?? false,
+        partial: input.partial,
+        labels: input.labels,
+        suggestions: input.suggestions,
+        jsonSchema: input.jsonSchema,
+        turn,
+        // Each prompt the stream admits selects the run's mode again: the server undoes it when a busy period ends.
+        reselect: launch.reselect,
+        attached: options.attached ?? true,
+        envelope: {
           cwd: target.location.directory,
           agent: target.agent,
           model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
           version: ORBIT_VERSION,
-        }
-      : undefined,
-    partial: input.partial,
-    verbose: input.verbose,
-    jsonSchema: input.jsonSchema,
-    turn,
-    auto: input.auto ?? false,
-    attached: options.attached ?? true,
-    compatibility: options.compatibility,
-    renderTool: (part) => renderTool(part, target.location.directory, input.verbose),
-    renderToolError: (part) => renderToolError(part, target.location.directory),
-  }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
+          permissionMode: launch.state?.mode,
+        },
+        first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
+        // A terminal is not a stream of inputs: the message on the command line is then the only input.
+        stdin: process.stdin.isTTY ? undefined : process.stdin,
+        resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root)),
+      }).catch((error) => {
+        reportRunError(input, errorMessage(error), target.session.id)
+        return 1
+      })
+      return
+    }
+    await runNonInteractivePrompt({
+      client,
+      sessionID: target.session.id,
+      location: target.location,
+      message: prepared.message,
+      files: prepared.files,
+      agent: target.agent,
+      model,
+      variant,
+      thinking: input.thinking ?? false,
+      format: input.format,
+      envelope: input.envelope
+        ? {
+            cwd: target.location.directory,
+            agent: target.agent,
+            model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
+            version: ORBIT_VERSION,
+            permissionMode: launch.state?.mode,
+          }
+        : undefined,
+      partial: input.partial,
+      verbose: input.verbose,
+      jsonSchema: input.jsonSchema,
+      turn,
+      attached: options.attached ?? true,
+      compatibility: options.compatibility,
+      renderTool: (part) => renderTool(part, target.location.directory, input.verbose),
+      renderToolError: (part) => renderToolError(part, target.location.directory),
+    }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
+  } finally {
+    process.off("SIGTERM", terminated)
+    await launch.restore()
+  }
+}
+
+/**
+ * Puts the session in the mode the launch asks for and prints what a person should know about it. A session the run made
+ * was created in that mode already. A session that exists gets a selection with `scope: "run"`, which the server undoes
+ * when the busy period after it ends, and `restore` puts the session back as it was before the run unless another
+ * client changed it in between. A fork is a new session, so it is not put back.
+ */
+async function launchMode(
+  input: RunCommandInput,
+  client: OrbitClient,
+  target: SessionTarget,
+  notice: (text: string) => void,
+) {
+  const sessionID = target.session.id
+  const requested = input.mode && (input.mode.candidates.length > 0 || input.mode.allowBypass) ? input.mode : undefined
+  const scope = target.resume && !input.fork ? "run" : undefined
+  const before = requested && scope ? await readMode(client, sessionID) : undefined
+  const selected =
+    requested && target.resume
+      ? await selectLaunchMode({
+          client,
+          sessionID,
+          requested,
+          scope,
+          current: () => client.session.permissionMode.get({ sessionID }),
+          notice,
+        })
+      : undefined
+  // Read once the mode is applied, for the init line and the notice of a configured mode that could not start. A launch
+  // that asked for a mode stops when the server cannot say which one is in force.
+  const state = requested
+    ? await readMode(client, sessionID)
+    : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
+  // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
+  if (input.mode?.auto && state?.mode === "bypass") notice(AUTO_NOTICE)
+  if (!target.resume && state?.notice) notice(state.notice)
+  const restoring = { done: undefined as Promise<void> | undefined }
+  return {
+    state,
+    restores: before !== undefined && selected !== undefined,
+    reselect:
+      before && selected
+        ? () =>
+            client.session.permissionMode
+              .set({
+                sessionID,
+                mode: selected,
+                ...(requested?.allowBypass ? { allow_bypass: true } : {}),
+                scope: "run",
+              })
+              .then(() => undefined)
+        : undefined,
+    restore: () => {
+      if (!before || !selected) return Promise.resolve()
+      restoring.done ??= restoreMode({ client, sessionID, before, selected })
+      return restoring.done
+    },
+  }
 }
 
 /** Whether the message is `/context`; anything after the command is ignored, as the reference ignores it. */
