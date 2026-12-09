@@ -545,14 +545,21 @@ this section was taken on 1.4.2.
   1.8 s, 1.2 s, 1 s, 0.9 s and 0.7 s) and ended their status lines on fixed timers (9 s, 1.5 s, 1 s), which a stall turns
   into a failure. Each now waits with `until` for what it asserts, up to 5 s before its limit: the line drawn, a marker
   the command writes when it runs or before it exits, or the marker of the head that was looked up. In the row that
-  failed, each command writes a marker once it has started and is stopped only after all three have, and the control,
-  which nothing stops, starts after them and waits 8 s where they wait 7 s, so once its marker is there each of them
-  would have written its own. The row that fails a command watches the line for 500 ms after the command's last
-  marker, a step that starts no program. The row takes 8.7 s here; a stop that never ends the command fails it, and so
-  does drawing a failed command's output. `runner-stall-policy.test.ts` pins each row to its limit, the deadlines
-  inside the rows and the formula, and fails a listed row that sleeps a fixed time or ends its work on a timer. Not
-  covered: a stall longer than 23 s, such as those of 4 December, and the two `standalone.test.ts` 'ends without
-  waiting' rows, which assert that the command ends within 5 s, which a stall can still break.
+  failed, each command writes its process ID once it has started and then waits for a release file. The row stops all
+  three once all have started, and releases them once their processes have ended (or 10 s before its waits run out);
+  each released command writes its marker 7 s later. The control, which nothing stops, starts after the release and
+  writes 8 s after it, so once its marker is there each stopped command would have written its own. The rows that
+  hang, that fail, and that close their output watch the line for 500 ms (`EXIT_WINDOW`) after the command's marker, a
+  span in which no program starts. The row that failed takes 9.0 s here. A stop that never ends the command fails it
+  (63 s, inside its limit); drawing a failed command's output fails the row that fails one; and on Linux, drawing the
+  output once stdout closes, without waiting for the exit, fails the row that closes its output. The rows that hang and
+  close their output end their status lines when they fail too. The two `standalone.test.ts` 'ends without waiting'
+  rows keep their 5 s bound and now time only the stop: from when the server is ready, or from when the 300 ms timeout
+  interrupts its start. An awaited 6 s in the close path fails both (6.1 s). `runner-stall-policy.test.ts` pins each row
+  to its limit, the deadlines inside the rows and the formula, and fails a status-line row that runs a real command and
+  sleeps or sets a timer for a fixed number of milliseconds (`wait`, `Bun.sleep`, `setTimeout`), `EXIT_WINDOW` being
+  the one named exception. Not covered: a stall longer than 23 s, such as those of 4 December; and rows in other files
+  that start a program under the 5 s default limit, which stay exposed to a stall like these.
 
 ## runner-c-busy
 

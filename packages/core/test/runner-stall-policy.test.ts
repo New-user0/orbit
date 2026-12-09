@@ -4,9 +4,9 @@ import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from 
 
 // The rows that start a process or a server under a fixed limit, and met a stall of a Windows runner's C: disk or share
 // a file with one that did, take their package's measured limit (fixture/runner-stall.ts). Each row here is pinned to
-// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. No row
-// sleeps a fixed time before an assertion or ends its work on a fixed timer (docs/known-failures.md,
-// server-load-timeouts).
+// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. No
+// status-line row that runs a real command sleeps a fixed time or ends its work on a fixed timer
+// (docs/known-failures.md, server-load-timeouts).
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
@@ -49,50 +49,27 @@ const rows = [
     inside: [],
   },
   // The status-line rows that run a real command wait for what it does (`until`), not for a fixed time.
-  {
+  ...[
+    "a real command that hangs keeps the last good line and the next trigger starts a new run",
+    "a real command that prints and then fails keeps the last good line",
+    "a real command that takes longer than two seconds still draws its line",
+    "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started",
+    "a command that closes its stdout and keeps running is stopped, and the next trigger starts a new run",
+    "the command head is not looked up in the working folder",
+    "a cmd.exe and an .exe of the working folder are not run for the head",
+  ].map((title) => ({
     file: "packages/tui/test/util/status-line.test.ts",
-    title: "a real command that hangs keeps the last good line and the next trigger starts a new run",
+    title,
     end: ",TUI_STALL_LIMIT)",
     inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title: "a real command that prints and then fails keeps the last good line",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title: "a real command that takes longer than two seconds still draws its line",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title:
-      "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title: "a command that closes its stdout and keeps running is stopped, and the next trigger starts a new run",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title: "the command head is not looked up in the working folder",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
-  {
-    file: "packages/tui/test/util/status-line.test.ts",
-    title: "a cmd.exe and an .exe of the working folder are not run for the head",
-    end: ",TUI_STALL_LIMIT)",
-    inside: ["until("],
-  },
+    waits: true,
+  })),
 ]
+
+// A delay of a fixed number of milliseconds, in the source with its spaces taken out: a sleep (`await wait(8_500)`,
+// `await Bun.sleep(8_500)`) or a timer (`setTimeout(dispose, 9_000)`, `setTimeout(resolve, 1_200)`). The one delay a
+// row that waits may still take is the named `EXIT_WINDOW`, after the marker that shows the command reached its step.
+const FIXED = /(?:wait|Bun\.sleep)\(\d[\d_]*\)|setTimeout\([^)]*,\d[\d_]*\)/g
 
 test("each package's stall limit is twice the measured stall and its slowest row's normal time, rounded up to 5 s", () => {
   const limit = (slowest: number) => Math.ceil((2 * (runnerStall.seconds + slowest)) / 5) * 5_000
@@ -122,8 +99,8 @@ test("each row that starts a process under a fixed limit has its package's stall
         found: start !== -1,
         end: body.endsWith(row.end),
         inside: row.inside.filter((text) => body.includes(text)),
-        // A fixed sleep (`await wait(8_500)`) or a fixed timer that ends the row's work (`setTimeout(dispose, 9_000)`).
-        fixed: body.match(/awaitwait\(\d[\d_]*\)|setTimeout\(dispose,/g) ?? [],
+        // Only the rows that wait for what they assert; the others kept their waits and took a longer limit.
+        fixed: "waits" in row ? (body.match(FIXED) ?? []) : [],
       }
     }),
   )

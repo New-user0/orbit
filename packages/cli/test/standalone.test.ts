@@ -90,24 +90,41 @@ test.each([
 // for six seconds, and Windows CI run 45762896450 stopped cli 5/6 when trust-doors.test.ts ran past three times its
 // usual length. The servers here run until they are stopped, so the wait would last its whole five seconds.
 const forever = "setInterval(() => {}, 1_000_000)"
+// The clock starts when the stop does, so the server's own start, which a stall of the runner's C: disk can hold, is not
+// in the 5 s.
 test.each([
   [
     "once it is ready",
     `console.log(JSON.stringify({ url: "http://127.0.0.1:9" })); ${forever}`,
-    (start: ReturnType<typeof Standalone.start>) => start.pipe(Effect.scoped, Effect.asVoid),
+    // Once the start has given the endpoint, the end of the scope stops the server.
+    (start: ReturnType<typeof Standalone.start>, stop: Effect.Effect<void>) =>
+      start.pipe(Effect.andThen(stop), Effect.scoped, Effect.asVoid),
   ],
   [
     "before it is ready",
     forever,
-    (start: ReturnType<typeof Standalone.start>) =>
-      start.pipe(Effect.scoped, Effect.timeoutOption("300 millis"), Effect.asVoid),
+    // The timeout interrupts the start, and the end of the scope stops the server.
+    (start: ReturnType<typeof Standalone.start>, stop: Effect.Effect<void>) =>
+      start.pipe(
+        Effect.onInterrupt(() => stop),
+        Effect.scoped,
+        Effect.timeoutOption("300 millis"),
+        Effect.asVoid,
+      ),
   ],
 ])(
   "a command that stops its private server %s ends without waiting for the server's exit",
   async (_, script, run) => {
-    const started = Date.now()
-    await Effect.runPromise(run(Standalone.start({ command: [process.execPath, "-e", script] })))
-    expect(Date.now() - started).toBeLessThan(5_000)
+    const clock = { stopped: 0 }
+    await Effect.runPromise(
+      run(
+        Standalone.start({ command: [process.execPath, "-e", script] }),
+        Effect.sync(() => {
+          clock.stopped = Date.now()
+        }),
+      ),
+    )
+    expect(Date.now() - clock.stopped).toBeLessThan(5_000)
   },
   CLI_STALL_LIMIT,
 )
