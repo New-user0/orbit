@@ -374,12 +374,26 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     `.git` file that names another git directory (as a submodule's does), a `.git` directory whose `commondir` names one,
     a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in, and it
     reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
-    Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first `.git` from the folder up
-    to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which follows a
-    link to its real path, a `gitdir:` and a `commondir` as git resolves them, and the target's own `commondir`; a
-    pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
+    Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first git directory from the
+    folder up to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which
+    follows a link to its real path, a `gitdir:` and a `commondir` as git resolves them, and the target's own `commondir`;
+    a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
     `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
-    which the reader answers as not there but git would follow). Only when
+    which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
+    or to nowhere). Git looks at each folder's `.git` and then at the folder itself as a bare repository, and goes up
+    only when it takes neither, so the walk stops at a `.git` in any form (a link that leads nowhere or to a share, a
+    `.git` file it cannot parse) and at a `.git` directory or a folder that git may take for a git directory, and judges
+    what is there; it goes on only past a shape that git passes over for sure (no `HEAD`, a `HEAD` file that names no
+    ref, no `objects` or `refs` where the shared files are). Each pointer is parsed as git parses it, with every line
+    break at its end dropped, and a `HEAD` that is a link or past 4 KiB, which Orbit does not read as git does, stops the
+    walk. So a folder below its project never borrows the project's `.git` while git would use its own: before, a `.git`
+    there whose `commondir` or `gitdir:` ended in two line breaks, whose `HEAD` was past 4 KiB or a link to `refs/`, or a
+    folder that was itself a git directory, was passed over, and git started in the folder and read the config of the
+    repository it led to before its answer was refused (classes 3 and 6; rows S1 to S8 of the shared table through
+    `GET /api/vcs/status`, each refused row with no git started in the folder by the server's process spawner, and
+    through `orb flow run` and `orb flow clean`; the walk's table in `packages/core/test/git-layout-walk.test.ts` and
+    `packages/flow/test/git-walk.test.ts`, with git's own answer as the oracle. Mutation: passing over what `locate`
+    does not verify, as the walk did, fails rows S1, S2 and S4 to S6 and the listed row S3). Only when
     each place passes does git start, to say which work tree, git directory and common directory it would use there
     (`Git.repo.used`: `rev-parse` under the ceiling, which starts no program that a config names), and nothing more runs
     unless each of the three passes too. A place passes when it lies in the folders of the Location's decision or in a
@@ -401,8 +415,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     lists goes on once its main checkout is trusted, and a submodule once the repository around it is. Otherwise the
     folder has no repository for Orbit's git, and a log line, `git not used for this folder`, names the folder to trust.
     `ProjectTrust.git` asks it for a Location before the git snapshot, the provider, `Lsp.ignored` and the undo snapshot
-    (its capture and comparison) start git; it keeps git's answer until trust changes, reads the trust of each
-    folder at every call, and logs a refusal once (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
+    (its capture and comparison) start git; it reads the folder's `.git` from the files at every call, keeps git's
+    answer, a repository or none, until trust changes, reads the trust of each folder at every call, and logs a refusal
+    once. A folder with no `.git` up to its project never asks git, so it keeps no answer, and once it becomes a
+    repository the next call finds it ("starts no git while the folder has no .git, and uses the repository it becomes
+    at the next call") (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
     a revoke of the folder after a call that ran git, and a revoke of the repository above a granted folder whose `.git`
     leads there, start no further git; a trust event makes git be asked again and the refusal be logged again, and
     until one the kept answer stands. Mutations: answering yes for a folder for good once it has fails the four revoke

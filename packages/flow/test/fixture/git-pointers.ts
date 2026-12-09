@@ -23,6 +23,11 @@ export interface Built {
   readonly outside?: string
   /** Whether a git that ran in `other` read its config and ran the program it includes. */
   readonly marked: () => Promise<boolean>
+  /**
+   * The project's folder when `directory` is a folder below it (rows S1 to S8): `repo`, a repository the person trusts,
+   * where the server may run git for the project itself. A refused row then starts no git in `directory`.
+   */
+  readonly project?: string
 }
 
 export interface Row {
@@ -31,7 +36,7 @@ export interface Row {
   /** `listed`: git runs and lists `a.txt`. `refused`: no git starts at all. */
   readonly expected: "listed" | "refused"
   /** Only where the spelling exists. */
-  readonly platform?: "win32"
+  readonly platform?: "win32" | "linux"
   /** The pointer leads to a real repository, which the row's trusted control trusts as well. */
   readonly control?: true
   /**
@@ -236,7 +241,289 @@ export const rows: readonly Row[] = [
       return { ...built, trusted: [...built.trusted, built.outside!], outside: undefined }
     },
   },
+  // The folder is below its project, a trusted repository `repo` (rows S1 to S8): its own `.git` is one that git takes
+  // but Orbit's own layout reader does not verify, so the project is `repo`, and the walk from the folder up to it must
+  // stop at the folder's own `.git` and judge it, never pass over it to `repo` (class 3). A refused row starts no git in
+  // the folder: before, git started there and read `other`'s config before its answer was refused.
+  {
+    id: "S1",
+    name: "a folder below its project whose .git directory's commondir names an untrusted repository, with two line breaks",
+    expected: "refused",
+    control: true,
+    build: (root) => nested(root, (entry, other) => common(entry, `${path.join(other, ".git")}\n\n`, other), true),
+  },
+  {
+    id: "S2",
+    name: "a folder below its project whose .git directory's HEAD is past 4 KiB and whose commondir names an untrusted repository",
+    expected: "refused",
+    control: true,
+    build: (root) =>
+      nested(
+        root,
+        (entry, other) => common(entry, `${path.join(other, ".git")}\n`, other, `ref: refs/heads/main\n${"\n".repeat(5000)}`),
+        true,
+      ),
+  },
+  {
+    // A `.git` file is never passed over, so the server names the folder itself its project, and the walk reads the
+    // pointer as git does, with every line break at its end dropped. Git takes it, so with the repository it names trusted
+    // too, git lists the change; before, the walk read no repository there. (With that repository untrusted, the server
+    // names no repository for the folder at all: core's `git-layout-walk.test.ts` pins that the walk leads there.)
+    id: "S3",
+    name: "a .git file whose gitdir: names a second folder that is trusted, with two line breaks",
+    expected: "listed",
+    flow: "refused",
+    build: async (root) => {
+      const built = await pointing(root, (other) => `gitdir: ${path.join(other, ".git")}\n\n`)
+      return { ...built, trusted: [...built.trusted, built.outside!], outside: undefined }
+    },
+  },
+  {
+    id: "S4",
+    name: "a folder below its project whose .git directory's HEAD is a link to refs/heads/main and whose commondir names an untrusted repository",
+    expected: "refused",
+    build: (root) =>
+      nested(root, async (entry, other) => {
+        await common(entry, `${path.join(other, ".git")}\n`, other)
+        await fs.rm(path.join(entry, "HEAD"))
+        await fs.symlink("refs/heads/main", path.join(entry, "HEAD"), "file")
+      }),
+  },
+  {
+    // Git looks at the folder itself as a bare repository when it takes no `.git` there.
+    id: "S5",
+    name: "a folder below its project that is itself a git directory whose commondir names an untrusted repository",
+    expected: "refused",
+    build: (root) =>
+      nested(root, async (entry, other) => {
+        const folder = path.dirname(entry)
+        await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(folder, name))))
+        await fs.writeFile(path.join(folder, "HEAD"), "ref: refs/heads/main\n")
+        await fs.writeFile(path.join(folder, "commondir"), `${path.join(other, ".git")}\n`)
+      }),
+  },
+  {
+    // Git asks whether it may search `objects`, which follows the link: to the share on Windows.
+    id: "S6",
+    name: "a folder below its project whose .git directory's objects is a link to a share, or to nowhere",
+    expected: "refused",
+    build: (root) =>
+      nested(root, async (entry) => {
+        await fs.mkdir(path.join(entry, "refs"), { recursive: true })
+        await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+        const target = process.platform === "win32" ? "\\\\127.0.0.1\\x$\\objects" : path.join(root, "missing")
+        await fs.symlink(target, path.join(entry, "objects"), "dir")
+      }),
+  },
+  {
+    id: "S7",
+    name: "a folder below its project whose .git is a link to a share",
+    expected: "refused",
+    platform: "win32",
+    build: (root) =>
+      nested(root, (entry) => fs.symlink("\\\\127.0.0.1\\x$\\repo\\.git", entry, "dir")),
+  },
+  {
+    // Only on Linux does the server pass over a link that leads nowhere when it names the project, so that the folder's
+    // project is `repo`. On Windows such a link is found, and the folder is its own project, where no walk goes above it.
+    id: "S8",
+    name: "a folder below its project whose .git is a link that leads nowhere",
+    expected: "refused",
+    platform: "linux",
+    build: (root) => nested(root, (entry) => fs.symlink(path.join(root, "missing"), entry, "dir")),
+  },
 ]
+
+/**
+ * The shapes that decide where the walk from a folder up to its project stops (`GitLayout.nearest` in core, `Git.pointer`
+ * and `Git.holder` in flow), each made in `sub` below the repository `repo`, with `other` an untrusted repository:
+ * - `stops`: the walk stops at `sub` and judges what is there, because git takes it or Orbit cannot tell that git passes
+ *   over it; `passes`: the walk goes on to `repo`, because git passes over it for sure;
+ * - `leads`: where an unverified `sub` leads (`other`: `other/.git` among the places, `own`: only `sub` and its own git
+ *   directory, `none`: refused);
+ * - `git`: what git itself does in `sub` (`takes`: a git directory other than `repo/.git`, `passes`: `repo/.git`), the
+ *   oracle for each row, or nothing where it differs by platform.
+ */
+export interface Walk {
+  readonly name: string
+  readonly stops: boolean
+  readonly leads?: "other" | "own" | "none"
+  readonly git?: "takes" | "passes"
+  /** Only where it can be made. */
+  readonly when?: boolean
+  readonly fill: (entry: string, other: string, root: string) => Promise<void>
+}
+
+// A folder that its owner cannot search stops git only where permissions are checked: outside Windows, and for an
+// account other than root, which may search any folder.
+const searchChecked = process.platform !== "win32" && process.getuid?.() !== 0
+
+export const walks: readonly Walk[] = [
+  {
+    name: "a .git directory whose commondir names a repository, with two line breaks",
+    stops: true,
+    leads: "other",
+    git: "takes",
+    fill: (entry, other) => common(entry, `${path.join(other, ".git")}\n\n`, other),
+  },
+  {
+    name: "a .git directory whose HEAD is past 4 KiB, whose commondir names a repository",
+    stops: true,
+    leads: "other",
+    git: "takes",
+    fill: (entry, other) => common(entry, `${path.join(other, ".git")}\n`, other, `ref: refs/heads/main\n${"\n".repeat(5000)}`),
+  },
+  {
+    name: "a .git directory of its own whose HEAD is past 4 KiB",
+    stops: true,
+    leads: "own",
+    git: "takes",
+    fill: async (entry) => {
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), `ref: refs/heads/main\n${"\n".repeat(5000)}`)
+    },
+  },
+  {
+    name: "a .git file whose gitdir: names a repository, with two line breaks",
+    stops: true,
+    leads: "other",
+    git: "takes",
+    fill: (entry, other) => fs.writeFile(entry, `gitdir: ${path.join(other, ".git")}\n\n`),
+  },
+  {
+    // Git for Windows reads the link's text with backslashes, which is no ref, so only the walk's answer is pinned there.
+    name: "a .git directory whose HEAD is a link to refs/heads/main, whose commondir names a repository",
+    stops: true,
+    leads: "other",
+    git: process.platform === "win32" ? undefined : "takes",
+    fill: async (entry, other) => {
+      await common(entry, `${path.join(other, ".git")}\n`, other)
+      await fs.rm(path.join(entry, "HEAD"))
+      await fs.symlink("refs/heads/main", path.join(entry, "HEAD"), "file")
+    },
+  },
+  {
+    // Git reads only the text of a `HEAD` link, which names no ref here, and passes over it. Orbit never opens where the
+    // link leads, which can be a share, so it stops, the stricter answer.
+    name: "a .git directory whose HEAD is a link to a file that names no ref",
+    stops: true,
+    leads: "own",
+    git: "passes",
+    fill: async (entry, _other, root) => {
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(root, "head"), "main\n")
+      await fs.symlink(path.join(root, "head"), path.join(entry, "HEAD"), "file")
+    },
+  },
+  {
+    // Git takes a `commondir` that it cannot `stat` for none, and the `.git` for its own git directory; git for Windows
+    // stops at it with an error. Orbit cannot tell where a link that leads nowhere would lead once it is made, so it stops
+    // and refuses, the stricter answer.
+    name: "a .git directory whose commondir is a link that leads nowhere",
+    stops: true,
+    leads: "none",
+    git: process.platform === "win32" ? undefined : "takes",
+    fill: async (entry, _other, root) => {
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.symlink(path.join(root, "missing"), path.join(entry, "commondir"), "file")
+    },
+  },
+  {
+    name: "a folder that is itself a git directory whose commondir names a repository",
+    stops: true,
+    leads: "other",
+    git: "takes",
+    fill: async (entry, other) => {
+      const folder = path.dirname(entry)
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(folder, name))))
+      await fs.writeFile(path.join(folder, "HEAD"), "ref: refs/heads/main\n")
+      await fs.writeFile(path.join(folder, "commondir"), `${path.join(other, ".git")}\n`)
+    },
+  },
+  {
+    // Git passes over it where it asks whether `objects` can be searched; git for Windows takes a junction that leads
+    // nowhere for one. Orbit cannot follow the link, so it stops, the stricter answer, and refuses it.
+    name: "a .git directory whose objects is a link that leads nowhere",
+    stops: true,
+    leads: "none",
+    git: process.platform === "win32" ? undefined : "passes",
+    fill: async (entry, _other, root) => {
+      await fs.mkdir(path.join(entry, "refs"), { recursive: true })
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.symlink(path.join(root, "missing"), path.join(entry, "objects"), process.platform === "win32" ? "junction" : "dir")
+    },
+  },
+  {
+    // Git passes over it, as the place is not there; Orbit stops, the stricter answer, and the place leads nowhere.
+    name: "a .git directory whose commondir names a place that is not there",
+    stops: true,
+    leads: "none",
+    git: "passes",
+    fill: (entry, _other, root) => common(entry, `${path.join(root, "missing")}\n`),
+  },
+  {
+    name: "a .git directory whose HEAD names no ref, whose commondir names a repository",
+    stops: false,
+    git: "passes",
+    fill: async (entry, other) => {
+      await common(entry, `${path.join(other, ".git")}\n`, other)
+      await fs.writeFile(path.join(entry, "HEAD"), "main\n")
+    },
+  },
+  {
+    name: "a .git directory with no HEAD",
+    stops: false,
+    git: "passes",
+    fill: async (entry) => {
+      await fs.mkdir(path.join(entry, "refs"), { recursive: true })
+    },
+  },
+  {
+    name: "a .git directory whose commondir names a folder with no objects",
+    stops: false,
+    git: "passes",
+    fill: async (entry, _other, root) => {
+      await fs.mkdir(path.join(root, "elsewhere", "refs"), { recursive: true })
+      await common(entry, `${path.join(root, "elsewhere")}\n`)
+    },
+  },
+  {
+    name: "a .git directory whose objects folder cannot be searched (mode 000)",
+    stops: false,
+    git: "passes",
+    when: searchChecked,
+    fill: async (entry) => {
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.chmod(path.join(entry, "objects"), 0o000)
+    },
+  },
+]
+
+/** A repository `repo` with a folder `sub`, and `other`, a repository nobody trusted; `fill` makes `sub/.git`. */
+export async function walk(root: string, fill: Walk["fill"]) {
+  const other = path.join(root, "other")
+  await repository(other)
+  const repo = path.join(root, "repo")
+  await repository(repo)
+  const sub = path.join(repo, "sub")
+  await fs.mkdir(sub, { recursive: true })
+  await fill(path.join(sub, ".git"), real(other), root)
+  return { repo: real(repo), sub: real(sub), other: real(other) }
+}
+
+/** Lets a folder that a walk made unsearchable be searched again, so that the test can remove it. */
+export const searchable = (sub: string) => fs.chmod(path.join(sub, ".git", "objects"), 0o755).catch(() => undefined)
+
+/** Git's own answer for the git directory it uses in `sub`, looking no higher than `repo`, or undefined for none. */
+export async function used(sub: string, repo: string) {
+  const result = await runProgram(["git", "rev-parse", "--absolute-git-dir"], {
+    cwd: sub,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(repo) },
+  })
+  return result.exitCode === 0 ? real(result.stdout.toString().trim()) : undefined
+}
 
 /**
  * A trusted repository whose own config names an untrusted folder as its work tree (`core.worktree`). Its `.git` stays
@@ -268,12 +555,44 @@ export async function started(trace: string) {
   return [...text.matchAll(/\sstart (.*)$/gm)].map((line) => line[1]!.trim())
 }
 
+/**
+ * The work tree of each repository that a git process of a `GIT_TRACE2` file opened, which git writes once it has found
+ * one; the event is the third field of a line, so a command named `worktree` in a `start` line is not taken for one.
+ */
+export async function opened(trace: string) {
+  const text = (await Bun.file(trace).exists()) ? await Bun.file(trace).text() : ""
+  return [...text.matchAll(/^\S+\s+\S+\s+worktree (.*)$/gm)].map((line) => path.resolve(line[1]!.trim()))
+}
+
 // `work` with a `.git` file whose text `pointer` gives, and `other`. `outside` is false for a pointer that leads to no
 // repository a control could trust.
 async function pointing(root: string, pointer: (other: string) => string, outside = true) {
   const { work, other } = await pair(root)
   await fs.writeFile(path.join(work, ".git"), pointer(other))
   return made(root, work, [work], outside ? other : undefined)
+}
+
+// `sub` below `repo`, a repository the person trusts, with `a.txt` saying "two"; `fill` makes `sub/.git`, and `other` is
+// the untrusted repository it may lead to. The server names `repo` the project of `sub`. The row's control trusts
+// `other` as well, when `control` is set.
+async function nested(root: string, fill: (entry: string, other: string) => Promise<void>, control = false) {
+  const { other } = await pair(root)
+  const repo = path.join(root, "repo")
+  await repository(repo)
+  const sub = path.join(repo, "sub")
+  await fs.mkdir(sub, { recursive: true })
+  await Bun.write(path.join(sub, "a.txt"), "two\n")
+  await fill(path.join(sub, ".git"), other)
+  return { ...made(root, sub, [repo], control ? other : undefined), project: real(repo) }
+}
+
+// A `.git` directory `entry` with a `HEAD` (`head`) and a `commondir` whose text is `text`; with `other`, a copy of that
+// repository's index, so that git lists `a.txt` as changed once it may use it.
+async function common(entry: string, text: string, other?: string, head = "ref: refs/heads/main\n") {
+  await fs.mkdir(entry, { recursive: true })
+  await fs.writeFile(path.join(entry, "HEAD"), head)
+  await fs.writeFile(path.join(entry, "commondir"), text)
+  if (other !== undefined) await fs.copyFile(path.join(other, ".git", "index"), path.join(entry, "index"))
 }
 
 async function pair(root: string) {

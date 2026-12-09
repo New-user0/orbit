@@ -1073,11 +1073,23 @@ files first and starts no git at all in such a folder: not for the project, the 
 and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
 results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
 place that does not exist is refused without being opened, and so is a `commondir` file that is itself a link to a
-network share. `orb flow run` uses no git there and says so, and `orb flow
-clean` stops, both before git starts. A trusted folder with no `.git` up to its project's folder, such as one whose
-`.git` was removed after it was opened, starts no git either. The log line `git not used for this folder` gives the new reason, and names the
-folder to trust when one would do (`packages/server/test/git-pointer-precheck.test.ts`,
-`packages/core/test/git-pointer-doors.test.ts`, `packages/flow/test/git-pointer.test.ts`).
+network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere. `orb flow run`
+uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder with no `.git` up
+to its project's folder, such as one whose `.git` was removed after it was opened, starts no git either.
+
+The same holds for a folder below its project, such as `src` in a trusted repository: Orbit looks for the folder's own
+`.git` as git looks for it, and judges the first one git may use, never the project's `.git` above it. That includes a
+`.git` file or `commondir` whose path ends in more than one line break, a `.git` directory whose `HEAD` is past 4 KiB or
+a link, a `.git` link that leads nowhere or to a network share, and a folder that is itself a git directory (a bare
+repository) whose `commondir` names another repository. `orb flow run` and `orb flow clean` used to pass over some of
+these and start git in the folder. Where Orbit cannot read such a `.git` as git does, it starts no git in the folder
+rather than guess, so a `.git` directory that git itself passes over, such as one whose `objects` is a link that leads
+nowhere, now gives the folder no git either.
+
+The log line `git not used for this folder` gives the new reason, and names the folder to trust when one would do
+(`packages/server/test/git-pointer-precheck.test.ts`, `packages/core/test/git-pointer-doors.test.ts`,
+`packages/core/test/git-layout-walk.test.ts`, `packages/flow/test/git-pointer.test.ts`,
+`packages/flow/test/git-walk.test.ts`).
 
 **Affects:** people who open a submodule, a linked worktree, or another folder whose `.git` leads into a repository
 they have not trusted.
@@ -1090,8 +1102,9 @@ When git could not be started in a trusted folder (the system refused to start t
 Orbit took that for "no repository here" and kept the answer until trust changed or the server restarted, so the
 folder had no branch, changes, diff or git snapshot until then. Now a failed start is not kept: the requests waiting
 on it get no answer from git, the log line `git not used for this folder` says `git could not be started` once, and the
-next request starts git again. An answer git gave, a repository or none, is still kept until trust changes
-(`packages/server/test/git-trust-change.test.ts`, `packages/core/test/git-trust-change.test.ts`).
+next request starts git again. An answer git gave, a repository or none, is still kept until trust changes. A folder
+with no `.git` up to its project's folder never asks git, so nothing is kept for it: once it becomes a repository, the
+next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages/core/test/git-trust-change.test.ts`).
 
 **Affects:** people on a loaded system or a fresh install where the first git start failed.
 

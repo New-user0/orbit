@@ -197,6 +197,8 @@ describe("ProjectTrust.git", () => {
           ])
 
           // `sub` becomes a repository git can use. The kept answer still says that there is none until the next event (T16).
+          // T16 holds where git named no repository, so `sub` has a `.git` that the files show as one: a folder with no
+          // `.git` up to its project never asks git, and its files are read again at each call (the next test).
           yield* Effect.promise(async () => {
             const config = path.join(found.sub, ".git", "config")
             await Bun.write(config, (await Bun.file(config).text()).replace(/repositoryformatversion = 99/, "repositoryformatversion = 0"))
@@ -241,6 +243,33 @@ describe("ProjectTrust.git", () => {
           const after = yield* traced(project.git())
 
           expect([after.value, after.git]).toEqual([false, []])
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(LayerNode.group([ProjectTrust.node, WorkspaceTrust.node, Bus.node]), named(found.sub)),
+          ),
+        )
+      }),
+    SLOW,
+  )
+
+  // The other side of the same order: a folder with no `.git` up to its project keeps no answer, because git was never
+  // asked, so once it becomes a repository the next call finds it with no trust event in between. This is where Orbit
+  // differs from the reference's memoised "not found" (spec D3), which a stat answers there.
+  it.live(
+    "starts no git while the folder has no .git, and uses the repository it becomes at the next call",
+    () =>
+      Effect.gen(function* () {
+        const found = yield* outer()
+        yield* Effect.gen(function* () {
+          const project = yield* ProjectTrust.Service
+          yield* project.grant({ persist: false, via: "test" })
+          const before = yield* traced(project.git())
+          expect([before.value, before.git]).toEqual([false, []])
+
+          yield* Effect.promise(() => git(found.sub, "init", "-b", "main"))
+          const after = yield* traced(project.git())
+
+          expect([after.value, after.git.some((line) => / rev-parse /.test(line))]).toEqual([true, true])
         }).pipe(
           Effect.provide(
             AppNodeBuilder.build(LayerNode.group([ProjectTrust.node, WorkspaceTrust.node, Bus.node]), named(found.sub)),

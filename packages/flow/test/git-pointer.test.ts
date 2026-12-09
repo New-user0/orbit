@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { configuredWorktree, here, revParse, rows, started, type Row } from "./fixture/git-pointers"
+import { configuredWorktree, here, opened, revParse, rows, started, type Row } from "./fixture/git-pointers"
 
 // sweep-m6-b-git-trust, FU-M4-344, rows T12 and T13 (classes 1, 3, 12): `orb flow run` and `orb flow clean` ask flow's
 // `Git.root` which repository git uses, and it must refuse the same pointers as core's `GitAccess.precheck` before git
@@ -12,10 +12,14 @@ import { configuredWorktree, here, revParse, rows, started, type Row } from "./f
 // command runs as a person runs it, with a server of its own and the folder trusted with `--trust`, so the server's own
 // git and the command's are both in git's trace (`GIT_TRACE2`, which every git process the command starts inherits): a
 // refused row starts no `rev-parse` at all, and a listed one uses the repository. Where a place of the repository lies in a
-// second trusted folder (T7, T11), flow cannot ask that folder's trust and refuses, the stricter answer (class 3). A
-// workflow that calls no model is run from the trusted folder itself.
+// second trusted folder (T7, T11, S3), flow cannot ask that folder's trust and refuses, the stricter answer (class 3). A
+// workflow that calls no model is run from the trusted folder itself. In rows S1 to S8 the folder lies below its project,
+// a trusted repository where the server's own git runs, so a refused row there opens no repository whose work tree is
+// the folder, and the run says that it does not use git.
 //
-// Mutation: call `spawn` before `pointer` in `Git.root`. The refused rows then show the command's own `rev-parse` line.
+// Mutations: call `spawn` before `pointer` in `Git.root`; the refused rows then show the command's own `rev-parse` line.
+// Walk from the folder as `holder` walked before (`existsSync` and `statSync`, any `.git` directory with a `HEAD`); the
+// `orb flow run` and `orb flow clean` rows S4, S5 and S7 then go on to git.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))
@@ -45,7 +49,7 @@ async function orb(directory: string, args: readonly string[]) {
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ])
-  return { code, stdout, stderr, git: await started(trace) }
+  return { code, stdout, stderr, git: await started(trace), worktrees: await opened(trace) }
 }
 
 async function build(row: Row) {
@@ -71,7 +75,10 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
 
         expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
         if (row.expected === "refused") {
-          expect(revParse(result.git)).toEqual([])
+          // A folder below its project (S1 to S8): the server's own question runs git in `repo`, and no git opens a
+          // repository whose work tree is the folder. Any other row starts no git at all.
+          if (built.project === undefined) expect(revParse(result.git)).toEqual([])
+          expect(result.worktrees.filter((worktree) => path.relative(built.directory, worktree) === "")).toEqual([])
           expect(await built.marked()).toBe(false)
           // The run says that it does not use git, as for any repository outside the trusted folder.
           expect(result.stdout + result.stderr).toContain("git is not used")
@@ -103,6 +110,24 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
     },
     SLOW,
   )
+
+  // The folder lies below its trusted project: `orb flow clean` stops at the folder's own `.git`, or the folder itself as
+  // a bare repository, before any git opens it.
+  for (const row of here.filter((item) => item.id.startsWith("S") && item.expected === "refused"))
+    test(
+      `T13 ${row.id}: orb flow clean where ${row.name} refuses before any git opens the folder`,
+      async () => {
+        const { built } = await build(row)
+
+        const result = await orb(built.directory, ["flow", "clean", "--standalone", "--trust"])
+
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain("does not use git here")
+        expect(result.worktrees.filter((worktree) => path.relative(built.directory, worktree) === "")).toEqual([])
+        expect(await built.marked()).toBe(false)
+      },
+      SLOW,
+    )
 
   // §2a, step 6: once the files pass, git's own answer is judged too. The repository's config names an untrusted work tree
   // (`core.worktree`), which only git's answer shows, so git is asked and the run does not use it.

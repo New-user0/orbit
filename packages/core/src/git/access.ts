@@ -77,8 +77,9 @@ export const check = Effect.fn("GitAccess.check")(function* (
 })
 
 /**
- * Why git must not start in `directory`, judged from files before any git runs, or nothing when it may. The first `.git`
- * from `directory` up to `top` (`GitLayout.nearest`) and every place it leads (`GitLayout.leads`) must lie in one of
+ * Why git must not start in `directory`, judged from files before any git runs, or nothing when it may. The first git
+ * directory that git may take from `directory` up to `top`, a `.git` in any form or a bare folder, which is never passed
+ * over for the one above (`GitLayout.nearest`), and every place it leads (`GitLayout.leads`) must lie in one of
  * `folders` or in a folder trusted in its own right, by the rule `check` applies to git's own answer. A pointer that names
  * a share, a device or a place that is not there is refused without being opened, and no `.git` at all is no repository.
  * Ask it only once the decision that covers `folders` is trusted.

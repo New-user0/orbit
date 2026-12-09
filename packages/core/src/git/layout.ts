@@ -23,6 +23,9 @@ const CONFIG_LIMIT = 1024 * 1024
 /** The one line that `git worktree add` and `git init --separate-git-dir` write into a `.git` file. */
 const POINTER = /^gitdir: ([^\r\n]+)\r?\n?$/
 
+/** A `.git` file as git reads one: `gitdir: ` and a path, with every line break at its end dropped. */
+const GITFILE = /^gitdir: ([^\r\n]+)[\r\n]*$/
+
 export interface Layout {
   /** The folder that holds `.git`. */
   readonly worktree: AbsolutePath
@@ -61,20 +64,32 @@ export const locate = Effect.fn("GitLayout.locate")(function* (fs: FSUtil.Interf
 })
 
 /**
- * The layout of the first `.git` that a git started in `directory` would take, looking in that folder and each one above
- * it up to `top` and never above (as `GIT_CEILING_DIRECTORIES` keeps git), or none when there is no such `.git`. Like
- * `locate` it starts no process. A `.git` link that `locate` cannot read (it is dangling, or leads to a share) is still
- * the `.git` git would follow, so it is named as an unverified layout and not passed over.
+ * The layout of the git directory that a git started in `directory` would take, looking in that folder and each one
+ * above it up to `top` and never above (as `GIT_CEILING_DIRECTORIES` keeps git), or none when there is no such one. Like
+ * `locate` it starts no process. At each folder git looks at `.git` first and, when it takes none, at the folder itself
+ * as a bare repository; it goes on to the folder above only when it takes neither. So the walk stops at a `.git` in any
+ * form but a directory that git passes over for sure (`takes`), and at a folder that git may take for a git directory.
+ * Where `locate` cannot read what git would take (a `.git` link that is dangling or leads to a share, a `.git` file it
+ * cannot parse, a `.git` directory or a folder that git may take but `locate` does not verify), it is named as an
+ * unverified layout and judged by `leads`, never passed over: the repository above must not answer for a folder whose
+ * own git directory git uses (class 3).
  */
 export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Interface, directory: string, top: string) {
+  const files = reader(fs)
   const start = yield* fs.resolve(directory)
   const bound = yield* fs.resolve(top)
   const ceiling = path.dirname(bound)
   for (let folder = start; ceiling === bound || !same(folder, ceiling); folder = path.dirname(folder)) {
     const layout = yield* locate(fs, folder)
     if (layout) return layout
-    const entry = path.join(folder, ".git")
-    if (yield* reader(fs).link(entry)) return unverified(AbsolutePath.make(FSUtil.normalizePath(folder)), entry)
+    const here = AbsolutePath.make(FSUtil.normalizePath(folder))
+    const entry = path.join(here, ".git")
+    // Git follows a link and takes the directory that a `.git` file names, or stops at a file it cannot read: neither
+    // is passed over.
+    if (yield* files.link(entry)) return unverified(here, entry)
+    const info = yield* files.stat(entry)
+    if (info !== undefined && (info.type !== "Directory" || (yield* takes(files, entry)))) return unverified(here, entry)
+    if (yield* takes(files, here)) return unverified(here, here)
     if (path.dirname(folder) === folder) return undefined
   }
   return undefined
@@ -82,11 +97,12 @@ export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Inte
 
 /**
  * The places that git reads from when it uses `layout`, all of them real paths, read from files and never by running
- * git. A verified layout names its own three directories. An unverified one is followed as git would follow it: a `.git`
- * link to where it leads, a `.git` file to the directory its `gitdir:` names, a `.git` directory to the one its
- * `commondir` names, and that directory on to the one its own `commondir` names, where git reads the shared config. None
- * when a pointer names a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is never opened, or a
- * place that is not there or cannot be read (class 4, class 6).
+ * git. A verified layout names its own three directories. An unverified one is followed as git would follow it: a link
+ * to where it leads, a `.git` file to the directory its `gitdir:` names, and a git directory on to the one its
+ * `commondir` names, where git reads the shared config. Each pointer is parsed as git parses it, which drops every line
+ * break at its end. None when a pointer names a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is
+ * never opened, or a place that is not there or cannot be read, and none when the `objects` or `refs` that git looks for
+ * there is a link that leads to a share or nowhere (class 4, class 6).
  */
 export const leads = Effect.fn("GitLayout.leads")(function* (
   fs: FSUtil.Interface,
@@ -96,23 +112,61 @@ export const leads = Effect.fn("GitLayout.leads")(function* (
   const files = reader(fs)
   const entry = layout.gitDirectory
   if (yield* files.link(entry)) return yield* onward(files, layout.worktree, yield* files.real(entry))
-  const info = yield* files.stat(entry)
-  if (info?.type === "Directory") {
-    const common = yield* follow(files, entry, line(yield* files.text(path.join(entry, "commondir"), POINTER_LIMIT)))
-    return common === undefined ? undefined : [layout.worktree, AbsolutePath.make(common)]
-  }
-  const named = POINTER.exec((yield* files.text(entry, POINTER_LIMIT)) ?? "")?.[1]
+  if ((yield* files.stat(entry))?.type === "Directory") return yield* onward(files, layout.worktree, entry)
+  const named = GITFILE.exec((yield* files.text(entry, POINTER_LIMIT)) ?? "")?.[1]
   return yield* onward(files, layout.worktree, yield* follow(files, layout.worktree, named))
 })
 
 // The git directory a pointer reached, with the common directory that its `commondir` names when it has one.
 const onward = Effect.fnUntraced(function* (files: Files, worktree: AbsolutePath, target: string | undefined) {
   if (target === undefined) return undefined
-  const common = path.join(target, "commondir")
-  // A `commondir` that is a link to a share answers as not there, but git would follow it, so a link counts as one.
-  if ((yield* files.stat(common)) === undefined && !(yield* files.link(common))) return [worktree, AbsolutePath.make(target)]
-  const shared = yield* follow(files, target, line(yield* files.text(common, POINTER_LIMIT)))
-  return shared === undefined ? undefined : [worktree, AbsolutePath.make(target), AbsolutePath.make(shared)]
+  const common = yield* commonOf(files, target)
+  if (common === undefined) return undefined
+  // Git asks whether it may search `objects` and `refs`, which follows a link; one that the reader cannot follow leads
+  // to a share or nowhere.
+  for (const name of ["objects", "refs"]) {
+    const part = path.join(common, name)
+    if ((yield* files.link(part)) && (yield* files.real(part)) === undefined) return undefined
+  }
+  if (common === target) return [worktree, AbsolutePath.make(target)]
+  return [worktree, AbsolutePath.make(target), AbsolutePath.make(common)]
+})
+
+// The directory with the shared files of the git directory `directory`, as a real path: the one its `commondir` names,
+// read as git reads it, or `directory` itself when it has none. None when its `commondir` cannot be read, or names a
+// share, a device or a place that is not there. A `commondir` that is a link to a share answers as not there, but git
+// would follow it, so a link counts as one.
+const commonOf = Effect.fnUntraced(function* (files: Files, directory: string) {
+  const commondir = path.join(directory, "commondir")
+  if ((yield* files.stat(commondir)) === undefined && !(yield* files.link(commondir))) return directory
+  return yield* follow(files, directory, trimmed(yield* files.text(commondir, POINTER_LIMIT)))
+})
+
+// Whether git may take `directory` for a git directory, as it decides at each folder it looks in: its `HEAD` names a ref
+// under `refs/` or holds a commit ID, in its first 255 bytes, and the directory with its shared files (`commonOf`) has an
+// `objects` and a `refs` that git may search. Only a shape that git passes over for sure answers no: no `HEAD`, a `HEAD`
+// file that names no ref, and an `objects` or `refs` that is not there or is a folder that may not be searched. Anything
+// that Orbit does not read as git does answers yes, which stops the walk where git might stop: a `HEAD` that is a link
+// (git takes one to `refs/`) or past 4 KiB, a `commondir` that cannot be followed, and an `objects` or `refs` that is a
+// link or not a folder (git for Windows does not ask whether it may search one).
+const takes = Effect.fnUntraced(function* (files: Files, directory: string) {
+  const head = path.join(directory, "HEAD")
+  if (yield* files.link(head)) return true
+  const info = yield* files.stat(head)
+  if (info === undefined || info.type === "Directory") return false
+  const start = (yield* files.bytes(head, POINTER_LIMIT))?.subarray(0, 255)
+  if (start === undefined) return true
+  if (!HEAD_TEXT.test(String.fromCharCode(...start))) return false
+  const common = yield* commonOf(files, directory)
+  if (common === undefined) return true
+  for (const name of ["objects", "refs"]) {
+    const part = path.join(common, name)
+    if (yield* files.link(part)) continue
+    const found = yield* files.stat(part)
+    if (found === undefined) return false
+    if (found.type === "Directory" && !(yield* files.searchable(part))) return false
+  }
+  return true
 })
 
 // The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device
@@ -274,6 +328,10 @@ const linked = Effect.fnUntraced(function* (files: Files, here: AbsolutePath, en
 
 // The one line of a pointer file, or none for a file that is empty, has more lines, or was not read.
 const line = (text: string | undefined) => (text === undefined ? undefined : /^([^\r\n]+)\r?\n?$/.exec(text)?.[1])
+
+// A pointer file as git reads one: every line break at its end is dropped. A path with a line break inside it, which git
+// would keep, is none, the stricter answer.
+const trimmed = (text: string | undefined) => (text === undefined ? undefined : /^([^\r\n]+)[\r\n]*$/.exec(text)?.[1])
 
 // Two real paths name the same place. `path.relative` ignores case on Windows, as the file system does.
 const same = (left: string, right: string) => path.relative(left, right) === ""

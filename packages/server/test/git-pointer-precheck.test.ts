@@ -1,5 +1,8 @@
+import path from "node:path"
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import { AppProcess } from "@orbit/util/process"
 import { Effect, Logger, Schedule } from "effect"
+import { ChildProcess } from "effect/unstable/process"
 import { TestLLM } from "../../ai/src/testing"
 import { traced } from "../../core/test/fixture/git-trace"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -33,12 +36,27 @@ const build = (row: Row) =>
     return yield* Effect.promise(() => row.build(root))
   })
 
-/** What `GET /api/vcs/status` answers for the row's folder, with every git process started from the first request on. */
+/**
+ * What `GET /api/vcs/status` answers for the row's folder, with every git process started from the first request on, and
+ * the folder each command of the server's process spawner started in (`folders`).
+ */
 const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logger?: Logger.Logger<unknown, unknown>) =>
   Effect.gen(function* () {
-    const server = yield* gitServer({ logger })
+    const folders: string[] = []
+    const note = (command: ChildProcess.Command) => {
+      if (ChildProcess.isStandardCommand(command) && command.options.cwd !== undefined) folders.push(command.options.cwd)
+    }
+    const server = yield* gitServer({
+      logger,
+      spawner: (real) =>
+        AppProcess.Service.of({
+          ...real,
+          run: (command, options) => Effect.suspend(() => (note(command), real.run(command, options))),
+          runStream: (command, options) => (note(command), real.runStream(command, options)),
+        }),
+    })
     yield* server.grant(...trusted)
-    return yield* traced(
+    const answer = yield* traced(
       Effect.gen(function* () {
         yield* server.provider(built.directory)
         if (!wait) return yield* server.status(built.directory)
@@ -49,6 +67,7 @@ const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logge
         )
       }),
     )
+    return { ...answer, folders }
   })
 
 describe("starts no git when the folder's .git leads to a folder that is not trusted, for every spelling of the pointer", () => {
@@ -59,7 +78,10 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
         const answer = yield* statusOf(built, built.trusted, row.expected === "listed")
 
         if (row.expected === "refused") {
-          expect(revParse(answer.git)).toEqual([])
+          // A folder below its project (S1 to S8): the project's own question runs git in `repo`, and none starts in the
+          // folder. Any other row starts no git at all.
+          if (built.project === undefined) expect(revParse(answer.git)).toEqual([])
+          expect(answer.folders.filter((folder) => path.relative(built.directory, folder) === "")).toEqual([])
           expect(answer.value).toEqual([])
           expect(yield* Effect.promise(built.marked)).toBe(false)
           return
