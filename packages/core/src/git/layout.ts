@@ -85,7 +85,9 @@ export const nearest = Effect.fn("GitLayout.nearest")(function* (
   spelled: string = directory,
 ) {
   const start = yield* fs.resolve(directory)
-  const files = reader(fs, crossed(spelled, start))
+  // `resolve` keeps the letter of a `subst` drive, so the drive is told from the real path the system gives, as `locate`
+  // and flow's walk tell it (class 3).
+  const files = reader(fs, crossed(spelled, (yield* reader(fs, false).real(start)) ?? start))
   const bound = yield* fs.resolve(top)
   const ceiling = path.dirname(bound)
   for (let folder = start; ceiling === bound || !same(folder, ceiling); folder = path.dirname(folder)) {

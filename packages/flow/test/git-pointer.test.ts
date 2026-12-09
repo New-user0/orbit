@@ -30,12 +30,12 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))
 
-// What a row made outside its folder (the `subst` drive of rows D1 to D14 but D12, and X1 to X3), undone when its
+// What a row made outside its folder (the `subst` drive of rows D1 to D14 but D12, and X1 to X4), undone when its
 // test ends.
 const releases: (() => Promise<void>)[] = []
 afterEach(() => Promise.all(releases.splice(0).map((release) => release())))
 
-// Git names the work tree it opened by its real path, which a `subst` drive's folder is not (rows D1 to D14, X1 to X3).
+// Git names the work tree it opened by its real path, which a `subst` drive's folder is not (rows D1 to D14, X1 to X4).
 const real = (folder: string) => realpathSync.native(folder)
 
 let count = 0

@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { Git } from "../src/git"
-import { searchable, walk, walks } from "./fixture/git-pointers"
+import { searchable, substituted, walk, walks } from "./fixture/git-pointers"
 
 // sweep-m6-b-git-trust (classes 3, 6): flow's walk (`Git.pointer`, and `Git.holder` for the run store) stops where core's
 // `GitLayout.nearest` stops, on the same table (`walks` in the shared fixture, which core's `git-layout-walk.test.ts`
@@ -23,10 +23,13 @@ import { searchable, walk, walks } from "./fixture/git-pointers"
 // `orb flow run` and `orb flow clean` rows S4, S5 and S7 of `git-pointer.test.ts` fail with the walk as it was.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-walk-"))
-// The folders a row made unsearchable are made searchable again first, so that they can be removed.
+// The folders a row made unsearchable are made searchable again first, so that they can be removed, and the `subst`
+// drives a test made are removed.
 const subs: string[] = []
+const releases: (() => Promise<void>)[] = []
 afterAll(async () => {
   await Promise.all(subs.map(searchable))
+  await Promise.all(releases.map((release) => release()))
   await removeTree(root)
 })
 
@@ -48,4 +51,31 @@ describe("Git.pointer and Git.holder stop where core's walk stops", () => {
       if (row.leads === "own") return expect(led).toEqual({ places: [found.sub, path.join(found.sub, ".git")] })
       expect(led).toMatchObject({ places: expect.arrayContaining([path.join(found.other, ".git")]) })
     })
+
+  // The walk reads a `commondir` too, to tell whether git passes over a `.git` directory. From a folder that git starts in
+  // on another drive than its real path (a `subst` drive), `GitPointer.place` takes no relative pointer, so Orbit cannot
+  // tell and the walk stops at the folder and refuses it, as core's `GitLayout.nearest` does (`git-layout.test.ts`). From
+  // the real path the same text names a folder with no `objects`, which git passes over for the repository above.
+  // Mutation: pass `takes` a `moved` of false in `nearest`; the walk from the `subst` drive then goes on to `repo`.
+  test.skipIf(process.platform !== "win32")(
+    "a .git directory whose commondir is relative, from a subst drive: stops at the folder; from its real path: goes on",
+    async () => {
+      const folder = path.join(root, `case-${++count}`)
+      await fs.mkdir(folder, { recursive: true })
+      const found = await walk(folder, async (entry) => {
+        await fs.mkdir(path.join(path.dirname(entry), "shared", "refs"), { recursive: true })
+        await fs.mkdir(entry)
+        await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+        await fs.writeFile(path.join(entry, "commondir"), "../shared\n")
+      })
+      const drive = await substituted(folder)
+      releases.push(drive.release)
+      const sub = `${drive.letter}:\\repo\\sub`
+      const top = `${drive.letter}:\\repo`
+
+      expect(Git.holder(sub, top)).toBe(found.sub)
+      expect(await Git.pointer(sub, top)).toEqual({ outside: path.join(found.sub, ".git", "commondir") })
+      expect(Git.holder(found.sub, found.repo)).toBe(found.repo)
+    },
+  )
 })

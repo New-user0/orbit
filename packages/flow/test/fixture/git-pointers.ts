@@ -28,7 +28,7 @@ export interface Built {
    * where the server may run git for the project itself. A refused row then starts no git in `directory`.
    */
   readonly project?: string
-  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D14 but D12, and X1 to X3). */
+  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D14 but D12, and X1 to X4). */
   readonly release?: () => Promise<void>
 }
 
@@ -700,6 +700,25 @@ export const rows: readonly Row[] = [
       return { ...built, directory: real(path.join(root, "proj")) }
     },
   },
+  {
+    // The walk reads a `commondir` to tell whether git passes over a `.git` directory. The folder is `Z:\repo\sub`, on a
+    // `subst` drive with no link on the way, below `repo`, a repository the person trusts, and its `.git` directory's
+    // `commondir` is relative, so on that drive Orbit cannot tell where it leads (the 10 Dec decision): the walk stops at
+    // the folder and refuses it, in core and in flow, though from its real path the text names a folder with no
+    // `objects`, which git passes over for `repo`.
+    id: "X4",
+    name: "a folder below its project on a subst drive whose .git directory's commondir is relative",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const built = await nested(root, async (entry) => {
+        await fs.mkdir(path.join(path.dirname(entry), "shared", "refs"), { recursive: true })
+        await common(entry, "../shared\n")
+      })
+      const drive = await substituted(root)
+      return { ...built, directory: `${drive.letter}:\\repo\\sub`, release: drive.release }
+    },
+  },
 ]
 
 /**
@@ -1046,7 +1065,7 @@ async function entered(work: string, text: string, other?: string) {
 }
 
 // A drive letter that `subst` maps onto `folder`, the first from Z down that is not in use, and what removes it.
-async function substituted(folder: string) {
+export async function substituted(folder: string) {
   const program = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
   for (const letter of "ZYXWVUTSRQPONMLKJIHGFED") {
     if ((await runProgram([program, `${letter}:`, folder])).exitCode !== 0) continue

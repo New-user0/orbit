@@ -1093,9 +1093,10 @@ git writes never holds (`:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character
 was read on the drive of the folder's real path, and a `.`, `..` or empty part was taken as written. A relative path
 is also refused when the folder was opened on another drive than its real path (a `subst` drive, or a junction to
 another drive), and so a linked worktree or a submodule opened that way starts no git; open it by its real path to use
-git. `orb flow run` uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder
+git. That includes the relative `commondir` of a `.git` directory below the project's folder on such a drive, which is
+refused rather than passed over for the project's repository (row X4). `orb flow run` uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder
 with no `.git` up to its project's folder, such as one whose `.git` was removed after it was opened, starts no git
-either. These spellings are rows G0a to G18, J1, X1 to X3, D1 to D14 and Q1 to Q3 of
+either. These spellings are rows G0a to G18, J1, X1 to X4, D1 to D14 and Q1 to Q3 of
 `packages/flow/test/fixture/git-pointers.ts`, which the route and command tests below drive, and each surface that
 holds such a path is a row of "every surface reads its pointer with GitPointer.place" in
 `packages/core/test/git-layout.test.ts`.

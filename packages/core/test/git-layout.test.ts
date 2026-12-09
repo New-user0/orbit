@@ -456,6 +456,39 @@ onWindows("GitLayout.locate, a rooted pointer, or a relative one on a subst driv
     }),
     SLOW,
   )
+
+  // The walk of `GitAccess.precheck` (`GitLayout.nearest`) reads a `commondir` too, to tell whether git passes over a
+  // `.git` directory. From a folder on a `subst` drive a relative one names no place Orbit can tell, so the walk stops at
+  // the folder and `leads` refuses it; from the real path the same text names a folder with no `objects`, which git
+  // passes over for the repository above. Flow's walk is held to the same row (`git-walk.test.ts`). Mutation: drop
+  // `crossed` from `nearest` (`reader(fs, false)`); the walk from the `subst` drive then goes on to the repository above.
+  it.live(
+    "stops the walk at a .git directory whose commondir is relative, from the subst drive; goes on from its real path",
+    () =>
+      Effect.gen(function* () {
+        const files = yield* FSUtil.Service
+        const root = (yield* tmpdirScoped()).path
+        const sub = path.join(root, "proj", "sub")
+        yield* repository(path.join(root, "proj"))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(sub, "shared", "refs"), { recursive: true })
+          await fs.mkdir(path.join(sub, ".git"))
+          await fs.writeFile(path.join(sub, ".git", "HEAD"), "ref: refs/heads/main\n")
+          await fs.writeFile(path.join(sub, ".git", "commondir"), "../shared\n")
+        })
+        const drive = yield* substituted(root)
+        const spelled = `${drive}proj\\sub`
+        const work = yield* real(sub)
+        const proj = yield* real(path.join(root, "proj"))
+
+        const moved = yield* GitLayout.nearest(files, spelled, `${drive}proj`)
+
+        expect(moved).toMatchObject({ worktree: work, verified: false })
+        expect(yield* GitLayout.leads(files, moved!, spelled)).toBeUndefined()
+        expect(yield* GitLayout.nearest(files, work, proj)).toMatchObject({ worktree: proj, verified: true })
+      }),
+    SLOW,
+  )
 })
 
 interface Folders {

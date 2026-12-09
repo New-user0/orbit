@@ -35,7 +35,8 @@ setDefaultTimeout(60_000)
 // git. Let a part end with a space or a dot; G14 to G16 then start git. Drop its refusal of a relative pointer on a
 // moved folder, or `spelled` in `Project.resolve`'s call of `GitAccess.check`, or `crossed` in `GitLayout.leads`; X2
 // then starts git. Read a `.git` file's relative pointer against the folder as spelled (`start` in `GitLayout.leads`);
-// J1 then starts git, which reads `other`.
+// J1 then starts git, which reads `other`. Tell the drive of `GitLayout.nearest`'s walk from `fs.resolve`, which keeps a
+// `subst` drive's letter; the walk then passes over X4's `.git` and git starts in the folder.
 
 const build = (row: Row) =>
   Effect.gen(function* () {

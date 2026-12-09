@@ -397,13 +397,16 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     path, a drive with no separator, a rooted path read on a junction's drive), so the list is closed instead. Tests:
     `packages/util/src/git-pointer.test.ts` (a row per spelling, and the source guard that core and flow call the one
     function); "every surface reads its pointer with GitPointer.place" in `packages/core/test/git-layout.test.ts` (each
-    refused spelling at each of the five places a path is read); rows G0a to G18, J1, X1 to X3, D1 to D14 and Q1 to Q3
+    refused spelling at each of the five places a path is read); rows G0a to G18, J1, X1 to X4, D1 to D14 and Q1 to Q3
     of the shared table through `GET /api/vcs/status` and `orb flow run`, where a row's control trusts the repository
     git takes as well and git's own answer is the oracle (X1 is the round 5 review's folder: a junction on a `subst`
     drive whose `gitdir:` is a real path without its drive, where git read an untrusted repository's config before
     Orbit refused). Mutations: taking a rooted path with no drive fails G1, G2, D10, D14 and the controls of D10, D12
     and D14; letting a part end with a space or a dot fails G14 to G16; dropping the refusal of a relative path on a
-    moved folder fails X2 through both entry points; reading a relative pointer against the folder as spelled fails J1;
+    moved folder fails X2 through both entry points; telling the walk's drive from `fs.resolve`, which keeps a `subst`
+    drive's letter, fails X4 and "stops the walk at a .git directory whose commondir is relative" in
+    `git-layout.test.ts`, and passing flow's walk no `moved` fails the same row of flow's `git-walk.test.ts`;
+    reading a relative pointer against the folder as spelled fails J1;
     reading a linked worktree entry's pointers against the path the `gitdir:` spells, not its real path, fails "a
     pointer that names the entry through a link" in `git-layout.test.ts`. Git looks at each folder's
     `.git` and then at the folder itself as a bare repository, and goes up only when it takes neither, so the walk stops

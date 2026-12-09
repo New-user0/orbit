@@ -11,7 +11,8 @@ import { GitPointer } from "./git-pointer.js"
 // Mutations, each failing the rows named: accept a rooted path with no drive (`ROOT` as `/^([A-Za-z]:)?[\\/]/`) fails
 // the Windows rooted rows; drop the `crossed` check fails the relative rows read on a moved folder; let a part start or
 // end with a space or end with a dot fails the white space, trailing and dot rows; let a part be empty fails the empty
-// text and the empty part rows; accept a share (two separators) fails the share rows.
+// text and the empty part rows; accept a share (two separators) fails the share rows; let an absolute path climb first,
+// as a relative one may (`start` from the first part that is not `..` for both), fails the climbing absolute row.
 
 const windows = process.platform === "win32"
 const base = path.resolve("repo", "work", ".git")
@@ -57,6 +58,7 @@ const rows: readonly (readonly [string, string, { readonly win32: boolean; reado
     `${windows ? `${drive}\\` : "/"}w/x/../inner/.git`,
     { win32: false, posix: false },
   ],
+  ["an absolute path that climbs first", `${windows ? `${drive}\\` : "/"}../inner/.git`, { win32: false, posix: false }],
   ["an empty part", "inner//.git", { win32: false, posix: false }],
   ["a trailing separator", "inner/.git/", { win32: false, posix: false }],
   ["a stream name", "inner/.git:x", { win32: false, posix: false }],
