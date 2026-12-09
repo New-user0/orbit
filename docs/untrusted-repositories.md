@@ -257,7 +257,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     (`test/project-git-trust.test.ts`, "Project.resolve keeps a folder's project across the grant when git or Mercurial
     cannot name it"). The provider answers an empty
     branch, status, diff and review base, and reloads on `Trust.Event.Updated`. The watcher finds `HEAD` from the same
-    files.
+    files. The sessions that follow a resolve are judged by the same reader and the same search (`home` in
+    `packages/core/src/project.ts`), from the real path of the folders Orbit recorded them in and never from a folder a
+    file names: a session moves with the working tree of its repository that resolve names its real folder by, however
+    the recorded folder is spelled, and no git starts for it (class 3 and 4; the folder of a recorded session on a share
+    is not read, class 6: `test/project-trust-previous.test.ts`, "a session follows the working tree that resolve names
+    its folder by", the spelling rows of "sessions follow a folder from its earlier names on every resolve", and "a
+    folder recorded under another spelling, and one on a share", whose file system records that the share is never read).
   - Snapshot (the undo snapshot of each session step, `packages/core/src/snapshot.ts`): while the folder is not trusted it
     starts no git at all, neither in the folder nor in Orbit's own snapshot directory. `Snapshot.capture` returns no
     snapshot, so undo is unavailable for those steps as it is in a folder without git, and one log line for each Location
@@ -426,6 +432,21 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     plants a program that the config names, which records its runs, and carries the plain git command that runs it as the
     control (all but `core.pager`, which git runs only for a terminal that no test has); git's own trace (`GIT_TRACE2`)
     says whether any git started.
+- The project ID a repository keeps for itself, `.git/orbit` (in the common directory, which a main checkout shares with
+  its linked worktrees) and `.hg/orbit`, read by `Project.resolve` (`cached` in `packages/core/src/project.ts`): Orbit
+  never writes either file, so the folder chooses what is in it. It is read only once `WorkspaceTrust` trusts the
+  canonical folder, the one `ProjectTrust` decides on (the main checkout for a linked worktree, the folder that holds
+  `.hg` for Mercurial), so a main checkout and its linked worktrees read it by one decision and get one ID, and a folder
+  that is not trusted is named as if the file were not there (class 3). Only an ID of 40 or 64
+  lowercase hex characters is kept; anything else (`global`, a path, a short hash) is dropped with one log line, because
+  the ID is later joined into data-folder paths (class 5). Proof: `test/project-git-trust.test.ts`,
+  "a linked worktree reads .git/orbit by its main checkout's trust" and its control
+  "a main checkout that is not trusted ignores .git/orbit, in it and in its linked worktree (control)" (no git starts
+  and the shipped ID is not taken), and "a shipped .hg/orbit" and "a shipped .git/orbit" in
+  `test/project-hg-trust.test.ts`, where "a trusted folder keeps a 64-character ID" and the rows "a trusted folder
+  drops ..., with one log line" pin the two shapes kept and the one warning for each dropped ID. Mutations: asking the
+  linked worktree's own folder instead of the canonical one fails the first row; keeping only 40-character IDs fails the
+  64-character row; dropping an ID without the warning fails the "with one log line" rows.
 - The git snapshot of a session (`VcsInstructions`, `packages/core/src/vcs/instructions.ts`): `status --short`, `log
 --oneline`, `config user.name` and the refs of `origin` run in the session's folder, and git applies that folder's
   config to them (`core.fsmonitor`, `include.path`, `gpg.program` with `log.showSignature`), with no `-c` override of

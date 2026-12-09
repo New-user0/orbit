@@ -235,6 +235,64 @@ describe("Project.resolve gives a folder that names a trusted repository none of
   )
 })
 
+// Class 3 (register FU-M3-402): `ProjectTrust` decides a linked worktree by its main checkout, so the `.git/orbit` that the
+// two share is read by the same decision. Asking about the linked worktree's own folder, which is never granted, left the
+// file unread there while the main checkout read it: one repository got two project IDs, and a later grant of the linked
+// folder changed its ID. The marker is a 40-hex ID in the main checkout's `.git/orbit`; the repository names no remote, so
+// that file names the project. Mutation: asking `trust.status(repo.worktree)` fails the first row.
+describe("Project.resolve reads .git/orbit by the decision of the canonical folder", () => {
+  const shipped = Project.ID.make("a".repeat(40))
+  const checkouts = Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const main = path.join(root, "main")
+    const linked = path.join(root, "linked")
+    yield* repository(main)
+    yield* Effect.promise(async () => {
+      await git(main, "worktree", "add", "--detach", linked)
+      await Bun.write(path.join(main, ".git", "orbit"), shipped + "\n")
+    })
+    return { main: yield* real(main), linked: yield* real(linked) }
+  })
+
+  untrusted.live(
+    "a linked worktree reads .git/orbit by its main checkout's trust",
+    () =>
+      Effect.gen(function* () {
+        const found = yield* checkouts
+        yield* WorkspaceTrust.Service.use((trust) => trust.grant(found.main, { persist: false, via: "test" }))
+        const project = yield* Project.Service
+
+        const main = yield* project.resolve(abs(found.main))
+        const linked = yield* project.resolve(abs(found.linked))
+
+        expect(linked.canonical).toBe(found.main)
+        expect(linked.directory).toBe(found.linked)
+        expect(main.id).toBe(shipped)
+        expect(linked.id).toBe(shipped)
+      }),
+    SLOW,
+  )
+
+  untrusted.live(
+    "a main checkout that is not trusted ignores .git/orbit, in it and in its linked worktree (control)",
+    () =>
+      Effect.gen(function* () {
+        const found = yield* checkouts
+        const project = yield* Project.Service
+
+        const { value: main, git: mainGit } = yield* traced(project.resolve(abs(found.main)))
+        const { value: linked, git: linkedGit } = yield* traced(project.resolve(abs(found.linked)))
+
+        expect(mainGit).toEqual([])
+        expect(linkedGit).toEqual([])
+        expect(linked.canonical).toBe(found.main)
+        expect(main.id).not.toBe(shipped)
+        expect(linked.id).not.toBe(shipped)
+      }),
+    SLOW,
+  )
+})
+
 // Git passes over a `.git` directory that has no `HEAD` and uses the repository above it, and stops at a `.git` file that is no
 // good. The project is the one git would find, in a folder that is trusted and in one that is not.
 describe("Project.resolve and a .git that git would not take for a repository", () => {
@@ -361,6 +419,37 @@ describe("Project.resolve names a folder that is not trusted as it names a trust
           // named by its path until it is trusted.
           expect(here.id).toBe(pathID(here.directory))
           expect(there.id).not.toBe(here.id)
+        }),
+      SLOW,
+    )
+
+  // Class 3, register FU-M4-230: Windows ignores case, so a folder opened with another spelling is the same folder, and the
+  // trusted answer takes its git directory from git (`git.repo.used`) in the spelling the file system gives, as the untrusted
+  // answer takes it from `GitLayout`. Mutation: keeping the caller's typed case in the trusted store fails the upper-case row.
+  const spellings = {
+    "upper case": (folder: string) => folder.toUpperCase(),
+    "a lower-case drive letter": (folder: string) => folder.slice(0, 1).toLowerCase() + folder.slice(1),
+    "lower case": (folder: string) => folder.toLowerCase(),
+  }
+  for (const [name, spell] of Object.entries(spellings))
+    (process.platform === "win32" ? it.live : it.live.skip)(
+      `a repository opened in ${name}, on Windows: the same folder, canonical folder and git directory`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          yield* repository(path.join(root, "repo"), "git@example.test:Owner/Repo.git")
+          const native = yield* real(path.join(root, "repo"))
+          const start = spell(native)
+          expect(start).not.toBe(native)
+
+          const here = yield* resolveIn(false, start)
+          const there = yield* resolveIn(true, start)
+
+          expect(here.directory).toBe(there.directory)
+          expect(here.canonical).toBe(there.canonical)
+          expect(here.vcs).toEqual(there.vcs)
+          expect(there.vcs).toEqual({ type: "git", store: abs(path.join(native, ".git")) })
+          expect(there.directory).toBe(native)
         }),
       SLOW,
     )

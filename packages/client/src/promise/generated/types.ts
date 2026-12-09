@@ -1432,7 +1432,13 @@ export type WorktreeResolved = {
   type: "worktree.resolved"
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
-  data: { projectID: string; directory: string; previous: string; adopted?: Array<string> }
+  data: {
+    projectID: string
+    directory: string
+    previous: string
+    adopted?: Array<string>
+    sessions?: Array<{ id: string; path: string }>
+  }
 }
 
 export type CommandUpdated = {

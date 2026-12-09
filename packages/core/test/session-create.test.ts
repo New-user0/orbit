@@ -200,7 +200,14 @@ describe("Session.create", () => {
             .where(eq(EventTable.aggregate_id, created.projectID))
             .get()
             .pipe(Effect.orDie),
-        ).toMatchObject({ data: { adopted: expect.arrayContaining([child.projectID]) } })
+        ).toMatchObject({
+          data: {
+            sessions: expect.arrayContaining([
+              { id: child.id, path: "packages/app" },
+              { id: alias.id, path: "packages/app" },
+            ]),
+          },
+        })
         expect(project.id).toBe(Project.ID.make(Hash.fast("git-remote:github.com/owner/adopted")))
         expect(repeat.id).toBe(project.id)
         expect(page.data.map((item) => item.id)).toEqual(expect.arrayContaining([created.id, child.id]))
@@ -287,6 +294,48 @@ describe("Session.create", () => {
         const repository = yield* projects.resolve(AbsolutePath.make(nested))
         expect((yield* session.get(inside.id)).projectID).toBe(repository.id)
         expect((yield* session.get(remote.id)).projectID).toBe(remote.projectID)
+      }),
+    ),
+  )
+
+  // A session keeps the folder it was opened in as it was spelled, while a project without version control names its real
+  // folder. Opened through a link (a junction on Windows, which needs no privilege) from outside the repository, the
+  // session's own folder is outside the repository's, so it is adopted by its project's folder; a session opened through
+  // a link to a folder outside the repository stays where it was.
+  projectIt.live("adopts a session opened through a link from outside the folder by its project's folder", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const projects = yield* Project.Service
+        const outer = path.join(directory, "outer")
+        const app = path.join(outer, "app")
+        const beside = path.join(directory, "beside")
+        const link = AbsolutePath.make(path.join(directory, "link"))
+        const away = AbsolutePath.make(path.join(directory, "away"))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(app, { recursive: true })
+          await fs.mkdir(beside, { recursive: true })
+          await fs.symlink(app, link, "junction")
+          await fs.symlink(beside, away, "junction")
+        })
+        const linked = yield* session.create({ location: Location.Ref.make({ directory: link }) })
+        const outside = yield* session.create({ location: Location.Ref.make({ directory: away }) })
+
+        yield* Effect.promise(async () => {
+          await $`git init -q`.cwd(outer)
+          await $`git -c user.name=Test -c user.email=test@orbit.test -c commit.gpgsign=false commit --allow-empty -qm root`
+            .cwd(outer)
+            .quiet()
+        })
+        const repository = yield* projects.resolve(AbsolutePath.make(outer))
+
+        expect(linked.projectID).not.toBe(repository.id)
+        expect(yield* session.get(linked.id)).toMatchObject({
+          projectID: repository.id,
+          location: { directory: link },
+          subpath: RelativePath.make("app"),
+        })
+        expect((yield* session.get(outside.id)).projectID).toBe(outside.projectID)
       }),
     ),
   )
