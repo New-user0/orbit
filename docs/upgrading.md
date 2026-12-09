@@ -2718,7 +2718,8 @@ repository root with `ORBIT_DEV_DIRECTORY` set to that folder's full path.
 ### `--print` takes no value
 
 `-p` and `--print` are a flag with no value. `--print=<value>` (`--print=false` and `--print=true` included),
-`--no-print`, `-p=<value>` and a cluster of short flags that ends in `p=<value>`, such as `-cp=1`, are now a usage error:
+`--no-print`, `-p=<value>` and a cluster of short flags that ends in `p=<value>`, such as `-cp=1`, are now a usage error
+on a print line wherever they sit on it, also after a first word that names a subcommand (`orb -p run --print=false`):
 `orb` prints `--print takes no value` and exits 1 before it starts or connects to any server. With
 `--output-format json` or `stream-json` the error comes as the run's error line in that format. Before, `--print=false`
 started the terminal UI, any other `--print=<value>` sent a message, and `-p=<value>` was not a print line at all.

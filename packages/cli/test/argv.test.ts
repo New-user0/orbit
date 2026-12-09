@@ -237,6 +237,33 @@ describe("print takes no value", () => {
     expect(classify(argv)).toEqual(expected)
   })
 
+  // A print flag before a first word that names a subcommand makes the line a print line, and on a print line every
+  // valued print spelling is refused wherever it sits: each print spelling × subcommand word × valued spelling, after
+  // the word and after a message word. Mutation: dropping `prints` from the valued check in argv.ts starts these runs.
+  const afterSubcommandWord = [["-p"], ["--print"], ["-cp"]].flatMap((starter) =>
+    ["run", "serve"].flatMap((word) =>
+      ["--print=false", "--print=x", "--print=", "--no-print", "-p=1", "-cp=1"].flatMap((spelling) => [
+        [...starter, word, spelling],
+        [...starter, word, "hi", spelling],
+      ]),
+    ),
+  )
+  test.each(afterSubcommandWord.map((argv) => [argv]))(
+    "%j is a print line with a valued print: a usage error",
+    (argv) => {
+      expect(classify(argv)).toEqual({ mode: "usage", message: "--print takes no value" })
+    },
+  )
+
+  // A print flag after the subcommand word is the subcommand's, so the line does not print and a valued print after it
+  // is the subcommand's too. Mutation: testing only that a print flag is there, not where, refuses these.
+  test.each([[["run", "-p", "--print=x"]], [["serve", "-p", "-p=4096"]], [["run", "--print", "hi", "--no-print"]]])(
+    "control: %j is left to the subcommand",
+    (argv) => {
+      expect(classify(argv)).toEqual({ mode: "root", args: argv })
+    },
+  )
+
   test.each([
     [["--print=x", "--output-format", "json", "hi"], "--print takes no value", "json"],
     [["--output-format=stream-json", "--print=x", "hi"], "--print takes no value", "stream-json"],
@@ -267,7 +294,13 @@ describe("print takes no value", () => {
   afterAll(() => server.stop(true))
   const at = () => ["--server", `http://127.0.0.1:${server.port}`]
 
-  test.each(printValues.map((argv) => [argv]))(
+  test.each([
+    ...printValues.map((argv) => [argv]),
+    [["-p", "run", "--print=false"]],
+    [["-p", "serve", "--print=x"]],
+    [["-cp", "run", "hi", "--no-print"]],
+    [["--print", "serve", "-p=1"]],
+  ])(
     "orb %j exits 1 with one line before any server starts",
     async (argv) => {
       const before = reached.length

@@ -25,7 +25,7 @@ const subcommands = new Set<string>(Subcommands)
  * `--` on are never touched. The parser has no optional values, so on a print line, on `orb run` and on the interface
  * a `-r` or `--resume` that ends the line, or is followed by another flag, becomes `--resume=`. Print never takes a
  * value: `--print=<value>` (`false` included), `--no-print` and a cluster of short flags that ends in `p=<value>` are
- * usage errors wherever a bare `-p` would make the line a print line.
+ * usage errors on a print line, wherever they sit on it, and wherever a bare `-p` would make the line a print line.
  */
 export function classify(argv: ReadonlyArray<string>): Classified {
   const separator = argv.indexOf("--")
@@ -37,9 +37,12 @@ export function classify(argv: ReadonlyArray<string>): Classified {
   const wordAt = tokens.findIndex((token) => token.kind === "word")
   const first = tokens[wordAt]
   const applies = (at: number) => at !== -1 && (first?.kind !== "word" || !subcommands.has(first.text) || at < wordAt)
-  if (applies(tokens.findIndex((token) => token.kind === "flag" && token.valued)))
-    return { mode: "usage", message: "--print takes no value", format: outputFormat(tokens) }
   const prints = applies(printAt)
+  // A valued print is refused on a print line wherever it sits, so `orb -p run --print=false` refuses it too, and where
+  // it would itself make the line print, as in `orb --print=x run`.
+  const valuedAt = tokens.findIndex((token) => token.kind === "flag" && token.valued)
+  if (valuedAt !== -1 && (prints || applies(valuedAt)))
+    return { mode: "usage", message: "--print takes no value", format: outputFormat(tokens) }
   if (prints) {
     // `orb -p --trust false x` would send "false x" with the folder trusted, where `orb run --trust false x` refuses it.
     const ambiguous = tokens.find(
