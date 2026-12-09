@@ -263,9 +263,34 @@ describe("acp session replay of a moved session", () => {
     previous: { location: { directory: "/workspace-old" } },
   }
 
+  // A move recorded without the folder it left: the calls before it fall back to the session's folder, not the folder it
+  // went to. Mutation: fall back to the move's own folder (the call before it names `/workspace-next`).
+  const unrecorded = {
+    id: "msg_unrecorded",
+    type: "location-switched",
+    time: { created: 3 },
+    location: { directory: "/workspace-next" },
+  }
+
   for (const row of [
-    { name: "moved mid-history", messages: [shell("call_before", 1), moved, shell("call_after", 5)] },
-    { name: "never moved", messages: [shell("call_before", 1), shell("call_after", 5)] },
+    {
+      name: "moved mid-history",
+      messages: [shell("call_before", 1), moved, shell("call_after", 5)],
+      before: "/workspace-old",
+      after: "/workspace",
+    },
+    {
+      name: "moved without the folder it left",
+      messages: [shell("call_before", 1), unrecorded, shell("call_after", 5)],
+      before: "/workspace",
+      after: "/workspace-next",
+    },
+    {
+      name: "never moved",
+      messages: [shell("call_before", 1), shell("call_after", 5)],
+      before: "/workspace",
+      after: "/workspace",
+    },
   ])
     test(`replay gives each call the folder it ran in: ${row.name}`, async () => {
       await using acp = await startWire()
@@ -278,8 +303,8 @@ describe("acp session replay of a moved session", () => {
         item.update.sessionUpdate === "tool_call" ? [[item.update.toolCallId, item.update.rawInput]] : [],
       )
       expect(ran).toEqual([
-        ["call_before", { command: "pwd", cwd: row.messages.length === 3 ? "/workspace-old" : "/workspace" }],
-        ["call_after", { command: "pwd", cwd: "/workspace" }],
+        ["call_before", { command: "pwd", cwd: row.before }],
+        ["call_after", { command: "pwd", cwd: row.after }],
       ])
     })
 })

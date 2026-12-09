@@ -146,6 +146,46 @@ describe("permissions-6-p2: a root session's own working directories", () => {
     }),
   )
 
+  // T20 (D2), class 4: the list a session has is compared by where each folder really is. A list set through a link
+  // (a junction on Windows, which needs no privilege) keeps that spelling; setting the folder it leads to writes nothing,
+  // and a read in it is still not asked about. Mutation: compare the list the session has by its spelling (the real
+  // folder is written as a second event).
+  it.live("a set naming the real folder of a linked entry writes nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const link = path.join(f.root, "working-link")
+      yield* Effect.promise(() => fs.symlink(f.working, link, "junction"))
+      yield* f.set(f.sessionID, [link])
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([link])
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([link])
+      yield* f.push(read("linked", path.join(f.working, "a.txt")), done("linked-done"))
+      expect(yield* f.run("Read a.txt")).toEqual([])
+    }),
+  )
+
+  // §2a A step 1: the root is walked as deep as `experimental.subagent_depth` admits subagents, so a set on a
+  // grandchild under a depth of 2 writes its root's list, and the root's read in the folder is not asked about; the
+  // grandchild's and the child's own rows stay empty. Mutation: walk one level whatever the config says (the
+  // grandchild's chain does not end, and the set fails as for a session that is not there).
+  it.live("a set on a grandchild under subagent_depth 2 writes its root's list", () =>
+    Effect.gen(function* () {
+      const f = yield* family({ user: { experimental: { subagent_depth: 2 } } })
+      const child = yield* f.sessions().create({ parentID: f.sessionID })
+      const grandchild = yield* f.sessions().create({ parentID: child.id })
+      yield* f.set(grandchild.id, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      expect([
+        ...(yield* f.events(child.id, DIRECTORIES_EVENT)),
+        ...(yield* f.events(grandchild.id, DIRECTORIES_EVENT)),
+      ]).toEqual([])
+      expect(directoriesOf(yield* f.sessions().get(grandchild.id))).toBeUndefined()
+      yield* f.push(read("root-read", path.join(f.working, "a.txt")), done("root-read-done"))
+      expect(yield* f.run("Read a.txt")).toEqual([])
+    }),
+  )
+
   // §2a B6 and C4, §2.6, D10 of §7 (class 3). A move leaves the session's own list as it was, reads the config list
   // again from the destination's config (an entry there is relative to the destination), and keeps nothing of the folder
   // it left. The oracle, before the move: a read in the folder the destination's config names is asked about.
@@ -408,6 +448,78 @@ describe("permissions-6-p2: a root session's own working directories", () => {
           ),
         ),
       ).toBe(true)
+    }),
+  )
+
+  // The same forced order for a question asked through `Permission.ask`, which the `session.permission.create` route and
+  // MCP's questions use: the ask of `<wd>/*` is held in its `permission.evaluate` hook after the old list was read, the
+  // set's re-check pass is seen deciding the probe again, and only then is the ask released. It answers "ask", as it was
+  // decided, and its question is already settled once, as allowed, when it returns. Mutation: leave out the update count
+  // in `ask`'s `caught` (the question stays pending).
+  it.live("a question asked while a set commits settles once it is pending", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const replied = yield* f.replies()
+      const asked = slashed(path.join(f.working, "*"))
+      const probed = slashed(path.join(f.outside, "*"))
+      const held = { entered: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
+      const rechecked = yield* Deferred.make<void>()
+      const seen = new Map<string, number>()
+      yield* f.inSession(
+        f.sessionID,
+        PluginHooks.Service.use((hooks) =>
+          hooks.register("permission", "evaluate", (event) =>
+            Effect.gen(function* () {
+              if (event.action !== "external_directory") return
+              for (const resource of event.resources) seen.set(resource, (seen.get(resource) ?? 0) + 1)
+              if (event.resources.includes(probed) && seen.get(probed) === 2)
+                yield* Deferred.succeed(rechecked, undefined)
+              if (!event.resources.includes(asked) || seen.get(asked) !== 1) return
+              yield* Deferred.succeed(held.entered, undefined)
+              yield* Deferred.await(held.release)
+            }),
+          ),
+        ),
+      )
+      const probeInput = { sessionID: f.sessionID, action: "external_directory", resources: [probed] }
+      yield* f
+        .inSession(
+          f.sessionID,
+          Permission.Service.use((permission) => permission.check(probeInput)),
+        )
+        .pipe(
+          Effect.repeat({ until: (result) => result.effect === "ask", schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("30 seconds"),
+        )
+      const probe = yield* f.inSession(
+        f.sessionID,
+        Permission.Service.use((permission) => permission.ask({ ...probeInput, id: Permission.ID.create() })),
+      )
+      expect(probe.effect).toBe("ask")
+
+      const question = Permission.ID.create()
+      const asking = yield* f
+        .inSession(
+          f.sessionID,
+          Permission.Service.use((permission) =>
+            permission.ask({ sessionID: f.sessionID, action: "external_directory", resources: [asked], id: question }),
+          ),
+        )
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))
+      yield* f.set(f.sessionID, [f.working])
+      yield* Deferred.await(rechecked).pipe(Effect.timeout("30 seconds"))
+      yield* Deferred.succeed(held.release, undefined)
+
+      expect(yield* Fiber.join(asking).pipe(Effect.timeout("30 seconds"))).toEqual({ id: question, effect: "ask" })
+      expect(seen.get(asked)).toBe(2)
+      expect((yield* f.pending(f.sessionID)).map((request) => request.id)).toEqual([probe.id])
+      // The bus hands `permission.replied` to its listeners after the ask returned.
+      const settled = yield* Effect.sync(() => replied.filter((item) => item.requestID === question)).pipe(
+        Effect.repeat({ until: (items) => items.length > 0, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("30 seconds"),
+      )
+      expect(settled).toEqual([expect.objectContaining({ requestID: question, reply: "once" })])
     }),
   )
 })
