@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { ConfigInstructionFile } from "@orbit/core/config/instruction-file"
 import { ConfigInstructionRules } from "@orbit/core/config/instruction-rules"
 import { ConfigMarkdown } from "@orbit/core/config/markdown"
@@ -12,6 +12,7 @@ import { scriptedMarkdown } from "../fixture/front-matter"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { calls, done, requestText, runner } from "../lib/permission-runner"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 
@@ -586,4 +587,86 @@ describe("ConfigInstructionRules.scan", () => {
         expect(touched.filter((target) => /decoy-host/.test(target))).toEqual([])
       }),
     )
+})
+
+// permissions-3a-p1 (§2.8, §4.0 P18, §5 test 19, D13, FU-M4-315): in `paths:` a part that starts with an unescaped `#` is a
+// comment, which is dropped and counted in `dropped`; `\#` is a literal `#`; `[!x]` and `[^x]` are classes whose members
+// are `!` or `^` and `x`, as the gitignore library the reference uses reads them. On the base a `#` part is kept as a
+// name, and Bun's glob reads `[!x]` as "any character but x". Mutation: keep a `#` part; its rows then fail.
+describe("permissions-3a test 19: # and brackets in paths:", () => {
+  const base = path.resolve("/repo")
+  const at = (...parts: string[]) => path.join(base, ...parts)
+
+  test("drops a part that starts with an unescaped # and counts it", () => {
+    expect(ConfigInstructionFile.rulePatterns(front(`paths: "#x"`))).toEqual({ patterns: [], malformed: false, dropped: 1 })
+    expect(ConfigInstructionFile.rulePatterns(front(`paths: "a, #b"`))).toEqual({ patterns: ["a"], malformed: false, dropped: 1 })
+    expect(ConfigInstructionFile.rulePatterns(front(`paths: '\#x'`)).dropped).toBe(0)
+  })
+
+  const meanings: ReadonlyArray<readonly [string, string, string, boolean]> = [
+    ["\# is a literal #", "\#x", "#x", true],
+    ["\# is not a separator", "\#x", "x", false],
+    ["[!x] takes !", "[!x]", "!", true],
+    ["[!x] takes x", "[!x]", "x", true],
+    ["[!x] takes nothing else", "[!x]", "a", false],
+    ["[^x] takes ^", "[^x]", "^", true],
+    ["[^x] takes x", "[^x]", "x", true],
+    ["[^x] takes nothing else", "[^x]", "a", false],
+  ]
+  for (const [name, pattern, file, expected] of meanings)
+    test(`matches as the library reads it: ${name}`, () => {
+      const kept = ConfigInstructionFile.rulePatterns(front(`paths: '${pattern}'`)).patterns ?? []
+      expect(ConfigInstructionFile.ruleMatches(kept, base, at(file))).toBe(expected)
+    })
+
+  // P18 through its entry point: the rules folder of the project is read when the session starts, and a read through the
+  // runner brings in each rule whose patterns match the file read. Each rule holds its own marker. The first step reads
+  // files that no rule may match, the second files that each rule matches.
+  const live = testEffect(Layer.empty)
+  live.live(
+    "a session's rules follow the library's # and bracket meanings on a read",
+    () =>
+      Effect.gen(function* () {
+        const rules = {
+          hash: ["#h", "HASH MARKER"],
+          escaped: ["\#e", "ESCAPED MARKER"],
+          bang: ["[!b]", "BANG MARKER"],
+          caret: ["[^d]", "CARET MARKER"],
+        } as const
+        const names = ["#h", "#e", "b", "c", "d", "f"]
+        const s = yield* runner({
+          files: {
+            ...Object.fromEntries(
+              Object.entries(rules).map(([key, [pattern, marker]]) => [
+                `repo/.orbit/rules/${key}.md`,
+                `---\npaths: '${pattern}'\n---\n${marker}\n`,
+              ]),
+            ),
+            ...Object.fromEntries(names.map((name) => [`repo/${name}`, `${name}\n`])),
+          },
+        })
+        const markers = Object.values(rules).map(([, marker]) => marker)
+        const seen = (text: string) => markers.filter((marker) => text.includes(marker))
+        const readAll = (files: ReadonlyArray<string>) =>
+          Effect.gen(function* () {
+            const before = (yield* s.requests).length
+            yield* s.push(
+              calls(
+                ...files.map((file, index) => ({
+                  id: `read-${before}-${index}`,
+                  name: "Read",
+                  input: { file_path: path.join(s.repo, file) },
+                })),
+              ),
+              done(`done-${before}`),
+            )
+            yield* s.prompt("read")
+            return seen(requestText((yield* s.requests)[before + 1]))
+          })
+        // `#h` is a comment, `c` is not `!` or `b`, `f` is not `^` or `d`.
+        expect(yield* readAll(["#h", "c", "f"])).toEqual([])
+        expect(yield* readAll(["#e", "b", "d"])).toEqual(["ESCAPED MARKER", "BANG MARKER", "CARET MARKER"])
+      }),
+    { timeout: 120_000 },
+  )
 })
