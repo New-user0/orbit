@@ -94,6 +94,9 @@ describe("Gitignore means what the library means", () => {
         ...subjects.map((subject) => ({ patterns: ["*.txt", "!src/*", "src/secret.txt"], subject })),
         // `a/` ends in `$` and `!a` in `(?=$|\/$)`: the `!` takes back the folder `a/`, and `a/` matches no deeper path.
         ...["a", "a/b", "a/b/c", "b/a/c"].map((subject) => ({ patterns: ["a/", "!a"], subject })),
+        // Alone, `a/` matches each path below a folder `a`: its `$` meets the `/` that ends the folder `a/`. Mutation: end
+        // each folder before its `/`; `a/b` and `b/a/c` then miss.
+        ...["a", "a/b", "a/b/c", "b/a/c"].map((subject) => ({ patterns: ["a/"], subject })),
         // The library writes `x\\|y` for the name `x\|y`, so `|` there is a choice, and the end belongs only to the last
         // choice. A name with a backslash in it exists on POSIX only.
         ...(process.platform === "win32" ? [] : ["x\\b", "zx\\", "y", "x\\|y"]).map((subject) => ({

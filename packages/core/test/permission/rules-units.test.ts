@@ -3,6 +3,7 @@ import path from "path"
 import type { Permission } from "@orbit/schema/permission"
 import { CompatNames } from "@orbit/compat/names"
 import { PermissionMatch } from "@orbit/core/permission/match"
+import { Gitignore } from "@orbit/core/permission/gitignore"
 import { PathRules } from "@orbit/core/permission/rules"
 import { native } from "../lib/path-rules"
 
@@ -20,10 +21,40 @@ const at = (...parts: string[]) => path.join(root, ...parts)
 const session = { source: "session" } as const
 
 describe("PathRules.matches", () => {
-  // Mutation: add the pattern as a string, which the library splits at line breaks, and read the last rule it makes (`*`
-  // then matches everything).
+  // Mutations: add the pattern as a string, which the library splits at line breaks, and read the last rule it makes (`*`
+  // then matches everything) or the first (`y` then matches `y`).
   test("a line break in a pattern does not make it two patterns", () => {
     expect(PathRules.matches(native("Read", "//x\n*", "deny", session), at("y"), folders)).toBe(false)
+    expect(PathRules.matches(native("Read", "y\nz", "deny", session), path.join(folders.directory, "y"), folders)).toBe(
+      false,
+    )
+  })
+
+  // Mutation: drop both characters of `~/` instead of the `~` alone; the name then floats and matches at any depth below
+  // the home folder.
+  test("a ~/ pattern of one name names it in the home folder and in no folder below", () => {
+    const rule = native("Read", "~/a.txt", "deny", session)
+    expect({
+      home: PathRules.matches(rule, at("home", "a.txt"), folders),
+      below: PathRules.matches(rule, at("home", "sub", "a.txt"), folders),
+    }).toEqual({ home: true, below: false })
+  })
+
+  // Mutation: take an absolute subject as it is spelled; a `//` deny then misses the place spelled through `..`.
+  test("an absolute subject spelled through .. is the place it resolves to", () => {
+    const rule = native("Read", PathRules.exact(at("repo", "secret.txt")), "deny", session)
+    expect(PathRules.matches(rule, [at("repo", "x"), "..", "secret.txt"].join(path.sep), folders)).toBe(true)
+  })
+
+  // Class 7: the table of compiled patterns is emptied when it fills, so many distinct patterns cannot grow it without
+  // bound, and a pattern compiled before is then compiled again. Mutation: never empty the table; the first pattern then
+  // keeps its compiled value.
+  test("the table of compiled patterns is emptied when it fills", () => {
+    const first = native("Read", "table-first", "deny", session)
+    const compiled = PathRules.compile(first)
+    expect(PathRules.compile(first)).toBe(compiled)
+    Array.from({ length: 4_096 }, (_, index) => PathRules.compile(native("Read", `table-${index}`, "deny", session)))
+    expect(PathRules.compile(first)).not.toBe(compiled)
   })
 
   // Mutation: trim a trailing `/**` with nothing before it, which leaves an empty pattern that matches nothing.
@@ -192,10 +223,27 @@ describe("Gitignore: what the machine does not run matches nothing", () => {
   })
 })
 
+describe("Gitignore: a choice of the whole expression", () => {
+  // For the name `x\|y` the library writes `(?:^|\/)x\\|y(?=$|\/$)`: a choice of `x\` at the start of a part, with no
+  // end, or of `y` at the end. Each row is what that expression's `test` gives. These rows run on every platform; the
+  // differential rows that hold a backslash run on POSIX only. Mutations: bind the end to every choice; count a choice
+  // with no end only where the level ends. Either way `x\b` and `z/x\b` then miss.
+  test("only the last choice takes the end", () => {
+    const pattern = Gitignore.compile("x\\\\|y")!
+    expect(
+      Object.fromEntries(
+        ["x\\b", "zx\\", "z/x\\b", "y", "ay", "yb"].map((subject) => [subject, Gitignore.hits(pattern, subject)]),
+      ),
+    ).toEqual({ "x\\b": [true], "zx\\": [false], "z/x\\b": [false, true], y: [true], ay: [true], yb: [false] })
+  })
+})
+
 describe("PathRules.lint", () => {
-  // Mutations: report a tool rule with no pattern; lint every action; drop the `*` neighbour checks or the escape.
+  // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks or the
+  // escape.
   const valid: ReadonlyArray<readonly [string, string]> = [
     ["Write", "*"],
+    ["Write", ""],
     ["Bash", "#x"],
     ["Read", "a/**/b"],
     ["Read", "a**b"],
@@ -217,6 +265,9 @@ describe("PermissionMatch.verdict: legacy rules and case", () => {
     const verdict = (action: string, subject: string, rule: Permission.Rule): string =>
       PermissionMatch.verdict(action, [subject], [], [[rule]], folders)?.effect ?? "none"
     expect(verdict("Read", "SRC/x", { action: "read", resource: "src/*", effect: "allow" })).toBe("allow")
+    // The request's action decides, not the rule's: a rule for every action meets another case of a path too. Mutation:
+    // take the flag from the rule's action; on Linux and macOS the allow then misses `SRC/x`.
+    expect(verdict("Read", "SRC/x", { action: "*", resource: "src/*", effect: "allow" })).toBe("allow")
     expect(verdict("Bash", "LS", { action: "bash", resource: "ls", effect: "allow" })).toBe(
       process.platform === "win32" ? "allow" : "none",
     )
