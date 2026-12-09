@@ -15,6 +15,7 @@ import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
 import { AbsolutePath } from "@orbit/core/schema"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { Session } from "@orbit/core/session"
 import { SessionTable } from "@orbit/core/session/sql"
 import { WorkingDirectories } from "@orbit/core/working-directories"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
@@ -975,6 +976,35 @@ describe("WorkingDirectories.set", () => {
       expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([folder])
       yield* f.push(read("after", path.join(folder, "b.txt")), done("after-done"))
       expect(yield* f.run("Read b.txt")).toEqual([])
+    }),
+    limit,
+  )
+
+  // Class 7: a session that is not there has no top-level session, so `set` fails with the typed not-found error and
+  // publishes nothing, and its working directories are the config part alone (none here). The control: the top-level
+  // session of the same server is set. Mutation: drop the check for a session that is not there (the walk is handed
+  // nothing, and `set` and `current` die).
+  it.live("set on a session that is not there fails as not found and writes nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const missing = Session.ID.make("ses_working_directories_missing")
+      const result = yield* f.inSession(
+        f.sessionID,
+        WorkingDirectories.Service.use((service) =>
+          Effect.gen(function* () {
+            return {
+              refused: yield* service.set(missing, [f.working]).pipe(Effect.flip),
+              current: yield* service.current(missing),
+            }
+          }),
+        ),
+      )
+      expect(result.refused).toMatchObject({ _tag: "Session.NotFoundError", sessionID: missing })
+      expect(result.current).toEqual([])
+      expect(yield* f.events(missing, DIRECTORIES_EVENT)).toEqual([])
+
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
     }),
     limit,
   )
