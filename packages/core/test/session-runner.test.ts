@@ -16997,16 +16997,27 @@ describe("clients-ux-26 part 2", () => {
 
   // A row recorded before compactions named their model keeps the earlier rule, with one log line that names the Session
   // and the row and no model: in a switched turn whose Session a person switched after the row started, the row is
-  // priced at the Session's model before the switch. Control: the same history with the recorded model is priced at
-  // that model and logs nothing. Mutations: logging for a recorded row, or not logging for an older one, fails a cell's
-  // warning count; pricing an older row at the recorded rule's answer, or a recorded one by the turn, fails its price.
-  for (const recorded of [false, true])
+  // priced at the Session's model before the switch. Controls: the same history with the recorded model is priced at
+  // that model and logs nothing, at the fixed tier once that model no longer resolves. Mutations: logging for a recorded
+  // row, or not logging for an older one, fails a cell's warning count; pricing an older row at the recorded rule's
+  // answer, or a recorded one by the turn, fails its price.
+  for (const cell of [
+    { name: "with no recorded model is priced as before, with a log line", recorded: false, removed: false },
+    { name: "with its recorded model is priced at it, control", recorded: true, removed: false },
+    { name: "with a recorded model that no longer resolves is priced at the fixed tier, control", recorded: true, removed: true },
+  ])
     warnedIt.effect(
-      `a compaction a restart cut off ${recorded ? "with its recorded model is priced at it, control" : "with no recorded model is priced as before, with a log line"}`,
+      `a compaction a restart cut off ${cell.name}`,
       Effect.gen(function* () {
         const s = yield* setup
+        const recorded = cell.recorded
         s.modelCost = [cheapRate]
         s.modelCosts.set("replacement", [price])
+        if (cell.removed)
+          s.modelHooks.set(
+            "replacement",
+            Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id })),
+          )
         yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: fallbackRef }, resume: false })
         yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
         yield* s.bus.publish(SessionEvent.Synthetic, {
@@ -17025,7 +17036,7 @@ describe("clients-ux-26 part 2", () => {
         })
         yield* s.session.switchModel({ sessionID, model: switchedTo })
         part2Warnings.length = 0
-        yield* s.llm.push(TestLLM.text("Answered", `after-older-row-${recorded}`))
+        yield* s.llm.push(TestLLM.text("Answered", `after-older-row-${cell.name}`))
         yield* restartedExit(s)
 
         const usage = yield* s.db
@@ -17038,7 +17049,10 @@ describe("clients-ux-26 part 2", () => {
         const on = recorded ? fallbackRef : sessionRef
         expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(on)
         expect(usage[0]?.cost).toBe(
-          SessionUsage.estimate(recorded ? [price] : [cheapRate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+          SessionUsage.estimate(cell.removed ? SessionUsage.FIXED_TIER : recorded ? [price] : [cheapRate], {
+            input: usage[0]?.tokens_input ?? 0,
+            output: 0,
+          }).cost,
         )
         const logged = part2Warnings.filter((warning) => warning.includes("recorded no model"))
         if (recorded) return expect(logged).toEqual([])
