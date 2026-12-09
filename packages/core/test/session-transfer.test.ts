@@ -1311,8 +1311,10 @@ describe("SessionTransfer.import: session directories", () => {
   // permissions-6-p2 T15 (§2a C, §4.0 D13; classes 5 and 8). A session's own working directories decide which folders
   // are asked about, so an import drops them, as it drops the file's rules (FU-M1-082): the imported session's read of a
   // file in the folder is asked about. The control: the export of a session that has them carries them, and the source
-  // reads there with no question. `SessionTransfer.import` is what the import route calls. Mutation: keep them on import
-  // (the imported session has the folder and reads there with no question).
+  // reads there with no question. This row calls `SessionTransfer.import` itself; the row through the export and import
+  // routes (`POST /api/experimental/session/import`), the entry point §4.0 names, is in
+  // `server/test/session-working-directories.test.ts`. Mutation: keep them on import (the imported session has the
+  // folder and reads there with no question).
   it.live("import drops session directories", () =>
     Effect.gen(function* () {
       const setup = yield* project()

@@ -12,8 +12,10 @@ setDefaultTimeout(60_000)
 describe("Session.fork", () => {
   // permissions-6-p2 T14 (§2a C, §4.0 D12; class 3). A fork is a root of its own and starts with no session directories,
   // as the reference loses them on fork, which fails safe: its read in the folder is asked about. The control: the source,
-  // which has the folder, reads there with no question. `Session.fork` is what the fork route calls. Mutation: copy
-  // `directories` at fork (the fork's read is not asked about).
+  // which has the folder, reads there with no question. This row calls `Session.fork` itself; the row through the fork
+  // route (`POST /api/session/:sessionID/fork`), the entry point §4.0 names, is in
+  // `server/test/session-working-directories.test.ts`. Mutation: copy `directories` at fork (the fork's read is not asked
+  // about).
   it.live("a fork starts with no session directories", () =>
     Effect.gen(function* () {
       const f = yield* family()

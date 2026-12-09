@@ -4,6 +4,7 @@ import type { Session } from "@orbit/schema/session"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { LinkShare } from "@orbit/util/link-share"
 import { Cause, Context, Effect, Layer, Schema } from "effect"
 import path from "path"
 import { Bus } from "../bus.js"
@@ -44,14 +45,19 @@ export interface Interface {
   /**
    * The folder a move of `sessionID` to `directory` goes to, read from that session's folder as `move` reads it, once it
    * is known to be a folder whose project is trusted. The model's `session_move` asks about this folder and then moves
-   * to it, so the folder asked about is the folder moved to (class 3).
+   * to it, so the folder asked about is the folder moved to (class 3). A share or a device, named or reached through a
+   * link, is refused as unavailable before anything reads it (class 4).
    */
   readonly destination: (
     sessionID: Session.ID,
     directory: string,
   ) => Effect.Effect<
     AbsolutePath,
-    NotFoundError | DestinationNotFoundError | DestinationNotDirectoryError | WorkspaceTrust.UntrustedError
+    | NotFoundError
+    | DestinationNotFoundError
+    | DestinationNotDirectoryError
+    | DestinationUnavailableError
+    | WorkspaceTrust.UntrustedError
   >
   readonly move: (input: {
     sessionID: Session.ID
@@ -96,6 +102,10 @@ const layer = Layer.effect(
       // that one value is both the folder checked below and the folder the session moves to (class 3).
       const directory = FileAccess.resolveNamed(session.location.directory, input.trim(), global.home)
       if (directory === undefined) return yield* new DestinationNotFoundError({ directory: AbsolutePath.make(input) })
+      // A share or a device connects to its host, with the person's credentials, when anything reads it, so one named
+      // or reached through a link is refused before the stat below or the project walk read it. Only the links on the
+      // way are read, which touches no share (class 4).
+      if (yield* LinkShare.blocked(fs, directory)) return yield* new DestinationUnavailableError({ directory })
       const info = yield* fs.stat(directory).pipe(Effect.orElseSucceed(() => undefined))
       if (!info) return yield* new DestinationNotFoundError({ directory })
       if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory })
