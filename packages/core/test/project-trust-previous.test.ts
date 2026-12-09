@@ -26,6 +26,7 @@ import { removeTree } from "./fixture/remove-tree"
 import { shortName } from "./fixture/short-name"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { FSUtil } from "@orbit/util/fs-util"
+import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -1966,17 +1967,19 @@ describe("a folder recorded under another spelling, and one on a share", () => {
         .get())?.project_id
     })
 
-  // A drive letter that names `target` (`subst`) for the rest of the test, taken away when it ends.
+  // A drive letter that names `target` (`subst`) for the rest of the test, taken away when it ends. subst.exe is started
+  // by its full path (class 10) and awaited under a deadline (test-sync-spawn.test.ts).
+  const subst = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
   const substed = (target: string) =>
     Effect.acquireRelease(
-      Effect.sync(() => {
+      Effect.promise(async () => {
         const letter = [..."QRSTUVWXYZ"].find((candidate) => !existsSync(`${candidate}:\\`))
         if (letter === undefined) throw new Error("no drive letter is free")
-        const made = Bun.spawnSync(["subst", `${letter}:`, target])
-        if (made.exitCode !== 0) throw new Error("subst failed: " + made.stderr.toString())
+        const made = await runProgram([subst, `${letter}:`, target], { deadline: 30_000 })
+        if (!made.success) throw new Error("subst failed: " + made.stderr.toString())
         return `${letter}:\\`
       }),
-      (drive) => Effect.sync(() => Bun.spawnSync(["subst", drive.slice(0, 2), "/d"])),
+      (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
     )
   // Each row names the repository's folder (`main`), whether the folder without version control is that folder or a
   // subfolder of it, and how it is spelled when it is opened, from the real paths of the temporary folder and of it.
