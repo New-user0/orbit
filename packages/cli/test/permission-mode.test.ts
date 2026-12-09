@@ -1484,7 +1484,7 @@ test("restoreMode gives up on a server that stops answering after its limit, wit
       client: Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` }),
       sessionID: "ses_hung",
       before: { mode: "default", root: "ses_hung", allow_bypass: false, available: [], unavailable: [] },
-      selected: "plan",
+      selection: Promise.resolve("plan"),
       limit: 300,
     }).then(() => "ended" as const),
     Bun.sleep(20_000).then(() => "late" as const),
@@ -1498,4 +1498,58 @@ test("restoreMode gives up on a server that stops answering after its limit, wit
   expect(written.join("").split(/\r?\n/).filter(Boolean)).toEqual([
     expect.stringContaining("The server did not answer in time"),
   ])
+})
+
+// The restore waits for the answer to the run's selection before it reads or selects, within the same limit: a refused
+// selection selected nothing and a selection still unanswered when the limit passes is left to the server's undo, so
+// neither sends a request or writes a line, and the command can end; a selection that answers within the limit is put
+// back, naming the mode it selected. The wait has its own deadline, so a restore that never ends fails the row rather than
+// hanging it. Mutations: wait for the selection without the limit (the deadline fires); let a refused selection reject
+// the restore; go on with no selected mode (a refused or unanswered selection sends requests); stop waiting at once (the
+// late answer is not put back).
+test("restoreMode waits for the run's selection within its limit, and puts back only one that answered", async () => {
+  const before = { mode: "default" as const, root: "ses_wait", allow_bypass: false, available: [], unavailable: [] }
+  const requests: Array<{ method: string; body: unknown }> = []
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const text = await request.text()
+      requests.push({ method: request.method, body: text ? JSON.parse(text) : undefined })
+      return Response.json({ data: { ...before, mode: request.method === "GET" ? "plan" : "default" } })
+    },
+  })
+  const client = Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => (written.push(String(chunk)), true))
+  const restore = (selection: Promise<"plan" | undefined>, limit = 300) => {
+    const started = Date.now()
+    return Promise.race([
+      restoreMode({ client, sessionID: "ses_wait", before, selection, limit }).then(() => ({
+        outcome: "ended" as const,
+        took: Date.now() - started,
+      })),
+      Bun.sleep(10_000).then(() => ({ outcome: "late" as const, took: Date.now() - started })),
+    ])
+  }
+  const outcomes = await (async () => {
+    const refused = await restore(Promise.reject(new Error("refused")))
+    const unanswered = await restore(new Promise<never>(() => {}))
+    const silent = requests.length
+    const late = await restore(Bun.sleep(100).then(() => "plan" as const), 5_000)
+    return { refused, unanswered, silent, late }
+  })().finally(() => {
+    stderr.mockRestore()
+    proxy.stop(true)
+  })
+  expect(outcomes.refused.outcome).toBe("ended")
+  expect(outcomes.unanswered.outcome).toBe("ended")
+  expect(outcomes.unanswered.took).toBeGreaterThanOrEqual(250)
+  expect(outcomes.silent).toBe(0)
+  expect(outcomes.late.outcome).toBe("ended")
+  expect(requests).toEqual([
+    { method: "GET", body: undefined },
+    { method: "POST", body: { mode: "default", allow_bypass: false, expected: "plan" } },
+  ])
+  expect(written).toEqual([])
 })

@@ -813,6 +813,24 @@ test("orb mini applies the launch's mode to the session it opens, and stops on a
       .slice(created)
       .map((request) => request.body?.permission_mode),
   ).toEqual(["accept-edits", undefined])
+
+  // Only a launch that makes bypass available reads a new session's mode for the root guard, so a launch that does not is
+  // not stopped by a read that would fail: the session is created in its mode and opens. Mutation: read for every launch
+  // with a mode (the failed read stops this one with "Cannot confirm").
+  const reads: string[] = []
+  const before = t.created().length
+  t.stub((request) => {
+    if (request.method !== "GET" || !request.path.endsWith("/permission-mode")) return undefined
+    reads.push(request.path)
+    return Response.json({ message: "down" }, { status: 500 })
+  })
+  const unread = await captured(() =>
+    runMini({ server: { endpoint: { url: t.url } }, mode: mode("accept-edits"), paths }),
+  )
+  expect(unread.exitCode).toBe(0)
+  expect(unread.stderr).toBe("")
+  expect(reads).toEqual([])
+  expect(t.created()[before]?.body?.permission_mode).toBe("accept-edits")
 })
 
 // `orb mini --allow-dangerously-skip-permissions` on a server that runs as root outside a sandbox stops with the server's

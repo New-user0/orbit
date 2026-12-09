@@ -369,18 +369,7 @@ function launchMode(
       const before = run.before
       const selection = run.selection
       if (!before || !selection) return Promise.resolve()
-      run.restored ??= (async () => {
-        // A selection still on its way when the command ends may yet be applied, so the restore waits for its answer,
-        // within the restore's time limit. A refused one selected nothing, and one still unanswered then is not put back.
-        const deadline = Date.now() + REPORT_TIMEOUT
-        const signal = AbortSignal.timeout(REPORT_TIMEOUT)
-        const selected = await Promise.race([
-          selection,
-          new Promise<never>((_, reject) => signal.addEventListener("abort", reject, { once: true })),
-        ]).catch(() => undefined)
-        if (selected === undefined) return
-        await restoreMode({ client, sessionID, before, selected, limit: Math.max(0, deadline - Date.now()) })
-      })()
+      run.restored ??= restoreMode({ client, sessionID, before, selection, limit: REPORT_TIMEOUT })
       return run.restored
     },
   }

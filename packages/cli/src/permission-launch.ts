@@ -112,19 +112,26 @@ export const readMode = (client: OrbitClient, sessionID: string) =>
 /**
  * After a run on a session that exists: puts back the mode and bypass availability the session had before the run, unless
  * it already has them (the server undid the run's selection first). The restore names the mode the run selected, so a
- * selection another client made during the run is left alone, with one line that says so. The read and the selection
- * together get `limit` milliseconds, since a signal waits for this before the command ends: a server that stops
- * answering costs one line, and the server's own undo of the run's selection is left to put the session back.
+ * selection another client made during the run is left alone, with one line that says so. A selection still on its way
+ * when the command ends may yet be applied, so the restore waits for its answer first; a refused one selected nothing, and
+ * one still unanswered when the limit passes is not put back. That wait, the read and the selection together get `limit`
+ * milliseconds, since a signal waits for this before the command ends: a server that stops answering costs one line, and
+ * the server's own undo of the run's selection is left to put the session back.
  */
 export async function restoreMode(input: {
   readonly client: OrbitClient
   readonly sessionID: string
   readonly before: PermissionModeState
-  readonly selected: Permission.Mode
+  readonly selection: Promise<Permission.Mode | undefined>
   readonly limit: number
 }) {
-  // One signal for both requests, which ends the wait for an answer and for its body.
+  // One signal for the wait and both requests, which ends the wait for an answer and for its body.
   const signal = AbortSignal.timeout(input.limit)
+  const selected = await Promise.race([
+    input.selection,
+    new Promise<never>((_, reject) => signal.addEventListener("abort", reject, { once: true })),
+  ]).catch(() => undefined)
+  if (selected === undefined) return
   const now = await input.client.session.permissionMode
     .get({ sessionID: input.sessionID }, { signal })
     .catch(() => undefined)
@@ -135,7 +142,7 @@ export async function restoreMode(input: {
         sessionID: input.sessionID,
         mode: input.before.mode,
         allow_bypass: input.before.allow_bypass,
-        expected: input.selected,
+        expected: selected,
       },
       { signal },
     )
