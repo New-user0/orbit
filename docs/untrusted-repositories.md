@@ -377,7 +377,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first `.git` from the folder up
     to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which follows a
     link to its real path, a `gitdir:` and a `commondir` as git resolves them, and the target's own `commondir`; a
-    pointer that names a share or a device, or a place that is not there, is refused without being opened). Only when
+    pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
+    `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
+    which the reader answers as not there but git would follow). Only when
     each place passes does git start, to say which work tree, git directory and common directory it would use there
     (`Git.repo.used`: `rev-parse` under the ceiling, which starts no program that a config names), and nothing more runs
     unless each of the three passes too. A place passes when it lies in the folders of the Location's decision or in a
@@ -388,10 +390,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     git's trace and no mark from the file system monitor and clean filter that the outside repository's included config
     names, and a trusted control that runs them; and T2 at every route that starts git), and
     `packages/core/test/git-pointer-doors.test.ts` (the undo snapshot and `Lsp.ignored` through the real runner).
-    Mutation: dropping the `precheck` call in `GitAccess.check` fails every refused row. A start of git that failed is
+    Mutation: dropping the `precheck` call in `GitAccess.check` fails every refused row. Git's own answer is still
+    judged when the files pass: a repository whose config names an untrusted work tree (`core.worktree`) is refused once
+    `rev-parse` has answered, and nothing more runs (`git-pointer-precheck.test.ts`, "judges git's own answer once the
+    files pass", and flow's `git-pointer.test.ts`). A start of git that failed is
     not an answer: `Git.repo.used` tells it apart (`failed`), `GitAccess.check` refuses it as "git could not be started",
     and `ProjectTrust` drops it so that the next caller starts git again (`packages/server/test/git-trust-change.test.ts`,
-    T17 and the forced T18). A linked worktree that its repository
+    T17 and the forced T18); a failed start takes out only its own entry, so an answer git gave after a trust event stays
+    kept (the forced "a start that fails after a trust event replaced it"). A linked worktree that its repository
     lists goes on once its main checkout is trusted, and a submodule once the repository around it is. Otherwise the
     folder has no repository for Orbit's git, and a log line, `git not used for this folder`, names the folder to trust.
     `ProjectTrust.git` asks it for a Location before the git snapshot, the provider, `Lsp.ignored` and the undo snapshot

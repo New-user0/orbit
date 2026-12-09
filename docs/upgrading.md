@@ -1072,7 +1072,8 @@ repository's config, and every file the config includes, before Orbit refused it
 files first and starts no git at all in such a folder: not for the project, the Git provider (`GET /api/vcs`, its status
 and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
 results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
-place that does not exist is refused without being opened. `orb flow run` uses no git there and says so, and `orb flow
+place that does not exist is refused without being opened, and so is a `commondir` file that is itself a link to a
+network share. `orb flow run` uses no git there and says so, and `orb flow
 clean` stops, both before git starts. A trusted folder with no `.git` up to its project's folder, such as one whose
 `.git` was removed after it was opened, starts no git either. The log line `git not used for this folder` gives the new reason, and names the
 folder to trust when one would do (`packages/server/test/git-pointer-precheck.test.ts`,

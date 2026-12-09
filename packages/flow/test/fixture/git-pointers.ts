@@ -162,6 +162,38 @@ export const rows: readonly Row[] = [
     build: (root) => pointing(root, () => "gitdir: //127.0.0.1/x/repo\n", false),
   },
   {
+    // The share is named by a link, not by the text of a pointer: the `.git` directory's `commondir` file is itself a
+    // link to a file on a share, which a read or a stat of it would open.
+    id: "T8",
+    name: "a .git directory whose commondir file is a link to a share",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const { work } = await pair(root)
+      const entry = path.join(work, ".git")
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.symlink("\\\\127.0.0.1\\x$\\repo\\.git", path.join(entry, "commondir"), "file")
+      return made(root, work, [work])
+    },
+  },
+  {
+    // The same link, in the git directory that a `gitdir:` reaches inside the trusted folder.
+    id: "T8",
+    name: "a .git file whose gitdir: names a directory in the trusted folder whose commondir file is a link to a share",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const { work } = await pair(root)
+      const entry = path.join(work, "gd")
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.symlink("\\\\127.0.0.1\\x$\\repo\\.git", path.join(entry, "commondir"), "file")
+      await fs.writeFile(path.join(work, ".git"), "gitdir: gd\n")
+      return made(root, work, [work])
+    },
+  },
+  {
     id: "T9",
     name: "a gitdir: naming the repository through a \\\\?\\ path",
     expected: "refused",
@@ -205,6 +237,21 @@ export const rows: readonly Row[] = [
     },
   },
 ]
+
+/**
+ * A trusted repository whose own config names an untrusted folder as its work tree (`core.worktree`). Its `.git` stays
+ * in the trusted folder, so the files pass the precheck and git starts; only git's answer names the untrusted folder, and
+ * the check of that answer refuses it (core's `GitAccess.check` after `used`, flow's `Git.root` after `spawn`).
+ */
+export async function configuredWorktree(root: string): Promise<Built> {
+  const work = path.join(root, "work")
+  await repository(work)
+  const other = path.join(root, "other")
+  await repository(other)
+  await Bun.write(path.join(other, "a.txt"), "two\n")
+  await git(work, "config", "core.worktree", real(other))
+  return made(root, work, [work], real(other))
+}
 
 /** The rows that run on this platform. */
 export const here = rows.filter((row) => row.platform === undefined || row.platform === process.platform)

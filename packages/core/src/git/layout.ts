@@ -109,7 +109,8 @@ export const leads = Effect.fn("GitLayout.leads")(function* (
 const onward = Effect.fnUntraced(function* (files: Files, worktree: AbsolutePath, target: string | undefined) {
   if (target === undefined) return undefined
   const common = path.join(target, "commondir")
-  if ((yield* files.stat(common)) === undefined) return [worktree, AbsolutePath.make(target)]
+  // A `commondir` that is a link to a share answers as not there, but git would follow it, so a link counts as one.
+  if ((yield* files.stat(common)) === undefined && !(yield* files.link(common))) return [worktree, AbsolutePath.make(target)]
   const shared = yield* follow(files, target, line(yield* files.text(common, POINTER_LIMIT)))
   return shared === undefined ? undefined : [worktree, AbsolutePath.make(target), AbsolutePath.make(shared)]
 })
@@ -208,6 +209,9 @@ const ordinary = Effect.fnUntraced(function* (files: Files, here: AbsolutePath, 
     if (named === undefined || !(yield* shared(files, path.resolve(entry, FSUtil.windowsPath(named))))) return undefined
     return unverified(here, entry)
   }
+  // A `commondir` that is a link the reader does not follow (it leads to a share, or nowhere) answers as not there, but
+  // git would follow it: the layout is named and not read further (class 6).
+  if (yield* files.link(commondir)) return unverified(here, entry)
   if (!(yield* shared(files, entry))) return undefined
   return {
     worktree: here,
