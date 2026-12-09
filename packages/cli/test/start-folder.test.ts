@@ -262,11 +262,15 @@ describe("the dev folder variable is honoured only in a source run", () => {
   // The root `dev` script, as a person runs it from PowerShell or cmd, where no `sh` is on PATH: Bun's own script shell
   // sets the variable, and the source works in the folder the script was run from (Bun runs a script from the folder of
   // its package.json). PATH holds only Bun's folder, so a script that needs any other program fails here. `orb trust`
-  // names a folder that is not there by the path it resolved it to, which says where the source worked.
-  test("the root dev script needs only Bun and runs the source in the repository root", async () => {
+  // names a folder that is not there by the path it resolved it to, which says where the source worked. The script sets
+  // the variable itself, so a value the person already set (D here) does not move the run: docs/upgrading.md sends a
+  // run in another folder to the direct source run instead.
+  test("the root dev script needs only Bun and runs the source in the repository root, whatever ORBIT_DEV_DIRECTORY says", async () => {
     const root = path.resolve(import.meta.dir, "..", "..", "..")
     const env = Object.fromEntries(
-      Object.entries(sourceEnv(home, { PWD: undefined })).filter(([key]) => key.toUpperCase() !== "PATH"),
+      Object.entries(sourceEnv(home, { PWD: undefined, ORBIT_DEV_DIRECTORY: D })).filter(
+        ([key]) => key.toUpperCase() !== "PATH",
+      ),
     )
     const result = await startSlot(() =>
       ended(
@@ -282,7 +286,10 @@ describe("the dev folder variable is honoured only in a source run", () => {
       ),
     )
     // Bun adds its own line for the script's exit code after what the source printed.
-    expect({ code: result.code, stderr: result.stderr.split(/\r?\n/).filter((line) => line.startsWith("Not a")) }).toEqual({
+    expect({
+      code: result.code,
+      stderr: result.stderr.split(/\r?\n/).filter((line) => line.startsWith("Not a")),
+    }).toEqual({
       code: 1,
       stderr: [`Not a folder: ${path.join(root, "no-such-folder")}`],
     })

@@ -2651,7 +2651,9 @@ variable.
 people who run Orbit from its source.
 
 **What to do:** Start `orb` in the folder it should work in (the working folder of the process, which is what a shell's
-`cd` sets). To run the source in another folder, set `ORBIT_DEV_DIRECTORY` to it.
+`cd` sets). The `dev` script sets `ORBIT_DEV_DIRECTORY` itself and always works in the repository root, even when the
+variable is already set. To run the source in another folder, run `bun run --cwd packages/cli src/index.ts` from the
+repository root with `ORBIT_DEV_DIRECTORY` set to that folder's full path.
 
 ### `--print` takes no value
 
