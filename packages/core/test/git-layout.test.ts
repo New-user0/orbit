@@ -375,6 +375,23 @@ describe("GitLayout.nearest", () => {
       expect(yield* GitLayout.nearest(files, sub, top)).toMatchObject({ worktree: top, verified: true })
     }),
   )
+
+  // Mutation: walking past `top` finds the repository above the folder a decision covers.
+  it.live("looks no higher than top, as the ceiling keeps git", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const root = (yield* tmpdirScoped()).path
+      const deeper = path.join(root, "repo", "sub", "deeper")
+      yield* repository(path.join(root, "repo"))
+      yield* Effect.promise(() => fs.mkdir(deeper, { recursive: true }))
+
+      expect(yield* GitLayout.nearest(files, deeper, path.join(root, "repo", "sub"))).toBeUndefined()
+      expect(yield* GitLayout.nearest(files, deeper, path.join(root, "repo"))).toMatchObject({
+        worktree: yield* real(path.join(root, "repo")),
+        verified: true,
+      })
+    }),
+  )
 })
 
 describe("GitLayout.remote", () => {

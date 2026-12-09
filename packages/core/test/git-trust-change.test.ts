@@ -219,4 +219,34 @@ describe("ProjectTrust.git", () => {
       }),
     SLOW,
   )
+
+  // sweep-m6-b-git-trust (§2a): the `.git` is read from the files at every call, before the kept answer, and with no
+  // `.git` up to the project's folder there is no repository and no git starts. Mutation: let `GitAccess.precheck` pass
+  // when it finds no `.git`; the kept answer then says yes, or git's `rev-parse` is in the trace.
+  it.live(
+    "starts no git once the folder's .git is gone, whatever answer it kept",
+    () =>
+      Effect.gen(function* () {
+        const found = yield* outer(async (entry) => {
+          await fs.rm(entry, { recursive: true, force: true })
+          await git(path.dirname(entry), "init", "-b", "main")
+        })
+        yield* Effect.gen(function* () {
+          const project = yield* ProjectTrust.Service
+          yield* project.grant({ persist: false, via: "test" })
+          const before = yield* traced(project.git())
+          expect([before.value, before.git.some((line) => / rev-parse /.test(line))]).toEqual([true, true])
+
+          yield* Effect.promise(() => fs.rm(path.join(found.sub, ".git"), { recursive: true, force: true }))
+          const after = yield* traced(project.git())
+
+          expect([after.value, after.git]).toEqual([false, []])
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(LayerNode.group([ProjectTrust.node, WorkspaceTrust.node, Bus.node]), named(found.sub)),
+          ),
+        )
+      }),
+    SLOW,
+  )
 })

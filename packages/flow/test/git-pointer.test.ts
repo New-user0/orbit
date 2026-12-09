@@ -103,4 +103,22 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
     },
     SLOW,
   )
+
+  // With no `.git` up to the project's folder there is no repository, and `Git.pointer` says so before any git starts.
+  // Mutation: let `Git.root` go on to `spawn` when `pointer` finds no `.git`; its `rev-parse` is then in the trace.
+  test(
+    "orb flow run in a trusted folder outside any repository starts no git",
+    async () => {
+      const directory = path.join(root, `case-${++count}`)
+      await fs.mkdir(directory, { recursive: true })
+      const workflow = path.join(directory, "noop.ts")
+      await Bun.write(workflow, `export default { name: "noop", async run() { return "ok" } }\n`)
+
+      const result = await orb(directory, ["flow", "run", "--standalone", "--trust", workflow])
+
+      expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+      expect(revParse(result.git)).toEqual([])
+    },
+    SLOW,
+  )
 })
