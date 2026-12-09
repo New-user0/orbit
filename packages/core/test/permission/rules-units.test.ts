@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
+import ignore from "ignore"
 import type { Permission } from "@orbit/schema/permission"
 import { CompatNames } from "@orbit/compat/names"
 import { PermissionMatch } from "@orbit/core/permission/match"
@@ -57,6 +58,20 @@ describe("PathRules.matches", () => {
     expect(PathRules.compile(first)).not.toBe(compiled)
   })
 
+  // Class 7: a pattern of `LENGTH` characters is matched, and one character more matches nothing and is linted. Mutations:
+  // let the cap admit one character more, in the matcher or in lint; the row over it then matches or lints clean.
+  test("a pattern at the length cap matches and one character over it matches nothing", () => {
+    const subject = path.join(folders.directory, "a".repeat(PathRules.LENGTH + 10))
+    const capped = native("Read", `${"a".repeat(PathRules.LENGTH - 1)}*`, "deny", session)
+    const over = native("Read", `${"a".repeat(PathRules.LENGTH)}*`, "deny", session)
+    expect({
+      capped: PathRules.matches(capped, subject, folders),
+      over: PathRules.matches(over, subject, folders),
+      cappedLint: PathRules.lint(capped).map((problem) => problem.kind),
+      overLint: PathRules.lint(over).map((problem) => problem.kind),
+    }).toEqual({ capped: true, over: false, cappedLint: [], overLint: ["length"] })
+  })
+
   // Mutation: trim a trailing `/**` with nothing before it, which leaves an empty pattern that matches nothing.
   test("~/** covers what is in the home folder and nothing outside it", () => {
     const rule = native("Read", "~/**", "deny", session)
@@ -73,6 +88,9 @@ describe("PathRules.matches", () => {
     expect(PathRules.matches(native("Read", PathRules.exact(path.resolve("a.txt")), "deny", session), "a.txt")).toBe(
       false,
     )
+    // A relative subject is not read as a place from the root either. Mutation: keep the relative subject as it is when
+    // there are no folders; `xb` less its first character then meets `//b`.
+    expect(PathRules.matches(native("Read", "//b", "deny", session), "xb")).toBe(false)
   })
 
   // Mutation: drop `isPathValid`; `**` then matches the empty path and one that climbs out.
@@ -214,6 +232,19 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
     }).toEqual({ same: false, other: true, folder: true })
   })
 
+  // A `!` with no pattern after it (nothing, spaces the library drops, or `./`) is a `.gitignore` line whose expression is
+  // empty: the library's `!` matches every path, so it takes back every earlier match of its group, and of no other group.
+  // Mutation: let an expression with no end match nothing (`Gitignore.hits`); each bare row then keeps the deny.
+  test("a ! with no pattern after it takes back every earlier match of its group", () => {
+    expect({
+      bare: taken([native("Read", "!", "deny", user)]),
+      spaces: taken([native("Read", "!  ", "deny", user)]),
+      dot: taken([native("Read", "!./", "deny", user)]),
+      action: taken([native("Edit", "!", "deny", user)]),
+      library: ignore().add(["src/*", "!"]).ignores("src/secret.txt"),
+    }).toEqual({ bare: false, spaces: false, dot: false, action: true, library: false })
+  })
+
   // A `!` rule takes back only what the rules before it matched, as a later line of a `.gitignore` file does. Mutation:
   // hand each rule every rule of its list; the `!` written first then takes back the deny after it.
   test("a ! rule written before a rule takes nothing back from it", () => {
@@ -257,14 +288,33 @@ describe("Gitignore: a choice of the whole expression", () => {
   // For the name `x\|y` the library writes `(?:^|\/)x\\|y(?=$|\/$)`: a choice of `x\` at the start of a part, with no
   // end, or of `y` at the end. Each row is what that expression's `test` gives. These rows run on every platform; the
   // differential rows that hold a backslash run on POSIX only. Mutations: bind the end to every choice; count a choice
-  // with no end only where the level ends. Either way `x\b` and `z/x\b` then miss.
+  // with no end only where the level ends. Either way `x\b` and `z/x\b` then miss. A choice with no end that ends where
+  // the subject ends matches it too. Mutation: count such a choice only before the level's end; `x\` then misses.
   test("only the last choice takes the end", () => {
     const pattern = Gitignore.compile("x\\\\|y")!
     expect(
       Object.fromEntries(
-        ["x\\b", "zx\\", "z/x\\b", "y", "ay", "yb"].map((subject) => [subject, Gitignore.hits(pattern, subject)]),
+        ["x\\b", "x\\", "zx\\", "z/x\\b", "y", "ay", "yb"].map((subject) => [subject, Gitignore.hits(pattern, subject)]),
       ),
-    ).toEqual({ "x\\b": [true], "zx\\": [false], "z/x\\b": [false, true], y: [true], ay: [true], yb: [false] })
+    ).toEqual({
+      "x\\b": [true],
+      "x\\": [true],
+      "zx\\": [false],
+      "z/x\\b": [false, true],
+      y: [true],
+      ay: [true],
+      yb: [false],
+    })
+  })
+
+  // For `\\(xy\\)` the library writes `(?:^|\/)\\(xy\\)(?=$|\/$)`: the name `\` and a group of `xy\`, which the engine
+  // runs as `\xy\`. Mutations: read a group only after `(?:` (the pattern then matches nothing); skip three characters
+  // for any `(` (the group then loses `xy`).
+  test("a group after an escaped backslash groups as the library's own", () => {
+    const pattern = Gitignore.compile("\\\\(xy\\\\)")!
+    expect(
+      Object.fromEntries(["\\xy\\", "a/\\xy\\", "\\\\", "xy"].map((subject) => [subject, Gitignore.hits(pattern, subject)])),
+    ).toEqual({ "\\xy\\": [true], "a/\\xy\\": [false, true], "\\\\": [false], xy: [false] })
   })
 })
 

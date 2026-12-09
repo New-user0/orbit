@@ -24,7 +24,8 @@ const entry = (action: string, pattern: string) =>
 
 // Each bad entry, the problem of §2.5 it has, and text its report must hold where §2.5 says what to write instead.
 const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; readonly pattern: string; readonly says?: string }> = [
-  { problem: "an empty pattern", action: "Read", pattern: "" },
+  // Mutation: drop the empty check; the library makes no rule of it, so it is then reported as unreadable instead.
+  { problem: "an empty pattern", action: "Read", pattern: "", says: "empty" },
   { problem: "a pattern longer than 1,024 characters", action: "Read", pattern: `${"a/".repeat(512)}b` },
   { problem: ":* in the pattern", action: "Read", pattern: "src:*" },
   { problem: "a * the reference calls misplaced", action: "Read", pattern: "a*b" },
@@ -36,6 +37,8 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   // Mutation: keep the backslashes after the drive in the suggestion.
   { problem: "a drive path with a backslash", action: "Read", pattern: "C:\\keys\\secret", says: "//c/keys/secret" },
   { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c/" },
+  // Mutation: read only an upper-case drive letter; this row then has no problem.
+  { problem: "a drive path with a lower-case letter", action: "Read", pattern: "c:/secret", says: "//c/secret" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
   // The library writes `[\.-\+]` for it, which the engine refuses; before `Gitignore` caught that, the check of every
   // Read in the runner row below threw. Mutation: drop the `unreadable` check; these two rows then have no problem.

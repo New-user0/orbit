@@ -62,6 +62,9 @@ describe("Gitignore means what the library means", () => {
       "src/*",
       "src/secret.txt",
       ".env*",
+      // The library writes `[\/\]]` for `[/\]]`: a class whose escaped `]` does not close it. Mutation: close a class at
+      // its first `]`, escaped or not; the engine then refuses the class.
+      "a[/\\]]",
     ]
     const subjects = [
       ".env",
@@ -84,6 +87,8 @@ describe("Gitignore means what the library means", () => {
       "src/deep/a.txt",
       ".env.example",
       ".env.local",
+      "a]",
+      "a/b",
     ]
     expect(
       differences([
@@ -92,6 +97,11 @@ describe("Gitignore means what the library means", () => {
         ...subjects.map((subject) => ({ patterns: [".env*", "!.env.example"], subject })),
         ...subjects.map((subject) => ({ patterns: ["src", "!src/a.txt"], subject })),
         ...subjects.map((subject) => ({ patterns: ["*.txt", "!src/*", "src/secret.txt"], subject })),
+        // A `!` with nothing after it, or only spaces the library drops, is an empty expression that matches every path,
+        // so it takes back each match before it. Mutation: let an expression with no end match nothing; these rows then
+        // keep the earlier match.
+        ...subjects.map((subject) => ({ patterns: ["src/*", "!"], subject })),
+        ...subjects.map((subject) => ({ patterns: [".env*", "!  ", "x.txt"], subject })),
         // `a/` ends in `$` and `!a` in `(?=$|\/$)`: the `!` takes back the folder `a/`, and `a/` matches no deeper path.
         ...["a", "a/b", "a/b/c", "b/a/c"].map((subject) => ({ patterns: ["a/", "!a"], subject })),
         // Alone, `a/` matches each path below a folder `a`: its `$` meets the `/` that ends the folder `a/`. Mutation: end
@@ -101,6 +111,11 @@ describe("Gitignore means what the library means", () => {
         // choice. A name with a backslash in it exists on POSIX only.
         ...(process.platform === "win32" ? [] : ["x\\b", "zx\\", "y", "x\\|y"]).map((subject) => ({
           patterns: ["x\\\\|y"],
+          subject,
+        })),
+        // For `\\(xy\\)` the library writes a group after the escaped backslash, which matches the name `\xy\`.
+        ...(process.platform === "win32" ? [] : ["\\xy\\", "a/\\xy\\", "xy", "\\(xy\\)"]).map((subject) => ({
+          patterns: ["\\\\(xy\\\\)"],
           subject,
         })),
       ]),
