@@ -18,7 +18,15 @@ import { readInputFile } from "../util/input-file"
 import { printModeNotice } from "../util/managed-bypass"
 import { ORBIT_VERSION } from "../version"
 import type { Requested } from "../permission-flags"
-import { AUTO_NOTICE, readMode, refuseAsRoot, restoreMode, selectLaunchMode } from "../permission-launch"
+import {
+  AUTO_NOTICE,
+  readMode,
+  refuseAsRoot,
+  restoreMode,
+  selectLaunchMode,
+  type Selection,
+} from "../permission-launch"
+import type { Permission } from "@orbit/schema/permission"
 
 export type RunCommandInput = {
   server: ServerConnection.Resolved
@@ -207,7 +215,8 @@ async function execute(
   if (!target) return
   // `/context` reports the session the run resolved and sends nothing to the model. Stream input reads its own lines.
   if (!input.stream && contextCommand(prepared.message)) return printContext(input, client, target.session.id)
-  if (!input.stream && costCommand(prepared.message)) return printCost(input, client, { id: target.session.id, location: target.location })
+  if (!input.stream && costCommand(prepared.message))
+    return printCost(input, client, { id: target.session.id, location: target.location })
   // The restore is registered before anything is selected, so a failure or a signal that comes once the selection was
   // sent puts the session back too.
   const launch = launchMode(input, client, target, notice)
@@ -298,16 +307,17 @@ async function execute(
       renderToolError: (part) => renderToolError(part, target.location.directory),
     }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
   } finally {
-    restores.delete(launch.restore)
+    // A signal during this restore waits for it too, so the entry goes only once it has ended.
     await launch.restore()
+    restores.delete(launch.restore)
   }
 }
 
 /**
  * Puts the session in the mode the launch asks for (`apply`) and prints what a person should know about it. A session the
  * run made was created in that mode already. A session that exists gets a selection with `scope: "run"`, which the server
- * undoes when the busy period after it ends, and `restore` puts the session back as it was before the run unless another
- * client changed it in between. A fork is a new session, so it is not put back.
+ * undoes when the busy period after it ends, and `restore` ends the launch and puts the session back as it was before the
+ * run unless another client changed it in between. A fork is a new session, so it is not put back.
  */
 function launchMode(
   input: RunCommandInput,
@@ -319,25 +329,33 @@ function launchMode(
   const requested = input.mode && (input.mode.candidates.length > 0 || input.mode.allowBypass) ? input.mode : undefined
   const scope = target.resume && !input.fork ? "run" : undefined
   const run = {
+    ended: false,
     before: undefined as Awaited<ReturnType<typeof readMode>> | undefined,
-    selection: undefined as ReturnType<typeof selectLaunchMode> | undefined,
+    selections: [] as Selection[],
     restored: undefined as Promise<void> | undefined,
+  }
+  // Every selection of the run goes out here. Once the run has ended (`restore` ends it first) nothing more is sent, and
+  // the selection never answers, since the command is ending; before that, each one is kept with the state to put back.
+  // So the restore sees every selection that can still change the session, whatever the run was waiting for when it
+  // ended: the read before it, the root guard's read, an answer, or the next prompt of a stream (class 8).
+  const select = (body: { readonly mode: Permission.Mode; readonly allow_bypass?: true }) => {
+    if (run.ended) return new Promise<never>(() => {})
+    const answer = client.session.permissionMode.set({ sessionID, ...body, ...(scope ? { scope } : {}) })
+    if (run.before) run.selections.push({ mode: body.mode, before: run.before, answer })
+    return answer
   }
   return {
     apply: async () => {
       run.before = requested && scope ? await readMode(client, sessionID) : undefined
-      run.selection =
+      const selected =
         requested && target.resume
-          ? selectLaunchMode({
-              client,
-              sessionID,
+          ? await selectLaunchMode({
               requested,
-              scope,
               current: () => client.session.permissionMode.get({ sessionID }),
+              select,
               notice,
             })
           : undefined
-      const selected = await run.selection
       // Read once the mode is applied, for the init line and the notice of a configured mode that could not start. A
       // launch that asked for a mode stops when the server cannot say which one is in force.
       const state = requested
@@ -348,28 +366,20 @@ function launchMode(
       // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
       if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
       if (!target.resume && state?.notice) notice(state.notice)
-      const before = run.before
       return {
         state,
         reselect:
-          before && selected
+          run.before && selected
             ? () =>
-                client.session.permissionMode
-                  .set({
-                    sessionID,
-                    mode: selected,
-                    ...(requested?.allowBypass ? { allow_bypass: true } : {}),
-                    scope: "run",
-                  })
-                  .then(() => undefined)
+                select({ mode: selected, ...(requested?.allowBypass ? { allow_bypass: true as const } : {}) }).then(
+                  () => undefined,
+                )
             : undefined,
       }
     },
     restore: () => {
-      const before = run.before
-      const selection = run.selection
-      if (!before || !selection) return Promise.resolve()
-      run.restored ??= restoreMode({ client, sessionID, before, selection, limit: REPORT_TIMEOUT })
+      run.ended = true
+      run.restored ??= restoreMode({ client, sessionID, selections: run.selections, limit: REPORT_TIMEOUT })
       return run.restored
     },
   }

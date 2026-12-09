@@ -9,6 +9,8 @@ import { Env } from "./env"
 import type { Requested } from "./permission-flags"
 import { readMode, refuseAsRoot, selectLaunchMode } from "./permission-launch"
 import { printModeNotice } from "./util/managed-bypass"
+import { errorMessage } from "./util/error"
+import { plain } from "@orbit/flow/plain"
 
 export type MiniCommandInput = {
   server: {
@@ -49,9 +51,12 @@ export async function runMini(input: MiniCommandInput) {
       const requested = parseModel(input.model)
       const model = requested ? { providerID: requested.providerID, modelID: requested.id } : undefined
       const prepare = prepareTarget(input.agent)
-      // The launch's mode flags apply to the first session Mini creates or opens, and to no later one.
-      const launch = { mode: input.mode }
-      const resolveTarget = async (initial: OrbitClient, signal: AbortSignal) => {
+      // The launch's mode flags apply to the first session Mini creates or opens, and to no later one. With a mode, that
+      // session is opened before the terminal is handed over (`settle`), so whatever stops the launch (a refusal, a mode
+      // that cannot be confirmed, a session that is not there) is one line and exit 1 with nothing drawn, and the
+      // frontend never meets it (class 9, class 13).
+      const mode = input.mode && (input.mode.candidates.length > 0 || input.mode.allowBypass) ? input.mode : undefined
+      const open = async (initial: OrbitClient, signal: AbortSignal, launch: Requested | undefined) => {
         const resolved = await resolveMiniTarget({
           sdk: initial,
           reconnect: connection.reconnect,
@@ -68,21 +73,19 @@ export async function runMini(input: MiniCommandInput) {
               environment,
               prepare,
               signal,
-              mode: launch.mode ? { requested: launch.mode, notice: (text) => printModeNotice(text) } : undefined,
+              mode: launch ? { requested: launch, notice: (text) => printModeNotice(text) } : undefined,
             })
               .then(async (target) => {
-                if (launch.mode && target.resume)
+                if (launch && target.resume)
                   await selectLaunchMode({
-                    client,
-                    sessionID: target.session.id,
-                    requested: launch.mode,
+                    requested: launch,
                     current: () => client.session.permissionMode.get({ sessionID: target.session.id }),
+                    select: (body) => client.session.permissionMode.set({ sessionID: target.session.id, ...body }),
                     notice: (text) => printModeNotice(text),
                   })
                 // A session Mini made was created before the server could say it refuses bypass as root.
-                if (launch.mode?.allowBypass && !target.resume)
-                  refuseAsRoot(launch.mode, await readMode(client, target.session.id))
-                launch.mode = undefined
+                if (launch?.allowBypass && !target.resume)
+                  refuseAsRoot(launch, await readMode(client, target.session.id))
                 return target
               })
               .catch((error) => {
@@ -102,6 +105,19 @@ export async function runMini(input: MiniCommandInput) {
           agent: target.agent,
           resume: target.resume,
         }
+      }
+      const opened = { first: undefined as Awaited<ReturnType<typeof open>> | undefined }
+      const settle = mode
+        ? async () => {
+            opened.first = await open(sdk, new AbortController().signal, mode).catch((error: unknown) => {
+              throw new MiniInputError(errorMessage(error))
+            })
+          }
+        : undefined
+      const resolveTarget = (initial: OrbitClient, signal: AbortSignal) => {
+        const first = opened.first
+        opened.first = undefined
+        return first ? Promise.resolve(first) : open(initial, signal, undefined)
       }
       const create = (
         client: OrbitClient,
@@ -136,6 +152,7 @@ export async function runMini(input: MiniCommandInput) {
       return frontend.runMiniFrontend({
         host: createMiniHost({ terminal, directory, paths: input.paths }),
         sdk,
+        settle,
         directory,
         target: resolveTarget,
         reconnect: connection.reconnect,
@@ -236,7 +253,9 @@ function prepareTarget(requestedAgent?: string): SessionTargetPreparation {
   return async (input) => ({ model: input.model, agent: requestedAgent ?? input.agent })
 }
 
+// Mini's one line for whatever stops it before it starts. A server's reason can be in it, so it goes through `plain`: one
+// line, with nothing that acts on the terminal (class 9).
 function fail(message: string): never {
-  process.stderr.write(`\x1b[91m\x1b[1mError: \x1b[0m${message}\n`)
+  process.stderr.write(`\x1b[91m\x1b[1mError: \x1b[0m${plain(message)}\n`)
   process.exit(1)
 }

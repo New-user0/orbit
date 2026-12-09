@@ -29,13 +29,15 @@ import { ORBIT_VERSION } from "../src/version"
 
 setDefaultTimeout(120_000)
 
-// Mini's frontend draws on a terminal. In its place, one that opens the target as the frontend does when it starts (the
-// first session Mini creates or opens), opens it again as it does after a reconnect, and ends.
+// Mini's frontend draws on a terminal. In its place, one that settles the launch as the frontend does before it hands the
+// terminal over, opens the target as it does when it starts (the first session Mini creates or opens), opens it again as
+// it does after a reconnect, and ends.
 const opened: Array<{ readonly sessionID: string; readonly resume: boolean | undefined }> = []
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
+    await input.settle?.()
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(60_000))
       opened.push({ sessionID: target.sessionID, resume: target.resume })
@@ -703,6 +705,180 @@ test("a signal between the selection and the prompt puts X back before orb -p en
   }
 })
 
+// Every point where a resumed headless run can end, whatever it is waiting for then: the read of X's mode before the
+// selection, the root guard's read, the answer to a selection the server applied, a selection whose answer is cut off
+// after the server applied it, a stream's re-selection that has not reached the server yet, and the restore at the run's
+// own end. In each, X is in its own mode when the command has ended and stays there, nothing the run sends after the end
+// selects a mode, and the command does not end while something that can still change X is unanswered. A signal is the
+// command's interruption, as in the rows above. Mutations: drop the end check of `select` (the held read's run selects
+// bypass after the end); record no selection (the re-selection is not waited for, and the command ends); read every
+// failed selection as refused (the cut-off selection is not put back); remove the restore from `restores` before it ran
+// (the command ends during the held restore).
+test("a run that ends at any point of its launch leaves X as it was, and selects nothing after", async () => {
+  const route = (sessionID: string) => `/api/session/${sessionID}/permission-mode`
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly managed?: Record<string, unknown>
+    readonly args: ReadonlyArray<string>
+    /** The request held: the nth (from 1) that matches. */
+    readonly holds: (request: Seen, sessionID: string, prompted: boolean) => boolean
+    readonly nth: number
+    /** Forwarded before it is held (the server applied it), after it is released, or answered cut off. */
+    readonly hold: "applied" | "unsent" | "cut"
+    readonly signal: boolean
+    readonly waits: boolean
+    readonly restored: ReadonlyArray<string>
+    readonly exit: number
+  }> = [
+    {
+      name: "the read before the selection",
+      args: ["--dangerously-skip-permissions", "work"],
+      holds: (request, sessionID) => request.method === "GET" && request.path === route(sessionID),
+      nth: 1,
+      hold: "unsent",
+      signal: true,
+      waits: false,
+      restored: [],
+      exit: 0,
+    },
+    {
+      name: "the root guard's read",
+      args: ["--allow-dangerously-skip-permissions", "work"],
+      holds: (request, sessionID) => request.method === "GET" && request.path === route(sessionID),
+      nth: 2,
+      hold: "unsent",
+      signal: true,
+      waits: false,
+      restored: [],
+      exit: 0,
+    },
+    {
+      name: "the next candidate's answer after a managed refusal",
+      managed: { disable_bypass_permissions: true },
+      args: ["--dangerously-skip-permissions", "--permission-mode", "plan", "work"],
+      holds: (request, sessionID) =>
+        request.method === "POST" && request.path === route(sessionID) && request.body?.mode === "plan",
+      nth: 1,
+      hold: "applied",
+      signal: true,
+      waits: true,
+      restored: ["plan"],
+      exit: 0,
+    },
+    {
+      name: "a selection whose answer is cut off",
+      args: ["--permission-mode", "accept-edits", "work"],
+      holds: (request, sessionID) =>
+        request.method === "POST" && request.path === route(sessionID) && request.body?.scope === "run",
+      nth: 1,
+      hold: "cut",
+      signal: false,
+      waits: false,
+      restored: ["accept-edits"],
+      exit: 1,
+    },
+    {
+      name: "a stream's re-selection on its way",
+      args: [
+        "--permission-mode",
+        "accept-edits",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "work",
+      ],
+      holds: (request, sessionID) =>
+        request.method === "POST" && request.path === route(sessionID) && request.body?.scope === "run",
+      nth: 2,
+      hold: "unsent",
+      signal: true,
+      waits: true,
+      restored: ["accept-edits"],
+      exit: 0,
+    },
+    {
+      // The server undid the run's selection when its busy period ended, so the restore's read is all it sends.
+      name: "the restore at the run's own end",
+      args: ["--permission-mode", "accept-edits", "work"],
+      holds: (request, sessionID, prompted) =>
+        prompted && request.method === "GET" && request.path === route(sessionID),
+      nth: 1,
+      hold: "unsent",
+      signal: true,
+      waits: true,
+      restored: [],
+      exit: 0,
+    },
+  ]
+  const outcomes = []
+  for (const row of rows) {
+    await using t = await launch({ managed: row.managed })
+    const sessionID = await finished(t)
+    const reached = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const state = { matched: 0 }
+    t.stub((request, forward) => {
+      if (!row.holds(request, sessionID, t.prompts().length > 0) || ++state.matched !== row.nth) return undefined
+      reached.resolve()
+      if (row.hold === "cut")
+        return forward().then(
+          () => new Response('{"data":', { status: 200, headers: { "content-type": "application/json" } }),
+        )
+      if (row.hold === "applied")
+        return forward().then(async (response) => {
+          await gate.promise
+          return response
+        })
+      return gate.promise.then(forward)
+    })
+    const run = t.start(["-p", "-r", sessionID, ...row.args])
+    await run.during(reached.promise).catch((error: Error) => {
+      throw new Error(`${row.name}: ${error.message}`)
+    })
+    const interrupted = row.signal ? run.interrupt() : Promise.resolve()
+    // A command that waits cannot end while what it waits for is held, so only a wrong end comes first; one that does not
+    // wait ends while it is still held.
+    const ended = await Promise.race([run.done.then(() => true), Bun.sleep(row.waits ? 500 : 20_000).then(() => false)])
+    const sent = t.seen.length
+    const atEnd = ended ? await modeNow(t, sessionID) : undefined
+    gate.resolve()
+    await interrupted
+    const done = await run.done
+    const settled = atEnd ?? (await modeNow(t, sessionID))
+    // The run goes on in this process after the signal, as the process would not: give it time to send anything late.
+    await Bun.sleep(1_000)
+    expect((await t.server.request("POST", `/api/experimental/session/${sessionID}/wait`)).status).toBe(204)
+    outcomes.push({
+      name: row.name,
+      ended,
+      exit: row.signal ? "interrupted" : done.exitCode,
+      line: row.exit === 1 ? linesOf(done.stderr, /Cannot confirm the permission mode/).length : 0,
+      atEnd: { mode: settled?.mode, allow_bypass: settled?.allow_bypass },
+      after: { mode: (await modeNow(t, sessionID))?.mode, allow_bypass: (await modeNow(t, sessionID))?.allow_bypass },
+      late: t.seen
+        .slice(sent)
+        .filter((request) => request.method === "POST" && request.path === route(sessionID) && request.body?.scope)
+        .map((request) => request.body?.mode),
+      restored: t
+        .selections(sessionID)
+        .flatMap((selection) => (selection.body?.expected ? [selection.body.expected] : [])),
+    })
+  }
+  expect(outcomes).toEqual(
+    rows.map((row) => ({
+      name: row.name,
+      ended: !row.waits,
+      exit: row.signal ? "interrupted" : row.exit,
+      line: row.exit === 1 ? 1 : 0,
+      atEnd: { mode: "default", allow_bypass: false },
+      after: { mode: "default", allow_bypass: false },
+      late: [],
+      restored: [...row.restored],
+    })),
+  )
+})
+
 // `orb loop --auto --times 1` runs its session in bypass and prints the `--auto` notice. Mutation: pass no mode to the run.
 test("orb loop --auto runs its session in bypass with the notice", async () => {
   await using t = await launch()
@@ -745,10 +921,9 @@ test("orb flow run goes on past its bypass decision", async () => {
   expect(done.stderr).not.toContain("permission")
 })
 
-// `orb mini -s X --permission-mode accept-edits` selects the mode on the session it opens, once, with no run scope; a
-// refusal ends Mini with the server's error; a fork of a session that is not there ends it with "Session not found".
-// Mutations: skip the selection for an existing session; catch the refusal; drop the "Session not found" input error.
-test("orb mini applies the launch's mode to the session it opens, and stops on a refusal", async () => {
+// `orb mini -s X --permission-mode accept-edits` selects the mode on the session it opens, once, with no run scope.
+// Mutation: skip the selection for an existing session.
+test("orb mini applies the launch's mode to the session it opens", async () => {
   await using t = await launch()
   const sessionID = await finished(t)
   const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
@@ -772,37 +947,11 @@ test("orb mini applies the launch's mode to the session it opens, and stops on a
   expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "accept-edits" })
 
-  const refused = await captured(() =>
-    runMini({ server: { endpoint: { url: t.url } }, session: sessionID, mode: mode("auto"), paths }).then(
-      () => undefined,
-      (error: unknown) => error,
-    ),
-  )
-  expect(refused.result).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "auto" })
-
-  class Exited {
-    constructor(readonly code: number | undefined) {}
-  }
-  const exit = spyOn(process, "exit").mockImplementation((code) => {
-    throw new Exited(code === undefined || code === null ? undefined : Number(code))
-  })
-  const missing = await captured(() =>
-    runMini({
-      server: { endpoint: { url: t.url } },
-      session: "ses_0123456789abNotThereAtAll",
-      fork: true,
-      mode: mode("accept-edits"),
-      paths,
-    }).then(
-      () => undefined,
-      (error: unknown) => error,
-    ),
-  ).finally(() => exit.mockRestore())
-  expect(missing.result).toEqual(new Exited(1))
-  expect(missing.stderr).toContain("Session not found")
-
-  // A new session is created in the mode; a target opened after that is not. Mutation: create without the mode.
+  // A new session is created in the mode before the frontend starts, and the frontend's first open is that session; a
+  // target opened after that is not created in the mode. Mutations: create without the mode; let the frontend open a
+  // session of its own in place of the settled one (a third session is created).
   const created = t.created().length
+  const count = opened.length
   const fresh = await captured(() =>
     runMini({ server: { endpoint: { url: t.url } }, mode: mode("accept-edits"), paths }),
   )
@@ -811,8 +960,9 @@ test("orb mini applies the launch's mode to the session it opens, and stops on a
     t
       .created()
       .slice(created)
-      .map((request) => request.body?.permission_mode),
-  ).toEqual(["accept-edits", undefined])
+      .map((request) => request.body?.permission_mode ?? "none"),
+  ).toEqual(["accept-edits", "none"])
+  expect(await modeNow(t, opened[count]!.sessionID)).toMatchObject({ mode: "accept-edits" })
 
   // Only a launch that makes bypass available reads a new session's mode for the root guard, so a launch that does not is
   // not stopped by a read that would fail: the session is created in its mode and opens. Mutation: read for every launch
@@ -833,50 +983,177 @@ test("orb mini applies the launch's mode to the session it opens, and stops on a
   expect(t.created()[before]?.body?.permission_mode).toBe("accept-edits")
 })
 
-// `orb mini --allow-dangerously-skip-permissions` on a server that runs as root outside a sandbox stops with the server's
-// line naming ORBIT_SANDBOXED=1, on a new session (which the create made before the server could say so) and on one that
-// exists, and opens neither. Control: with ORBIT_SANDBOXED=1 both open. Mutation: drop the check after the create (the
-// new session opens).
-test("orb mini --allow-dangerously-skip-permissions stops on a root server, and ORBIT_SANDBOXED=1 lets it open", async () => {
-  const host: ModeHost = { platform: "linux", uid: 0, env: {} }
-  await using t = await launch({ host })
-  const sessionID = await finished(t)
+// Whatever stops a Mini launch because of its mode flags is one line through `plain` and exit 1, before the frontend
+// opens anything (spec §2.2: the same refusal handling as `orb -p`). One row for each way a launch is stopped: a create or
+// a selection the server refuses, with its reason carrying a title sequence, a screen clear and a line break; the root
+// guard after a create and before a selection; a mode that cannot be confirmed; a session that is not there. Mutations:
+// let the frontend open the first session (no `settle`: the refusal reaches the frontend, which opens nothing and rejects);
+// drop the wrap of `settle`'s failure (`runMini` rejects with the error); drop `plain` in `fail` (the reason's control
+// characters reach stderr raw).
+const HOSTILE = "MARK\x1b]0;PWNED\x07\x1b[2J\nEND"
+const WRITTEN = "MARK\\x1b]0;PWNED\\x07\\x1b[2J\\nEND"
+const ROOT: ModeHost = { platform: "linux", uid: 0, env: {} }
+
+test("orb mini stops on whatever stops its launch with one plain line and exit 1, and opens nothing", async () => {
+  // The server's own refusal, with its reason replaced by `HOSTILE`.
+  const restated = (answer: { status: number; body: unknown }) =>
+    Response.json({ ...(answer.body as Record<string, unknown>), message: HOSTILE }, { status: answer.status })
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly host?: ModeHost
+    readonly existing: boolean
+    readonly flags: Partial<Parameters<typeof requested>[0]>
+    readonly session?: string
+    readonly stub?: (t: Launched, sessionID: string) => Promise<void>
+    readonly line: string
+  }> = [
+    {
+      name: "a create refused as unsupported",
+      existing: false,
+      flags: { permissionMode: Option.some("auto") },
+      stub: async (t) => {
+        const real = await t.server.request("POST", "/api/session", {
+          location: { directory: process.cwd() },
+          permission_mode: "auto",
+        })
+        expect(real.status).toBe(400)
+        t.stub((request) => (request.method === "POST" && request.path === "/api/session" ? restated(real) : undefined))
+      },
+      line: WRITTEN,
+    },
+    {
+      name: "a create refused as not allowed",
+      existing: false,
+      flags: { permissionMode: Option.some("plan") },
+      stub: async (t) => {
+        // A selection of bypass on a session that was not given it is refused as not allowed.
+        const real = await t.server.request("POST", `/api/session/${await createSession(t.server)}/permission-mode`, {
+          mode: "bypass",
+        })
+        expect(real.status).toBe(403)
+        t.stub((request) => (request.method === "POST" && request.path === "/api/session" ? restated(real) : undefined))
+      },
+      line: WRITTEN,
+    },
+    {
+      name: "the root guard after a create",
+      host: ROOT,
+      existing: false,
+      flags: { allowDangerouslySkipPermissions: true },
+      line: "ORBIT_SANDBOXED=1",
+    },
+    {
+      name: "a selection refused as unsupported",
+      existing: true,
+      flags: { permissionMode: Option.some("auto") },
+      stub: async (t, sessionID) => {
+        const real = await t.server.request("POST", `/api/session/${sessionID}/permission-mode`, { mode: "auto" })
+        expect(real.status).toBe(400)
+        t.stub((request) =>
+          request.method === "POST" && request.path === `/api/session/${sessionID}/permission-mode`
+            ? restated(real)
+            : undefined,
+        )
+      },
+      line: WRITTEN,
+    },
+    {
+      name: "the root guard before a selection",
+      host: ROOT,
+      existing: true,
+      flags: { dangerouslySkipPermissions: true },
+      line: "ORBIT_SANDBOXED=1",
+    },
+    {
+      name: "a server without the mode route",
+      existing: true,
+      flags: { permissionMode: Option.some("plan") },
+      stub: async (t, sessionID) =>
+        t.stub((request) =>
+          request.path === `/api/session/${sessionID}/permission-mode`
+            ? new Response(HOSTILE, { status: 404 })
+            : undefined,
+        ),
+      line: "Cannot confirm the permission mode this launch asks for",
+    },
+    {
+      name: "a read after the create that fails",
+      existing: false,
+      flags: { allowDangerouslySkipPermissions: true },
+      stub: async (t) =>
+        t.stub((request) =>
+          request.method === "GET" && request.path.endsWith("/permission-mode")
+            ? Response.json({ message: HOSTILE }, { status: 500 })
+            : undefined,
+        ),
+      line: "Cannot confirm the permission mode this launch asks for",
+    },
+    {
+      name: "a fork of a session that is not there",
+      existing: false,
+      session: "ses_0123456789abNotThereAtAll",
+      flags: { permissionMode: Option.some("accept-edits") },
+      line: "Session not found",
+    },
+  ]
+  class Exited {
+    constructor(readonly code: number | undefined) {}
+  }
   const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
-  const mode = requested({
-    permissionMode: Option.none(),
-    dangerouslySkipPermissions: false,
-    yolo: false,
-    auto: false,
-    allowDangerouslySkipPermissions: true,
-  })
-  const targets = [{}, { session: sessionID }]
-  const count = opened.length
-  for (const target of targets) {
+  const outcomes = []
+  for (const row of rows) {
+    await using t = await launch({ host: row.host })
+    const sessionID = row.existing ? await finished(t) : undefined
+    await row.stub?.(t, sessionID ?? "")
+    const count = opened.length
+    const created = t.created().length
+    const exit = spyOn(process, "exit").mockImplementation((code) => {
+      throw new Exited(code === undefined || code === null ? undefined : Number(code))
+    })
     const stopped = await captured(() =>
-      runMini({ server: { endpoint: { url: t.url } }, ...target, mode, paths }).then(
+      runMini({
+        server: { endpoint: { url: t.url } },
+        session: sessionID ?? row.session,
+        fork: row.session !== undefined,
+        mode: requested({
+          permissionMode: Option.none(),
+          dangerouslySkipPermissions: false,
+          yolo: false,
+          auto: false,
+          allowDangerouslySkipPermissions: false,
+          ...row.flags,
+        }),
+        paths,
+      }).then(
         () => undefined,
         (error: unknown) => error,
       ),
-    )
-    expect(stopped.result).toMatchObject({
-      _tag: "PermissionModeUnavailableError",
-      mode: "bypass",
-      reason: "environment",
-      message: expect.stringContaining("ORBIT_SANDBOXED=1"),
+    ).finally(() => exit.mockRestore())
+    outcomes.push({
+      name: row.name,
+      result: stopped.result,
+      lines: stopped.stderr.split(/\r?\n/).filter(Boolean),
+      raw: /\x1b\]|\x07|\x1b\[2J/.test(stopped.stderr),
+      opened: opened.length - count,
+      mode: sessionID ? (await modeNow(t, sessionID))?.mode : undefined,
+      selected: sessionID ? t.selections(sessionID).filter((selection) => selection.status === 200).length : 0,
+      // A launch that stops before the create sends nothing; one stopped by the root guard after it made the session.
+      created: t.created().length - created,
     })
   }
-  expect(opened).toHaveLength(count)
-  // Nothing was selected on the session that exists.
-  expect(t.selections(sessionID)).toEqual([])
-
-  host.env.ORBIT_SANDBOXED = "1"
-  for (const target of targets) {
-    const ran = await captured(() => runMini({ server: { endpoint: { url: t.url } }, ...target, mode, paths }))
-    expect(ran.exitCode).toBe(0)
-    expect(ran.stderr).toBe("")
-  }
-  expect(opened.slice(count).map((entry) => entry.resume)).toEqual([false, false, true, true])
-  expect(opened.slice(count + 2).map((entry) => entry.sessionID)).toEqual([sessionID, sessionID])
+  expect(outcomes).toEqual(
+    rows.map((row) => ({
+      name: row.name,
+      result: new Exited(1),
+      lines: [expect.stringContaining(row.line)],
+      raw: false,
+      opened: 0,
+      mode: row.existing ? "default" : undefined,
+      selected: 0,
+      created:
+        row.name === "the root guard after a create" || row.name === "a read after the create that fails" ? 1 : 0,
+    })),
+  )
 })
 
 // `--allow-dangerously-skip-permissions` widens what a run may do, so on a print line a word after it is refused rather

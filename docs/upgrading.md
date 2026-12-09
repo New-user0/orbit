@@ -4006,16 +4006,20 @@ whenever the launch makes bypass available, `--allow-dangerously-skip-permission
 a new session the server can say so only once the session exists, so the session is created without bypass and stays,
 and the launch stops after that. A server that has no permission mode routes ends the launch with a line saying that the
 mode cannot be confirmed. When the configured mode could not start, the run that creates the session prints the
-server's notice once.
+server's notice once. `orb mini` with a mode flag opens its first session and applies the mode before it draws anything,
+so whatever stops it is one line on stderr, with any control character in the server's reason written out, and exit
+status 1.
 
 A run that prints its answer and exits (`orb -p`, `orb run` and each run of `orb loop`) on a session that exists selects
 the flag's mode for that run only, and puts back the session's own mode and bypass availability when it ends: on its own
 end, a failure, SIGINT, SIGTERM or the end of `stream-json` input, also when the failure or the signal comes after the
-selection and before the prompt. A signal that comes while the server has not answered the selection yet waits for that
-answer, within the time limit below, and then puts the mode back. A `stream-json` input run selects the mode again
-before each message it admits. When another client changed the mode during the run, the run leaves that change and says
-so in one line. Putting the mode back has a time limit: when the server does not answer in time, the run says so in one
-line and ends, and the server undoes the run's selection itself. A run that is killed is undone by the server when the session's work ends, or when the server next
+selection and before the prompt. A signal waits for every selection the run sent that the server has not answered yet,
+within the time limit below, and then puts the mode back, also for a selection whose answer was cut off; once the run
+has ended it sends no selection. A signal that comes while the run is putting the mode back at its own end waits for
+that. A `stream-json` input run selects the mode again before each message it admits. When another client changed the
+mode during the run, the run leaves that change and says so in one line. Putting the mode back has a time limit: when
+the server does not answer in time, the run says so in one line and ends, and the server undoes the run's selection
+itself. A run that is killed is undone by the server when the session's work ends, or when the server next
 starts. A fork keeps the flag's mode, and `orb mini` keeps the mode on the session it opens.
 
 The `stream-json` init line has a `permission_mode` field, and a run that prints `stream-json` lines prints a

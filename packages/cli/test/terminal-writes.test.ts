@@ -151,11 +151,6 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["index.ts", "line.message", "Orbit: a usage message that names one of its own flags"],
   ["mini-host.ts", "value", "Mini's own frames, drawn by its renderer", 2],
   [
-    "mini.ts",
-    "message",
-    "typed or Orbit: a check of Mini's arguments, or a session the person named that is not there",
-  ],
-  [
     "run/noninteractive.ts",
     "item.line",
     `escaped: progress where the note is built (${channels}, "a tool call that was cut off")`,

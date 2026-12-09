@@ -1234,6 +1234,145 @@ for (const [mode, selection] of [
     expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([selection])
   })
 
+// T10 refusals, spec §2.2 ("the same refusal handling" as `orb -p`): whatever stops a Mini launch because of its mode flags
+// is one line on the terminal and exit 1, before any prompt. The real `orb mini` runs in a pseudo-terminal, as a person
+// starts it, and the screen is read as a terminal gets it. One row for each way a launch is stopped: a create or a
+// selection the server refuses, with a reason carrying a title sequence, a screen clear and a line break; the root guard
+// after a create and before a selection; a server without the mode route. Asserts exit 1, exactly one line once the
+// terminal's own sequences are taken out, the reason written out with no raw title sequence, no model call, no prompt,
+// and X untouched. Mutations: let the frontend open the first session (no `settle`: the frontend retries the refusal and
+// the process prints it raw with stacks); drop the wrap of `settle`'s failure (a stack); drop `plain` in Mini's `fail`
+// (the title sequence reaches the terminal).
+const PTY_HOSTILE = "MARK\x1b]0;PWNED\x07\x1b[2J\nEND"
+const PTY_WRITTEN = "MARK\\x1b]0;PWNED\\x07\\x1b[2J\\nEND"
+const ptyRoot: ModeHost = { platform: "linux", uid: 0, env: {} }
+const restated = (answer: { status: number; body: unknown }) =>
+  Response.json({ ...(answer.body as Record<string, unknown>), message: PTY_HOSTILE }, { status: answer.status })
+// The lines on the screen, without the terminal's own sequences (cursor, colour, title), which a pseudo-terminal adds
+// around what the process wrote, and without the warning that this client from source is not the server's version.
+const screenText = (screen: string) =>
+  screen
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[@-Z\\-_]/g, "")
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^Warning: Server at \S+ has version /.test(line))
+for (const row of [
+  {
+    name: "a create refused as unsupported",
+    existing: false,
+    flags: ["--permission-mode", "auto"],
+    stub: async (t: Launched) => {
+      const real = await t.server.request("POST", "/api/session", {
+        location: { directory: t.repo },
+        permission_mode: "auto",
+      })
+      expect(real.status).toBe(400)
+      t.stub((request) => (request.method === "POST" && request.path === "/api/session" ? restated(real) : undefined))
+    },
+    line: PTY_WRITTEN,
+  },
+  {
+    name: "the root guard after a create",
+    host: ptyRoot,
+    existing: false,
+    flags: ["--allow-dangerously-skip-permissions"],
+    line: "ORBIT_SANDBOXED=1",
+  },
+  {
+    name: "a selection refused as unsupported",
+    existing: true,
+    flags: ["--permission-mode", "auto"],
+    stub: async (t: Launched, sessionID: string) => {
+      const real = await t.server.request("POST", `/api/session/${sessionID}/permission-mode`, { mode: "auto" })
+      expect(real.status).toBe(400)
+      t.stub((request) =>
+        request.method === "POST" && request.path === `/api/session/${sessionID}/permission-mode`
+          ? restated(real)
+          : undefined,
+      )
+    },
+    line: PTY_WRITTEN,
+  },
+  {
+    name: "the root guard before a selection",
+    host: ptyRoot,
+    existing: true,
+    flags: ["--dangerously-skip-permissions"],
+    line: "ORBIT_SANDBOXED=1",
+  },
+  {
+    name: "a server without the mode route",
+    existing: true,
+    flags: ["--permission-mode", "plan"],
+    stub: async (t: Launched, sessionID: string) =>
+      t.stub((request) =>
+        request.path === `/api/session/${sessionID}/permission-mode`
+          ? new Response(PTY_HOSTILE, { status: 404 })
+          : undefined,
+      ),
+    line: "Cannot confirm the permission mode this launch asks for",
+  },
+] as const)
+  test(`T10 refusals: orb mini stops on ${row.name} with one plain line`, async () => {
+    await using t = await launch({ host: "host" in row ? row.host : undefined })
+    const sessionID = row.existing ? await finished(t) : undefined
+    if ("stub" in row && row.stub) await row.stub(t, sessionID ?? "")
+    const calls = t.script.calls
+    const release = await takeStartSlot()
+    const screen: string[] = []
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "run",
+        "src/index.ts",
+        "mini",
+        ...(sessionID ? ["-s", sessionID] : []),
+        ...row.flags,
+        "--prompt",
+        "say ok",
+        "--server",
+        t.url,
+      ],
+      {
+        cwd: path.join(import.meta.dir, ".."),
+        env: isolatedEnv(t.root, {
+          USERPROFILE: t.root,
+          ORBIT_DEV_DIRECTORY: t.repo,
+          ORBIT_CONFIG: undefined,
+          ORBIT_CONFIG_CONTENT: undefined,
+        }),
+        terminal: { cols: 400, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
+      },
+    )
+    const code = await Promise.race([child.exited, Bun.sleep(120_000).then(() => "late" as const)]).finally(release)
+    if (code === "late") child.kill("SIGKILL")
+    await child.exited
+    // The terminal can pass on what the process wrote after the process ended.
+    for (const _ of Array.from({ length: 50 })) {
+      if (screenText(screen.join("")).some((line) => line.includes(row.line))) break
+      await Bun.sleep(100)
+    }
+    child.terminal?.close()
+    const raw = screen.join("")
+    expect({
+      code,
+      lines: screenText(raw),
+      raw: raw.includes("\x1b]0;PWNED"),
+      calls: t.script.calls - calls,
+      prompts: t.prompts().length,
+      mode: sessionID ? (await modeNow(t, sessionID))?.mode : undefined,
+    }).toEqual({
+      code: 1,
+      lines: [expect.stringContaining(row.line)],
+      raw: false,
+      calls: 0,
+      prompts: 0,
+      mode: sessionID ? "default" : undefined,
+    })
+  })
+
 // The V1 bridge's `dangerouslySkipPermissions` asks the server for bypass as the flag does. Mutation: pass false for it
 // (the session is created in default).
 test("the V1 bridge's dangerouslySkipPermissions creates its session in bypass", async () => {
@@ -1441,12 +1580,12 @@ test("refuseAsRoot stops a launch that makes bypass available on a root server, 
 test("selectLaunchMode stops before it selects when a root server refuses bypass", async () => {
   await using setup = await hostServer({ platform: "linux", uid: 0, env: {} })
   const sessionID = await createSession(setup.server)
+  const select = (body: { readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto" }) =>
+    setup.client.session.permissionMode.set({ sessionID, ...body, scope: "run" })
   const outcome = await selectLaunchMode({
-    client: setup.client,
-    sessionID,
     requested: flags({ allowDangerouslySkipPermissions: true }),
-    scope: "run",
     current: () => setup.client.session.permissionMode.get({ sessionID }),
+    select,
     notice: () => {},
   }).then(
     () => undefined,
@@ -1459,97 +1598,140 @@ test("selectLaunchMode stops before it selects when a root server refuses bypass
   // a read that would fail cannot stop it. Mutation: guard every launch (the failing read stops this one).
   const reads: string[] = []
   const chosen = await selectLaunchMode({
-    client: setup.client,
-    sessionID,
     requested: flags({ permissionMode: Option.some("accept-edits") }),
-    scope: "run",
     current: () => (reads.push(sessionID), Promise.reject(new Error("no mode route"))),
+    select,
     notice: () => {},
   })
   expect({ chosen, reads }).toEqual({ chosen: "accept-edits", reads: [] })
   expect(setup.posts).toEqual([`/api/session/${sessionID}/permission-mode`])
 })
 
-// The restore a signal waits for is bounded: a server that takes the connection and never answers costs one line once the
-// limit passes, and the command can end. The wait has its own deadline, so a restore that never ends fails the row
-// rather than hanging it. Mutations: send the requests without the limit (the deadline fires); drop the line.
-test("restoreMode gives up on a server that stops answering after its limit, with one line", async () => {
-  const hung = Promise.withResolvers<Response>()
-  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: () => hung.promise })
-  const written: string[] = []
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => (written.push(String(chunk)), true))
-  const started = Date.now()
-  const outcome = await Promise.race([
-    restoreMode({
-      client: Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` }),
-      sessionID: "ses_hung",
-      before: { mode: "default", root: "ses_hung", allow_bypass: false, available: [], unavailable: [] },
-      selection: Promise.resolve("plan"),
-      limit: 300,
-    }).then(() => "ended" as const),
-    Bun.sleep(20_000).then(() => "late" as const),
-  ]).finally(() => {
-    stderr.mockRestore()
-    hung.resolve(new Response(null, { status: 503 }))
-    proxy.stop(true)
-  })
-  expect(outcome).toBe("ended")
-  expect(Date.now() - started).toBeGreaterThanOrEqual(250)
-  expect(written.join("").split(/\r?\n/).filter(Boolean)).toEqual([
-    expect.stringContaining("The server did not answer in time"),
-  ])
-})
-
-// The restore waits for the answer to the run's selection before it reads or selects, within the same limit: a refused
-// selection selected nothing and a selection still unanswered when the limit passes is left to the server's undo, so
-// neither sends a request or writes a line, and the command can end; a selection that answers within the limit is put
-// back, naming the mode it selected. The wait has its own deadline, so a restore that never ends fails the row rather than
-// hanging it. Mutations: wait for the selection without the limit (the deadline fires); let a refused selection reject
-// the restore; go on with no selected mode (a refused or unanswered selection sends requests); stop waiting at once (the
-// late answer is not put back).
-test("restoreMode waits for the run's selection within its limit, and puts back only one that answered", async () => {
+// The restore after a run, from the selections the run sent. It waits for every answer within its limit, and puts the
+// session back unless every selection was refused: only an error the server declared selected nothing, so a cut-off
+// answer, which the server may have applied, is put back. It names the last selection that may have been applied. A
+// server that stops answering, before or after the answers, costs one line once the limit passes, and the command can
+// end. The rows that wait for the limit get 400 ms and must have waited 350 ms; the others get 10 s, so that load cannot
+// abort their requests. Each row has its own deadline, so a restore that never ends fails the row rather than hanging it.
+// Mutations: read every failure as refused (the cut-off row sends nothing); name the first selection (the managed row
+// names bypass); wait without the limit (the deadline fires); drop the line when the wait passes the limit.
+test("restoreMode waits for every selection within its limit and puts back any that may have been applied", async () => {
   const before = { mode: "default" as const, root: "ses_wait", allow_bypass: false, available: [], unavailable: [] }
-  const requests: Array<{ method: string; body: unknown }> = []
+  const refused = () =>
+    Promise.reject(Object.assign(new Error("refused"), { _tag: "PermissionModeForbiddenError", reason: "managed" }))
+  const rows = [
+    { name: "no selection", selections: [], server: "answers", requests: [], line: undefined, waits: false },
+    {
+      name: "every selection refused",
+      selections: [{ mode: "bypass" as const, answer: refused() }],
+      server: "answers",
+      requests: [],
+      line: undefined,
+      waits: false,
+    },
+    {
+      name: "an answer cut off after the server applied it",
+      selections: [{ mode: "plan" as const, answer: Promise.reject(new Error("socket closed")) }],
+      server: "answers",
+      requests: ["GET", "POST plan"],
+      line: undefined,
+      waits: false,
+    },
+    {
+      name: "a managed refusal of bypass, then the next candidate",
+      selections: [
+        { mode: "bypass" as const, answer: refused() },
+        { mode: "plan" as const, answer: Promise.resolve() },
+      ],
+      server: "answers",
+      requests: ["GET", "POST plan"],
+      line: undefined,
+      waits: false,
+    },
+    {
+      name: "a re-selection that answers late, within the limit",
+      selections: [
+        { mode: "plan" as const, answer: Promise.resolve() },
+        { mode: "plan" as const, answer: Bun.sleep(150) },
+      ],
+      server: "answers",
+      requests: ["GET", "POST plan"],
+      line: undefined,
+      waits: false,
+    },
+    {
+      name: "a selection still unanswered at the limit",
+      selections: [{ mode: "plan" as const, answer: new Promise<never>(() => {}) }],
+      server: "answers",
+      requests: [],
+      line: "The server did not answer in time",
+      waits: true,
+    },
+    {
+      name: "a server that stops answering the restore",
+      selections: [{ mode: "plan" as const, answer: Promise.resolve() }],
+      server: "hangs",
+      requests: ["GET"],
+      line: "The server did not answer in time",
+      waits: true,
+    },
+  ]
+  rows.forEach((row) => row.selections.forEach((selection) => void selection.answer.catch(() => undefined)))
+  const hung = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  const state = { server: "answers" }
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    idleTimeout: 0,
     async fetch(request) {
       const text = await request.text()
-      requests.push({ method: request.method, body: text ? JSON.parse(text) : undefined })
+      const body = text ? JSON.parse(text) : undefined
+      requests.push(request.method === "GET" ? "GET" : `POST ${body?.expected}`)
+      if (state.server === "hangs") return hung.promise
       return Response.json({ data: { ...before, mode: request.method === "GET" ? "plan" : "default" } })
     },
   })
   const client = Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` })
   const written: string[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => (written.push(String(chunk)), true))
-  const restore = (selection: Promise<"plan" | undefined>, limit = 300) => {
-    const started = Date.now()
-    return Promise.race([
-      restoreMode({ client, sessionID: "ses_wait", before, selection, limit }).then(() => ({
-        outcome: "ended" as const,
-        took: Date.now() - started,
-      })),
-      Bun.sleep(10_000).then(() => ({ outcome: "late" as const, took: Date.now() - started })),
-    ])
-  }
   const outcomes = await (async () => {
-    const refused = await restore(Promise.reject(new Error("refused")))
-    const unanswered = await restore(new Promise<never>(() => {}))
-    const silent = requests.length
-    const late = await restore(Bun.sleep(100).then(() => "plan" as const), 5_000)
-    return { refused, unanswered, silent, late }
+    const results = []
+    for (const row of rows) {
+      state.server = row.server
+      requests.length = 0
+      written.length = 0
+      const started = Date.now()
+      const outcome = await Promise.race([
+        restoreMode({
+          client,
+          sessionID: "ses_wait",
+          selections: row.selections.map((selection) => ({ ...selection, before })),
+          limit: row.waits ? 400 : 10_000,
+        }).then(() => "ended" as const),
+        Bun.sleep(20_000).then(() => "late" as const),
+      ])
+      results.push({
+        name: row.name,
+        outcome,
+        waited: row.waits && Date.now() - started >= 350,
+        requests: [...requests],
+        lines: written.join("").split(/\r?\n/).filter(Boolean),
+      })
+    }
+    return results
   })().finally(() => {
     stderr.mockRestore()
+    hung.resolve(new Response(null, { status: 503 }))
     proxy.stop(true)
   })
-  expect(outcomes.refused.outcome).toBe("ended")
-  expect(outcomes.unanswered.outcome).toBe("ended")
-  expect(outcomes.unanswered.took).toBeGreaterThanOrEqual(250)
-  expect(outcomes.silent).toBe(0)
-  expect(outcomes.late.outcome).toBe("ended")
-  expect(requests).toEqual([
-    { method: "GET", body: undefined },
-    { method: "POST", body: { mode: "default", allow_bypass: false, expected: "plan" } },
-  ])
-  expect(written).toEqual([])
+  expect(outcomes).toEqual(
+    rows.map((row) => ({
+      name: row.name,
+      outcome: "ended",
+      waited: row.waits,
+      requests: row.requests,
+      lines: row.line ? [expect.stringContaining(row.line)] : [],
+    })),
+  )
 })
