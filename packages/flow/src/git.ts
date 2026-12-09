@@ -120,12 +120,12 @@ export async function pointer(
   const folder = holder(directory, top)
   if (folder === undefined) return undefined
   const entry = path.join(folder, ".git")
+  // `lstat` takes a link for a link, so a directory here is the `.git` directory itself. A `.git` gone since `holder` saw
+  // it reads as a pointer that names nothing.
   const info = await lstat(entry).catch(() => undefined)
-  if (info === undefined) return { outside: entry }
-  // `lstat` takes a link for a link, so a directory here is the `.git` directory itself.
-  const target = info.isDirectory()
+  const target = info?.isDirectory()
     ? entry
-    : await follow(folder, info.isSymbolicLink() ? entry : /^gitdir: ([^\r\n]+)\r?\n?$/.exec((await small(entry)) ?? "")?.[1])
+    : await follow(folder, info?.isSymbolicLink() ? entry : /^gitdir: ([^\r\n]+)\r?\n?$/.exec((await small(entry)) ?? "")?.[1])
   if (target === undefined) return { outside: entry }
   // Git reads the shared config in the directory that the git directory's `commondir` names.
   const common = path.join(target, "commondir")
