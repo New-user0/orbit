@@ -1,10 +1,15 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
+import { eq } from "drizzle-orm"
 import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
 import type { LLMRequest } from "@orbit/ai"
+import { Database } from "@orbit/core/database/database"
+import { Location } from "@orbit/core/location"
 import { Permission } from "@orbit/core/permission"
 import { AbsolutePath } from "@orbit/core/schema"
+import { SessionTable } from "@orbit/core/session/sql"
+import { WorkingDirectories } from "@orbit/core/working-directories"
 import { repository } from "./fixture/git"
 import { testEffect } from "./lib/effect"
 import {
@@ -82,6 +87,61 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       // The oracle, on the same restarted server: a folder that is not in the list is asked about.
       yield* f.push(read("outside", path.join(f.outside, "a.txt")), done("outside-done"))
       expect(askedFolders(yield* f.run("Read the other a.txt"))).toEqual([slashed(path.join(f.outside, "*"))])
+
+      // An empty list clears the session's own: one more event, the session's info carries none, and a read in the
+      // folder is asked about again. Mutations: write an empty list as `[]` (the info carries an empty list); keep the
+      // session part made from the old list (the read is not asked about).
+      yield* f.set(f.sessionID, [])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(2)
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toBeUndefined()
+      yield* f.push(read("cleared", path.join(f.working, "b.txt")), done("cleared-done"))
+      expect(askedFolders(yield* f.run("Read b.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+    }),
+  )
+
+  // Class 7: a session whose parent chain loops was not written by Orbit and has no top-level session, so `set` on it
+  // fails as for a session that is not there and writes nothing; the control is the top-level session of the same
+  // server, whose set is written. Mutation: take the last session the walk reached as the top-level one (the looped
+  // session's set is written to it).
+  it.live("a set on a session whose parent chain loops writes nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const first = yield* f
+        .sessions()
+        .create({ location: Location.Ref.make({ directory: AbsolutePath.make(f.repo) }) })
+      const second = yield* f
+        .sessions()
+        .create({ location: Location.Ref.make({ directory: AbsolutePath.make(f.repo) }) })
+      yield* f.inSession(
+        f.sessionID,
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          yield* database.db
+            .update(SessionTable)
+            .set({ parent_id: second.id })
+            .where(eq(SessionTable.id, first.id))
+            .run()
+            .pipe(Effect.orDie)
+          yield* database.db
+            .update(SessionTable)
+            .set({ parent_id: first.id })
+            .where(eq(SessionTable.id, second.id))
+            .run()
+            .pipe(Effect.orDie)
+        }),
+      )
+      const refused = yield* f.inSession(
+        first.id,
+        WorkingDirectories.Service.use((service) => service.set(first.id, [f.working])).pipe(Effect.flip),
+      )
+      expect(refused).toMatchObject({ _tag: "Session.NotFoundError", sessionID: first.id })
+      expect([
+        ...(yield* f.events(first.id, DIRECTORIES_EVENT)),
+        ...(yield* f.events(second.id, DIRECTORIES_EVENT)),
+      ]).toEqual([])
+
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
     }),
   )
 
@@ -145,6 +205,9 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       yield* control.run("Second")
       const plain = yield* control.requests
       expect(systemMessages(plain.at(-1)).filter((text) => names(text, control.working))).toEqual([])
+      // A session with no working directories is told of none: no section, not even an empty one. Mutation: read an
+      // empty list as a value (each request carries the section's heading with no folder).
+      expect(JSON.stringify(plain)).not.toContain("Other working folders")
 
       const f = yield* family()
       yield* f.push(done("one"), done("two"))

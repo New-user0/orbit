@@ -811,19 +811,34 @@ describe("WorkingDirectories.set", () => {
       const f = yield* family()
       const missing = path.join(f.root, "missing")
       const file = path.join(f.root, "a-file")
-      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      // An entry whose links do not end is refused as not there, as a config entry is skipped (class 7).
+      const loop = path.join(f.root, "loop-a")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(file, "not a folder")
+        await link(path.join(f.root, "loop-b"), loop)
+        await link(loop, path.join(f.root, "loop-b"))
+      })
       yield* f.set(f.sessionID, [f.outside])
       const rows = [
         [[missing, f.working], "missing", missing],
         [[f.working, file], "not-directory", file],
+        [[f.working, loop], "missing", loop],
       ] as const
       const refused = yield* Effect.forEach(rows, ([entries]) =>
         f.set(f.sessionID, entries).pipe(
           Effect.flip,
-          Effect.map((error) => ({ reason: error.reason, directory: error.directory })),
+          Effect.map((error) => ({ reason: error.reason, directory: error.directory, message: error.message })),
         ),
       )
-      expect([...refused]).toEqual(rows.map(([, reason, directory]) => ({ reason, directory })))
+      // The message a client shows names the entry and says why it was refused.
+      const why = { missing: "it is not there", "not-directory": "it is not a folder" }
+      expect([...refused]).toEqual(
+        rows.map(([, reason, directory]) => ({
+          reason,
+          directory,
+          message: `${directory} cannot be a working directory: ${why[reason]}`,
+        })),
+      )
       expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
       yield* f.push(
         read("valid", path.join(f.working, "a.txt")),

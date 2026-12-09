@@ -90,7 +90,8 @@ test("an embedded host gets the typed refusal from every route that starts work 
 // The Effect SDK's `sessions.create` and `sessions.move` call core instead of a route, so they meet the check in core:
 // create asks about the folder the session will work in (the one named, or the parent's), and move about the
 // destination, read from the session's own folder however it is spelled (class 3, class 12). Each spelling of an
-// untrusted folder is refused, naming the folder; the control is a trusted folder, where each acts.
+// untrusted folder is refused, naming the folder; the control is a trusted folder, where each acts. Create fails with
+// core's error; move fails with the error the `session.move` route gives (class 13).
 test("the Effect SDK's sessions.create and sessions.move refuse an untrusted folder, however it is spelled", async () => {
   // The `~` spelling below names the folder from the home, so the folders must be in it. A temporary folder usually is;
   // Windows CI keeps its temporary folder on D: (or on a virtual disk stored on D:) and the home on C:, so there the
@@ -144,7 +145,10 @@ test("the Effect SDK's sessions.create and sessions.move refuse an untrusted fol
           const refusal = yield* orbit.sessions
             .move({ sessionID: session.id, directory: sdk.AbsolutePath.make(spelling) })
             .pipe(Effect.flip)
-          expect({ spelling, refusal }).toMatchObject({ spelling, refusal: refused(other) })
+          expect({ spelling, refusal }).toMatchObject({
+            spelling,
+            refusal: { _tag: "UntrustedFolderError", directory: other },
+          })
         }
         for (const spelling of spellings(trusted)) {
           const session = yield* orbit.sessions.create({ location: ref(repo) })

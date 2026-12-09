@@ -80,6 +80,10 @@ describe("permissions-6-p2 T12: the model's session_move", () => {
       const once = yield* allowed.run("Move elsewhere", allowed.sessionID, "once")
       expect(once.map((request) => request.metadata?.paths)).toEqual([[destination]])
       expect(yield* where(allowed)).toBe(destination)
+      // The model is told the folder it moved to, not the `~` it wrote. Mutation: answer with the input's spelling.
+      // Separators read as `/` however many times the state's JSON escaped them.
+      const told = JSON.stringify(yield* toolState(allowed, "allowed")).replace(/\\+/g, "/")
+      expect(told).toContain(destination.replaceAll("\\", "/"))
     }),
   )
 
