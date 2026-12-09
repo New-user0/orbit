@@ -138,7 +138,7 @@ export const Plugin = {
                     Effect.gen(function* () {
                       const admitted = yield* spawn.admit(context, call.agent ?? "general")
                       const override = call.model === undefined ? undefined : yield* spawn.resolveModel(call.model)
-                      const model = override ?? admitted.agent.model ?? admitted.parent.model
+                      const model = override ?? admitted.agent.model ?? admitted.inherited
                       const child = yield* sessions
                         .create({
                           parentID: context.sessionID,

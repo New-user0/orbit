@@ -12549,9 +12549,11 @@ describe("SessionRunnerLLM message budget", () => {
     expect(wrapped(s.requests[1])).toEqual(["call_1", "call_2", "call_3", "call_4"])
   })
 
-  // A manual compaction steered into a turn that moved to a fallback model of another provider leaves a native window
-  // the fallback cannot replay, so the report after it measures the whole history, overridden results included. Whole,
-  // the five results are about 56,000 tokens; as one result and four wrappers they are about 14,000 (class 3).
+  // A manual compaction queued behind a turn that moved to a fallback model of another provider runs on the Session's
+  // model once the turn's last response has ended it, and leaves a native window the fallback cannot replay. Until an
+  // idle marker ends the turn its fallback still holds, so the report after the compaction measures the whole history,
+  // overridden results included. Whole, the five results are about 56,000 tokens; as one result and four wrappers they
+  // are about 14,000 (class 3). A compaction steered into the turn would run on the fallback (clients-ux-26 part 2).
   budgetScenario("reports the wrappers after a manual compaction the fallback model cannot replay", function* (s) {
     modelLimits.set("native-budget", { context: 1_000_000, output: 32_000 })
     yield* Effect.addFinalizer(() => Effect.sync(() => modelLimits.delete("native-budget")))
@@ -12579,11 +12581,11 @@ describe("SessionRunnerLLM message budget", () => {
     yield* s.llm.push(
       emits("", 45_000, 45_000, 45_000, 45_000, 45_000),
       TestLLM.tool("call_wait", "echo", { text: "wait" }),
+      TestLLM.text("Done", "done-fallback-report"),
       CompactionCheckpointResponse.make({
         responseID: "resp_budget_window",
         checkpoint: { type: "compaction", provider: s.currentModel.provider, encrypted: "budget-window" },
       }),
-      TestLLM.text("Done", "done-fallback-report"),
     )
     const blocked = yield* s.blockTools()
     const scheduled = yield* subscribeRetries(s)
@@ -12593,7 +12595,7 @@ describe("SessionRunnerLLM message budget", () => {
       yield* TestClock.adjust("1 minute")
     }
     yield* blocked.started
-    yield* s.session.compact({ sessionID })
+    yield* s.session.compact({ sessionID, delivery: "queue" })
     yield* blocked.release
     yield* Fiber.join(run)
     for (let turn = 0; turn < 200 && !reports.some((report) => report.stale === true); turn++) yield* Effect.yieldNow
@@ -16386,6 +16388,39 @@ describe("clients-ux-26 part 2", () => {
       }),
     )
 
+  // The turn's notice still names the lost fallback at every later load, so the warning is kept to one for the notice
+  // however many steps the turn takes after the loss.
+  warnedIt.effect(
+    "a fallback that no longer resolves is logged once however many steps follow",
+    Effect.gen(function* () {
+      const s = yield* setup
+      part2Warnings.length = 0
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        ...overloads(),
+        TestLLM.tool("call-lost-1", "echo", { text: "x" }),
+        TestLLM.tool("call-lost-2", "echo", { text: "y" }),
+        TestLLM.tool("call-lost-3", "echo", { text: "z" }),
+        TestLLM.text("Done", "after-lost"),
+      )
+      let lost = false
+      s.echoProbe = Effect.sync(() => {
+        if (lost) return
+        lost = true
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id })),
+        )
+        part2Warnings.length = 0
+      })
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, model, model, model])
+      expect(part2Warnings).toHaveLength(1)
+    }),
+  )
+
   // FU-M2-109 (D10): nothing reaches a provider for a turn refused before its first request, a title included. A wake-up
   // (a background job's notice after the turn's idle marker) continues the turn's options, and the turn's spend already
   // reached its cost limit, so the wake-up is refused at its first step. The title is decided when the runner starts it,
@@ -16418,6 +16453,44 @@ describe("clients-ux-26 part 2", () => {
       if (!row.limit) return expect(s.titled).toEqual([sessionID])
       expect(s.titled).toEqual([])
       expect(s.requests).toHaveLength(0)
+    })
+
+  // The title starts at the first pass of the step's limit check, and a retry passes that check again: it starts no
+  // second title. The title's own request takes whichever response comes first, so the main request gets an overload
+  // and a retry in every order, and a spare answer is left for whichever asks last.
+  scenario("a turn's title starts once, however many times its first step retries", function* (s) {
+    yield* prepareTitleGeneration
+    yield* s.session.prompt({ sessionID, text: "Name me", resume: false })
+    yield* s.llm.push(
+      Stream.fail(overloaded()),
+      Stream.fail(overloaded()),
+      TestLLM.text("Answered", "title-once-1"),
+      TestLLM.text("Answered", "title-once-2"),
+    )
+    const exit = yield* resumeThroughRetries(s)
+
+    expect(limitOf(exit)).toBeUndefined()
+    // The title's request and at least two attempts of the step.
+    expect(s.requests.length).toBeGreaterThanOrEqual(3)
+    expect(s.titled).toEqual([sessionID])
+  })
+
+  // A subagent's Session answers its parent and gets no title of its own, even with none set. Control: the same untitled
+  // Session at the top level, as the cells above start one for.
+  for (const child of [true, false])
+    scenario(`a subagent's turn starts no title (${child ? "a subagent" : "a top-level Session, control"})`, function* (s) {
+      yield* prepareTitleGeneration
+      if (child)
+        yield* s.db
+          .update(SessionTable)
+          .set({ parent_id: Session.ID.make("ses_runner_title_parent") })
+          .where(eq(SessionTable.id, sessionID))
+          .run()
+          .pipe(Effect.orDie)
+      yield* s.llm.push(TestLLM.text("Answered", "child-untitled"), TestLLM.text("Answered", "child-untitled-spare"))
+      yield* s.runPrompt("Look into it")
+
+      expect(s.titled).toEqual(child ? [] : [sessionID])
     })
 })
 

@@ -166,7 +166,11 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
         },
       })
       .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
-    return { parent, agent }
+    // A child that names no model of its own runs on the model the parent's turn is on, its fallback included.
+    const inherited = yield* sessions
+      .inheritedModel(parent.id)
+      .pipe(Effect.mapError((error) => new ToolFailure({ message: `Could not read the turn of ${parent.id}`, error })))
+    return { agent, inherited }
   })
 
   return { resolveModel, admit }
@@ -193,7 +197,7 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const { parent, agent } = yield* spawn.admit(context, input.agent)
+              const { agent, inherited } = yield* spawn.admit(context, input.agent)
 
               const existing =
                 input.sessionID === undefined
@@ -226,7 +230,7 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              const model = override ?? agent.model ?? inherited
               const child =
                 existing ??
                 (yield* sessions

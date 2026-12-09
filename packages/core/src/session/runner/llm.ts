@@ -39,6 +39,7 @@ import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { llmClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
+import type { SessionRunnerModel } from "./model.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
 import { SessionMessageBudget } from "./message-budget.js"
@@ -139,7 +140,7 @@ const layer = Layer.effect(
     const estimate = (loaded: SessionContext.Loaded) =>
       SessionCompaction.estimateContext(loaded, reminders.minimal, toolOutput.root)
     const steps = yield* SessionStep.make
-    // Title generation starts once input is visible and must not delay model execution.
+    // Title generation starts once promoted input passes the first limit check, and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     const drain = Effect.fn("SessionRunner.drain")(function* (input: Parameters<Interface["drain"]>[0]) {
@@ -234,7 +235,13 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session)
+                    // At a boundary of a turn that goes on, the compaction runs on the model the turn is on, its
+                    // fallback included; once the turn has ended, on the Session's, as the next turn will.
+                    const model = yield* onTurnModel(
+                      selected.session,
+                      continuing ? yield* SessionTurn.current(db, sessionID) : undefined,
+                      context.resolveModel,
+                    )
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(
                       db,
@@ -297,10 +304,6 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  if (promoted.delivered > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
-                    yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
-                      onlyIfMissing: true,
-                    })
                   // Only the person's new input refills the allowance. A notice steered into the turn (a finished
                   // subagent or background job, a client's synthetic message) keeps the running count, so background
                   // work cannot give an agent more steps than it was configured with. A notice that waited while the
@@ -309,7 +312,9 @@ const layer = Layer.effect(
                   return {
                     _tag: "Ready" as const,
                     selection: selected,
-                    context: yield* loadSelected(selected, (yield* SessionTurn.current(db, sessionID)).fallback),
+                    context: yield* loadSelected(selected, yield* SessionTurn.current(db, sessionID)),
+                    title:
+                      promoted.delivered > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session),
                   }
                 }),
               )
@@ -322,7 +327,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const stopped = yield* runStep(next.context, next.selection, step, breaker)
+        const stopped = yield* runStep(next.context, next.selection, step, breaker, next.title)
         // A turn that stops at the agent's step allowance never reaches the turn-end checks, so it is checked here.
         if (stopped === "limited") yield* requireOutput(sessionID, yield* SessionTurn.current(db, sessionID))
         continuing = stopped === "continue" || (stopped === "ended" && (yield* endTurn(sessionID)))
@@ -473,9 +478,39 @@ const layer = Layer.effect(
       return { _tag: "Resumed" as const }
     })
 
-    // The turn's fallback model, once a notice has named one, replaces the Session's model for every load.
-    const loadSelected = (selected: SessionContext.Selection, fallback: Model.Ref | undefined) =>
-      context.load(fallback ? { ...selected, session: { ...selected.session, model: fallback } } : selected)
+    const loadSelected = (selected: SessionContext.Selection, current: SessionTurn.Current) =>
+      onTurnModel(selected.session, current, (session) => context.load({ ...selected, session }))
+
+    // Fallback notices whose model stopped resolving, so each is logged once and not at every load of its turn.
+    const lostFallbacks = new Set<SessionMessage.ID>()
+    /**
+     * Runs `use` on the Session as its turn sees it: the turn's fallback model, once a notice has named one, replaces the
+     * Session's model. A fallback that no longer resolves (its provider or model went away after the switch) returns the
+     * turn to the Session's model, as a new prompt would, so the step goes on instead of failing. The warning names the
+     * Session and the notice and no model, since a model ID comes from config.
+     */
+    const onTurnModel = <A>(
+      session: SessionSchema.Info,
+      current: SessionTurn.Current | undefined,
+      use: (session: SessionSchema.Info) => Effect.Effect<A, SessionRunnerModel.Error>,
+    ) => {
+      const fallback = current?.fallback
+      if (!fallback) return use(session)
+      return use({ ...session, model: fallback }).pipe(
+        Effect.catch(() =>
+          Effect.gen(function* () {
+            const notice = current.fallbackNotice
+            if (notice && !lostFallbacks.has(notice)) {
+              lostFallbacks.add(notice)
+              yield* Effect.logWarning("the turn's fallback model no longer resolves, so it goes on with the session's").pipe(
+                Effect.annotateLogs({ sessionID: session.id, messageID: notice }),
+              )
+            }
+            return yield* use(session)
+          }),
+        ),
+      )
+    }
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
@@ -483,8 +518,11 @@ const layer = Layer.effect(
       firstSelection: SessionContext.Selection,
       step: number,
       breaker: { failures: number },
+      titleDue: boolean,
     ) {
       const sessionID = first.session.id
+      // Whether input this step's boundary promoted still waits for the Session's title.
+      let untitled = titleDue
       let assistantMessageID = SessionMessage.ID.create()
       let retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let overloads = 0
@@ -530,7 +568,7 @@ const layer = Layer.effect(
           initial ??
           (yield* Effect.gen(function* () {
             selection = yield* prepareContext(sessionID)
-            return yield* loadSelected(selection, current.fallback)
+            return yield* loadSelected(selection, current)
           }))
         initial = undefined
         // Before automatic compaction, so its estimate measures the wrappers the request will carry. A result that carries
@@ -544,7 +582,7 @@ const layer = Layer.effect(
               Config.latest(yield* config.entries(), "tool_output")?.max_message_chars ?? ToolOutput.MAX_MESSAGE_CHARS,
           })
         )
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
         if (compacted) {
           compacted = false
           yield* report(before, estimate(before), true, breaker)
@@ -552,9 +590,14 @@ const layer = Layer.effect(
         // Before compaction, so no compaction or request starts once the turn is over a limit it set.
         const limit = yield* turnLimit(sessionID, current.options)
         if (limit) return yield* new StepFailedError({ error: limit })
+        // Only once the check lets the turn's first request go, so nothing at all is sent for a turn it refuses.
+        if (untitled) {
+          untitled = false
+          yield* FiberMap.run(titles, sessionID, title.generate(sessionID), { onlyIfMissing: true })
+        }
         // A restart's notice, once the check lets the recovered turn go on, so that this request carries it.
         if (yield* continueAfterRestart(sessionID, current.boundary))
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
         const output = yield* outputFor(before, current)
         // Old tool results go before the automatic check, so the check measures what the request will carry and a
         // clearing that frees enough spares the compaction. Only a main session clears (a subagent's work is short and
@@ -573,7 +616,7 @@ const layer = Layer.effect(
             pressure: breaker.failures < SessionContextWindow.BREAKER_LIMIT && compaction.due(before),
           }))
         ) {
-          before = yield* loadSelected(selection, current.fallback)
+          before = yield* loadSelected(selection, current)
           yield* report(before, estimate(before), true, breaker)
         }
         if (!autoChecked) {
@@ -608,7 +651,7 @@ const layer = Layer.effect(
         if (!collected) {
           collected = true
           if (yield* reminders.collect({ loaded: before, step }))
-            loaded = yield* loadSelected(selection, current.fallback)
+            loaded = yield* loadSelected(selection, current)
         }
         // With automatic compaction off, only the person compacts, so a request that cannot fit is refused here.
         const window = compaction.thresholds(loaded)
@@ -786,7 +829,7 @@ const layer = Layer.effect(
       breaker: { readonly failures: number },
     ) {
       const selected = yield* context.select(sessionID)
-      const loaded = yield* loadSelected(selected, (yield* SessionTurn.current(db, sessionID)).fallback)
+      const loaded = yield* loadSelected(selected, yield* SessionTurn.current(db, sessionID))
       yield* report(loaded, estimate(loaded), true, breaker)
     }, (effect, sessionID) =>
       effect.pipe(
