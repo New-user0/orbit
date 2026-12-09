@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
 import { Gitignore } from "@orbit/core/permission/gitignore"
+import { PermissionMatch } from "@orbit/core/permission/match"
 
 // permissions-3a-p1 (§4.0 P11, §5 test 10, forced timing, class 7): a pathological native path rule stays bounded.
 // `compile` and `matches` run synchronously, so the test runner's own timeout cannot fire on a loop in them: they run in a
@@ -171,16 +172,22 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
     "a literal name",
     "? parts",
     "mixed **/a*/*. parts",
+    // Review round 5 (coordinator decision of 9 Dec, after review round 5): the reviewer's list of 102 top-level choices
+    // in each of 1,000 rules took 1.3 to 3.8 s a check; both lists are over the budget, so lint reports each of their
+    // 2,000 rules and no check runs them. Mutation: `bounded` always true in `Gitignore.compile`; the check deadline
+    // fires.
+    "top-level choices",
+    "groups of choices repeated",
   ]
   type Row = { readonly family: string; readonly subject: string; readonly pass: number; readonly length: number; readonly found: string | null }
 
-  test("linting compiles 9 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
+  test("linting compiles 11 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
     const worker = await open("shape-deadline.ts")
     try {
       expect(await worker.ask({ type: "compile" }, COMPILE, "linting the lists")).toMatchObject({
         type: "compiled",
-        rules: 9_009,
-        problems: 0,
+        rules: 11_011,
+        problems: 2_000,
       })
       const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
         { type: "check", length: 200, passes: 2 },
@@ -216,6 +223,76 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
       worker.close()
     }
   }, 120_000)
+})
+
+// Coordinator decision of 9 Dec, after review round 5 (class 7): the bound holds for generated lists, not only for named
+// shapes. `generated-deadline.ts` makes a seeded list of 1,000 native Read and Edit rules that mixes every syntax feature
+// the matcher accepts (`*`, `**`, `?`, classes, escapes, choices, groups and repeats after an escaped backslash, every
+// anchor, `!`, each effect), each up to the 1,024 characters lint keeps and kept only when lint finds no problem but the
+// budget's, and checks it through `PermissionMatch.last` for Read and Edit against 14 paths of 200 characters, timing
+// the legacy matcher on the same rules beside each. Each check's time is the least of three runs, each on a fresh copy
+// of the list, so a moment the machine spends elsewhere is not taken for the check's own. Each of 50 seeds runs in a
+// child process of its own, three at a time, and must finish inside `SEED`; in each, every check stays within
+// max(100 ms, 2x legacy) and the heap grows by no more than 20 MB from before the list is made to after its checks.
+// Measured on Windows, idle and beside 12 busy loops: the slowest check of any seed 6.4 ms and 39.7 ms (100 ms is more
+// than twice that), the most a heap grew 12.2 MB both times, the longest process 2.8 s and 7.8 s (so `SEED` is 20 s).
+// Mutation: run patterns over the budget (`bounded` always true); the checks of the seeds' lists that hold them then go
+// over the bound.
+const SEED = 20_000
+
+describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decision of 9 Dec, after review round 5)", () => {
+  type Seed = {
+    readonly seed: number
+    readonly rules: number
+    readonly over: number
+    readonly negative: number
+    readonly lengths: ReadonlyArray<number>
+    readonly checks: number
+    readonly slowest: { readonly ms: number; readonly legacy: number }
+    readonly beyond: number
+    readonly heap: number
+  }
+  const fixture = path.join(import.meta.dir, "..", "fixture", "generated-deadline.ts")
+  const child = async (seed: number) => {
+    const at = performance.now()
+    const proc = Bun.spawn([process.execPath, fixture, String(seed)], { stdout: "pipe", stderr: "pipe" })
+    const timer = setTimeout(() => proc.kill(), SEED)
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+    clearTimeout(timer)
+    if (code !== 0) throw new Error(`seed ${seed} ended with ${code} (over ${SEED} ms when killed): ${err.slice(0, 500)}`)
+    return { ...(JSON.parse(out.trim().split("\n").at(-1)!) as Seed), process: Math.round(performance.now() - at) }
+  }
+
+  test("each check stays within max(100 ms, 2x legacy), and each heap grows by no more than 20 MB", async () => {
+    const seeds = Array.from({ length: 50 }, (_, index) => index + 1)
+    const results: Array<Seed & { readonly process: number }> = []
+    const next = { at: 0 }
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        while (next.at < seeds.length) results.push(await child(seeds[next.at++]!))
+      }),
+    )
+    // For the PR: the seed with the slowest check, the most a heap grew, and the longest a process took.
+    const slowest = results.reduce((worst, result) => (result.slowest.ms > worst.slowest.ms ? result : worst))
+    console.log(
+      `the slowest seed: ${JSON.stringify(slowest)}; the most a heap grew: ${Math.max(...results.map((result) => result.heap))} MB; the longest process: ${Math.max(...results.map((result) => result.process))} ms`,
+    )
+    expect(
+      results
+        .toSorted((a, b) => a.seed - b.seed)
+        .map((result) => ({
+          seed: result.seed,
+          rules: result.rules,
+          mixed: result.over > 0 && result.negative > 0,
+          lengths: result.lengths,
+          checks: result.checks,
+          beyond: result.beyond,
+          heap: result.heap <= 20,
+        })),
+    ).toEqual(
+      seeds.map((seed) => ({ seed, rules: 1_000, mixed: true, lengths: [200], checks: 28, beyond: 0, heap: true })),
+    )
+  }, 600_000)
 })
 
 // Re-plan of review round 4 (class 7): what each of `Gitignore`'s reductions saves, counted rather than timed, so a row
@@ -285,5 +362,35 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       one: Math.min(forty.program.cache.kept, 17),
       all: true,
     })
+  })
+
+  // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`
+  // after a deny of `*`, checked against the session folder and 190 characters of `a` and `b`, through
+  // `PermissionMatch.last`. Each pattern is over the budget, so no automaton runs for them and the check reads only what
+  // the deny of `*` alone reads; that deny still decides. Mutation: `bounded` always true in `Gitignore.compile`; the
+  // check then reads about 39 million places more (and takes seconds).
+  test("1,000 rules of top-level choices are read with no work of the automaton", () => {
+    const folders = { directory: path.resolve("/orbit-work/repo"), config: path.resolve("/orbit-work/cfg"), home: path.resolve("/orbit-work/home") }
+    const deny = (resource: string) => ({
+      action: "Read",
+      resource,
+      effect: "deny" as const,
+      origin: { source: "session" as const, syntax: "native" as const },
+    })
+    const ab = (k: number) => k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")
+    const rules = [
+      deny("*"),
+      ...Array.from({ length: 1_000 }, (_, n) =>
+        deny(`${Array.from({ length: 102 }, (_, k) => `${ab((k + n) % 128)}\\\\|`).join("")}x${n}`),
+      ),
+    ]
+    const subject = path.join(folders.directory, Array.from({ length: 190 }, (_, k) => ab(k * 37)[k % 7]).join(""))
+    const counted = (list: ReadonlyArray<ReturnType<typeof deny>>) => {
+      const before = Gitignore.work()
+      const found = PermissionMatch.last("Read", [subject], list, folders)
+      return { found: found?.resource, effect: found?.effect, work: Gitignore.work() - before }
+    }
+    const alone = counted([deny("*")])
+    expect(counted(rules)).toEqual({ found: "*", effect: "deny", work: alone.work })
   })
 })

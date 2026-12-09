@@ -6,12 +6,13 @@ export * as Gitignore from "./gitignore.js"
 // seconds), and the engine backtracks when it tests (`*.*.*.*.*.*.*.*.x` against one long name runs for minutes). So this
 // writes the expression the library writes, each replacer in one pass over the text, and runs it as an automaton that
 // keeps one set of places in the expression per character of the path (a Pike machine). Four things keep that work
-// small, whatever the pattern: repeats of one loop side by side are one loop; a place is dropped while a later loop that
-// can wait for anything it reads is live; the places in a run of plain characters are the bits of one number; and a
-// pattern that needs more characters, or more `/`, than the path has is not run. Each set of places is kept with the
-// pattern once worked out (`State`), so a path that comes back to places it was at costs one look-up per character.
+// small for the loops the library writes: repeats of one loop side by side are one loop; a place is dropped while a later
+// loop that can wait for anything it reads is live; the places in a run of plain characters are the bits of one number;
+// and a pattern that needs more characters, or more `/`, than the path has is not run. They do not reach a choice or a
+// loop a person writes (`Pattern.bounded`), which `PathRules` never runs. Each set of places is kept with the pattern
+// once worked out (`State`), so a path that comes back to places it was at costs one look-up per character.
 // `test/permission/rules-differential.test.ts` compares each expression with the library's and each result with the
-// library's own; `test/permission/rules-deadline.test.ts` times the shapes.
+// library's own; `test/permission/rules-deadline.test.ts` times the shapes and generated lists.
 
 /** One pattern, compiled: whether it takes a match back (a leading `!`), and the automaton of its expression. */
 export interface Pattern {
@@ -21,6 +22,16 @@ export interface Pattern {
   readonly slashes: number
   readonly end: End
   readonly program: Program
+  /**
+   * Whether the reductions below bound the work of a check: the expression holds no choice, group or repeat but those the
+   * library writes for `*`, `?`, `**` and the start of a part, each a loop that `drop` can stand in for or one it needs
+   * not. Another comes from an escaped backslash before `|`, `(`, `)`, `*` or `+` (`a\\|b` is the name `a\` or the name
+   * `b`), or from a `*` after a `[` that is not closed before it (the class then takes in the `[^\/` written for the `*`,
+   * and loops), and its places are ones no later loop stands in for: each choice of the whole expression starts again at
+   * every character, so 1,000 rules of 100 choices took seconds a check (class 7). `PathRules` never runs a pattern that
+   * is not bounded (`PathRules.over`).
+   */
+  readonly bounded: boolean
 }
 
 // How the expression ends: with nothing, with `$`, or with the library's `(?=$|\/$)` (the end, or a `/` that ends it).
@@ -44,13 +55,15 @@ const DONE = 4
 // Characters that follow one another with no other way in are run together, up to `RUN` of them (`run`, `runStart`,
 // `runLength`): the places live in a run are the bits of one number, so a long name after a `*`, which a match may have
 // started at many of its characters, costs one step per character, not one per place. `key[run]` marks a run of one
-// character that shows a loop live (`loops`): the loop's index times two, plus which of its two characters it is.
+// character that shows a loop live (`loops`): the loop's index times two, plus which of its two characters it is. `x`,
+// `y` and `run` hold numbers no larger than the count of instructions, so they take two bytes each below 32,768 of them,
+// which keeps the automata of a list of 1,000 long rules small (class 7).
 interface Program {
   readonly code: Uint8Array
-  readonly x: Int32Array
-  readonly y: Int32Array
+  readonly x: Int16Array | Int32Array
+  readonly y: Int16Array | Int32Array
   readonly testers: ReadonlyArray<Tester>
-  readonly run: Int32Array
+  readonly run: Int16Array | Int32Array
   readonly runStart: Int32Array
   readonly runLength: Int32Array
   // For each run, the bits of its characters that read an ASCII character, filled as each is first asked.
@@ -130,7 +143,34 @@ export function compile(text: string): Pattern | undefined {
     slashes: Math.min(...options.map((option) => least(option, (source) => (source === "\\/" ? 1 : 0)))),
     end,
     program: program(options),
+    bounded: options.length === 1 && items(options[0]!).every(fromLibrary),
   }
+}
+
+// Whether a part of the expression is one the library writes for `*`, `?`, `**` and the start of a part: a character, a
+// `^`, `(?:^|\/)`, a loop of any character but `/` (`[^/]*`, `[^/]+`) or of any character (the `.+` of a trailing
+// `/**`), the `(?:\/[^\/]+)*` of a `/**/` and the `(?:.*\/)?` of a leading `**/`. Any other choice or loop is one a
+// person wrote: a loop of a backslash (`\\*`, `\\+`) or of a class that took in the library's `[^\/`, or a choice.
+function fromLibrary(node: Node) {
+  if (node.kind === "alt") return node.options.length === 2 && node.options.every((option, at) => same(option, PART[at]!))
+  if (node.kind !== "repeat") return true
+  if (node.node.kind === "char") return NAME.has(node.node.source) || node.node.source === "."
+  return same(node.node, PARTS) || same(node.node, FOLDERS)
+}
+
+const items = (node: Node) => (node.kind === "seq" ? node.items : [node])
+
+// The two choices of `(?:^|\/)`, and what `(?:.*\/)?` reads.
+const PART: ReadonlyArray<Node> = [
+  { kind: "seq", items: [{ kind: "start" }] },
+  { kind: "seq", items: [{ kind: "char", source: "\\/" }] },
+]
+const FOLDERS: Node = {
+  kind: "seq",
+  items: [
+    { kind: "repeat", node: { kind: "char", source: "." }, min: 0, many: true },
+    { kind: "char", source: "\\/" },
+  ],
 }
 
 // The library builds the expression when it is first read, and the engine throws for one it refuses; that pattern is
@@ -456,10 +496,10 @@ function program(options: ReadonlyArray<Node>): Program {
   })
   return {
     code: new Uint8Array(ops.map((op) => op.code)),
-    x: new Int32Array(ops.map((op) => op.x)),
-    y: new Int32Array(ops.map((op) => op.y)),
+    x: small(ops.map((op) => op.x)),
+    y: small(ops.map((op) => op.y)),
     testers,
-    run: runs.of,
+    run: small(Array.from(runs.of)),
     runStart: new Int32Array(runs.start),
     runLength: new Int32Array(runs.length),
     reads: runs.start.map(() => undefined),
@@ -469,6 +509,10 @@ function program(options: ReadonlyArray<Node>): Program {
     cache: { states: new Map(), kept: 0, first: undefined },
   }
 }
+
+// Numbers that are each at most their count, two bytes each when that fits.
+const small = (values: ReadonlyArray<number>) =>
+  values.length < 32_768 ? new Int16Array(values) : new Int32Array(values)
 
 // The runs of characters: a character starts one when it can be reached otherwise than from the character before it, or
 // when the run before it is full. `of[pc]` is the run a character starts, -1 for any other instruction.

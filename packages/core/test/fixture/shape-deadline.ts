@@ -1,6 +1,7 @@
-// A Worker for `test/permission/rules-deadline.test.ts`: 1,000 lint-clean native denies of each long shape, checked
-// through `PermissionMatch.last`, the matcher every list of rules is decided with. Each list starts with a deny of `*`,
-// which every subject meets, so a check reads all 1,000 rules after it (the last match decides) before it finds `*`.
+// A Worker for `test/permission/rules-deadline.test.ts`: 1,000 native denies of each long shape, lint-clean or over the
+// budget, checked through `PermissionMatch.last`, the matcher every list of rules is decided with. Each list starts with
+// a deny of `*`, which every subject meets, so a check reads all 1,000 rules after it before it finds `*` (the last match
+// decides, and a deny over the budget asks unless the rules before it deny).
 // On `compile` it lints every rule, as the loader does (lint compiles the pattern and keeps it with the rule), and posts
 // how long that took; on `check` it checks each list against subjects of the given length twice, and posts what each
 // check found and how long it took. Loading the module is left out of what the test times.
@@ -36,6 +37,14 @@ const families: ReadonlyArray<readonly [string, (n: number) => string]> = [
   ["a literal name", longest("a", (n) => `x${n}`)],
   ["? parts", longest("?", (n) => `x${n}`)],
   ["mixed **/a*/*. parts", longest("**/a*/*.", (n) => `x${n}`)],
+  // Review round 5: 102 top-level choices of 7 characters of `a` and `b`, each after `\\|`, and groups of choices
+  // repeated, each a pattern over the budget, which lint reports and the matcher never runs.
+  [
+    "top-level choices",
+    (n) =>
+      `${Array.from({ length: 102 }, (_, k) => `${k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")}\\\\|`).join("")}x${n}`,
+  ],
+  ["groups of choices repeated", longest("\\\\(a\\\\|b\\\\)\\\\+", (n) => `x${n}`)],
 ]
 
 const lists = families.map(([name, make]) => ({

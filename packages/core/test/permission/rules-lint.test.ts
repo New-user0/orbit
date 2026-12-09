@@ -1,6 +1,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
+import type { Permission } from "@orbit/schema/permission"
+import { PathRules } from "@orbit/core/permission/rules"
 import { pathRules } from "../fixture/path-rules-module"
 import { testEffect } from "../lib/effect"
 import { fromDocument, inject, native, readAt, step, tokenFiles } from "../lib/path-rules"
@@ -82,10 +84,34 @@ const good: ReadonlyArray<readonly [string, string]> = [
   ["Read", "x(*)y"],
   // A drive spelled as the report says, after a `!` too.
   ["Read", "!//c/Users/me/secret"],
+  // A group with no choice or repeat in it is its characters, and an escaped backslash before `.` is a backslash and one
+  // character: both run, so the budget does not take in every escaped backslash before `(` or `.`.
+  ["Read", "x\\\\(ab\\\\)y"],
+  ["Read", "a\\\\.b"],
+]
+
+// Coordinator decision of 9 Dec (after review round 5, class 7): a pattern whose expression holds a choice, a group or a
+// repeat that the person wrote is over the budget, never run, and reported with what its rule does instead; the loader
+// keeps it, so these are not in the runner row's list below (rules.test.ts drives what they do). The reviewer's list of
+// round 5 is 1,000 rules of about 100 choices each (7 characters of `a` and `b`, then `\\|`), which took 1.3 to 3.8 s a
+// check. Mutation: `bounded` always true in `Gitignore.compile`; these rows then have no problem.
+const over: ReadonlyArray<{ readonly problem: string; readonly action: string; readonly pattern: string; readonly says?: string }> = [
+  { problem: "a choice after an escaped backslash", action: "Read", pattern: "a\\\\|b", says: "every Read path" },
+  {
+    problem: "top-level choices of 1,022 characters",
+    action: "Read",
+    pattern: `${Array.from({ length: 102 }, (_, k) => `${k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")}\\\\|`).join("")}x0`,
+    says: "a choice, a group or a repeat",
+  },
+  { problem: "a group with a choice", action: "Read", pattern: "x\\\\(a\\\\|b\\\\)y" },
+  { problem: "a group of choices repeated", action: "Edit", pattern: "\\\\(a\\\\|b\\\\)\\\\+", says: "every Edit path" },
+  { problem: "a + after an escaped backslash", action: "Read", pattern: "a\\\\+b" },
+  { problem: "a * after an escaped backslash", action: "Read", pattern: "a\\\\*.txt" },
+  { problem: "a * after a [ that is not closed before it", action: "Read", pattern: "x[a-z*.md" },
 ]
 
 describe("permissions-3a test 9: each bad path rule is reported once and costs only itself (P10)", () => {
-  for (const row of bad)
+  for (const row of [...bad, ...over])
     test(`lint reports ${row.problem} once`, async () => {
       const PathRules = await pathRules()
       const problems = PathRules.lint(entry(row.action, row.pattern))
@@ -119,4 +145,22 @@ describe("permissions-3a test 9: each bad path rule is reported once and costs o
       })
     }),
   )
+})
+
+// Coordinator decision of 9 Dec (after review round 5): the report of a pattern over the budget says what its rule does
+// instead, by its effect and its `!`. Mutation: say the deny's outcome for every rule; the allow rows then fail.
+describe("PathRules.lint: what a rule over the budget does instead", () => {
+  const rows: ReadonlyArray<readonly [string, Permission.Effect, string]> = [
+    ["a\\\\|b", "allow", "so this allow is not applied"],
+    ["!a\\\\|b", "allow", "so it takes back every path the allows before it match"],
+    ["a\\\\|b", "deny", "so it asks for every Read path instead of denying, unless the rules before it deny"],
+    ["a\\\\|b", "ask", "so it asks for every Read path, unless the rules before it deny"],
+    ["!a\\\\|b", "deny", "so it takes nothing back"],
+    ["!a\\\\|b", "ask", "so it takes nothing back"],
+  ]
+  for (const [pattern, effect, says] of rows)
+    test(`${effect} ${pattern}`, () => {
+      const problems = PathRules.lint(native("Read", pattern, effect, fromDocument("user", document)))
+      expect(problems.map((problem) => [problem.kind, problem.message.endsWith(says)])).toEqual([["budget", true]])
+    })
 })

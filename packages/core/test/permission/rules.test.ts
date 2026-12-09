@@ -505,6 +505,37 @@ describe("permissions-3a test 7: an Edit allow also allows a Read (P8, P9)", () 
   )
 })
 
+describe("permissions-3a: a rule over the budget (coordinator decision of 9 Dec, after review round 5, class 7)", () => {
+  // A pattern whose expression holds a choice, a group or a repeat that the person wrote is never run, since nothing
+  // bounds its work per character: `secret.txt\\|x` is the name `secret.txt\` or any text that ends in `x`, and
+  // `x\\|src/a.txt` is a path from `x\` or any text that ends in `src/a.txt`. Lint reports each (rules-lint.test.ts), and
+  // it stays in its list with one of three outcomes, each a row here through a Read: an allow is not applied; a deny asks
+  // for every Read instead of denying; a deny before it still denies. The first rows leave out the built-in allow of
+  // everything. On the code before this round each pattern ran: the allow let `src/a.txt` read, and the deny matched
+  // neither `secret.txt` nor `lib/b.txt`, which read. Mutations: run the pattern (`bounded` always true; the allow and
+  // deny rows fail); match an allow over the budget (the allow row reads); give back the deny as it is (the deny rows
+  // refuse); ask without looking at the rules before it (the "before" row asks).
+  it.live("an allow over the budget is not applied, a deny asks for every Read, and a deny before it still denies", () =>
+    Effect.gen(function* () {
+      const names = ["repo/src/a.txt", "repo/lib/b.txt", "repo/secret.txt"]
+      const s = yield* runner({ files: tokenFiles(names) })
+      const user = fromDocument("user", path.join(s.config, "orbit.json"))
+      const written = (item: Permission.Rule) => item.origin?.syntax !== "native"
+      // Control: the same allow without the choice reads.
+      yield* replace(s, (item) => written(item) && !everything(item), [native("Read", "src/a.txt", "allow", user)])
+      expect(yield* step(s, [readAt("control", s.root, "repo/src/a.txt")])).toEqual({ control: "ran" })
+      yield* replace(s, (item) => written(item) && !everything(item), [native("Read", "x\\\\|src/a.txt", "allow", user)])
+      expect(yield* step(s, [readAt("allow", s.root, "repo/src/a.txt")])).toEqual({ allow: "asked" })
+      yield* replace(s, written, [native("Read", "secret.txt\\\\|x", "deny", user)])
+      expect(yield* step(s, [readAt("deny", s.root, "repo/lib/b.txt")])).toEqual({ deny: "asked" })
+      expect(yield* step(s, [readAt("named", s.root, "repo/secret.txt")])).toEqual({ named: "asked" })
+      yield* replace(s, written, [native("Read", "secret.txt", "deny", user), native("Read", "secret.txt\\\\|x", "deny", user)])
+      expect(yield* step(s, [readAt("before", s.root, "repo/secret.txt")])).toEqual({ before: "refused" })
+      expect(yield* step(s, [readAt("after", s.root, "repo/lib/b.txt")])).toEqual({ after: "asked" })
+    }),
+  )
+})
+
 describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)", () => {
   // `exact` writes a `//` pattern with every metacharacter the matcher reads escaped, so a saved rule covers only what
   // was approved. Each name has a sibling that the unescaped name would match. These rows are a pure function's and run

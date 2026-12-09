@@ -29,12 +29,23 @@ export function last(action: string, subjects: ReadonlyArray<string>, rules: Per
   // The list is read once for its native path rules, whose `!` rules can take back what an earlier one matched.
   const native = PathRules.list(rules, folders)
   const ignoreCase = paths.has(ToolNames.canonical(action)) || undefined
-  return rules.findLast((rule, index) => {
+  const matched = (rule: Permission.Rule, index: number) => {
     if (!actionMatches(action, rule.action)) return false
     if (rule.origin?.syntax === "native" && families.has(ToolNames.canonical(rule.action)))
       return subjects.some((subject) => native(index, subject))
     return subjects.some((subject) => Wildcard.match(subject, rule.resource, ignoreCase))
-  })
+  }
+  // A native deny or ask whose pattern is over the budget is never run: it matches every subject as an ask, and a deny
+  // that the rules before it end in still holds over it (`PathRules.over`, class 7).
+  let asked: Permission.Rule | undefined
+  for (let index = rules.length - 1; index >= 0; index--) {
+    const rule = rules[index]!
+    if (!matched(rule, index)) continue
+    if (!families.has(ToolNames.canonical(rule.action)) || !PathRules.over(rule))
+      return asked === undefined || rule.effect === "deny" ? rule : asked
+    asked ??= PathRules.asked(rule)
+  }
+  return asked
 }
 
 // The resource and its own aliases form one combined subject: the last rule matching any of them decides, so a later

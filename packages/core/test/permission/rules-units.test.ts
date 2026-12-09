@@ -570,3 +570,82 @@ describe("PermissionMatch.verdict: an Edit allow and a Read", () => {
     expect(read("Bash", [[native("Edit", "**", "allow", user)]])).toBeUndefined()
   })
 })
+
+// Coordinator decision of 9 Dec, after review round 5 (class 7): a native pattern over the budget, one whose expression
+// holds a choice, a group or a repeat that the person wrote, is never run, and its rule takes an outcome that never widens
+// what its list allows. `secret.txt\\|x` is the name `secret.txt\` or a name ending in `x`. Each row is one cell of
+// effect × `!` × what the rules before and after it say, through `PermissionMatch.last` and `verdict`; the runner rows
+// in rules.test.ts drive the same outcomes through a Read. Mutations, each failing the rows named: run the pattern
+// (`bounded` always true in `Gitignore.compile`; "deny" and "an ask", which then miss `lib/b.txt`); match an allow over
+// the budget too (`rule.effect !== "allow"` as `true`; "allow"); give back the deny over the budget as it is (drop
+// `PathRules.asked`; "deny"); ask without looking at the rules before it (return the ask at once; "a deny before");
+// keep the earliest ask of several (`??=` as `=`; "two over the budget"); leave out a `!` allow over the budget (its
+// `rule.effect !== "allow"` check as `true`; "! allow"); let a `!` deny over the budget take back everything (keep it
+// with no pattern; "! deny"); read a legacy rule as over the budget (drop the `syntax` check in `over`; "legacy").
+describe("PermissionMatch.last: a native rule over the budget", () => {
+  const choice = "secret.txt\\\\|x"
+  const over = (effect: Permission.Effect, action = "Read") => native(action, choice, effect, session)
+  const subject = path.join(folders.directory, "src", "secret.txt")
+  const other = path.join(folders.directory, "lib", "b.txt")
+  const decided = (rules: Permission.Ruleset, action = "Read") =>
+    [subject, other].map((place) => {
+      const rule = PermissionMatch.last(action, [place], rules, folders)
+      return rule === undefined ? "none" : `${rule.effect} ${rule.resource}`
+    })
+  const rows: ReadonlyArray<readonly [string, Permission.Ruleset, ReadonlyArray<string>, string?]> = [
+    ["allow: not applied", [over("allow")], ["none", "none"]],
+    ["allow: an ask before it still asks", [native("Read", "src/**", "ask", session), over("allow")], [
+      "ask src/**",
+      "none",
+    ]],
+    ["deny: asks for every path of its tool", [over("deny")], [`ask ${choice}`, `ask ${choice}`]],
+    ["an ask: asks for every path of its tool", [over("ask")], [`ask ${choice}`, `ask ${choice}`]],
+    ["deny: a deny before it still denies", [native("Read", "src/**", "deny", session), over("deny")], [
+      "deny src/**",
+      `ask ${choice}`,
+    ]],
+    ["deny: an allow before it asks", [native("Read", "src/**", "allow", session), over("deny")], [
+      `ask ${choice}`,
+      `ask ${choice}`,
+    ]],
+    ["deny: a rule after it decides", [over("deny"), native("Read", "src/**", "allow", session)], [
+      "allow src/**",
+      `ask ${choice}`,
+    ]],
+    [
+      "deny: two over the budget ask as the later one",
+      [over("deny"), native("Read", "x\\\\(a\\\\|b\\\\)", "deny", session)],
+      ["ask x\\\\(a\\\\|b\\\\)", "ask x\\\\(a\\\\|b\\\\)"],
+    ],
+    [
+      "deny: a deny before two over the budget still denies",
+      [native("Read", "src/**", "deny", session), over("deny"), over("ask")],
+      ["deny src/**", `ask ${choice}`],
+    ],
+    ["! allow: takes back every path of the allows before it", [
+      native("Read", "src/**", "allow", session),
+      native("Read", `!${choice}`, "allow", session),
+    ], ["none", "none"]],
+    ["! deny: takes nothing back", [native("Read", "src/**", "deny", session), native("Read", `!${choice}`, "deny", session)], [
+      "deny src/**",
+      "none",
+    ]],
+    ["Edit: not a Read's rule", [over("deny", "Edit")], ["none", "none"]],
+    ["Edit: asks for every path of an Edit", [over("deny", "Edit")], [`ask ${choice}`, `ask ${choice}`], "Edit"],
+    ["legacy: the same text is a wildcard", [{ action: "Read", resource: choice, effect: "deny" }], ["none", "none"]],
+  ]
+  for (const [name, rules, expected, action] of rows)
+    test(name, () => {
+      expect(decided(rules, action)).toEqual([...expected])
+    })
+
+  // The ask is one somebody wrote, so an allow of another list does not lift it, and it is the same rule each time.
+  test("the ask holds over another list's allow, and is one rule", () => {
+    const deny = over("deny")
+    expect({
+      verdict: PermissionMatch.verdict("Read", [other], [], [[deny], [native("Read", "**", "allow", session)]], folders)
+        ?.effect,
+      same: PermissionMatch.last("Read", [subject], [deny], folders) === PermissionMatch.last("Read", [other], [deny], folders),
+    }).toEqual({ verdict: "ask", same: true })
+  })
+})

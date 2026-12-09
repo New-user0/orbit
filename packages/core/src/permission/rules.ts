@@ -35,11 +35,14 @@ interface Compiled {
   readonly anchor: Anchor
   /** For a `drive` anchor, the drive's letter in lower case. */
   readonly drive?: string
-  readonly pattern: Gitignore.Pattern
+  readonly negative: boolean
+  /** The automaton, or nothing for a pattern over the budget (`over`), which is never run. */
+  readonly pattern?: Gitignore.Pattern
 }
 
 /**
- * A native rule's pattern compiled: its anchor and the automaton for the path below that anchor. Nothing for a pattern
+ * A native rule's pattern compiled: its anchor and the automaton for the path below that anchor, which a pattern over the
+ * budget (`over`) is compiled without. Nothing for a pattern
  * longer than `LENGTH` and for one that is no rule (a comment), which match nothing. The compiled form is kept with the
  * rule itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists
  * hold together (class 7).
@@ -77,8 +80,40 @@ function build(pattern: string): Compiled | undefined {
     .replace(/(?<!\\)((?:\\\\)*)\\\?/g, `$1${QUESTION}`)
   const result = Gitignore.compile(`${negative ? "!" : ""}${text}`)
   if (result === undefined) return undefined
-  return drive === null ? { anchor, pattern: result } : { anchor, drive: drive[1]!.toLowerCase(), pattern: result }
+  // A pattern over the budget keeps no automaton, since it is never run.
+  return {
+    anchor,
+    ...(drive === null ? {} : { drive: drive[1]!.toLowerCase() }),
+    negative,
+    ...(result.bounded ? { pattern: result } : {}),
+  }
 }
+
+/**
+ * Whether the native rule's pattern is over the budget: its expression holds a choice, a group or a repeat that the
+ * person wrote (`Gitignore.Pattern.bounded`), whose work per character no reduction of the machine bounds, so it is never
+ * run (class 7). Lint reports it at its source, and the rule stays in its list with an outcome that never widens what the
+ * list allows: an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny
+ * (`PermissionMatch.last`); a `!` allow takes back every path the allows before it match; a `!` deny or ask takes back
+ * nothing.
+ */
+export function over(rule: Permission.Rule) {
+  if (rule.origin?.syntax !== "native") return false
+  const own = compile(rule)
+  return own !== undefined && own.pattern === undefined
+}
+
+/** The ask a deny over the budget (`over`) is applied as, the same one each time; an ask is itself. */
+export function asked(rule: Permission.Rule): Permission.Rule {
+  if (rule.effect === "ask") return rule
+  const known = asks.get(rule)
+  if (known !== undefined) return known
+  const made = { ...rule, effect: "ask" as const }
+  asks.set(rule, made)
+  return made
+}
+
+const asks = new WeakMap<Permission.Rule, Permission.Rule>()
 
 // What a literal `?` is written as on both sides of a match: NUL, which no file name on any platform holds.
 const QUESTION = "\u0000"
@@ -134,6 +169,8 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     if (rule.resource.startsWith("!")) return false
     const own = compile(rule)
     if (own === undefined) return false
+    // Over the budget, an allow matches nothing and a deny or an ask every subject, which no `!` rule takes back (`over`).
+    if (own.pattern === undefined) return rule.effect !== "allow"
     const anchor = anchorOf(rule, own)
     const place = below(anchor, subject)
     if (place === undefined) return false
@@ -157,10 +194,11 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   }
 }
 
-// A native `!` path rule of a list: where it stands in the list, and its pattern.
+// A native `!` path rule of a list: where it stands in the list, and its pattern; nothing for a `!` allow over the
+// budget, which takes back every level of every subject (`over`).
 interface Taker {
   readonly index: number
-  readonly pattern: Gitignore.Pattern
+  readonly pattern?: Gitignore.Pattern
 }
 
 // What one group's `!` rules take back of one subject: `after[k]` holds, for each level of the subject, whether the
@@ -175,7 +213,8 @@ function takenFrom(takers: ReadonlyArray<Taker>, state: Taken, below: string, fi
   if (first === -1) return undefined
   while (state.from > first) {
     state.from--
-    const hits = Gitignore.hits(takers[state.from]!.pattern, below)
+    const pattern = takers[state.from]!.pattern
+    const hits = pattern === undefined ? below.split("/").map(() => true) : Gitignore.hits(pattern, below)
     const rest = state.after[state.from + 1]
     state.after[state.from] = rest === undefined ? hits : hits.map((hit, level) => hit || rest[level] === true)
   }
@@ -191,7 +230,9 @@ function takersOf(
   const found = rules.flatMap((rule, index) => {
     if (rule.origin?.syntax !== "native") return []
     const taker = compile(rule)
-    if (taker?.pattern.negative !== true) return []
+    if (taker?.negative !== true) return []
+    // Over the budget, a `!` deny or ask takes nothing back (`over`).
+    if (taker.pattern === undefined && rule.effect !== "allow") return []
     const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchorOf(rule, taker)}`
     return [{ index, pattern: taker.pattern, group }]
   })
@@ -288,7 +329,17 @@ export function exact(place: string) {
 
 /** What is wrong with a native path rule, said in words a person can act on. */
 export interface Problem {
-  readonly kind: "empty" | "length" | "colon" | "wildcard" | "comment" | "drive" | "backslash" | "unreadable" | "tool"
+  readonly kind:
+    | "empty"
+    | "length"
+    | "colon"
+    | "wildcard"
+    | "comment"
+    | "drive"
+    | "backslash"
+    | "unreadable"
+    | "tool"
+    | "budget"
   readonly message: string
 }
 
@@ -302,7 +353,8 @@ const instead: Readonly<Record<string, string>> = {
 
 /**
  * The problems of one native rule as a path rule: none for a rule that applies, and none for a rule of a tool that names
- * no path. A rule with a problem is skipped by the loader, which reports each problem once at the rule's source.
+ * no path. The loader reports each problem once at the rule's source, and skips a rule with a problem, except one over
+ * the budget (`budget`, `over`): that rule stays in its list, where the matcher applies it as its message says.
  */
 export function lint(rule: Permission.Rule): Problem[] {
   const action = ToolNames.canonical(rule.action)
@@ -351,14 +403,29 @@ export function lint(rule: Permission.Rule): Problem[] {
         ? [{ kind: "backslash" as const, message: "a backslash escapes the next character; write `/` between folders" }]
         : []),
   ]
-  if (found.length > 0 || compile(rule) !== undefined) return found
+  if (found.length > 0) return found
+  const own = compile(rule)
   // What the library makes no rule of (a blank pattern) or writes an expression for that the engine refuses.
-  return [
-    {
-      kind: "unreadable" as const,
-      message: "the pattern is blank or holds a range out of order (such as `[.-+]`), so it would match nothing",
-    },
-  ]
+  if (own === undefined)
+    return [
+      {
+        kind: "unreadable" as const,
+        message: "the pattern is blank or holds a range out of order (such as `[.-+]`), so it would match nothing",
+      },
+    ]
+  if (own.pattern !== undefined) return []
+  return [{ kind: "budget" as const, message: `${BUDGET}, ${overOutcome(rule, action, own.negative)}` }]
+}
+
+const BUDGET =
+  "an escaped backslash before `|`, `(`, `)`, `*` or `+`, or a `*` after a `[` that is not closed before it, makes a choice, a group or a repeat that a path rule does not run"
+
+// What a rule over the budget does instead (`over`).
+function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {
+  if (rule.effect === "allow")
+    return negative ? "so it takes back every path the allows before it match" : "so this allow is not applied"
+  if (negative) return "so it takes nothing back"
+  return `so it asks for every ${action} path${rule.effect === "deny" ? " instead of denying" : ""}, unless the rules before it deny`
 }
 
 // Whether the pattern's `*`s sit only where a path pattern does not take one, as the reference decides it on the text as

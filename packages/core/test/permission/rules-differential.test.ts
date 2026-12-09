@@ -30,6 +30,13 @@ const orbit = (patterns: ReadonlyArray<string>, subject: string) => {
   )
 }
 
+// Whether one pattern matches the subject or a folder above it, as the automaton reads it; a `!` pattern alone matches
+// nothing.
+const automaton = (pattern: string, subject: string) => {
+  const compiled = Gitignore.compile(pattern)!
+  return !compiled.negative && Gitignore.hits(compiled, subject).includes(true)
+}
+
 const library = (patterns: ReadonlyArray<string>, subject: string) =>
   ignore()
     .add([...patterns])
@@ -44,9 +51,14 @@ const throws = (pattern: string) => {
   }
 }
 
+// `PathRules` never runs a pattern over the budget (a choice, a group or a repeat after an escaped backslash), and what
+// it does instead is the over-budget rows' (rules-lint.test.ts, rules.test.ts). A list of one such pattern is compared
+// through the automaton itself (`Gitignore.hits`), and a longer list that holds one is left out.
 const differences = (cases: ReadonlyArray<{ readonly patterns: ReadonlyArray<string>; readonly subject: string }>) =>
   cases.flatMap((item) => {
-    const ours = orbit(item.patterns, item.subject)
+    const over = item.patterns.some((pattern) => PathRules.over(native("Read", pattern, "deny", session)))
+    if (over && item.patterns.length > 1) return []
+    const ours = over ? automaton(item.patterns[0]!, item.subject) : orbit(item.patterns, item.subject)
     return ours === library(item.patterns, item.subject) ? [] : [{ ...item, orbit: ours }]
   })
 
