@@ -9,13 +9,13 @@
 // The person's config loads the posture plugin (`packages/server/test/fixture/posture-plugin`): the build agent asks
 // before an edit, as the reference's default does, and a mode may lift that ask. Orbit's own build agent allows edits,
 // so without it nothing in default mode would ask, and no row could tell bypass from default.
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import path from "node:path"
 import type { FileSink } from "bun"
 import { Event } from "@orbit/schema/config"
 import { Location } from "@orbit/schema/location"
 import { AbsolutePath } from "@orbit/schema/schema"
-import { Effect, Stream } from "effect"
+import { Effect, Option, Stream } from "effect"
 import type { LLMEvent } from "../../ai/src"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -30,6 +30,9 @@ import {
   selectMode,
   startModeServer,
 } from "../../server/test/fixture/mode-http"
+import { Orbit } from "@orbit/client/promise"
+import { requested } from "../src/permission-flags"
+import { managedNotice, refuseAsRoot, restoreMode, selectLaunchMode } from "../src/permission-launch"
 import { isolatedEnv } from "./fixture/environment"
 import { takeStartSlot } from "./fixture/start-gate"
 
@@ -508,6 +511,39 @@ test("T5 the root guard stops a bypass launch before the model, and ORBIT_SANDBO
   expect(await t.file("marker.txt")).toBe(true)
 })
 
+// T5, the allow flag alone: the reference stops a root process given `--allow-dangerously-skip-permissions` even with no
+// bypass candidate, so a launch whose server refuses bypass for the environment stops too, with the server's line naming
+// ORBIT_SANDBOXED=1, on a new session and on one that exists (where nothing is selected), and no prompt is sent. Control:
+// with ORBIT_SANDBOXED=1 both run. Mutations: drop the guard on the state read after a create (the new launch runs), or
+// the one before a selection (the resumed launch selects and runs).
+test("T5 the root guard stops --allow-dangerously-skip-permissions alone, and ORBIT_SANDBOXED=1 lets it run", async () => {
+  await using t = await launch({ host: { platform: "linux", uid: 0, env: {} } })
+  const fresh = await t.run(["-p", "--allow-dangerously-skip-permissions", "say ok"])
+  expect(fresh.code).toBe(1)
+  expect(linesOf(fresh.stderr, /ORBIT_SANDBOXED=1/)).toHaveLength(1)
+  expect(t.script.calls).toBe(0)
+  // The server tells the guard only once the session exists, so the create was sent; bypass did not come with it.
+  expect(t.creates()).toEqual([expect.objectContaining({ allowBypass: true, status: 200 })])
+  expect(await modeNow(t, t.created())).toMatchObject({ mode: "default", allow_bypass: false })
+
+  const sessionID = await finished(t)
+  const resumed = await t.run(["-p", "-r", sessionID, "--allow-dangerously-skip-permissions", "say ok"])
+  expect(resumed.code).toBe(1)
+  expect(linesOf(resumed.stderr, /ORBIT_SANDBOXED=1/)).toHaveLength(1)
+  expect(t.selections(sessionID)).toEqual([])
+  expect(t.prompts()).toEqual([])
+
+  t.host.env.ORBIT_SANDBOXED = "1"
+  for (const args of [[], ["-r", sessionID]]) {
+    const sandboxed = await t.run(["-p", ...args, "--allow-dangerously-skip-permissions", "say ok"])
+    expect({ code: sandboxed.code, stderr: sandboxed.code === 0 ? "" : sandboxed.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    })
+  }
+  expect(t.prompts()).toHaveLength(2)
+})
+
 // T6, row 10: `--permission-mode auto` reaches the server, which refuses it with 400 `unsupported` in M6; the launch ends
 // with the parser's usage-error exit and one line, before any prompt. The reason is the server's text, written out through
 // `plain`, so a control character in it reaches the terminal as text (class 9). A value outside the six literals never
@@ -950,6 +986,75 @@ test("orb -p -r X --allow-dangerously-skip-permissions makes bypass available fo
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default", allow_bypass: false })
 })
 
+// Coordinator decision of 9 Dec: `--permission-mode bypass` makes bypass available as the bypass flags do, as the
+// reference makes it available whenever the mode flag is bypass, so a launch on a session that exists runs in bypass
+// through each door that resumes one: its edit needs no ask, and X is put back after. The control: once the run is over
+// X has bypass no longer, so a selection of bypass without the flag stays refused. Mutation: make bypass available only
+// for the skip flags and the allow flag (each selection is refused with not_allowed, and the launch exits 1).
+const resumers = {
+  "-p -r": (sessionID: string) => ["-p", "-r", sessionID, "--permission-mode", "bypass", "write the marker"],
+  "run --session": (sessionID: string) => [
+    "run",
+    "--session",
+    sessionID,
+    "--permission-mode",
+    "bypass",
+    "write the marker",
+  ],
+  "loop --session": (sessionID: string) => [
+    "loop",
+    "10s",
+    "write the marker",
+    "--session",
+    sessionID,
+    "--times",
+    "1",
+    "--permission-mode",
+    "bypass",
+  ],
+}
+for (const [door, argv] of Object.entries(resumers))
+  test(`orb ${door} X --permission-mode bypass runs in bypass, and X is put back after`, async () => {
+    await using t = await launch()
+    const feed = await t.server.feed()
+    const sessionID = await finished(t)
+    t.script.steps.push(t.write("marker.txt"))
+    const done = await t.run(argv(sessionID))
+    expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toMatchObject({ code: 0 })
+    expect(t.selections(sessionID).map((selection) => [selection.body, selection.status])).toContainEqual([
+      { mode: "bypass", allow_bypass: true, scope: "run" },
+      200,
+    ])
+    expect(await t.file("marker.txt")).toBe(true)
+    expect(asked(feed, sessionID)).toEqual([])
+    expect(t.replies()).toEqual([])
+    expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default", allow_bypass: false })
+    expect((await selectMode(t.server, sessionID, { mode: "bypass" })).status).toBe(403)
+    await feed.close()
+  })
+
+// With managed settings that turn bypass off, the bypass candidate is refused with 403 and the launch falls through with
+// one notice: X keeps its mode for the run, and the edit is asked about and rejected. The notice names no flag the launch
+// did not give. Mutation: throw the managed refusal (exit 1); name the skip flags in the notice.
+test("orb -p -r X --permission-mode bypass under a policy that turns bypass off keeps asking, with one notice", async () => {
+  await using t = await launch({ managed: { disable_bypass_permissions: true } })
+  const feed = await t.server.feed()
+  const sessionID = await finished(t)
+  t.script.steps.push(t.write("marker.txt"))
+  const done = await t.run(["-p", "-r", sessionID, "--permission-mode", "bypass", "write the marker"])
+  expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toMatchObject({ code: 0 })
+  expect(t.selections(sessionID).map((selection) => [selection.body, selection.status])).toEqual([
+    [{ mode: "bypass", allow_bypass: true, scope: "run" }, 403],
+    [{ mode: "default", allow_bypass: true, scope: "run" }, 200],
+  ])
+  expect(linesOf(done.stderr, /policy/i)).toEqual([expect.stringContaining("keeps asking")])
+  expect(done.stderr).not.toMatch(/--auto|--yolo|--dangerously-skip-permissions/)
+  expect(await t.file("marker.txt")).toBe(false)
+  expect(replied(feed, sessionID)).toEqual(["reject"])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default", allow_bypass: false })
+  await feed.close()
+})
+
 // A fork is a new session: it gets the flag's mode for good, and the session it came from keeps its own. Mutation: give
 // the fork's selection `scope: "run"` (the server undoes it when the run's work ends).
 test("orb -p -r X --fork --permission-mode accept-edits leaves the fork in accept-edits and X in default", async () => {
@@ -1072,56 +1177,62 @@ test("orb loop --auto prints its notice once over two runs", async () => {
 })
 
 // T10 row: Mini opening a session that exists selects the flag's mode on it, and keeps it (an interactive launch does not
-// put the mode back). Mutation: drop the selection for an opened session (X stays in default).
-test("T10 row: orb mini -s X --permission-mode accept-edits selects the mode on the session it opens", async () => {
-  await using t = await launch()
-  const sessionID = await finished(t)
-  const gate = Promise.withResolvers<void>()
-  t.script.steps.push(held(gate.promise, TestLLM.text("ok", "text-mini")))
-  const release = await takeStartSlot()
-  const screen: string[] = []
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "run",
-      "src/index.ts",
-      "mini",
-      "-s",
-      sessionID,
-      "--permission-mode",
-      "accept-edits",
-      "--prompt",
-      "say ok",
-      "--server",
-      t.url,
-    ],
-    {
-      cwd: path.join(import.meta.dir, ".."),
-      env: isolatedEnv(t.root, {
-        USERPROFILE: t.root,
-        ORBIT_DEV_DIRECTORY: t.repo,
-        ORBIT_CONFIG: undefined,
-        ORBIT_CONFIG_CONTENT: undefined,
-      }),
-      terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
-    },
-  )
-  const state = await Promise.race([
-    t.script.stepped(2).then(() => modeNow(t, sessionID)),
-    child.exited.then(() => undefined),
-    Bun.sleep(180_000).then(() => undefined),
-  ]).finally(async () => {
-    release()
-    gate.resolve()
-    child.kill("SIGKILL")
-    await child.exited
-    child.terminal?.close()
+// put the mode back). `--permission-mode bypass` makes bypass available as it selects it (coordinator decision of 9 Dec).
+// Mutations: drop the selection for an opened session (X stays in default); make bypass available only for the skip
+// flags (the bypass selection is refused and Mini ends before the model is asked).
+for (const [mode, selection] of [
+  ["accept-edits", { mode: "accept-edits" }],
+  ["bypass", { mode: "bypass", allow_bypass: true }],
+] as const)
+  test(`T10 row: orb mini -s X --permission-mode ${mode} selects the mode on the session it opens`, async () => {
+    await using t = await launch()
+    const sessionID = await finished(t)
+    const gate = Promise.withResolvers<void>()
+    t.script.steps.push(held(gate.promise, TestLLM.text("ok", "text-mini")))
+    const release = await takeStartSlot()
+    const screen: string[] = []
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "run",
+        "src/index.ts",
+        "mini",
+        "-s",
+        sessionID,
+        "--permission-mode",
+        mode,
+        "--prompt",
+        "say ok",
+        "--server",
+        t.url,
+      ],
+      {
+        cwd: path.join(import.meta.dir, ".."),
+        env: isolatedEnv(t.root, {
+          USERPROFILE: t.root,
+          ORBIT_DEV_DIRECTORY: t.repo,
+          ORBIT_CONFIG: undefined,
+          ORBIT_CONFIG_CONTENT: undefined,
+        }),
+        terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
+      },
+    )
+    const state = await Promise.race([
+      t.script.stepped(2).then(() => modeNow(t, sessionID)),
+      child.exited.then(() => undefined),
+      Bun.sleep(180_000).then(() => undefined),
+    ]).finally(async () => {
+      release()
+      gate.resolve()
+      child.kill("SIGKILL")
+      await child.exited
+      child.terminal?.close()
+    })
+    if (state === undefined) throw new Error(`orb mini asked no model. Screen:\n${screen.join("").slice(-4000)}`)
+    expect(state).toMatchObject({ mode })
+    expect(t.creates()).toEqual([])
+    expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([selection])
   })
-  if (state === undefined) throw new Error(`orb mini asked no model. Screen:\n${screen.join("").slice(-4000)}`)
-  expect(state).toMatchObject({ mode: "accept-edits" })
-  expect(t.creates()).toEqual([])
-  expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
-})
 
 // The V1 bridge's `dangerouslySkipPermissions` asks the server for bypass as the flag does. Mutation: pass false for it
 // (the session is created in default).
@@ -1217,4 +1328,160 @@ test("orb loop --auto stops approving when bypass is turned off (FU-M3-332)", as
   expect(replied(feed, sessionID)).toEqual(["reject"])
   expect(linesOf(done.stderr, /policy/i)).toHaveLength(1)
   await feed.close()
+})
+
+// The rows below call the launch helpers every headless door shares in this process, so their lines are recorded; the
+// rows above drive the same behaviour through the real `orb`. The server is the real one behind a port-0 address, with
+// the root guard's process as a test value.
+
+const flags = (input: Partial<Parameters<typeof requested>[0]> = {}) =>
+  requested({
+    permissionMode: Option.none(),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: false,
+    ...input,
+  })
+
+// A launch makes bypass available whenever it asks for bypass, as the reference does: a skip flag, the allow flag, or the
+// mode flag set to bypass. No other mode flag makes it available. Mutation: drop the mode flag's term (its row is false).
+test("requested: bypass is available for each flag that asks for it, and for no other mode", () => {
+  const rows = [
+    { flags: {}, allowBypass: false, candidates: [] },
+    { flags: { permissionMode: Option.some("bypass" as const) }, allowBypass: true, candidates: ["bypass"] },
+    {
+      flags: { permissionMode: Option.some("accept-edits" as const) },
+      allowBypass: false,
+      candidates: ["accept-edits"],
+    },
+    { flags: { permissionMode: Option.some("plan" as const) }, allowBypass: false, candidates: ["plan"] },
+    { flags: { dangerouslySkipPermissions: true }, allowBypass: true, candidates: ["bypass"] },
+    { flags: { yolo: true }, allowBypass: true, candidates: ["bypass"] },
+    { flags: { auto: true }, allowBypass: true, candidates: ["bypass"] },
+    { flags: { allowDangerouslySkipPermissions: true }, allowBypass: true, candidates: [] },
+    {
+      flags: { yolo: true, permissionMode: Option.some("bypass" as const) },
+      allowBypass: true,
+      candidates: ["bypass"],
+    },
+  ]
+  for (const row of rows)
+    expect({ flags: row.flags, ...flags(row.flags) }).toMatchObject({
+      flags: row.flags,
+      allowBypass: row.allowBypass,
+      candidates: row.candidates,
+    })
+})
+
+// The notice is the same whichever flag asked for bypass, so it names none of them. Mutation: name the skip flags again.
+test("managedNotice names no flag, and says what the run does instead", () => {
+  for (const next of [undefined, "plan" as const]) {
+    const text = managedNotice(next)
+    expect(text).not.toMatch(/--auto|--yolo|--dangerously-skip-permissions|--permission-mode/)
+    expect(text).toContain(next === undefined ? "keeps asking" : "starts in the plan permission mode")
+  }
+})
+
+/** A real server whose root guard reads `host`, behind a port-0 address that records the POSTs, and a client of it. */
+async function hostServer(host: ModeHost) {
+  const tmp = await tmpdir("orbit-permission-launch-")
+  await modeFiles(tmp.path)
+  const server = await startModeServer(tmp.path, { host })
+  const posts: string[] = []
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.method === "POST") posts.push(new URL(request.url).pathname)
+      return server.fetch(request)
+    },
+  })
+  return {
+    server,
+    posts,
+    client: Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` }),
+    async [Symbol.asyncDispose]() {
+      proxy.stop(true)
+      await server.close()
+      await tmp[Symbol.asyncDispose]()
+    },
+  }
+}
+
+// The root guard reads the state the server answers: as root outside a sandbox, bypass is refused for the environment, and
+// a launch that makes bypass available stops with the server's reason. A launch that does not ask for bypass, and a
+// sandboxed server, go on. Mutations: refuse for any reason bypass is unavailable (the sandboxed session, which was not
+// given bypass, throws); ignore whether the launch asked for bypass (the accept-edits launch throws).
+test("refuseAsRoot stops a launch that makes bypass available on a root server, and only that one", async () => {
+  const host: ModeHost = { platform: "linux", uid: 0, env: {} }
+  await using setup = await hostServer(host)
+  const sessionID = await createSession(setup.server)
+  const allow = flags({ allowDangerouslySkipPermissions: true })
+  const asRoot = (await modeOf(setup.server, sessionID)).body.data as Parameters<typeof refuseAsRoot>[1]
+  const refused = await Promise.resolve()
+    .then(() => refuseAsRoot(allow, asRoot))
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+  expect(refused).toMatchObject({ _tag: "PermissionModeUnavailableError", mode: "bypass", reason: "environment" })
+  expect(String((refused as Error).message)).toContain("ORBIT_SANDBOXED=1")
+  expect(() => refuseAsRoot(flags({ permissionMode: Option.some("accept-edits") }), asRoot)).not.toThrow()
+
+  host.env.ORBIT_SANDBOXED = "1"
+  const sandboxed = (await modeOf(setup.server, sessionID)).body.data as Parameters<typeof refuseAsRoot>[1]
+  expect(sandboxed.unavailable).toContainEqual(expect.objectContaining({ mode: "bypass", reason: "not_allowed" }))
+  expect(() => refuseAsRoot(allow, sandboxed)).not.toThrow()
+})
+
+// On a session that exists, the guard comes before any selection: nothing is posted to the mode route, and the refusal
+// reaches the door as the server's own refusal. Mutation: drop the guard in selectLaunchMode (the selection is sent and
+// accepted without bypass, and nothing is thrown).
+test("selectLaunchMode stops before it selects when a root server refuses bypass", async () => {
+  await using setup = await hostServer({ platform: "linux", uid: 0, env: {} })
+  const sessionID = await createSession(setup.server)
+  const outcome = await selectLaunchMode({
+    client: setup.client,
+    sessionID,
+    requested: flags({ allowDangerouslySkipPermissions: true }),
+    scope: "run",
+    current: () => setup.client.session.permissionMode.get({ sessionID }),
+    notice: () => {},
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  expect(outcome).toMatchObject({ _tag: "PermissionModeUnavailableError", reason: "environment" })
+  expect(setup.posts).toEqual([])
+})
+
+// The restore a signal waits for is bounded: a server that takes the connection and never answers costs one line once the
+// limit passes, and the command can end. The wait has its own deadline, so a restore that never ends fails the row
+// rather than hanging it. Mutations: send the requests without the limit (the deadline fires); drop the line.
+test("restoreMode gives up on a server that stops answering after its limit, with one line", async () => {
+  const hung = Promise.withResolvers<Response>()
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: () => hung.promise })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => (written.push(String(chunk)), true))
+  const started = Date.now()
+  const outcome = await Promise.race([
+    restoreMode({
+      client: Orbit.make({ baseUrl: `http://127.0.0.1:${proxy.port}` }),
+      sessionID: "ses_hung",
+      before: { mode: "default", root: "ses_hung", allow_bypass: false, available: [], unavailable: [] },
+      selected: "plan",
+      limit: 300,
+    }).then(() => "ended" as const),
+    Bun.sleep(20_000).then(() => "late" as const),
+  ]).finally(() => {
+    stderr.mockRestore()
+    hung.resolve(new Response(null, { status: 503 }))
+    proxy.stop(true)
+  })
+  expect(outcome).toBe("ended")
+  expect(Date.now() - started).toBeGreaterThanOrEqual(250)
+  expect(written.join("").split(/\r?\n/).filter(Boolean)).toEqual([
+    expect.stringContaining("The server did not answer in time"),
+  ])
 })

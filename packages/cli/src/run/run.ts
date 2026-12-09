@@ -18,7 +18,7 @@ import { readInputFile } from "../util/input-file"
 import { printModeNotice } from "../util/managed-bypass"
 import { ORBIT_VERSION } from "../version"
 import type { Requested } from "../permission-flags"
-import { AUTO_NOTICE, readMode, restoreMode, selectLaunchMode } from "../permission-launch"
+import { AUTO_NOTICE, readMode, refuseAsRoot, restoreMode, selectLaunchMode } from "../permission-launch"
 
 export type RunCommandInput = {
   server: ServerConnection.Resolved
@@ -332,6 +332,8 @@ async function launchMode(
   const state = requested
     ? await readMode(client, sessionID)
     : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
+  // A session this run made was created before the server could say it refuses bypass as root.
+  if (requested && state) refuseAsRoot(requested, state)
   // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
   if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
   if (!target.resume && state?.notice) notice(state.notice)
@@ -353,7 +355,7 @@ async function launchMode(
         : undefined,
     restore: () => {
       if (!before || !selected) return Promise.resolve()
-      restoring.done ??= restoreMode({ client, sessionID, before, selected })
+      restoring.done ??= restoreMode({ client, sessionID, before, selected, limit: REPORT_TIMEOUT })
       return restoring.done
     },
   }

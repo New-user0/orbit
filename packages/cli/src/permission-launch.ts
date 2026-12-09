@@ -20,7 +20,7 @@ export const AUTO_NOTICE =
  * in the next candidate, or, with none left, in the mode the session would have had without the flag.
  */
 export function managedNotice(next: Permission.Mode | undefined) {
-  return `This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So --auto, --yolo and --dangerously-skip-permissions are ignored and this run ${next === undefined ? "keeps asking" : `starts in the ${next} permission mode`}.`
+  return `This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the bypass permission mode this launch asked for is ignored and this run ${next === undefined ? "keeps asking" : `starts in the ${next} permission mode`}.`
 }
 
 /**
@@ -61,22 +61,45 @@ export async function selectLaunchMode(input: {
   readonly current: () => Promise<PermissionModeState>
   readonly notice: (text: string) => void
 }) {
-  return firstAccepted(
-    input.requested.candidates,
-    async (mode) => {
-      const target = mode ?? (input.requested.allowBypass ? (await input.current()).mode : undefined)
-      if (target === undefined) return undefined
-      await input.client.session.permissionMode.set({
-        sessionID: input.sessionID,
-        mode: target,
-        ...(input.requested.allowBypass ? { allow_bypass: true } : {}),
-        ...(input.scope ? { scope: input.scope } : {}),
-      })
-      return target
-    },
-    input.notice,
-  ).catch((error: unknown) => {
+  const select = async () => {
+    // The root guard comes before anything is selected (`refuseAsRoot`).
+    if (input.requested.allowBypass) refuseAsRoot(input.requested, await input.current())
+    return firstAccepted(
+      input.requested.candidates,
+      async (mode) => {
+        const target = mode ?? (input.requested.allowBypass ? (await input.current()).mode : undefined)
+        if (target === undefined) return undefined
+        await input.client.session.permissionMode.set({
+          sessionID: input.sessionID,
+          mode: target,
+          ...(input.requested.allowBypass ? { allow_bypass: true } : {}),
+          ...(input.scope ? { scope: input.scope } : {}),
+        })
+        return target
+      },
+      input.notice,
+    )
+  }
+  return select().catch((error: unknown) => {
     throw confirmable(error)
+  })
+}
+
+/**
+ * The root guard of a launch that makes bypass available: when the server refuses bypass because it runs as root outside
+ * a sandbox, the launch stops with the server's reason (which names `ORBIT_SANDBOXED=1`), as a refused bypass candidate
+ * stops it, even when it asked only for `--allow-dangerously-skip-permissions` and the server would otherwise go on
+ * without bypass. `state` is the session's permission state, which lists that refusal first among bypass's reasons.
+ */
+export function refuseAsRoot(requested: Requested, state: PermissionModeState) {
+  const refusal = requested.allowBypass
+    ? state.unavailable.find((entry) => entry.mode === "bypass" && entry.reason === "environment")
+    : undefined
+  if (refusal === undefined) return
+  throw Object.assign(new Error(refusal.message), {
+    _tag: "PermissionModeUnavailableError" as const,
+    mode: refusal.mode,
+    reason: refusal.reason,
   })
 }
 
@@ -89,32 +112,44 @@ export const readMode = (client: OrbitClient, sessionID: string) =>
 /**
  * After a run on a session that exists: puts back the mode and bypass availability the session had before the run, unless
  * it already has them (the server undid the run's selection first). The restore names the mode the run selected, so a
- * selection another client made during the run is left alone, with one line that says so.
+ * selection another client made during the run is left alone, with one line that says so. The read and the selection
+ * together get `limit` milliseconds, since a signal waits for this before the command ends: a server that stops
+ * answering costs one line, and the server's own undo of the run's selection is left to put the session back.
  */
 export async function restoreMode(input: {
   readonly client: OrbitClient
   readonly sessionID: string
   readonly before: PermissionModeState
   readonly selected: Permission.Mode
+  readonly limit: number
 }) {
-  const now = await input.client.session.permissionMode.get({ sessionID: input.sessionID }).catch(() => undefined)
+  // One signal for both requests, which ends the wait for an answer and for its body.
+  const signal = AbortSignal.timeout(input.limit)
+  const now = await input.client.session.permissionMode
+    .get({ sessionID: input.sessionID }, { signal })
+    .catch(() => undefined)
   if (now?.mode === input.before.mode && now.allow_bypass === input.before.allow_bypass) return
   const failed = await input.client.session.permissionMode
-    .set({
-      sessionID: input.sessionID,
-      mode: input.before.mode,
-      allow_bypass: input.before.allow_bypass,
-      expected: input.selected,
-    })
+    .set(
+      {
+        sessionID: input.sessionID,
+        mode: input.before.mode,
+        allow_bypass: input.before.allow_bypass,
+        expected: input.selected,
+      },
+      { signal },
+    )
     .then(
       () => undefined,
       (error: unknown) => error,
     )
   if (failed === undefined) return
   process.stderr.write(
-    (isConflictError(failed)
-      ? "Another client changed the permission mode of this session during the run, so the run left it as that client set it."
-      : `Could not put back the permission mode this session had before the run: ${progress(errorMessage(failed))}`) +
+    (signal.aborted
+      ? "The server did not answer in time, so the run could not put back the permission mode this session had before it; the server undoes the run's selection itself when the session's work ends."
+      : isConflictError(failed)
+        ? "Another client changed the permission mode of this session during the run, so the run left it as that client set it."
+        : `Could not put back the permission mode this session had before the run: ${progress(errorMessage(failed))}`) +
       EOL,
   )
 }
