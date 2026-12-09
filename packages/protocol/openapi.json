@@ -22038,6 +22038,12 @@
           "allowBypass": {
             "type": "boolean"
           },
+          "directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "revert": {
             "$ref": "#/components/schemas/Session.Revert"
           },

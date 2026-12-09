@@ -5,10 +5,11 @@ import type { Context } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { Model } from "@orbit/schema/model"
 import { AbsolutePath } from "@orbit/schema/schema"
-import { Session } from "@orbit/schema/session"
 import { plain } from "@orbit/util/plain"
 import { trustCommand } from "@orbit/util/trust-advice"
 import { Effect, Schema } from "effect"
+import { FileAccess } from "../../file-access.js"
+import { Session } from "../../session.js"
 import { WorkspaceTrust } from "../../workspace-trust.js"
 
 export const RenameInput = Schema.Struct({
@@ -71,6 +72,8 @@ const ModelsOutput = Schema.Struct({
 export const Plugin = {
   id: "orbit.tools",
   effect: Effect.fn("OrbitTools.Plugin")(function* (ctx: Context) {
+    const sessions = yield* Session.Service
+    const access = yield* FileAccess.Service
     const hook = (event: SessionHooks["context"]) =>
       Effect.sync(() => {
         event.system.push(
@@ -121,14 +124,16 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const sessionID = input.sessionID ?? context.sessionID
-              yield* ctx.session.move({
-                sessionID,
-                directory: input.directory,
-                delivery: "steer",
-              })
+              // Trust first, with no question for a folder that is not trusted; then the folder question, about the
+              // folder the session then moves to, unless it is in the session folder, the project or a working
+              // directory. A person who turns it down leaves the session where it is (FU-M2-105, class 3).
+              const directory = yield* sessions.destination(sessionID, input.directory)
+              const target = yield* access.resolve({ path: directory, kind: "directory" })
+              yield* access.authorizeExternal([target], context, { paths: [target.place] })
+              yield* ctx.session.move({ sessionID, directory, delivery: "steer" })
               return {
-                output: { sessionID, directory: input.directory },
-                content: `Moved session ${sessionID} to ${input.directory}.`,
+                output: { sessionID, directory },
+                content: `Moved session ${sessionID} to ${directory}.`,
               }
             }).pipe(
               Effect.mapError(

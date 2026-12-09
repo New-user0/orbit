@@ -56,6 +56,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
     // A mode this build does not know reads as default; `PermissionMode.resolve` is what logs it.
     permissionMode: isMode(row.permission_mode) ? row.permission_mode : "default",
     allowBypass: row.allow_bypass === true,
+    directories: row.directories ?? undefined,
     revert: row.revert ? decodeRevert(row.revert) : undefined,
     outcome: row.idle_outcome ?? undefined,
     time: {

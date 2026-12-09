@@ -135,6 +135,7 @@ describe("public event manifest", () => {
         "session.metadata.updated.1",
         "session.permissions.1",
         "session.permission.mode.selected.1",
+        "session.directories.updated.1",
         "session.viewed.1",
         "session.message.content.updated.1",
         "session.usage.recorded.1",

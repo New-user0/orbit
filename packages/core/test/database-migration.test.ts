@@ -26,6 +26,7 @@ import sessionCostMigration from "@orbit/core/database/migration/20261101042827_
 import permissionModeMigration from "@orbit/core/database/migration/20261129141806_permission_mode"
 import sessionCallMigration from "@orbit/core/database/migration/20261204103924_session_call"
 import sessionResumeSeqMigration from "@orbit/core/database/migration/20261204141834_session_resume_seq"
+import sessionDirectoriesMigration from "@orbit/core/database/migration/20261209035537_session_directories"
 import { SessionCallTable, SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
@@ -374,6 +375,29 @@ describe("DatabaseMigration", () => {
 
         expect(yield* db.all(sql`SELECT id, resume_attempts, resume_seq FROM session_v2`)).toEqual([
           { id: "ses_old", resume_attempts: 2, resume_seq: -1 },
+        ])
+      }),
+    )
+  })
+
+  // permissions-6-p2 T22 (§2.5, §4.0 D14): the second migration of the permission train adds the root session's
+  // `directories` column, and a session from before reads it as null, which the projection reads as none. It comes right
+  // after the resume sequence. Mutation: drop the column from the migration.
+  test("adds the session directories column to an existing database, empty for its sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_old')`)
+
+        expect(migrations.findIndex((migration) => migration.id === sessionDirectoriesMigration.id)).toBe(
+          migrations.findIndex((migration) => migration.id === sessionResumeSeqMigration.id) + 1,
+        )
+        yield* DatabaseMigration.applyOnly(db, [sessionDirectoriesMigration])
+        yield* DatabaseMigration.applyOnly(db, [sessionDirectoriesMigration])
+
+        expect(yield* db.all(sql`SELECT id, directories FROM session_v2`)).toEqual([
+          { id: "ses_old", directories: null },
         ])
       }),
     )

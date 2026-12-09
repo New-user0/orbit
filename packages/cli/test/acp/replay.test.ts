@@ -237,6 +237,78 @@ describe("acp session replay of a shell call through a link", () => {
   })
 })
 
+// permissions-6-p2 T17 (§2.8, §4.0 M6; FU-M3-039; class 3). A session that moved keeps its earlier calls: a shell call
+// without a workdir ran in the folder the session was in at the time, so its replay names that folder, and a call after
+// the move names the folder it moved to. Before the first move the folder in effect is the one that move left; the
+// control, a session that never moved, names its own folder for every call. Mutation: give every call the session's
+// current folder (the call before the move names the new folder).
+describe("acp session replay of a moved session", () => {
+  const shell = (id: string, created: number) => ({
+    ...assistantMessage(`msg_${id}`, { time: { created, completed: created + 1 } }),
+    content: [
+      {
+        type: "tool",
+        id,
+        name: "bash",
+        time: { created, completed: created + 1 },
+        state: { status: "completed", input: { command: "pwd" }, metadata: {}, content: [] },
+      },
+    ],
+  })
+  const moved = {
+    id: "msg_moved",
+    type: "location-switched",
+    time: { created: 3 },
+    location: { directory: "/workspace" },
+    previous: { location: { directory: "/workspace-old" } },
+  }
+
+  // A move recorded without the folder it left: the calls before it fall back to the session's folder, not the folder it
+  // went to. Mutation: fall back to the move's own folder (the call before it names `/workspace-next`).
+  const unrecorded = {
+    id: "msg_unrecorded",
+    type: "location-switched",
+    time: { created: 3 },
+    location: { directory: "/workspace-next" },
+  }
+
+  for (const row of [
+    {
+      name: "moved mid-history",
+      messages: [shell("call_before", 1), moved, shell("call_after", 5)],
+      before: "/workspace-old",
+      after: "/workspace",
+    },
+    {
+      name: "moved without the folder it left",
+      messages: [shell("call_before", 1), unrecorded, shell("call_after", 5)],
+      before: "/workspace",
+      after: "/workspace-next",
+    },
+    {
+      name: "never moved",
+      messages: [shell("call_before", 1), shell("call_after", 5)],
+      before: "/workspace",
+      after: "/workspace",
+    },
+  ])
+    test(`replay gives each call the folder it ran in: ${row.name}`, async () => {
+      await using acp = await startWire()
+      acp.server.sessions.set("ses_moved", makeSession("ses_moved"))
+      acp.server.messages.set("ses_moved", row.messages as unknown as SessionMessageInfo[])
+      await acp.initialize()
+      await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_moved", mcpServers: [] })
+
+      const ran = acp.updates.flatMap((item) =>
+        item.update.sessionUpdate === "tool_call" ? [[item.update.toolCallId, item.update.rawInput]] : [],
+      )
+      expect(ran).toEqual([
+        ["call_before", { command: "pwd", cwd: row.before }],
+        ["call_after", { command: "pwd", cwd: row.after }],
+      ])
+    })
+})
+
 function replayToolMessage(id: string, state: Record<string, unknown>) {
   return {
     ...assistantMessage(`msg_${id}`),

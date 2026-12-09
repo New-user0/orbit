@@ -350,6 +350,9 @@ const layer = Layer.effect(
       })
     }
     const pending = new Map<ID, Pending>()
+    // Each `session.directories.updated` this Permission has taken, counted, and for each root the count at its last one.
+    // A question records the count before it is decided, so it can tell whether its root's list changed after that.
+    const updates = { seen: 0, roots: new Map<SessionSchema.ID, number>() }
     // Takes a question out of `pending` while it is still `item`, and says whether it did. Every settle goes through here
     // with no wait between the look and the take, so two settles of one question cannot both win.
     const claim = (id: ID, item: Pending) => {
@@ -943,9 +946,10 @@ const layer = Layer.effect(
     const ask = Effect.fn("Permission.ask")(function* (given: AssertInput) {
       if (closed) return { id: given.id ?? ID.create(), effect: "deny" as const }
       const input = yield* withTraits(given)
+      const since = updates.seen
       const result: Result = yield* evaluateInput(input)
       const value = request(input, result)
-      if (result.effect === "ask") yield* caught(yield* create(value, input))
+      if (result.effect === "ask") yield* caught(yield* create(value, input), since)
       return { id: value.id, effect: result.effect }
     })
 
@@ -953,6 +957,7 @@ const layer = Layer.effect(
       Effect.gen(function* () {
         if (closed) return yield* Effect.die(new DeclinedError())
         const input = yield* withTraits(given)
+        const since = updates.seen
         const result: Result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -966,7 +971,7 @@ const layer = Layer.effect(
             }
             if (result.effect === "allow") return
             const item = yield* create(request(input, result), input)
-            return yield* restore(caught(item).pipe(Effect.andThen(Deferred.await(item.deferred)))).pipe(
+            return yield* restore(caught(item, since).pipe(Effect.andThen(Deferred.await(item.deferred)))).pipe(
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
               // resurfaces as a typed failure at SessionModelRequest.executeTool. A decline
@@ -1105,20 +1110,23 @@ const layer = Layer.effect(
       )
     })
 
-    // A question is decided before it is pending, so a mode selected in between, whose re-check pass (`recheck`) listed
-    // the pending questions before this one was among them, would never reach it. Once it is pending, the mode is read
-    // again, and a mode other than the one it was asked in decides it again here.
-    const caught = Effect.fnUntraced(function* (item: Pending) {
-      const now = yield* modes.resolve(item.request.sessionID).pipe(
-        Effect.map((resolved) => resolved?.rootMode),
-        Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
-      )
-      if (now !== item.request.mode) yield* redecide(item.request.id, item)
+    // A question is decided before it is pending, so a mode selected or a root's working directories set in between, whose
+    // re-check pass (`recheck`) listed the pending questions before this one was among them, would never reach it. Once
+    // it is pending, the mode is read again, and a mode other than the one it was asked in, or an update of its root's
+    // directories taken after `since` (the count before it was decided), decides it again here. An update the re-check
+    // pass has not taken yet reaches the question there, since it is pending by then.
+    const caught = Effect.fnUntraced(function* (item: Pending, since: number) {
+      const now = yield* modes
+        .resolve(item.request.sessionID)
+        .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+      const changed = now !== undefined && (updates.roots.get(now.root) ?? 0) > since
+      if (now?.rootMode !== item.request.mode || changed) yield* redecide(item.request.id, item)
     })
 
-    // After a session's mode or agent changes (a selection, leaving or entering plan, a revocation by policy), each pending
-    // question of its root's family is decided again with the inputs it kept, plugin hooks included. One that now allows is
-    // settled as allowed once; one that now denies or still asks stays pending for the person.
+    // After a session's mode or agent changes (a selection, leaving or entering plan, a revocation by policy), or its
+    // root's own working directories do, each pending question of its root's family is decided again with the inputs it
+    // kept, plugin hooks included. One that now allows is settled as allowed once; one that now denies or still asks stays
+    // pending for the person.
     const recheck = Effect.fn("Permission.recheck")(function* (sessionID: SessionSchema.ID) {
       if (closed || pending.size === 0) return
       const family = (id: SessionSchema.ID) =>
@@ -1137,9 +1145,19 @@ const layer = Layer.effect(
     // can span Locations (a root or a child that entered a worktree) and its questions stay where they were asked. The bus
     // keeps to the Location it finds in the subscriber's context, so the subscription runs without one, and each re-check
     // with this one.
-    yield* bus.subscribe([SessionEvent.PermissionModeSelected, SessionEvent.AgentSelected]).pipe(
+    yield* bus.subscribe([
+      SessionEvent.PermissionModeSelected,
+      SessionEvent.AgentSelected,
+      SessionEvent.DirectoriesUpdated,
+    ]).pipe(
       Stream.runForEach((event) =>
-        recheck(event.data.sessionID).pipe(
+        Effect.suspend(() => {
+          // Counted before the re-check lists the pending questions, so a question pending too late for that list sees
+          // the count (`caught`). The event names the root (`WorkingDirectories.set`).
+          if (event.type === SessionEvent.DirectoriesUpdated.type)
+            updates.roots.set(event.data.sessionID, ++updates.seen)
+          return recheck(event.data.sessionID)
+        }).pipe(
           Effect.catchCause((cause) => Effect.logError("failed to decide pending questions again", { cause })),
           Effect.provideService(Location.Service, location),
         ),

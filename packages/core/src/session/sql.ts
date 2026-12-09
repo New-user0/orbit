@@ -1,6 +1,6 @@
 import { sqliteTable, text, integer, index, primaryKey, real, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { sql } from "drizzle-orm"
-import { directoryColumn, pathColumn } from "../database/path.js"
+import { absoluteArrayColumn, directoryColumn, pathColumn } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionInbox } from "./inbox.js"
@@ -70,6 +70,8 @@ export const SessionTable = sqliteTable(
         readonly owner?: string
       }
     >(),
+    /** A top-level session's own working directories (`session.directories.updated`); null is none. */
+    directories: absoluteArrayColumn(),
     agent: text(),
     model: text({ mode: "json" }).$type<{
       id: string
