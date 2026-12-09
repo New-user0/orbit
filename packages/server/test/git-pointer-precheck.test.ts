@@ -124,11 +124,13 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
     )
   }
 
-  // Rows D1 to D10: the pointer names one place from the folder as it is spelled and another from its real path, and
-  // git starts in both, so the spelling alone refuses the row: with `other` trusted too, no git starts, while git
-  // itself, started in the folder, takes `other` there, which is what a reader that started git would have let it read.
-  // Mutation: resolve such a pointer on the drive of the folder as it is spelled (`path.resolve(drive, named)` in the
-  // reader's `place`); git then starts in the folder.
+  // Rows D1 to D10, D13 and D14: the pointer names one place from the folder as it is spelled and another from its real
+  // path, and git starts in both, so the spelling alone refuses the row: with `other` trusted too, no git starts, while
+  // git itself, started in the folder, takes `other` there, which is what a reader that started git would have let it
+  // read. Mutation: resolve such a pointer on the drive of the folder as it is spelled (`path.resolve(drive, named)` in
+  // the reader's `place`); git then starts in the folder. Resolving the `gitdir:` of a `.git` file (`pointed`) or an
+  // entry's `commondir` (`linked`) against its base alone verifies a linked worktree of `inner`, and git starts in D13
+  // or D14.
   for (const row of controlled.filter((item) => item.control === "spelling")) {
     it.live(`${row.id} control: ${row.name}, with the folder it leads to trusted too, is refused; git takes it`, () =>
       Effect.gen(function* () {

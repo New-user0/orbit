@@ -28,7 +28,7 @@ export interface Built {
    * where the server may run git for the project itself. A refused row then starts no git in `directory`.
    */
   readonly project?: string
-  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D11); the test calls it when it ends. */
+  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D14 but D12); the test calls it at the end. */
   readonly release?: () => Promise<void>
 }
 
@@ -42,7 +42,7 @@ export interface Row {
   /**
    * The pointer leads to a real repository, which the row's trusted control trusts as well: `true` where git then lists
    * the change, `spelling` where the spelling alone refuses the row, so that no git starts, while git itself, started
-   * in the folder, takes that repository (rows D1 to D10).
+   * in the folder, takes that repository (rows D1 to D10, D13 and D14).
    */
   readonly control?: true | "spelling"
   /**
@@ -419,13 +419,7 @@ export const rows: readonly Row[] = [
     expected: "refused",
     platform: "win32",
     control: "spelling",
-    build: (root) =>
-      rooted(root, lettered("/q"), async (work, text, other) => {
-        const entry = path.join(work, "inner", ".git", "worktrees", "w")
-        await common(entry, `${text}\n`, other)
-        await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
-        await fs.writeFile(path.join(work, ".git"), `gitdir: ${real(entry)}\n`)
-      }),
+    build: (root) => rooted(root, lettered("/q"), entered),
   },
   {
     // The real path of `inner` without its drive: on the real path's drive it is `inner`, and git, started in
@@ -436,11 +430,7 @@ export const rows: readonly Row[] = [
     platform: "win32",
     control: "spelling",
     build: (root) =>
-      rooted(
-        root,
-        () => real(root).slice(2).replaceAll("\\", "/"),
-        (work, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`),
-      ),
+      rooted(root, bare(root), (work, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`)),
   },
   {
     // Git, started in `Q:\proj`, reads `/proj/inner/.git` as `inner`, in the trusted folder, but started in the
@@ -464,6 +454,36 @@ export const rows: readonly Row[] = [
     platform: "win32",
     control: true,
     build: (root) => pointing(root, (other) => `gitdir: ${path.join(other, ".git").slice(2).replaceAll("\\", "/")}\n`),
+  },
+  {
+    // The entry that `git worktree add` makes in `inner` for this folder, named by its real path without its drive: on
+    // the real path's drive it is an entry that `inner` lists, so a reader that resolved the text there would take the
+    // folder for `inner`'s linked worktree and start git, which, started in `Q:\proj`, reads the text on `Q:`, where
+    // `other` has the same entry.
+    id: "D13",
+    name: "a .git file whose gitdir: is the real path of a linked worktree entry in the trusted folder without its drive",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) =>
+      rooted(root, bare(root), async (work, text, other) => {
+        for (const folder of other === undefined ? [path.join(work, "inner")] : [path.join(work, "inner"), other]) {
+          const entry = path.join(folder, ".git", "worktrees", "w")
+          await common(entry, "../..\n", folder)
+          await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
+        }
+        await fs.writeFile(path.join(work, ".git"), `gitdir: ${text}/worktrees/w\n`)
+      }),
+  },
+  {
+    // D9 with the `commondir` written as the real path of `inner`'s git directory without its drive, which a reader
+    // that resolved it on the real path's drive would match to `inner`, the repository that lists the entry.
+    id: "D14",
+    name: "a linked worktree entry whose commondir is the real path of the repository in the trusted folder without its drive",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) => rooted(root, bare(root), entered),
   },
 ]
 
@@ -767,6 +787,17 @@ async function rooted(
 
 // The prefix of a pointer with `q` written as the drive's own letter.
 const lettered = (prefix: string) => (letter: string) => prefix.replace("q", letter)
+
+// The prefix that is the real path of `root` without its drive.
+const bare = (root: string) => () => real(root).slice(2).replaceAll("\\", "/")
+
+// `inner`'s linked worktree entry `w` for `work`, whose `commondir` is `text`, with `work`'s `.git` file naming it.
+async function entered(work: string, text: string, other?: string) {
+  const entry = path.join(work, "inner", ".git", "worktrees", "w")
+  await common(entry, `${text}\n`, other)
+  await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
+  await fs.writeFile(path.join(work, ".git"), `gitdir: ${real(entry)}\n`)
+}
 
 // A drive letter that `subst` maps onto `folder`, the first from Z down that is not in use, and what removes it.
 async function substituted(folder: string) {

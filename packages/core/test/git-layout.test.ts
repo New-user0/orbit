@@ -302,8 +302,11 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
     )
 
   // A name that is a share or a device is not looked at: opening it connects to a host that the clone chose. The recorder
-  // sees every path that the file system is asked about.
+  // sees every path that the file system is asked about. The spelling alone refuses it, so it is not read as a local path
+  // either, on any platform (`hosted`). Mutation: dropping the share check of the reader's `place` reads
+  // `//evil.test/share/x` as `/evil.test/share/x` off Windows, and the other spellings as folders below the base.
   const shares = ["\\\\evil.test\\share\\x", "//evil.test/share/x", "\\\\?\\UNC\\evil.test\\share\\x", "\\\\.\\pipe\\x"]
+  const hosted = (touched: readonly string[]) => touched.filter((file) => file.includes("evil.test"))
   for (const target of shares)
     it.live(
       `never touches a share that a .git file names (${target})`,
@@ -319,6 +322,7 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toMatchObject({ verified: false, canonical: found.crafted })
           expect(sharesTouched(recorder.touched)).toEqual([])
+          expect(hosted(recorder.touched)).toEqual([])
         }),
       SLOW,
     )
@@ -345,10 +349,117 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toBeUndefined()
           expect(sharesTouched(recorder.touched)).toEqual([])
+          expect(hosted(recorder.touched)).toEqual([])
         }),
       SLOW,
     )
 })
+
+// sweep-m6-b-git-trust (class 3, 4): a pointer that is a rooted path with no drive (a real path without its drive
+// letter) names one place from a folder on the drive of its real path, and two from the same folder reached through a
+// `subst` drive, where git reads the text on the `subst` drive. `locate` then verifies nothing from the text: a linked
+// worktree whose `gitdir:`, entry `commondir` or entry `gitdir` is spelled so is not one its repository lists, and a
+// `.git` directory whose `commondir` is spelled so is no repository. Each row's control reads the same files through
+// the folder's real path, where the text names one place. Mutations: resolving the text against its base alone in
+// `pointed`, in `linked`'s `commondir` or `gitdir`, or in `ordinary`'s `commondir`, fails that row.
+const onWindows = describe.skipIf(process.platform !== "win32")
+onWindows("GitLayout.locate, a rooted pointer with no drive on a subst drive", () => {
+  // `proj` holds `inner`, a repository, and is reached as `spelled` on a `subst` drive whose root is the row's folder.
+  const made = Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    yield* repository(path.join(root, "proj", "inner"))
+    const drive = yield* substituted(root)
+    const inner = yield* real(path.join(root, "proj", "inner", ".git"))
+    return { spelled: `${drive}proj`, work: yield* real(path.join(root, "proj")), inner }
+  })
+
+  // `inner`'s linked worktree entry `w`, which names `work`'s `.git` back unless `gitdir` says otherwise, and `work`'s
+  // `.git` file naming it with `pointer`.
+  const listed = async (
+    folders: Folders,
+    texts: { readonly pointer?: string; readonly commondir?: string; readonly gitdir?: string },
+  ) => {
+    const entry = path.join(folders.inner, "worktrees", "w")
+    await fs.mkdir(entry, { recursive: true })
+    await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+    await fs.writeFile(path.join(entry, "commondir"), `${texts.commondir ?? "../.."}\n`)
+    await fs.writeFile(path.join(entry, "gitdir"), `${texts.gitdir ?? path.join(folders.work, ".git")}\n`)
+    await fs.writeFile(path.join(folders.work, ".git"), `gitdir: ${texts.pointer ?? entry}\n`)
+  }
+
+  const rows: readonly (readonly [string, (folders: Folders) => Promise<void>])[] = [
+    [
+      "a .git file whose gitdir: is the entry without its drive",
+      (folders) => listed(folders, { pointer: bare(path.join(folders.inner, "worktrees", "w")) }),
+    ],
+    [
+      "an entry whose commondir is the repository without its drive",
+      (folders) => listed(folders, { commondir: bare(folders.inner) }),
+    ],
+    [
+      "an entry whose gitdir names the folder's .git without its drive",
+      (folders) => listed(folders, { gitdir: bare(path.join(folders.work, ".git")) }),
+    ],
+  ]
+  for (const [name, fill] of rows)
+    it.live(
+      `verifies no linked worktree for ${name}, which its real path reads as one`,
+      () =>
+        Effect.gen(function* () {
+          const folders = yield* made
+          yield* Effect.promise(() => fill(folders))
+
+          expect(yield* locate(folders.spelled)).toMatchObject({ worktree: folders.work, verified: false })
+          expect(yield* locate(folders.work)).toMatchObject({
+            worktree: folders.work,
+            verified: true,
+            canonical: path.dirname(folders.inner),
+          })
+        }),
+      SLOW,
+    )
+
+  it.live(
+    "finds no repository for a .git directory whose commondir is the repository without its drive, " +
+      "which its real path reads as one",
+    () =>
+      Effect.gen(function* () {
+        const folders = yield* made
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(folders.work, ".git"))
+          await fs.writeFile(path.join(folders.work, ".git", "HEAD"), "ref: refs/heads/main\n")
+          await fs.writeFile(path.join(folders.work, ".git", "commondir"), `${bare(folders.inner)}\n`)
+        })
+
+        expect(yield* locate(folders.spelled)).toBeUndefined()
+        expect(yield* locate(folders.work)).toMatchObject({ worktree: folders.work, verified: false })
+      }),
+    SLOW,
+  )
+})
+
+interface Folders {
+  readonly spelled: string
+  readonly work: string
+  readonly inner: string
+}
+
+// A real path without its drive letter, as a rooted path with no drive, in forward slashes.
+const bare = (file: string) => file.slice(2).replaceAll("\\", "/")
+
+// A drive letter that `subst` maps onto `folder` for the rest of the test, the first from Z down that `subst` takes, so
+// that two tests that run at once never share one. subst.exe is started by its full path (class 10).
+const subst = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
+const substituted = (folder: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      for (const letter of "ZYXWVUTSRQPONMLKJIHGFED")
+        if ((await runProgram([subst, `${letter}:`, folder], { deadline: 30_000 })).exitCode === 0)
+          return `${letter}:\\`
+      throw new Error(`no drive letter is free to map ${folder}`)
+    }),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
+  )
 
 // sweep-m6-b-git-trust (classes 3, 4, 6): the walk of `GitAccess.precheck` stops at a `.git` link that leads nowhere, as
 // git stops to look at it, so the repository above never answers for the folder. A link that `locate` cannot read is
