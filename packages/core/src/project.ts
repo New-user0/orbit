@@ -110,6 +110,24 @@ interface Home {
 // Two real paths name the same place. `path.relative` ignores case on Windows, as the file system does.
 const same = (left: string, right: string) => path.relative(left, right) === ""
 
+// The parts of a folder as it is spelled, to compare two spellings without asking the disk.
+const spelled = (folder: string) =>
+  path
+    .resolve(folder)
+    .split(/[\\/]+/)
+    .filter((part) => part !== "")
+
+// Whether a folder spelled `parts` could be the folder `tree` (`exact`) or lie inside it. Case is ignored, and a part
+// that may be an 8.3 short name (`RUNNER~1`) matches any part; the real paths settle every yes afterwards.
+const near = (tree: readonly string[], parts: readonly string[], exact = false) =>
+  (exact ? parts.length === tree.length : parts.length >= tree.length) &&
+  tree.every((part, index) => {
+    const other = parts[index]!
+    return part.toLowerCase() === other.toLowerCase() || SHORT.test(part) || SHORT.test(other)
+  })
+
+const SHORT = /~\d/
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -150,16 +168,21 @@ const layer = Layer.effect(
       // repository under another ID moves to it, and no other. Which repository a folder belongs to is asked of its real
       // path by `home`, the rule `resolve` names a folder's repository by, never of how its path is spelled (class 4).
       // `home` reads the disk at every level of a folder, so it is asked only about folders inside a working tree of the
-      // repository, which a real path answers with one call.
+      // repository, which a real path answers with one call. Every answer from the disk is kept for this resolve, the
+      // parts above a folder that is not there included, so folders that share a parent ask about it once.
       const reads: LinkShare.Reads = new Map()
       const reals = new Map<string, string | undefined>()
+      const settled = new Map<string, { real: string; there: string }>()
       // For a real path that names a part that is not there, the deepest part of it that is.
       const anchors = new Map<string, string>()
       // The real path of `file`, spelled as the disk names it (case, 8.3 short names), as `GitLayout` spells a working
       // tree. For a part that is not there, or a name the disk refuses (one line in the log), it is the real path of the
       // deepest part that is, a link that leads nowhere followed to where it leads, with the rest of the path after it.
-      const settle = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> =>
-        fs.real(file).pipe(
+      const settle = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> => {
+        const key = depth + "\u0000" + file
+        const kept = settled.get(key)
+        if (kept) return Effect.succeed(kept)
+        return fs.real(file).pipe(
           Effect.flatMap((real) => (real === undefined ? beyond(file, depth) : Effect.succeed({ real, there: real }))),
           Effect.catch((cause) =>
             Effect.logWarning("placing a recorded folder by the nearest folder that is there", {
@@ -167,7 +190,9 @@ const layer = Layer.effect(
               cause: String(cause),
             }).pipe(Effect.andThen(beyond(file, depth))),
           ),
+          Effect.tap((answer) => Effect.sync(() => settled.set(key, answer))),
         )
+      }
       const beyond = (file: string, depth: number): Effect.Effect<{ real: string; there: string }> =>
         Effect.gen(function* () {
           const target = depth < LinkShare.LIMIT ? yield* fs.readLink(file).pipe(Effect.option) : Option.none()
@@ -207,45 +232,58 @@ const layer = Layer.effect(
         const key = repository(found)
         return own !== undefined && key !== undefined && same(key, own)
       }
-      const rows = yield* Effect.forEach(
-        [
-          ...(yield* db
-            .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree, time: ProjectTable.time_created })
-            .from(ProjectTable)
-            .all()
-            .pipe(Effect.orDie)),
-          ...(yield* db
-            .select({
-              projectID: WorktreeTable.project_id,
-              directory: WorktreeTable.directory,
-              time: WorktreeTable.time_created,
-            })
-            .from(WorktreeTable)
-            .all()
-            .pipe(Effect.orDie)),
-        ],
-        (row) => realOf(row.directory).pipe(Effect.map((real) => ({ ...row, real }))),
-      )
+      // Every folder Orbit holds a row for, as stored. A row is asked of the disk only when it could belong to this
+      // repository: under an ID that one of its working trees or the resolve names, or spelled at or inside one of its
+      // working trees, case and 8.3 short names aside. Orbit records a folder by the path its resolve read through every
+      // link, so this takes each row Orbit wrote for the repository, and the disk is asked nothing about the rows of other
+      // repositories, however many there are. A row reached only through a link made after it was written is passed over.
+      const stored = [
+        ...(yield* db
+          .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree, time: ProjectTable.time_created })
+          .from(ProjectTable)
+          .all()
+          .pipe(Effect.orDie)),
+        ...(yield* db
+          .select({
+            projectID: WorktreeTable.project_id,
+            directory: WorktreeTable.directory,
+            time: WorktreeTable.time_created,
+          })
+          .from(WorktreeTable)
+          .all()
+          .pipe(Effect.orDie)),
+      ].map((row) => ({ ...row, parts: spelled(row.directory) }))
+      const located = (row: (typeof stored)[number]) =>
+        realOf(row.directory).pipe(Effect.map((real) => ({ ...row, real })))
       // The working trees of the repository that Orbit knows of: the canonical folder, the resolved one, and every folder
       // with a row under an ID that names one of those two. Every resolve of a working tree writes a row for its canonical
       // folder as well as for itself, so a linked worktree's row shares an ID with a row of its main checkout.
       const known = yield* Effect.forEach([project.canonical, project.directory], (folder) =>
         realOf(folder).pipe(Effect.map((real) => real ?? folder)),
       )
+      const at = [project.canonical, project.directory, ...known].map(spelled)
       const named = new Set(
-        rows.flatMap((row) => {
+        (yield* Effect.forEach(
+          stored.filter((row) => at.some((tree) => near(tree, row.parts, true))),
+          located,
+        )).flatMap((row) => {
           const real = row.real
           return real !== undefined && known.some((folder) => same(folder, real)) ? [row.projectID] : []
         }),
       )
+      const held = yield* Effect.forEach(
+        stored.filter((row) => named.has(row.projectID)),
+        located,
+      )
       const roots = yield* Effect.filter(
-        [
-          ...new Set([
-            ...known,
-            ...rows.flatMap((row) => (row.real !== undefined && named.has(row.projectID) ? [row.real] : [])),
-          ]),
-        ],
+        [...new Set([...known, ...held.flatMap((row) => (row.real !== undefined ? [row.real] : []))])],
         (root) => homeOf(root).pipe(Effect.map(ours)),
+      )
+      const within = [...roots, project.canonical, project.directory, ...held.map((row) => row.directory)].map(spelled)
+      const ids = new Set<ID | undefined>([...named, project.previous, ...(project.earlier ?? [])])
+      const rows = yield* Effect.forEach(
+        stored.filter((row) => ids.has(row.projectID) || within.some((tree) => near(tree, row.parts))),
+        located,
       )
       // Whether a folder lies in a working tree of this repository, by the rule `resolve` names a folder's repository by.
       const inside = Effect.fnUntraced(function* (real: string | undefined) {

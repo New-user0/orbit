@@ -1,6 +1,6 @@
 import path, { dirname, isAbsolute, join, relative, sep } from "path"
 import { realpathSync } from "fs"
-import { readdir } from "fs/promises"
+import { readdir, realpath } from "fs/promises"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
@@ -118,8 +118,9 @@ export namespace FSUtil {
       })
 
       const real = Effect.fn("FileSystem.real")(function* (file: string) {
-        return yield* Effect.try({
-          try: () => realpathSync.native(file),
+        // Bun answers the asynchronous `realpath` from the system, as `realpathSync.native`, without blocking the thread.
+        return yield* Effect.tryPromise({
+          try: () => realpath(file),
           catch: (cause) => new FileSystemError({ method: "real", cause }),
         }).pipe(
           Effect.catchIf(

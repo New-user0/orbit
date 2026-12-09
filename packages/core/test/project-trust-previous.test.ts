@@ -2042,3 +2042,71 @@ describe("a folder recorded under another spelling, and one on a share", () => {
     SLOW,
   )
 })
+
+// Performance (side fix round 3 of foundations-14 part 1): a resolve asks the disk for the real paths of the rows that
+// could belong to its repository, and nothing about the rows of other repositories, whether their folders are there or
+// gone. It runs on every open of a folder. The file system records every lookup. Mutation: asking the disk about every
+// stored row, as before, fails both rows.
+describe("a resolve asks the disk nothing about the rows of other repositories", () => {
+  const recorded = recordedFileSystem()
+  const watched = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([Project.node, Database.node, Bus.node, WorkspaceTrust.node, SessionProjector.node]),
+      [
+        WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+        Global.node.replace(tempGlobalLayer),
+        FSUtil.node.replace(recorded.layer),
+      ],
+    ),
+  )
+  const resolved = (folder: string) =>
+    Effect.gen(function* () {
+      const project = yield* Project.Service
+      return yield* project.resolve(abs(folder))
+    })
+  // The paths a resolve asks the disk to place: a real path, or a link read on the way to one.
+  const lookups = () =>
+    recorded.calls.filter((call) => call.startsWith("real ") || call.startsWith("readLink ")).toSorted()
+
+  for (const present of [true, false])
+    watched.live(
+      `with 100 rows of other repositories whose folders are ${present ? "there" : "gone"}`,
+      () =>
+        Effect.gen(function* () {
+          const root = (yield* tmpdirScoped()).path
+          const main = path.join(root, "main")
+          yield* repository(main, "https://example.test/owner/lookups.git")
+          const trust = yield* WorkspaceTrust.Service
+          yield* trust.grant(main, { persist: false, via: "test" })
+          yield* resolved(main)
+          recorded.calls.length = 0
+          yield* resolved(main)
+          const alone = lookups()
+
+          const others = path.join(root, "others")
+          const folders = Array.from({ length: 100 }, (_, index) => path.join(others, `clone-${index}`))
+          if (present)
+            yield* Effect.promise(() => Promise.all(folders.map((folder) => fs.mkdir(folder, { recursive: true }))))
+          const database = yield* Database.Service
+          for (const [index, folder] of folders.entries()) {
+            const id = Project.ID.make(Hash.fast(`other:${index}`))
+            yield* database.db
+              .insert(ProjectTable)
+              .values({ id, worktree: abs(folder), vcs: "git", sandboxes: [] })
+              .run()
+            yield* database.db
+              .insert(WorktreeTable)
+              .values({ project_id: id, directory: abs(path.join(folder, "linked")) })
+              .run()
+          }
+          recorded.calls.length = 0
+          recorded.touched.length = 0
+          yield* resolved(main)
+
+          expect(alone.filter((call) => call.startsWith("real ")).length).toBeGreaterThan(0)
+          expect(recorded.touched.filter((file) => file.startsWith(others))).toEqual([])
+          expect(lookups()).toEqual(alone)
+        }),
+      SLOW,
+    )
+})
