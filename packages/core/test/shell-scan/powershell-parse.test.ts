@@ -596,9 +596,9 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
   }, 10_000)
 
   // CI run 48262027336: a host started per text, 460 starts in one file, and three texts were lost to pwsh dying with
-  // SIGABRT while it started. One parser now runs at most four hosts, however many texts it is asked at once; the rows'
-  // shared parser may still have some of them running.
-  test("twelve texts asked of a parser at once start no more than four hosts", async () => {
+  // SIGABRT while it started. Fast texts asked of a parser at once now queue on its running host; the rows' shared
+  // parser may still have one running, or none after its idle time.
+  test("twelve fast texts asked of a parser at once start at most one host", async () => {
     spawned.splice(0)
     const texts = Array.from({ length: 12 }, (_, index) => `Remove-Item a${index}`)
     const results = await shared.runPromise(
@@ -613,7 +613,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     expect(results.map((result) => result.valid && result.summary.commands[0].arguments[0].value)).toEqual(
       texts.map((_, index) => `a${index}`),
     )
-    expect(spawned.length).toBeLessThanOrEqual(4)
+    expect(spawned.length).toBeLessThanOrEqual(1)
   }, 30_000)
 
   // PowerShell 7 writes a telemetry id to its cache folder on a start that sends usage data. Windows keeps that folder
@@ -643,7 +643,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
   }, 30_000)
 
   // An Orbit that ends closes the host's stdin, whatever way it ends, so the host must end with its input.
-  test("the host's script answers each request under its id and ends when its input ends", async () => {
+  test("the host's script says it is ready, answers each request under its id and ends when its input ends", async () => {
     const requests = ["Get-Date", "Remove-Item a"].map((text, index) => `${index + 7} ${Buffer.from(text).toString("base64")}\n`)
     const child = Bun.spawn(
       [PowerShellParse.findHost()!, "-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", Buffer.from(PowerShellParse.SCRIPT, "utf16le").toString("base64")],
@@ -651,8 +651,9 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     )
     const lines = (await new Response(child.stdout).text()).split("\n").filter(Boolean)
     expect(await child.exited).toBe(0)
-    expect(lines.map((line) => line.slice(0, line.indexOf(" ")))).toEqual(["7", "8"])
-    const answer = PowerShellParse.interpret(0, lines[1].slice(2))
+    expect(lines[0]).toBe("0 ready")
+    expect(lines.slice(1).map((line) => line.slice(0, line.indexOf(" ")))).toEqual(["7", "8"])
+    const answer = PowerShellParse.interpret(0, lines[2].slice(2))
     expect(answer.valid && answer.summary.commands[0].name).toBe("remove-item")
   }, 30_000)
 })
@@ -789,7 +790,8 @@ const ok = JSON.stringify({
   requires: false,
 })
 
-function fake(steps: (request: number, text?: string) => Step) {
+// `ready: false` makes a host that never says it reads requests, as one still starting.
+function fake(steps: (request: number, text?: string) => Step, options: { ready?: boolean } = {}) {
   const calls: Array<{
     command: string
     args: ReadonlyArray<string>
@@ -822,6 +824,8 @@ function fake(steps: (request: number, text?: string) => Step) {
       if (typeof stdin !== "object" || !("stream" in stdin) || !Stream.isStream(stdin.stream))
         return yield* Effect.die("the host's stdin is not a stream")
       const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      // The script's first line once it reads requests.
+      if (options.ready !== false) yield* Queue.offer(stdout, encode("0 ready\n"))
       const stderr = yield* Queue.unbounded<Uint8Array, Cause.Done>()
       const exit = Deferred.makeUnsafe<ExitCode, PlatformError.PlatformError>()
       const end = (code: Effect.Effect<ExitCode, PlatformError.PlatformError>) =>
@@ -1111,30 +1115,10 @@ describe("PowerShellParse fails closed", () => {
     expect(host.requests).toHaveLength(7)
   })
 
-  // One slow text costs only itself: the parser runs up to four hosts, so a text asked beside it goes to another.
-  test("a text asked beside one that hangs is answered on a second host, well inside one timeout", async () => {
-    const host = fake((_request, text) => (text === "slow" ? { hang: true } : { out: ok }))
-    const timeout = Duration.seconds(3)
-    const started = Date.now()
-    const [fast, took] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const parser = yield* PowerShellParse.Service
-        const slow = yield* Effect.forkChild(parser.parse("slow"))
-        // The slow text holds its host before the fast one is asked.
-        while (host.requests.length === 0) yield* Effect.sleep(Duration.millis(5))
-        const fast = yield* parser.parse("Get-Date")
-        const took = Date.now() - started
-        yield* Fiber.interrupt(slow)
-        return [fast, took] as const
-      }).pipe(Effect.provide(host.layer({ timeout }))),
-    )
-    expect(fast.valid).toBe(true)
-    expect(took).toBeLessThan(Duration.toMillis(timeout))
-    expect(host.calls).toHaveLength(2)
-  }, 15_000)
-
-  test("twelve texts asked at once never start more than four hosts", async () => {
-    const host = fake(() => ({ out: ok, delay: 50 }))
+  // Normal use costs one host: texts that are not slow queue on it. The parser's clock is the test's, so no host has been
+  // on its text for the stall time unless the row moves the clock.
+  test("twelve fast texts asked at once start exactly one host", async () => {
+    const host = fake(() => ({ out: ok }))
     const results = await Effect.runPromise(
       Effect.gen(function* () {
         const parser = yield* PowerShellParse.Service
@@ -1142,11 +1126,80 @@ describe("PowerShellParse fails closed", () => {
           Array.from({ length: 12 }, (_, index) => parser.parse(`Get-Date ${index}`)),
           { concurrency: "unbounded" },
         )
-      }).pipe(Effect.provide(host.layer({ timeout: Duration.seconds(5) }))),
+      }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
     )
     expect(results.every((result) => result.valid)).toBe(true)
-    expect(host.calls).toHaveLength(4)
+    expect(host.calls).toHaveLength(1)
     expect(host.requests).toHaveLength(12)
+  })
+
+  // One slow text costs only itself: once every running host has been on its text for the stall time (250 ms), a text
+  // that waits gets a host of its own.
+  test("a text asked beside one that hangs is answered on a second host once the first has been on it for the stall time", async () => {
+    const host = fake((_request, text) => (text === "slow" ? { hang: true } : { out: ok }))
+    const fast = await Effect.runPromise(
+      Effect.gen(function* () {
+        const parser = yield* PowerShellParse.Service
+        const slow = yield* Effect.forkChild(parser.parse("slow"))
+        const settle = Effect.repeat(Effect.yieldNow, { times: 50 })
+        while (host.requests.length === 0) yield* Effect.yieldNow
+        const asked = yield* Effect.forkChild(parser.parse("Get-Date"))
+        yield* settle
+        // Short of the stall time the fast text still waits for the first host.
+        yield* TestClock.adjust("249 millis")
+        yield* settle
+        expect(host.calls).toHaveLength(1)
+        yield* TestClock.adjust("1 millis")
+        const fast = yield* Fiber.join(asked)
+        expect(host.calls).toHaveLength(2)
+        yield* Fiber.interrupt(slow)
+        return fast
+      }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
+    )
+    expect(fast.valid).toBe(true)
+  })
+
+  // A start of PowerShell takes most of a second before its script reads anything, which is not a stalled text.
+  test("a host that has not said it is ready is never taken for a stalled one", async () => {
+    const host = fake(() => ({ hang: true }), { ready: false })
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const parser = yield* PowerShellParse.Service
+        const all = yield* Effect.forkChild(
+          Effect.all([parser.parse("Get-Date 1"), parser.parse("Get-Date 2")], { concurrency: "unbounded" }),
+        )
+        for (let step = 0; step < 4; step++) {
+          yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+          yield* TestClock.adjust("250 millis")
+        }
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+        expect(host.calls).toHaveLength(1)
+        yield* Fiber.interrupt(all)
+      }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
+    )
+  })
+
+  test("however many texts hang, a parser starts at most four hosts", async () => {
+    const host = fake(() => ({ hang: true }))
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const parser = yield* PowerShellParse.Service
+        const all = yield* Effect.forkChild(
+          Effect.all(
+            Array.from({ length: 8 }, (_, index) => parser.parse(`Get-Date ${index}`)),
+            { concurrency: "unbounded" },
+          ),
+        )
+        for (let step = 0; step < 10; step++) {
+          yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+          yield* TestClock.adjust("250 millis")
+        }
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 })
+        expect(host.calls).toHaveLength(4)
+        expect(host.requests).toHaveLength(4)
+        yield* Fiber.interrupt(all)
+      }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
+    )
   })
 
   // A start can take most of the timeout by itself, so a timeout on a host started for the text is tried again. A host

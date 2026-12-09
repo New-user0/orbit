@@ -974,7 +974,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `CrossSpawnSpawner`. Only a snap launcher that `PATH` did find is swapped, on Linux, for the real binary at a fixed
   package path. The host runs in the system temp folder,
   with `-NoProfile -NonInteractive -NoLogo -EncodedCommand` and no temp file, and with PowerShell's usage data and
-  update check turned off. A parser runs at most four hosts, and each reads one request per line of its stdin: an id and the command
+  update check turned off. A parser runs one host, and up to four while texts are slow; each reads one request per line of its stdin: an id and the command
   text as base64, which the script decodes into a variable and only parses, so the text never reaches the command line
   or the script's source. An answer must carry its request's id, and a host that does not answer in time is closed.
   Every failure (no host, spawn, timeout, exit, empty output, bad JSON, too long, parse errors) is an invalid result

@@ -3945,14 +3945,15 @@ a device and a link to a share before anything reads it"; `packages/core/test/to
 
 **What to do:** Move the session to a folder on a local drive.
 
-### Up to four PowerShell processes read PowerShell commands, with their usage data turned off
+### One PowerShell process reads PowerShell commands, and a slow command gets one of its own
 
 To judge a PowerShell command, Orbit asks PowerShell's own parser about it. It used to start `pwsh` (or Windows
-PowerShell) once for every command, with the command inside the start's arguments. Now a few PowerShell processes, at
-most four, read the commands from their input, each one command at a time, and stay while Orbit uses them. A process
-with no command for 30 seconds is closed, and so is one that does not answer in time. Only the first command after a
-process ends needs a start of its own; the others go to a process that is already running. A command waits for a free
-process, up to its timeout, only while all four are busy. The processes end with Orbit as well.
+PowerShell) once for every command, with the command inside the start's arguments. Now one PowerShell process reads the
+commands from its input, one at a time, and stays while Orbit uses it; commands asked together queue on it. Only when
+every running process has been on its command for a quarter of a second does a waiting command start another one, up
+to four, so a slow command holds up only itself. Only the first command after a process ends needs a start of its own,
+and a command waits for a free process only while every running one is busy. A process with no command for 30 seconds
+is closed, and so is one that does not answer in time; the processes end with Orbit as well.
 
 A command that a running process does not answer in time is asked about as a whole, as before, and is no longer tried
 again; one whose process had to be started for it is still tried once more. When a process stops without answering,
@@ -3960,8 +3961,9 @@ Orbit logs a warning with its exit code or signal and the last 2,000 characters 
 command. A command over 4,500 bytes of UTF-8 is asked about as a whole on every system; on Windows the limit used to
 follow from the length of a command line and came to nearly the same size.
 
-**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: up to four
-`pwsh` or `powershell` children can now stay for 30 seconds after the last command they read.
+**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: a `pwsh` or
+`powershell` child, and up to three more while commands are slow, can now stay for 30 seconds after the last command
+it read.
 
 **What to do:** Nothing.
 

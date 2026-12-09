@@ -17,21 +17,22 @@ const flags = ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", Bu
 const child = Bun.spawn(seven ? ["docker", "run", "--rm", "-i", "orbit-linux-test-pwsh", "pwsh", ...flags] : [host!, ...flags], {
   stdout: "pipe",
   stderr: "ignore",
-  stdin: new Blob(texts.map((text, index) => `${index} ${Buffer.from(text, "utf8").toString("base64")}\n`)),
+  stdin: new Blob(texts.map((text, index) => `${index + 1} ${Buffer.from(text, "utf8").toString("base64")}\n`)),
   cwd: process.env.TEMP ?? "/tmp",
   env: { ...process.env, POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
 })
 const answers = new Map(
   (await new Response(child.stdout).text())
     .split("\n")
-    .filter(Boolean)
+    // The first line says the host is ready; request ids count from 1.
+    .filter((line) => line && line !== "0 ready")
     .map((line) => [Number(line.slice(0, line.indexOf(" "))), line.slice(line.indexOf(" ") + 1)] as const),
 )
 await child.exited
 // A walk that stopped with an error ("!") is what a host run per text reported as exit 1.
 const rows = Object.fromEntries(
   texts.map((text, index) => {
-    const answer = answers.get(index)
+    const answer = answers.get(index + 1)
     return [text, answer === undefined || answer === "!" ? { code: 1, output: "" } : { code: 0, output: answer }] as const
   }),
 )
