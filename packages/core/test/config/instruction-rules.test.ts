@@ -612,6 +612,9 @@ describe("permissions-3a test 19: # and brackets in paths:", () => {
     ["[^x] takes ^", "[^x]", "^", true],
     ["[^x] takes x", "[^x]", "x", true],
     ["[^x] takes nothing else", "[^x]", "a", false],
+    // An escaped `[` is a name, so no class opens after it.
+    ["\\[!x] is the name [!x]", "\\[!x]", "[!x]", true],
+    ["\\[!x] is no class", "\\[!x]", "x", false],
   ]
   for (const [name, pattern, file, expected] of meanings)
     test(`matches as the library reads it: ${name}`, () => {

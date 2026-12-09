@@ -50,9 +50,8 @@ export function evaluate(
   resource: string,
   rules: Permission.Ruleset,
   aliases: ReadonlyArray<string> = [],
-  folders?: Folders,
 ): Permission.Rule {
-  return last(action, [resource, ...aliases], rules, folders) ?? fallthrough(action)
+  return last(action, [resource, ...aliases], rules) ?? fallthrough(action)
 }
 
 // The ask that stands for "no rule said anything", told apart from a rule that asks by identity, since a rule can be
@@ -150,7 +149,7 @@ function implied(
   decided: Permission.Rule | undefined,
 ) {
   if (ToolNames.canonical(action) !== "Read") return decided
-  if (decided !== undefined && (decided.effect !== "ask" || !liftable(decided))) return decided
+  if (decided !== undefined && !liftable(decided)) return decided
   const edits = lists.map((rules) => last("Edit", subjects, rules, folders))
   if (pick(edits)?.effect !== "allow") return decided
   return edits.find((rule) => rule?.effect === "allow" && rule.origin?.syntax === "native") ?? decided

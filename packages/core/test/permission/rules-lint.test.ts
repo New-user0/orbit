@@ -30,7 +30,8 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a * the reference calls misplaced", action: "Read", pattern: "a*b" },
   // Mutation: drop the `#` check; this row then has no problem.
   { problem: "a leading #", action: "Read", pattern: "#secret", says: "\\#" },
-  { problem: "a drive path with a backslash", action: "Read", pattern: "C:\\secret", says: "//c/" },
+  // Mutation: keep the backslashes after the drive in the suggestion.
+  { problem: "a drive path with a backslash", action: "Read", pattern: "C:\\keys\\secret", says: "//c/keys/secret" },
   { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c/" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
   { problem: "Write with a pattern", action: "Write", pattern: "src/x", says: "Edit(" },

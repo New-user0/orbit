@@ -1290,8 +1290,9 @@ function compile(pattern: string): CompiledRulePattern | undefined {
   const negated = pattern.startsWith("!")
   const body = (negated ? pattern.slice(1) : pattern).toLowerCase()
   // In a `.gitignore` a class that opens with `!` or `^` holds that character, where Bun's glob would read either as "any
-  // character but": it is escaped, so `[!x]` takes `!` and `x`. A `[` after an odd run of backslashes is a name.
-  const name = trimEnd(body, "/").replace(/(?<=(?:^|[^\\])(?:\\\\)*)\[([!^])/g, "[\\$1")
+  // character but": it is escaped, so `[!x]` takes `!` and `x`. After an escaped `[`, which is a name, the added escape
+  // changes nothing.
+  const name = trimEnd(body, "/").replace(/\[([!^])/g, "[\\$1")
   const rest = name.startsWith("/") ? name.slice(1) : name
   if (rest === "") return undefined
   try {

@@ -52,6 +52,37 @@ describe("PathRules.matches", () => {
   })
 })
 
+describe("PathRules.matches: anchors and literal characters", () => {
+  // Mutation: drop both slashes of `//` instead of one; the single part `x` then floats and matches an `x` at any depth.
+  test("a // pattern of one part names that part of the root and no deeper folder of the name", () => {
+    const deep = at("repo", "x")
+    expect({
+      rooted: PathRules.matches(native("Read", `//${path.basename(deep)}`, "deny", session), deep, folders),
+      exact: PathRules.matches(native("Read", PathRules.exact(deep), "deny", session), deep, folders),
+    }).toEqual({ rooted: false, exact: true })
+  })
+
+  // The library writes `\` as `/` in a Windows path only when it holds no control character, and a literal `?` is
+  // written as NUL, so a path below an anchor must reach it with `/` already. Mutation: hand the library the platform's
+  // `relative` as it is; on Windows the deny then misses `a\q?m`.
+  test("an escaped ? matches a literal ? in a name below the session folder, and no other character", () => {
+    const rule = native("Read", "a/q\\?m", "deny", session)
+    expect({
+      literal: PathRules.matches(rule, path.join(folders.directory, "a", "q?m"), folders),
+      other: PathRules.matches(rule, path.join(folders.directory, "a", "qXm"), folders),
+    }).toEqual({ literal: true, other: false })
+  })
+})
+
+describe("PathRules.exact", () => {
+  // The saved rule names a drive as `//c/…`, the spelling the person writes. Mutation: keep the drive's case.
+  test("writes the place from the root, a drive as its lower-case letter", () => {
+    expect(PathRules.exact(process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id")).toBe(
+      process.platform === "win32" ? "//c/Keys/id" : "//Keys/id",
+    )
+  })
+})
+
 describe("PathRules.rootOf", () => {
   // Mutations: leave out the agent source (an agent's rules from a document then take the session folder); return the
   // config folder for the last case.

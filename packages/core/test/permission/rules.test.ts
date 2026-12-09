@@ -341,6 +341,22 @@ describe("permissions-3a test 6: deny and ask see leads, allow sees only the pla
     }),
   )
 
+  // A lead is matched with the Location's folders, so a rule anchored to one of them decides it too: the link leads into
+  // the home folder, and a `~/` deny of the place it leads to refuses the read by the link. Mutation: match the leads
+  // without the folders (in `verdict` or in `strictest`); the `~/` rule then matches no lead and the read runs.
+  it.live("an anchored deny for the place a link leads to refuses the read by the link", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        permissions: outside,
+        files: tokenFiles(["home/d/deny.txt", "home/d/plain.txt"]),
+        links: { "repo/lnk": "home/d" },
+      })
+      yield* inject(s, [native("Read", "~/d/deny.txt", "deny", fromDocument("user", path.join(s.config, "orbit.json")))])
+      const lnk = (name: string) => read(name, path.join(s.root, "repo", "lnk", name), token(`home/d/${name}`))
+      expect(yield* step(s, [lnk("deny.txt"), lnk("plain.txt")])).toEqual({ "deny.txt": "refused", "plain.txt": "ran" })
+    }),
+  )
+
   // An allow written for the place a link leads to does not allow a read by the link's spelling: with no allow of
   // everything the read by the link is asked, while a read by the real path is allowed. Mutation: pass leads to allow;
   // the read by the link then runs. On the base the `//` allow matches nothing, so the real-path read asks.
