@@ -16316,6 +16316,14 @@ describe("clients-ux-26 part 2", () => {
           if (!turn.warned) return
           expect(subagentWarnings()[0]).toContain(sessionID)
           expect(subagentWarnings()[0]).not.toContain("replacement")
+          // It names the parent's response that made the call (mutation: dropping `messageID` from the warning).
+          const calling = (yield* s.messages).find(
+            (message) =>
+              message.type === "assistant" &&
+              message.content.some((part) => part.type === "tool" && (part.id === "call-agent" || part.id === "call-workflow")),
+          )
+          expect(calling).toBeDefined()
+          expect(subagentWarnings()[0]).toContain(calling!.id)
           // The child Session is stored on the parent's own model (none here: the default), not on the lost fallback.
           const children = yield* s.db
             .select({ model: SessionTable.model })
@@ -16881,11 +16889,28 @@ describe("clients-ux-26 part 2", () => {
         yield* Effect.raceFirst(Queue.take(scheduled).pipe(Effect.as(true)), Deferred.await(admitted).pipe(Effect.as(false)))
       )
         yield* TestClock.adjust("1 minute")
-      yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: cell.delivery })
+      const compactionID = SessionMessage.ID.create()
+      yield* s.sessionInbox.admitCompaction({ id: compactionID, sessionID, delivery: cell.delivery })
       yield* Deferred.succeed(cell.admitted === "tool" ? hold.release : release, undefined)
       yield* Deferred.await(summarizing)
       const running = (yield* compactions(s))[0]
       expect(running?.type === "compaction" && running.status === "running" ? running.joinsTurn : "missing").toBe(cell.joins)
+      // The durable event keeps the answer too, so a replay of the log projects the same row (mutation: dropping the
+      // field from the Started event's schema stores the event without it).
+      const started = yield* s.db
+        .select({ data: EventTable.data })
+        .from(EventTable)
+        .where(
+          and(
+            eq(EventTable.aggregate_id, sessionID),
+            eq(EventTable.type, Bus.versionedType(SessionEvent.Compaction.Started.type, 1)),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      expect(started.filter((row) => row.data.inputID === compactionID).map((row) => row.data.joinsTurn)).toEqual([
+        cell.joins,
+      ])
       expect(s.requests.at(-1)?.model).toEqual(cell.joins ? replacementModel : model)
 
       yield* s.llm.push(TestLLM.text("Answered", `after-cut-${cell.delivery}-${cell.admitted}`))
@@ -16907,25 +16932,32 @@ describe("clients-ux-26 part 2", () => {
     })
 
   // A person's model switch after a compaction started does not move the model it ran on: a restart that cut it off
-  // prices it at the Session's model as it stood when the row started, the switch's previous model. Control: with no
-  // switch after the row, the Session's model prices it. Mutation: reading the Session's model as it is now prices the
-  // switched cell at the model switched to.
-  for (const switched of [true, false])
+  // prices it at the Session's model as it stood when the row started, the switch's previous model. A switch before the
+  // row started names the model it ran on, so the Session's model as it is now prices it. Control: with no switch, the
+  // Session's model prices it. Mutations: reading the Session's model as it is now prices the "after" cell at the model
+  // switched to; reading a switch from before the row prices the "before" cell at the model switched from.
+  const modelSwitches = [
+    { name: "switched after it", switched: "after", on: sessionRef, rate: cheapRate },
+    { name: "switched before it", switched: "before", on: fallbackRef, rate: price },
+    { name: "not switched, control", switched: undefined, on: sessionRef, rate: cheapRate },
+  ] as const
+  for (const cell of modelSwitches)
     scenario(
-      `a compaction a restart cut off is priced at the Session's model when it started (${switched ? "switched after it" : "not switched, control"})`,
+      `a compaction a restart cut off is priced at the Session's model when it started (${cell.name})`,
       function* (s) {
         s.modelCost = [cheapRate]
         s.modelCosts.set("replacement", [price])
         yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
         yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        if (cell.switched === "before") yield* s.session.switchModel({ sessionID, model: fallbackRef })
         yield* s.bus.publish(SessionEvent.Compaction.Started, {
           sessionID,
           reason: "auto",
           inputID: SessionMessage.ID.create(),
           recent: "",
         })
-        if (switched) yield* s.session.switchModel({ sessionID, model: fallbackRef })
-        yield* s.llm.push(TestLLM.text("Answered", `after-switched-model-${switched}`))
+        if (cell.switched === "after") yield* s.session.switchModel({ sessionID, model: fallbackRef })
+        yield* s.llm.push(TestLLM.text("Answered", `after-switched-model-${cell.switched ?? "none"}`))
         yield* restartedExit(s)
 
         const usage = yield* s.db
@@ -16935,9 +16967,9 @@ describe("clients-ux-26 part 2", () => {
           .all()
           .pipe(Effect.orDie)
         expect(usage).toHaveLength(1)
-        expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(sessionRef)
+        expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(cell.on)
         expect(usage[0]?.cost).toBe(
-          SessionUsage.estimate([cheapRate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+          SessionUsage.estimate([cell.rate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
         )
       },
     )

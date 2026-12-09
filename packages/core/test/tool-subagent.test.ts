@@ -716,6 +716,51 @@ describe("SubagentTool", () => {
     ),
   )
 
+  // An idle child on a model of its own, continued for a parent that names no model, would move to the ref the
+  // Location's default resolves to. Here no default resolves (the parent's own turn fails on that too), so the call
+  // still runs the child and leaves it on its model. Mutation: letting that resolution fail the call.
+  it.live("leaves a continued child on its model when the parent's default model does not resolve", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const runnerModels = yield* SessionRunnerModel.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const models = yield* Model.Service.pipe(Effect.provide(locations.get(parent.location)))
+          expect(yield* runnerModels.resolve(parent, models.available).pipe(Effect.flip)).toBeDefined()
+          const child = yield* sessions.create({
+            parentID: parent.id,
+            title: "review",
+            agent: Agent.ID.make("fallback"),
+            model: overrideModel,
+          })
+
+          const continued = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-subagent-no-default",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "follow up", prompt: "continue this", sessionID: child.id },
+            },
+          })
+
+          expect(continued).toMatchObject({ status: "completed" })
+          expect(outputSessionID(continued.metadata)).toBe(child.id)
+          expect((yield* sessions.get(child.id)).model).toEqual(overrideModel)
+        }),
+      ),
+    ),
+  )
+
   it.live("steers a running child session in the background", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -1428,6 +1473,49 @@ describe("SubagentTool in Plan mode", () => {
         }),
       ),
     )
+
+  // A child stored with no agent (one a client created under the parent) runs as the Location's default agent, so a
+  // call that continues it while it runs is refused unless it names that agent. Mutation: reading the stored agent
+  // instead of the one the runner selects admits the named agent and queues the prompt.
+  productionIt.live("admits a continued child by the agent that runs it (a running child stored with no agent, named explore)", () =>
+    inProject({}, (location) =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const jobs = yield* Job.Service
+        const parent = yield* sessions.create({ location, model: parentModel, agent: build })
+        const registry = yield* activate(parent.location)
+        const child = yield* sessions.create({ parentID: parent.id, title: "continued", model: parentModel })
+        expect(child.agent).toBeUndefined()
+        yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+        const prompt = "continue as explore"
+
+        const result = yield* call(registry, parent.id, build, SubagentTool.name, {
+          agent: "explore",
+          description: "follow up",
+          prompt,
+          sessionID: child.id,
+          background: true,
+        })
+
+        const reached = (yield* sessions.inbox(child.id)).some(
+          (message) => message.type === "user" && message.payload.text === prompt,
+        )
+        const agent = (yield* sessions.get(child.id)).agent
+        yield* jobs.cancel(child.id)
+        expect({ result, reached, agent }).toEqual({
+          result: {
+            status: "error",
+            error: {
+              type: "permission.rejected",
+              message: `Session ${child.id} is still running as agent build, so it cannot be continued as agent explore. Continue it as build, or wait until it finishes.`,
+            },
+          },
+          reached: false,
+          agent: undefined,
+        })
+      }),
+    ),
+  )
 
   // Class 13. Every shell notice waiting in the child's inbox is withdrawn when its run ends, as the reference drops every
   // notification queued for the agent: the notice of a shell that was killed, and the notice of one that is not running
