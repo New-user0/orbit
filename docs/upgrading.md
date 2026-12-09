@@ -5193,6 +5193,49 @@ recorded as tool.input-json and never executed or asked").
 
 **What to do:** Nothing. Code that read a repaired `tool-call` with `partialInput` should handle `tool-input-error`.
 
+### Subagents and compaction in a turn that switched to the fallback model use the fallback
+
+Once three overloads in a row move a turn to its fallback model, the subagents that turn starts and the compactions
+run at its step boundaries now use the fallback too. Before, they went back to the session's own model, the one that
+was overloaded. This covers the `Agent` tool and the agents of a `Workflow` script whose agent names no model of its
+own; an explicit `model` on the call or the agent's configured model still wins, and a child gets no fallback of its
+own. A compaction you ask for while the turn is still going on runs on the fallback; one that runs after the turn's last
+response, or after the session went idle, runs on the session's model, as the next turn will. A turn that a restart
+interrupted after its switch goes on, and starts its subagents, on the fallback as well (`session-runner.test.ts`, "a
+child started in a switched turn inherits the fallback (...)", "compaction in a switched turn uses the fallback (...)"
+and "a switched turn cut off by a restart continues on the fallback, and a child it starts inherits it (...)").
+
+**Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start subagents or compact.
+
+**What to do:** Nothing.
+
+### A fallback model that no longer resolves returns the turn to the session's model
+
+A turn that switched to its fallback model keeps it, because Orbit reads it from the turn's `fallback` notice. When that
+model no longer resolves (its provider or model was removed from your config after the switch), the step failed with a
+model-unavailable error. It now goes on with the session's own model, and the server logs one warning for the turn,
+naming the session and the notice's message ID but no model (`session-runner.test.ts`, "a fallback that no longer
+resolves returns to the session's model (...)" and "a fallback that no longer resolves is logged once however many steps
+follow").
+
+**Affects:** people who change their providers or models while a session that switched to a fallback is running.
+
+**What to do:** Nothing.
+
+### A turn refused at its limit starts no title
+
+An untitled session's title used to be asked for as soon as its input was delivered, before the turn's step, cost or
+token limit was checked, so a turn refused before its first request still sent the title request. The title now starts
+only once the first step's limit check lets the request go, so a refused turn sends nothing. It starts once per
+delivery, however often that step is retried, and never for a subagent's session (`session-runner.test.ts`, "a turn
+refused before its first request sends no title request (...)", "a turn's title starts once, however many times its
+first step retries" and "a subagent's turn starts no title (...)").
+
+**Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, including wake-ups that find the limit
+already spent.
+
+**What to do:** Nothing.
+
 ## Prompts and instructions
 
 What the model is told about itself and the place it works in.
