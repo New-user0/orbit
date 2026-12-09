@@ -2,8 +2,9 @@ export * as Worktree from "./worktree.js"
 
 import { Schema } from "effect"
 import { durable, ephemeral, inventory } from "./event.js"
-import { AbsolutePath, optional } from "./schema.js"
+import { AbsolutePath, RelativePath, optional } from "./schema.js"
 import { Project } from "./project.js"
+import { SessionID } from "./session-id.js"
 
 export const StrategyID = Schema.Trim.pipe(Schema.check(Schema.isNonEmpty()), Schema.brand("Worktree.StrategyID"))
 export type StrategyID = typeof StrategyID.Type
@@ -65,21 +66,36 @@ const Resolved = durable({
     directory: AbsolutePath,
     previous: Project.ID,
     adopted: optional(Schema.Array(Project.ID)),
+    // The sessions the resolve moved, each with its folder relative to the working tree's real path. The server decides
+    // them by the repository each session's real folder belongs to, which neither the projection nor a client can
+    // read, so both move exactly these. An event written before this field moves the sessions it names by `previous`,
+    // `global` and `adopted` whose folder lies inside `directory`.
+    sessions: optional(Schema.Array(Schema.Struct({ id: SessionID, path: RelativePath }))),
   },
 })
 
 export const Event = { Updated, Resolved, Definitions: inventory(Updated, Resolved) }
 
 export function adopt(
-  session: { readonly projectID: string; readonly directory: string; readonly workspaceID?: string },
+  session: {
+    readonly id: string
+    readonly projectID: string
+    readonly directory: string
+    readonly workspaceID?: string
+  },
   event: {
     readonly projectID: string
     readonly directory: string
     readonly previous: string
     readonly adopted?: ReadonlyArray<string>
+    readonly sessions?: ReadonlyArray<{ readonly id: string; readonly path: string }>
   },
 ) {
   if (session.workspaceID) return
+  if (event.sessions) {
+    const moved = event.sessions.find((entry) => entry.id === session.id)
+    return moved ? { projectID: event.projectID, subpath: moved.path || undefined } : undefined
+  }
   if (
     session.projectID !== event.previous &&
     session.projectID !== Project.ID.global &&
