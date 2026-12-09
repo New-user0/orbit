@@ -185,6 +185,26 @@ export function args(file: string, command: string) {
   return ["-c", command]
 }
 
+// PowerShell 7 sends usage data to Microsoft and checks for new releases unless these say not to, and Orbit makes no
+// network calls of its own, so every pwsh that Orbit starts gets them.
+export const QUIET_PWSH: Readonly<Record<string, string>> = { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" }
+
+/**
+ * The variables of QUIET_PWSH to add when `file` is pwsh: each that none of `environments` sets, so a value the person
+ * set (in their environment, settings or a caller's) wins. Nothing for another shell. Windows reads names in any case.
+ */
+export function quiet(file: string, ...environments: Array<Readonly<Record<string, string | undefined>> | undefined>) {
+  if (name(file) !== "pwsh") return {}
+  const sets = (environment: Readonly<Record<string, string | undefined>> | undefined, key: string) =>
+    environment !== undefined &&
+    Object.entries(environment).some(
+      ([name, value]) => value !== undefined && (process.platform === "win32" ? name.toUpperCase() === key : name === key),
+    )
+  return Object.fromEntries(
+    Object.entries(QUIET_PWSH).filter(([key]) => !environments.some((environment) => sets(environment, key))),
+  )
+}
+
 // Resolve afresh so removing a shell does not leave terminals using a stale cached path.
 export function environment(bin?: string, filter?: { compatible?: boolean }) {
   return select(process.env.SHELL, undefined, filter, bin) ?? fallback(bin)

@@ -37,6 +37,7 @@ import { emptyConfigLayer, emptyMcpLayer, testLocationLayer } from "../fixture/m
 import { offlineModels } from "../fixture/models"
 import { trustedProject } from "../fixture/project-trust"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { testEffect } from "../lib/effect"
 import { permissionLayer } from "../lib/permission"
 import { host } from "../plugin/host"
@@ -90,10 +91,12 @@ const permission = permissionLayer({
 })
 
 // The two priorities answer differently, as they do for a user whose configured shell is one the scanner cannot read.
+// A row may make the shell a span runs in pwsh.
+let compatShell = "sh"
 const shell = Layer.succeed(
   ShellSelect.Service,
   ShellSelect.Service.of({
-    resolve: (input) => Effect.succeed(input.priority === "compat" ? "sh" : "fish"),
+    resolve: (input) => Effect.sync(() => (input.priority === "compat" ? compatShell : "fish")),
     transform: () => Effect.die("unused shell.transform"),
     reload: () => Effect.die("unused shell.reload"),
   }),
@@ -283,6 +286,39 @@ describe("command template shell spans", () => {
 
       expect(spawnedEnv).toEqual([{ ZZ_SNIPPET_A: "user", ZZ_SNIPPET_B: "managed" }, { ZZ_SNIPPET_A: "user" }])
     }),
+  )
+
+  // PowerShell 7 sends usage data and checks for a release unless told not to; a span in pwsh gets both turned off
+  // where neither the person's environment nor the settings set them.
+  it.live("starts a span in pwsh with PowerShell's usage data off, under the person's own value", () =>
+    withoutPwshSettings(
+      Effect.gen(function* () {
+        const document = (env: Record<string, string>) =>
+          new Document({ type: "document", scope: "user", info: decode({ commands: { probe: { template: "!`Get-Date`" } }, env }) })
+        compatShell = "pwsh"
+        yield* (yield* installEntries([document({})])).execute("")
+        yield* (yield* installEntries([document({ POWERSHELL_TELEMETRY_OPTOUT: "0" })])).execute("")
+        // The span's environment goes over the process's, so a value the process holds is left out of it.
+        process.env.POWERSHELL_UPDATECHECK = "Default"
+        yield* (yield* installEntries([document({})])).execute("")
+        delete process.env.POWERSHELL_UPDATECHECK
+        compatShell = "sh"
+        yield* (yield* installEntries([document({})])).execute("")
+        expect(spawnedEnv).toEqual([
+          { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
+          { POWERSHELL_TELEMETRY_OPTOUT: "0", POWERSHELL_UPDATECHECK: "Off" },
+          { POWERSHELL_TELEMETRY_OPTOUT: "1" },
+          {},
+        ])
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => delete process.env.POWERSHELL_UPDATECHECK)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          compatShell = "sh"
+        }),
+      ),
+    ),
   )
 
   it.live("fails the command, without a prompt, when a span's process cannot run", () =>

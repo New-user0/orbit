@@ -6,13 +6,16 @@ import { Environment } from "@orbit/core/environment/index"
 import { Location } from "@orbit/core/location"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Shell } from "@orbit/core/shell"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Document, Info } from "@orbit/schema/config"
 import { WorkspaceID } from "@orbit/schema/workspace-id"
 import { Global } from "@orbit/util/global"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 import { spellingEnv, withLookupVariable } from "../fixture/child-env"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tempGlobalLayer } from "../fixture/global"
 import { location } from "../fixture/location"
+import { withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { it } from "../lib/effect"
 
 const settings = (env: Record<string, string>, scope: Document["scope"]) =>
@@ -33,7 +36,7 @@ const configLayer = Layer.succeed(
 )
 
 const harness = (workspaceID?: WorkspaceID) =>
-  AppNodeBuilder.build(Shell.node, [
+  AppNodeBuilder.build(LayerNode.group([Shell.node, PluginHooks.node]), [
     Location.node.replace(
       Layer.succeed(
         Location.Service,
@@ -53,18 +56,20 @@ const harness = (workspaceID?: WorkspaceID) =>
   ])
 
 // Stops the command after the environment is decided, before anything starts.
-const environmentOf = Effect.gen(function* () {
-  const shell = yield* Shell.Service
-  let seen: Record<string, string | undefined> = {}
-  yield* shell
-    .create({ shell: "sh", command: "true", timeout: 0 }, (invocation) =>
-      Effect.sync(() => {
-        seen = invocation.env
-      }).pipe(Effect.andThen(Effect.fail("stop"))),
-    )
-    .pipe(Effect.flip)
-  return seen
-})
+const environmentIn = (program: string) =>
+  Effect.gen(function* () {
+    const shell = yield* Shell.Service
+    let seen: Record<string, string | undefined> = {}
+    yield* shell
+      .create({ shell: program, command: "true", timeout: 0 }, (invocation) =>
+        Effect.sync(() => {
+          seen = invocation.env
+        }).pipe(Effect.andThen(Effect.fail("stop"))),
+      )
+      .pipe(Effect.flip)
+    return seen
+  })
+const environmentOf = environmentIn("sh")
 
 it.live("starts a shell command with the settings' env over the process environment and under Orbit's variables", () =>
   Effect.gen(function* () {
@@ -116,3 +121,48 @@ if (process.platform === "win32")
       }).pipe(Effect.provide(harness())),
     ),
   )
+
+// PowerShell 7 sends usage data and checks for a release unless told not to, and Orbit makes no network calls of its own.
+it.live("starts a pwsh command with PowerShell's usage data and update check off, and another shell as it is", () =>
+  withoutPwshSettings(
+    Effect.gen(function* () {
+      entries = []
+      const pwsh = yield* environmentIn(process.platform === "win32" ? "C:\\Program Files\\PowerShell\\7\\pwsh.exe" : "/usr/bin/pwsh")
+      expect([pwsh.POWERSHELL_TELEMETRY_OPTOUT, pwsh.POWERSHELL_UPDATECHECK]).toEqual(["1", "Off"])
+      const sh = yield* environmentOf
+      expect([sh.POWERSHELL_TELEMETRY_OPTOUT, sh.POWERSHELL_UPDATECHECK]).toEqual([undefined, undefined])
+    }),
+  ).pipe(Effect.provide(harness())),
+)
+
+it.live("keeps a value the person set for PowerShell's usage data, in the settings or the environment", () =>
+  withoutPwshSettings(
+    Effect.gen(function* () {
+      entries = [settings({ POWERSHELL_TELEMETRY_OPTOUT: "0" }, "user")]
+      const fromSettings = yield* environmentIn("pwsh")
+      expect([fromSettings.POWERSHELL_TELEMETRY_OPTOUT, fromSettings.POWERSHELL_UPDATECHECK]).toEqual(["0", "Off"])
+      entries = []
+      process.env.POWERSHELL_UPDATECHECK = "Default"
+      const fromEnvironment = yield* environmentIn("pwsh").pipe(
+        Effect.ensuring(Effect.sync(() => delete process.env.POWERSHELL_UPDATECHECK)),
+      )
+      expect([fromEnvironment.POWERSHELL_TELEMETRY_OPTOUT, fromEnvironment.POWERSHELL_UPDATECHECK]).toEqual(["1", "Default"])
+    }),
+  ).pipe(Effect.provide(harness())),
+)
+
+it.live("gives a command that a plugin's hook moves to pwsh PowerShell's usage data and update check off", () =>
+  withoutPwshSettings(
+    Effect.gen(function* () {
+      entries = []
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("shell", "create.before", (event) =>
+        Effect.sync(() => {
+          event.shell = "pwsh"
+        }),
+      )
+      const env = yield* environmentOf
+      expect([env.POWERSHELL_TELEMETRY_OPTOUT, env.POWERSHELL_UPDATECHECK]).toEqual(["1", "Off"])
+    }),
+  ).pipe(Effect.provide(harness())),
+)

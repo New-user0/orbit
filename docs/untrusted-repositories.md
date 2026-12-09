@@ -1015,10 +1015,12 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `which` (never the working folder; nothing on `PATH` is no host) and started by its full path through
   `CrossSpawnSpawner`. Only a snap launcher that `PATH` did find is swapped, on Linux, for the real binary at a fixed
   package path. The host runs in the system temp folder,
-  with `-NoProfile -NonInteractive -NoLogo -EncodedCommand`, nothing on stdin and no temp file. The command text is a
-  base64 string literal that the script decodes, so it cannot close a quote, and the script only parses. Every failure
-  (no host, spawn, timeout, exit, empty output, bad JSON, too long, parse errors) is an invalid result that callers read
-  as "ask". Proof: `test/shell-scan/powershell-parse.test.ts` (the real parser on the hiding spellings listed in its row tables, the injected
+  with `-NoProfile -NonInteractive -NoLogo -EncodedCommand` and no temp file, and with PowerShell's usage data and
+  update check turned off. A parser runs one host, and up to four while texts are slow; each reads one request per line of its stdin: an id and the command
+  text as base64, which the script decodes into a variable and only parses, so the text never reaches the command line
+  or the script's source. An answer must carry its request's id, and a host that does not answer in time is closed.
+  Every failure (no host, spawn, timeout, exit, empty output, bad JSON, too long, parse errors) is an invalid result
+  that callers read as "ask". Proof: `test/shell-scan/powershell-parse.test.ts` (the real parser on the hiding spellings listed in its row tables, the injected
   host for each failure, and `.exe`, `.bat` and `.cmd` decoys in the working folder with a control that runs them).
 - The shell guard (`packages/core/src/shell/guard.ts`) and its bare-repository probe: for a command that runs git at any
   level (by name, by path, through `xargs` or `find -exec`), the guard walks from the working folder, each folder the
@@ -3748,8 +3750,8 @@ kind in turn.
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
 - No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
-  argument can be the text of a command that was declined or never runs, such as the PowerShell parse script or a
-  hook's shell command, and the log can reach a configured OTLP endpoint (class 8).
+  argument can be the text of a command that was declined or never runs, such as a hook's shell command, and the log
+  can reach a configured OTLP endpoint (class 8).
   - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
     only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
     at INFO", with "logs arguments only at Debug" as the control).
