@@ -418,6 +418,9 @@ const layer = (options: Options) =>
           ),
         }
         yield* hooks.trigger("shell", "create.before", invocation)
+        // pwsh's quiet defaults where the environment sets neither, after the plugins' hook so that the shell it leaves
+        // decides: a value the person set wins.
+        invocation.env = { ...ShellSelect.quiet(invocation.shell, invocation.env), ...invocation.env }
         if (before) yield* before(invocation)
 
         const id = Shell.ID.ascending()

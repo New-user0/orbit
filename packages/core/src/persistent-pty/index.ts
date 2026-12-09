@@ -154,16 +154,17 @@ const makeLayer = (options: Options = {}) =>
         sessionID: Session.ID,
         input: Parameters<Interface["create"]>[1],
       ) {
+        const program = input.command ?? ShellSelect.environment(global.bin)
         const response = yield* request(
           daemon,
           {
             op: "create",
-            program: input.command ?? ShellSelect.environment(global.bin),
+            program,
             args: input.args,
             cwd: input.cwd ?? path.resolve("/"),
             title: input.title,
             group_id: sessionID,
-            env: input.env,
+            env: terminalEnvironment(program, input.env),
             cols: input.cols ?? 80,
             rows: input.rows ?? 24,
           },
@@ -395,6 +396,14 @@ export const runtimeDirectory = (env = process.env) => {
           `orbit-pty-${typeof process.getuid === "function" ? process.getuid() : env.USER || "unknown"}`,
         ))
   return path.join(root, crypto.randomUUID())
+}
+
+/**
+ * What a terminal's create request sends as its environment. The daemon starts the program with its own environment and
+ * this over it, so pwsh's quiet defaults are added only where neither sets them: a value the person set wins.
+ */
+export function terminalEnvironment(program: string, env: Readonly<Record<string, string>>) {
+  return { ...ShellSelect.quiet(program, process.env, env), ...env }
 }
 
 function toInfo(value: WireTerminal): Info {
