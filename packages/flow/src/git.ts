@@ -3,6 +3,7 @@ export * as Git from "./git.js"
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { appendFile, lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
+import { GitPointer } from "@orbit/util/git-pointer"
 import { GitSubmodules } from "@orbit/util/git-submodules"
 import { LinkShare } from "@orbit/util/link-share"
 import { which } from "@orbit/util/which"
@@ -206,17 +207,12 @@ function shared(directory: string, drive: string) {
   return follow(directory, /^([^\r\n]+)[\r\n]*$/.exec(small(commondir) ?? "")?.[1], drive)
 }
 
-// The real path that the text of a pointer names, resolved against `base` as git resolves it, as core's `GitLayout`
-// resolves it: git for Windows reads `/c/x`, `/mnt/c/x` and `/cygdrive/c/x` as folders `c`, `mnt` and `cygdrive` on
-// the drive it works on, never as `C:/x`. Git starts both in the folder as it is spelled, on `drive`, and in its real
-// path, which a `subst` drive puts on another drive: a rooted path with no drive then names two places, and is refused
-// (class 3). A share or a device spelling, or a path that a link on the way sends to one, is refused before it is
-// opened (class 6).
+// The real path that the text of a pointer names, resolved against `base` as git resolves it by the one reading that
+// core's `GitLayout` shares (`GitPointer.place`), on `drive`, the drive of the folder as git is started in it. A path
+// that a link on the way sends to a share is refused before it is opened (class 6).
 function follow(base: string, named: string | undefined, drive: string) {
-  if (named === undefined) return undefined
-  const target = path.resolve(base, named)
-  if (path.isAbsolute(named) && path.relative(target, path.resolve(drive, named)) !== "") return undefined
-  if (LinkShare.ofSync(target) !== undefined) return undefined
+  const target = GitPointer.place(base, named, drive)
+  if (target === undefined || LinkShare.ofSync(target) !== undefined) return undefined
   return quietly(() => realpathSync.native(target))
 }
 

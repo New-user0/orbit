@@ -376,7 +376,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
     Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first git directory from the
     folder up to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which
-    follows a link to its real path, a `gitdir:` and a `commondir` as git resolves them, and the target's own `commondir`;
+    follows a link to its real path, a `gitdir:` and a `commondir` as git resolves them where Orbit can tell (below), and
+    the target's own `commondir`;
     a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
     `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
     which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
@@ -390,7 +391,17 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     git's own answer as the oracle. Mutations: reading the text through `FSUtil.windowsPath` again fails rows D1 to D10;
     resolving it against the folder's real path alone fails D10; resolving it on the drive of the folder as it is spelled
     fails D11 and the controls of D1 to D3, D5 to D7, D9 and D10. Flow's `Git.pointer` reads it the same way: dropping its
-    check fails D10 through `orb flow run`, and resolving on the spelled drive fails D11). Git looks at each folder's
+    check fails D10 through `orb flow run`, and resolving on the spelled drive fails D11). A pointer written as a drive
+    with no separator after it (`C:..\other\.git`) is not resolved as git resolves it: git for Windows takes it for an
+    absolute path and Windows reads it against git's own working folder on that drive, not against the `.git` file's
+    folder or the git directory, so it is refused by its spelling. Before, `GitLayout` and flow resolved it against that
+    base, which named a repository inside the trusted folder while git read an untrusted one and its config, includes
+    and all (class 3, class 4; rows Q1 to Q3 of the shared table, a `commondir` in a `.git` directory, a linked worktree
+    entry's `commondir` and a `gitdir:` in the `.git` file of a folder's project, through `GET /api/vcs/status` and
+    `orb flow run`, each with a control that trusts the repository git takes too and git's own answer as the oracle.
+    Mutation: accepting the spelling in `GitPointer.place` fails all three and their controls). Core and flow read the
+    text of every `gitdir:` and `commondir` with that one function (`packages/util/src/git-pointer.ts`), which a source
+    guard in `git-pointer.test.ts` pins. Git looks at each folder's
     `.git` and then at the folder itself as a bare repository, and goes up only when it takes neither, so the walk stops
     at a `.git` in any form (a link that leads nowhere or to a share, a `.git` file it cannot parse) and at a `.git` directory or a folder that git may take for a git directory, and judges
     what is there; it goes on only past a shape that git passes over for sure (no `HEAD`, a `HEAD` file that names no

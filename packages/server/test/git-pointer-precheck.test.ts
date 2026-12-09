@@ -130,7 +130,10 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
   // read. Mutation: resolve such a pointer on the drive of the folder as it is spelled (`path.resolve(drive, named)` in
   // the reader's `place`); git then starts in the folder. Resolving the `gitdir:` of a `.git` file (`pointed`) or an
   // entry's `commondir` (`linked`) against its base alone verifies a linked worktree of `inner`, and git starts in D13
-  // or D14.
+  // or D14. Rows Q1 to Q3: a drive with no separator after it, which git reads against its own working folder; git's
+  // answer, looking no higher than the folder whose decision covers the row's, is `other`. Mutation: let `GitPointer.place` accept such a pointer and
+  // resolve it against its base, as before; git then starts in Q1 to Q3, and in their untrusted rows above it reads
+  // `other`'s config.
   for (const row of controlled.filter((item) => item.control === "spelling")) {
     it.live(`${row.id} control: ${row.name}, with the folder it leads to trusted too, is refused; git takes it`, () =>
       Effect.gen(function* () {
@@ -138,7 +141,9 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
         const answer = yield* statusOf(built, [...built.trusted, built.outside!], false)
 
         refused(built, answer)
-        expect(yield* Effect.promise(() => shared(built.directory))).toBe(path.join(built.outside!, ".git"))
+        expect(yield* Effect.promise(() => shared(built.directory, built.trusted[0]))).toBe(
+          path.join(built.outside!, ".git"),
+        )
       }),
     )
   }

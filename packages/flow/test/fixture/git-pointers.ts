@@ -485,6 +485,79 @@ export const rows: readonly Row[] = [
     control: "spelling",
     build: (root) => rooted(root, bare(root), entered),
   },
+  // Rows Q1 to Q3: a pointer written as a drive with no separator after it (`C:..\other\.git`). Git for Windows takes it
+  // for an absolute path, adds no base, and Windows reads it against git's own working folder on that drive, which is the
+  // folder git starts in, never against the `.git` file's folder or the git directory. Each row puts a repository inside
+  // the trusted folder where a reader that resolved the text against its base would land, so that such a reader started
+  // git, and `other`, a repository nobody trusted, where git lands: git read `other`'s config, includes and all (class 3,
+  // class 4). Orbit cannot tell which working folder git reads it against, so the spelling alone refuses each row: its
+  // control trusts `other` too, and no git starts, while git itself, started in the folder, takes `other`.
+  {
+    // The folder is `repo\sub`, below `repo`, its project (as in rows S1 to S8): a `.git` directory whose `commondir`
+    // Orbit does not follow is no repository to it, so the server names `repo` the project, and the walk from the folder
+    // stops at that `.git` and judges it. Git, started in `sub`, reads the text two folders above `sub`, in `root`;
+    // against the git directory it is `repo\other`.
+    id: "Q1",
+    name: "a folder below its project whose .git directory's commondir is written C:..\\..\\other\\.git",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) =>
+      nested(
+        root,
+        async (entry, other) => {
+          await repository(path.join(root, "repo", "other"))
+          await common(entry, `${letter(root)}..\\..\\other\\.git\n`, other)
+        },
+        true,
+      ),
+  },
+  {
+    // The entry that `git worktree add` makes in `work\other` for `work`, four folders below `root`: against the entry its
+    // `commondir` names `work\other\.git`, the repository that lists the entry, so a reader that resolved it there took
+    // the folder for that repository's linked worktree. Git, started in `work`, reads it four folders above `work`.
+    id: "Q2",
+    name: "a linked worktree entry whose commondir is written C:..\\..\\..\\..\\other\\.git",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: async (root) => {
+      const { other } = await pair(root)
+      const work = path.join(root, "a", "b", "c", "work")
+      await repository(path.join(work, "other"))
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      const entry = path.join(work, "other", ".git", "worktrees", "w")
+      await common(entry, `${letter(work)}..\\..\\..\\..\\other\\.git\n`, other)
+      await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
+      await fs.writeFile(path.join(work, ".git"), `gitdir: ${real(entry)}\n`)
+      return made(root, work, [work], other)
+    },
+  },
+  {
+    // The folder is `proj\sub`, below `proj`, its project, whose `.git` file holds the pointer: against `proj` it names
+    // `proj\inner`, a repository in the trusted folder; git, started in `sub`, reads it against `sub`, two folders above
+    // which `root` holds a folder named as `root` is, with `proj\inner` in it: `other`. The project's own `.git` is the
+    // one refused, so no git starts at all.
+    id: "Q3",
+    name: "a folder below its project whose .git file's gitdir: is written C:..\\..\\<root>\\proj\\inner\\.git",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: async (root) => {
+      const top = real(root)
+      const proj = path.join(top, "proj")
+      await repository(path.join(proj, "inner"))
+      const sub = path.join(proj, "sub")
+      await fs.mkdir(sub)
+      await Bun.write(path.join(sub, "a.txt"), "two\n")
+      const other = path.join(top, path.basename(top), "proj", "inner")
+      await repository(other)
+      await plant(root, other)
+      const text = `${letter(proj)}..\\..\\${path.basename(top)}\\proj\\inner\\.git`
+      await fs.writeFile(path.join(proj, ".git"), `gitdir: ${text}\n`)
+      return made(root, sub, [proj], other)
+    },
+  },
 ]
 
 /**
@@ -676,11 +749,11 @@ export async function used(sub: string, repo: string) {
   return result.exitCode === 0 ? real(result.stdout.toString().trim()) : undefined
 }
 
-/** Git's own answer for the common directory it uses in `directory`, looking no higher, or undefined for none. */
-export async function shared(directory: string) {
+/** Git's own answer for the common directory it uses in `directory`, looking no higher than `top`, or undefined for none. */
+export async function shared(directory: string, top = directory) {
   const result = await runProgram(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: directory,
-    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(directory) },
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(top) },
   })
   return result.exitCode === 0 ? real(result.stdout.toString().trim()) : undefined
 }
@@ -787,6 +860,9 @@ async function rooted(
 
 // The prefix of a pointer with `q` written as the drive's own letter.
 const lettered = (prefix: string) => (letter: string) => prefix.replace("q", letter)
+
+// The drive of `folder`'s real path, as a letter and a colon (`C:`).
+const letter = (folder: string) => real(folder).slice(0, 2)
 
 // The prefix that is the real path of `root` without its drive.
 const bare = (root: string) => () => real(root).slice(2).replaceAll("\\", "/")

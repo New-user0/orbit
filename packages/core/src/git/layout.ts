@@ -3,6 +3,7 @@ export * as GitLayout from "./layout.js"
 import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@orbit/util/fs-util"
+import { GitPointer } from "@orbit/util/git-pointer"
 import { LinkShare } from "@orbit/util/link-share"
 import { AbsolutePath } from "../schema.js"
 
@@ -104,7 +105,9 @@ export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Inte
  * break at its end. None when a pointer names a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is
  * never opened, or a place that is not there or cannot be read, and none when the `objects` or `refs` that git looks for
  * there is a link that leads to a share or nowhere (class 4, class 6), and none when a pointer is a rooted path with
- * no drive while `start`, the folder git starts in as it is spelled there, is not on the drive of its real path.
+ * no drive while `start`, the folder git starts in as it is spelled there, is not on the drive of its real path, or a
+ * drive with no separator after it (`C:..\x`), which git reads against its own working folder and not against the
+ * pointer's folder (class 3).
  */
 export const leads = Effect.fn("GitLayout.leads")(function* (
   fs: FSUtil.Interface,
@@ -347,17 +350,9 @@ type Files = ReturnType<typeof reader>
 // too large or unreadable answers as not there, never as a failure (class 7). `start` is the folder git starts in.
 function reader(fs: FSUtil.Interface, start: string) {
   const drive = path.parse(path.resolve(FSUtil.windowsPath(start))).root
-  // The place that the text of a pointer names, resolved against `base` as git resolves it: git for Windows reads
-  // `/c/x`, `/mnt/c/x` and `/cygdrive/c/x` as folders `c`, `mnt` and `cygdrive` on the drive it works on, never as
-  // `C:/x`. That drive is the one of the folder git starts in, and git starts both in the folder as it is spelled and
-  // in its real path, which a `subst` drive puts on another drive: a rooted path with no drive then names two places,
-  // and is refused, the stricter answer. A share or a device spelling is refused as written (class 3, class 6).
-  const place = (base: string, named: string | undefined) => {
-    if (named === undefined || LinkShare.isShare(named)) return undefined
-    const target = path.resolve(base, named)
-    if (path.isAbsolute(named) && !same(target, path.resolve(drive, named))) return undefined
-    return target
-  }
+  // The place that the text of a pointer names, resolved against `base` as git resolves it, by the one reading that flow
+  // shares (`GitPointer.place`), on the drive of the folder git starts in.
+  const place = (base: string, named: string | undefined) => GitPointer.place(base, named, drive)
   // The links on the way to each name are read once for every question of one call.
   const reads: LinkShare.Reads = new Map()
   const stat = Effect.fnUntraced(function* (file: string) {
