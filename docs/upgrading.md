@@ -5216,7 +5216,10 @@ model no longer resolves (its provider or model was removed from your config aft
 model-unavailable error. It now goes on with the session's own model, and the server logs one warning for the turn,
 naming the session and the notice's message ID but no model (`session-runner.test.ts`, "a fallback that no longer
 resolves returns to the session's model (...)" and "a fallback that no longer resolves is logged once however many steps
-follow").
+follow"). A subagent that the `Agent` tool or a `Workflow` script starts after that, and that names no model of its own,
+runs on the session's model as well instead of failing on the lost fallback; each such start logs one warning naming the
+session and the calling message but no model (`session-runner.test.ts`, "a child started in a switched turn inherits the
+fallback (..., a switched turn whose fallback stopped resolving before the call)").
 
 **Affects:** people who change their providers or models while a session that switched to a fallback is running.
 
