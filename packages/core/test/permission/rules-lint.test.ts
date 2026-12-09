@@ -41,18 +41,18 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a leading #", action: "Read", pattern: "#secret", says: "\\#" },
   // Mutation: keep the backslashes after the drive in the suggestion.
   { problem: "a drive path with a backslash", action: "Read", pattern: "C:\\keys\\secret", says: "//c/keys/secret" },
-  { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c/" },
+  { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c//secret" },
   // Mutation: read only an upper-case drive letter; this row then has no problem.
-  { problem: "a drive path with a lower-case letter", action: "Read", pattern: "c:/secret", says: "//c/secret" },
+  { problem: "a drive path with a lower-case letter", action: "Read", pattern: "c:/secret", says: "//c//secret" },
   // Coordinator decision of 9 Dec (after review round 4): a drive after an anchor or a `!` matches nothing on Windows
   // either, so it is reported with the `//c/` spelling, keeping the `!`. Mutation: look for the drive at the start of the
   // pattern only (round 3); these rows then have no problem.
   { problem: "a drive path after //", action: "Read", pattern: "//C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
   { problem: "a drive path after /", action: "Read", pattern: "/C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
-  { problem: "a lower-case drive path after //", action: "Edit", pattern: "//c:/x", says: "//c/x" },
+  { problem: "a lower-case drive path after //", action: "Edit", pattern: "//c:/x", says: "//c//x" },
   { problem: "a drive path after !", action: "Read", pattern: "!C:/Users/me/secret", says: "!//c/Users/me/secret" },
-  { problem: "a drive path after !//", action: "Read", pattern: "!//C:\\x", says: "!//c/x" },
-  { problem: "a drive path after ./", action: "Read", pattern: "./C:/x", says: "//c/x" },
+  { problem: "a drive path after !//", action: "Read", pattern: "!//C:\\x", says: "!//c//x" },
+  { problem: "a drive path after ./", action: "Read", pattern: "./C:/x", says: "//c//x" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
   // The library writes `[\.-\+]` for it, which the engine refuses; before `Gitignore` caught that, the check of every
   // Read in the runner row below threw. Mutation: drop the `unreadable` check; these two rows then have no problem.
@@ -162,5 +162,29 @@ describe("PathRules.lint: what a rule over the budget does instead", () => {
     test(`${effect} ${pattern}`, () => {
       const problems = PathRules.lint(native("Read", pattern, effect, fromDocument("user", document)))
       expect(problems.map((problem) => [problem.kind, problem.message.endsWith(says)])).toEqual([["budget", true]])
+    })
+})
+
+// Coordinator decision of 9 Dec (after review round 5, class 8): what the report of a drive path says to write matches
+// the place the person wrote and what is below it, and not the same name deeper on the drive. On Windows `//c/<rest>`
+// names `<rest>` at any depth of the drive when it is one part, so one part is written after `//c//`, as `exact` writes a
+// place at the top of a drive; a longer rest is anchored already. Mutation: write `//c/<name>` for one part (round 4's
+// advice); the one-part rows then match `C:\Users\x\<name>`.
+describe("PathRules.lint: the spelling a drive path's report gives covers only the place written", () => {
+  const drives = bad.filter((row) => row.problem.startsWith("a drive path") || row.problem.includes("drive path after"))
+  for (const row of drives)
+    test.skipIf(process.platform !== "win32")(`${row.pattern}`, () => {
+      const message = PathRules.lint(entry(row.action, row.pattern))[0]!.message
+      const advised = message.slice(message.indexOf("write ") + "write ".length).replace(/^!/, "")
+      // The place the pattern wrote: the drive and what follows it, without a trailing `/**`.
+      const place = row.pattern.replace(/^!?(?:\/\/?|\.\/)?/, "").replace(/\/\*\*$/, "")
+      const rest = place.slice(3).replaceAll("\\", "/")
+      const rule = native(row.action, advised, "deny", fromDocument("user", document))
+      expect({
+        place: PathRules.matches(rule, place),
+        below: PathRules.matches(rule, path.join(place, "f.txt")),
+        deeper: PathRules.matches(rule, path.join("C:\\Users\\x", rest)),
+        deeperBelow: PathRules.matches(rule, path.join("C:\\Users\\x", rest, "f.txt")),
+      }).toEqual({ place: true, below: true, deeper: false, deeperBelow: false })
     })
 })

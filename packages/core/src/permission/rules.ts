@@ -392,12 +392,7 @@ export function lint(rule: Permission.Rule): Problem[] {
       ? [{ kind: "comment" as const, message: "a leading `#` makes the pattern a comment; write `\\#` for the name" }]
       : []),
     ...(drive !== null
-      ? [
-          {
-            kind: "drive" as const,
-            message: `a drive path matches nothing; write ${drive[1]}//${drive[2]!.toLowerCase()}/${pattern.slice(drive[0].length).replaceAll("\\", "/")}`,
-          },
-        ]
+      ? [{ kind: "drive" as const, message: `a drive path matches nothing; write ${driveSpelling(drive, pattern)}` }]
       : // What is left once each escape is taken out: a backslash there separates folders, which the matcher reads as an escape.
         pattern.replace(/\\[\\#!*?[\] ]/g, "").includes("\\")
         ? [{ kind: "backslash" as const, message: "a backslash escapes the next character; write `/` between folders" }]
@@ -426,6 +421,14 @@ function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {
     return negative ? "so it takes back every path the allows before it match" : "so this allow is not applied"
   if (negative) return "so it takes nothing back"
   return `so it asks for every ${action} path${rule.effect === "deny" ? " instead of denying" : ""}, unless the rules before it deny`
+}
+
+// The `//c/` spelling of a drive path: what follows the drive is a pattern from the drive's root, and one part alone there
+// is a name at any depth of the drive, so it is written after `//c//`, as `exact` writes a place at the top of a drive.
+function driveSpelling(drive: RegExpExecArray, pattern: string) {
+  const rest = pattern.slice(drive[0].length).replaceAll("\\", "/")
+  const root = `${drive[1]}//${drive[2]!.toLowerCase()}/`
+  return rest !== "" && !rest.replace(/\/$/, "").includes("/") ? `${root}/${rest}` : `${root}${rest}`
 }
 
 // Whether the pattern's `*`s sit only where a path pattern does not take one, as the reference decides it on the text as
