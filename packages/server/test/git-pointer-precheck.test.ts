@@ -84,7 +84,7 @@ const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logge
   })
 
 /**
- * No git started in the row's folder. A folder below its project (S1 to S8, D5 to D7): the project's own question runs
+ * No git started in the row's folder. A folder below its project (S1 to S9, D5 to D7): the project's own question runs
  * git in `repo`, and none starts in the folder, under any spelling of it (a `subst` drive's or its real path). Any
  * other row starts no git at all.
  */

@@ -381,7 +381,12 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
     `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
     which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
-    or to nowhere). Core and flow read the text of every `gitdir:`, `commondir` and worktree entry `gitdir` with one
+    or to nowhere; a `.git` link, or the place a `gitdir:` names through a folder link, that leads to a share is refused
+    before it is opened, even where what it led to would be refused all the same: rows S9 and T8 "a .git file whose gitdir:
+    names a place through a folder link to a share that answers" reach a named pipe of the test through this computer's
+    `pipe` share, which counts every open, through `GET /api/vcs/status`, `orb flow run` and `orb flow clean`; mutation:
+    flow's `pointer` follows the link, or `follow` the named place, with `realpathSync.native` alone, or core's
+    `GitLayout.leads` follows the link with `realPath` alone). Core and flow read the text of every `gitdir:`, `commondir` and worktree entry `gitdir` with one
     function, `GitPointer.place` (`packages/util/src/git-pointer.ts`), which takes a closed list of shapes and answers
     "cannot tell" for every other, which the precheck refuses without starting git (class 3, class 4). It takes an
     absolute path with a drive letter and a separator on Windows (a `/` path elsewhere), and a relative path that may

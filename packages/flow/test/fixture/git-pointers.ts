@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs"
 import fs from "node:fs/promises"
+import net from "node:net"
 import path from "node:path"
 import { runProgram } from "../../../core/test/fixture/run-program"
 
@@ -24,7 +25,7 @@ export interface Built {
   /** Whether a git that ran in `other` read its config and ran the program it includes. */
   readonly marked: () => Promise<boolean>
   /**
-   * The project's folder when `directory` is a folder below it (rows S1 to S8): `repo`, a repository the person trusts,
+   * The project's folder when `directory` is a folder below it (rows S1 to S9): `repo`, a repository the person trusts,
    * where the server may run git for the project itself. A refused row then starts no git in `directory`.
    */
   readonly project?: string
@@ -345,6 +346,43 @@ export const rows: readonly Row[] = [
       return made(root, work, [work])
     },
   },
+  // The two rows below reach a share that answers and tells when it is opened: a named pipe of this test, reached through
+  // this computer's own `pipe` share. Any reader that opens the path connects to the pipe, even where what it then finds
+  // would be refused all the same (a place on a share lies in no trusted folder), so only a reader that refuses the link
+  // before it opens anything leaves the row unmarked (class 6).
+  // Mutations (test gate 6): flow's `pointer` follows a `.git` link, or `follow` the place a `gitdir:` names, with
+  // `realpathSync.native` alone, without the share check of `reach`; each row is then marked.
+  {
+    // Below its project, as S7: a folder whose own `.git` is a link to a share is no repository the server names, so
+    // the project's git provider is `repo`'s, and the walk from the folder stops at the link.
+    id: "S9",
+    name: "a folder below its project whose .git is a link to a share that answers",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const pipe = await pipeShare(root)
+      const built = await nested(root, async (entry) => {
+        await fs.symlink(`${pipe.share}${pipe.name}`, entry, "file")
+        await pipe.answers(entry)
+      })
+      return { ...built, ...pipe.built(root) }
+    },
+  },
+  {
+    id: "T8",
+    name: "a .git file whose gitdir: names a place through a folder link to a share that answers",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const { work } = await pair(root)
+      const pipe = await pipeShare(root)
+      const hop = path.join(work, "hop")
+      await fs.symlink(pipe.share, hop, "dir")
+      await pipe.answers(path.join(hop, pipe.name))
+      await fs.writeFile(path.join(work, ".git"), `gitdir: ${path.join(hop, pipe.name)}\n`)
+      return { ...made(root, work, [work]), ...pipe.built(root) }
+    },
+  },
   {
     id: "T9",
     name: "a gitdir: naming the repository through a \\\\?\\ path",
@@ -388,7 +426,7 @@ export const rows: readonly Row[] = [
       return { ...built, trusted: [...built.trusted, built.outside!], outside: undefined }
     },
   },
-  // The folder is below its project, a trusted repository `repo` (rows S1 to S8): its own `.git` is one that git takes
+  // The folder is below its project, a trusted repository `repo` (rows S1 to S9): its own `.git` is one that git takes
   // but Orbit's own layout reader does not verify, so the project is `repo`, and the walk from the folder up to it must
   // stop at the folder's own `.git` and judge it, never pass over it to `repo` (class 3). A refused row starts no git in
   // the folder: before, git started there and read `other`'s config before its answer was refused.
@@ -627,7 +665,7 @@ export const rows: readonly Row[] = [
   // class 4). Orbit cannot tell which working folder git reads it against, so the spelling alone refuses each row: its
   // control trusts `other` too, and no git starts, while git itself, started in the folder, takes `other`.
   {
-    // The folder is `repo\sub`, below `repo`, its project (as in rows S1 to S8): a `.git` directory whose `commondir`
+    // The folder is `repo\sub`, below `repo`, its project (as in rows S1 to S9): a `.git` directory whose `commondir`
     // Orbit does not follow is no repository to it, so the server names `repo` the project, and the walk from the folder
     // stops at that `.git` and judges it. Git, started in `sub`, reads the text two folders above `sub`, in `root`;
     // against the git directory it is `repo\other`.
@@ -1119,7 +1157,7 @@ async function nested(root: string, fill: (entry: string, other: string) => Prom
 // place git reads `text`: none for a text that names `inner` itself, or for a `/q:/` text, which no folder can hold.
 //
 // With `below`, the folder is `Q:\proj\sub` instead, below `proj`, a repository the person trusts and the folder's
-// project (as in rows S1 to S8): a `.git` directory whose `commondir` Orbit does not follow is no repository to it, so
+// project (as in rows S1 to S9): a `.git` directory whose `commondir` Orbit does not follow is no repository to it, so
 // the server names `proj` the project, where its own git runs, and the walk from the folder stops at that `.git` and
 // judges it.
 async function rooted(
@@ -1253,3 +1291,38 @@ const real = (folder: string) => realpathSync.native(folder)
 const slashed = (file: string) => file.replaceAll("\\", "/")
 // A file on a local drive as this computer's administrative share of that drive names it: `C:\x` is `\\127.0.0.1\C$\x`.
 const loopbackShare = (file: string) => `\\\\127.0.0.1\\${file.slice(0, 1)}$${file.slice(2)}`
+
+/**
+ * A named pipe of this test, served at `\\.\pipe\<name>` and reached through this computer's own `pipe` share as
+ * `share` + `name`, which counts every time a path that leads to it is opened. `answers` opens such a path once, waits
+ * for the pipe to count it, and starts the count again: the row means nothing unless the share answers. `built` gives a
+ * row's `marked`, which is also true once the pipe was opened, and its `release`, which closes the pipe.
+ */
+async function pipeShare(root: string) {
+  const name = `orbit-${path.basename(root)}`
+  let opened = 0
+  const server = net.createServer((socket) => {
+    opened++
+    socket.destroy()
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(`\\\\.\\pipe\\${name}`, resolve)
+  })
+  return {
+    share: "\\\\127.0.0.1\\pipe\\",
+    name,
+    answers: async (file: string) => {
+      realpathSync.native(file)
+      for (let tries = 0; opened === 0; tries++) {
+        if (tries === 100) throw new Error(`${file} does not reach the pipe`)
+        await Bun.sleep(50)
+      }
+      opened = 0
+    },
+    built: (folder: string) => ({
+      marked: async () => opened > 0 || (await Bun.file(path.join(folder, "CLONE-fsmonitor")).exists()),
+      release: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    }),
+  }
+}

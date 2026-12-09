@@ -14,7 +14,7 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 // git and the command's are both in git's trace (`GIT_TRACE2`, which every git process the command starts inherits): a
 // refused row starts no `rev-parse` at all, and a listed one uses the repository. Where a place of the repository lies in a
 // second trusted folder (T7, T11, S3), flow cannot ask that folder's trust and refuses, the stricter answer (class 3). A
-// workflow that calls no model is run from the trusted folder itself. In rows S1 to S8 the folder lies below its project,
+// workflow that calls no model is run from the trusted folder itself. In rows S1 to S9 the folder lies below its project,
 // a trusted repository where the server's own git runs, so a refused row there opens no repository whose work tree is
 // the folder, and the run says that it does not use git.
 //
@@ -93,7 +93,7 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
 
         expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
         if (row.expected === "refused") {
-          // A folder below its project (S1 to S8): the server's own question runs git in `repo`, and no git opens a
+          // A folder below its project (S1 to S9): the server's own question runs git in `repo`, and no git opens a
           // repository whose work tree is the folder. Any other row starts no git at all.
           if (built.project === undefined) expect(revParse(result.git)).toEqual([])
           expect(
