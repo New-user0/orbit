@@ -94,6 +94,7 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const trust = yield* ProjectTrust.Service
     const store = yield* SessionStore.Service
+    const global = yield* Global.Service
     const worktree = path.resolve(location.project.directory)
     // The project's folders as the disk has them, as FileAccess reads them: a place in one is never asked about, so an
     // entry there adds nothing.
@@ -111,7 +112,7 @@ const layer = Layer.effect(
     // session folder or the home folder, is checked before anything reads the disk (`unplaceable`), and where it really
     // is after. Undefined when it is in the session folder or the project's worktree.
     const inspect = Effect.fnUntraced(function* (entry: string, source: Directory["source"]) {
-      const folder = FSUtil.resolveNamed(location.directory, entry, Global.Path.home)
+      const folder = FSUtil.resolveNamed(location.directory, entry, global.home)
       if (folder === undefined)
         return yield* refuse(entry, "relative", "its name holds a null byte or is relative to another drive", { entry })
       const named = unplaceable(entry) ?? unplaceable(folder)
@@ -246,7 +247,7 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Config.node, Location.node, FSUtil.node, ProjectTrust.node, SessionStore.node],
+  deps: [Bus.node, Config.node, Location.node, FSUtil.node, Global.node, ProjectTrust.node, SessionStore.node],
 })
 
 // An entry that is not a working directory: the typed error `set` fails with, and the log line a config entry is
