@@ -84,4 +84,12 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
       ],
     })
   }, 90_000)
+
+  // A list's `!` rules are read once per list, not once for each rule that matches. With 2,500 denies and 2,500 `!` denies
+  // that each take one back, the list holds more patterns than the table of compiled patterns keeps. The row took 150 to
+  // 190 ms on Windows. Mutation: read the `!` rules again for each rule that matches (`??=` as `=` in `PathRules.list`);
+  // each read then compiles the patterns the table let go, and the row took over 4 minutes at 3,000 and 3,000.
+  test("a list of 2,500 rules and 2,500 ! rules, each match taken back, finishes inside the Worker deadline", async () => {
+    expect(await run("list-deadline.ts")).toEqual({ type: "done", rules: 5_000, found: null })
+  }, 90_000)
 })
