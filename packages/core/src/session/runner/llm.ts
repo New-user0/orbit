@@ -235,11 +235,14 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     const selected = yield* context.select(sessionID)
-                    // At a boundary of a turn that goes on, the compaction runs on the model the turn is on, its
-                    // fallback included; once the turn has ended, on the Session's, as the next turn will.
+                    // A compaction that joins the turn as a steer would runs on the model the turn is on, its fallback
+                    // included: one at a boundary of a turn that goes on, and a steered one delivered after the turn's
+                    // last response, before the idle marker, where a steer behind it joins that turn too. A queued one
+                    // delivered after the turn's last response begins the next turn, so it runs on the Session's model,
+                    // as that turn will; after an idle marker the turn holds no fallback.
                     const model = yield* onTurnModel(
                       selected.session,
-                      continuing ? yield* SessionTurn.current(db, sessionID) : undefined,
+                      continuing || pending.delivery === "steer" ? yield* SessionTurn.current(db, sessionID) : undefined,
                       context.resolveModel,
                     )
                     // Preview updates without admitting them after the already-delivered compaction marker.
@@ -547,7 +550,8 @@ const layer = Layer.effect(
         current: SessionTurn.Current,
       ) {
         overloads = outcome.overloaded ? overloads + 1 : 0
-        if (overloads < FALLBACK_AFTER_OVERLOADS || current.fallback) return false
+        // A subagent has no fallback of its own: it keeps retrying the model it runs on, which its parent's turn chose.
+        if (overloads < FALLBACK_AFTER_OVERLOADS || current.fallback || loaded.session.parentID) return false
         const fallback = yield* context.resolveFallback(loaded.session, current.options?.fallbackModel)
         if (!fallback) return false
         yield* bus.publish(SessionEvent.Synthetic, {

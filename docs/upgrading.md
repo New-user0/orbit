@@ -5236,14 +5236,31 @@ recorded as tool.input-json and never executed or asked").
 Once three overloads in a row move a turn to its fallback model, the subagents that turn starts and the compactions
 run at its step boundaries now use the fallback too. Before, they went back to the session's own model, the one that
 was overloaded. This covers the `Agent` tool and the agents of a `Workflow` script whose agent names no model of its
-own; an explicit `model` on the call or the agent's configured model still wins, and a child gets no fallback of its
-own. A compaction you ask for while the turn is still going on runs on the fallback; one that runs after the turn's last
-response, or after the session went idle, runs on the session's model, as the next turn will. A turn that a restart
-interrupted after its switch goes on, and starts its subagents, on the fallback as well (`session-runner.test.ts`, "a
-child started in a switched turn inherits the fallback (...)", "compaction in a switched turn uses the fallback (...)"
-and "a switched turn cut off by a restart continues on the fallback, and a child it starts inherits it (...)").
+own; an explicit `model` on the call or the agent's configured model still wins.
 
-**Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start subagents or compact.
+A subagent that the `Agent` tool continues by its `sessionID` takes its model again the same way, from the turn that
+continues it: a child started on the fallback goes back to the session's model in a later turn that did not switch,
+including when the fallback has since been removed from your config, and a child started earlier on the session's model
+runs on the fallback when a switched turn continues it. A child whose agent names a model keeps that model, and an
+explicit `model` on the continuing call still wins (`session-runner.test.ts`, "a child continued by its sessionID
+inherits the parent's turn model again (...)"). A child that moves to an agent with no model of its own keeps the model
+its previous agent gave it (`tool-subagent.test.ts`, "rejects unrelated children and switches agents on continuation"). A
+child gets no fallback of its own: a subagent that hits three overloads in a row keeps
+retrying its own model, even when config sets `fallback_model` (`session-runner.test.ts`, "a subagent gets no fallback
+of its own (...)").
+
+A compaction that joins the switched turn runs on the fallback: one you ask for while the turn is still going on, one
+queued that runs where a moved turn goes on, and a steered one delivered after the turn's last response but before the
+session goes idle, where a message you steer in behind it joins that turn and runs on the fallback too. A queued
+compaction delivered after the turn's last response, or any compaction after the session went idle, runs on the
+session's model, as the next turn will. A turn that a restart interrupted after its switch goes on, starts its
+subagents and compacts on the fallback as well (`session-runner.test.ts`, "a child started in a switched turn inherits
+the fallback (...)", "compaction in a switched turn uses the fallback (...)", "a switched turn cut off by a restart
+continues on the fallback, and a child it starts inherits it (...)" and "a switched turn cut off by a restart compacts
+on the fallback at its first boundary (...)").
+
+**Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start or continue subagents or
+compact, and anyone with `fallback_model` in config whose subagents get overloaded.
 
 **What to do:** Nothing.
 
@@ -5257,7 +5274,10 @@ resolves returns to the session's model (...)" and "a fallback that no longer re
 follow"). A subagent that the `Agent` tool or a `Workflow` script starts after that, and that names no model of its own,
 runs on the session's model as well instead of failing on the lost fallback; each such start logs one warning naming the
 session and the calling message but no model (`session-runner.test.ts`, "a child started in a switched turn inherits the
-fallback (..., a switched turn whose fallback stopped resolving before the call)").
+fallback (..., a switched turn whose fallback stopped resolving before the call)"). A subagent started on a fallback
+that has since been removed goes back to the session's model when a later turn continues it, instead of failing
+(`session-runner.test.ts`, "a child continued by its sessionID inherits the parent's turn model again (started in a
+switched turn, continued in a later turn that did not switch after its fallback was removed)").
 
 **Affects:** people who change their providers or models while a session that switched to a fallback is running.
 

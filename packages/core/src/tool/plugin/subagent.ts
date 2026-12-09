@@ -180,7 +180,7 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
       (yield* runnerModels.resolve({ ...parent, model: fallback }, models.available).pipe(
         Effect.as(true),
         Effect.catch(() =>
-          Effect.logWarning("the turn's fallback model no longer resolves, so a new subagent runs on the session's").pipe(
+          Effect.logWarning("the turn's fallback model no longer resolves, so a subagent runs on the session's").pipe(
             Effect.annotateLogs({ sessionID: parent.id, messageID: context.messageID }),
             Effect.as(false),
           ),
@@ -188,10 +188,28 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
       ))
         ? fallback
         : parent.model
-    return { agent, inherited }
+    return { parent, agent, inherited }
   })
 
-  return { resolveModel, admit }
+  /**
+   * The model a continued child that inherits moves to: `inherited`, the model the parent's turn is on, as for a new
+   * child. A parent that names no model runs on the Location's default, which a child can only be given by its ref, so a
+   * child on another model moves to the ref the default resolves to. Undefined leaves the child where it is: it follows
+   * the default already, or the default does not resolve, which fails the parent's own turn as well.
+   */
+  const inheritedBy = Effect.fn("SubagentTool.inheritedBy")(function* (
+    parent: SessionSchema.Info,
+    child: SessionSchema.Info,
+    inherited: Model.Ref | undefined,
+  ) {
+    if (inherited !== undefined || child.model === undefined) return inherited
+    return yield* runnerModels.resolve(parent, models.available).pipe(
+      Effect.map((resolved) => resolved.ref),
+      Effect.orElseSucceed(() => undefined),
+    )
+  })
+
+  return { resolveModel, admit, inheritedBy }
 })
 
 export const Plugin = {
@@ -215,7 +233,7 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const { agent, inherited } = yield* spawn.admit(context, input.agent)
+              const { parent, agent, inherited } = yield* spawn.admit(context, input.agent)
 
               const existing =
                 input.sessionID === undefined
@@ -235,9 +253,18 @@ export const Plugin = {
               const override = input.model === undefined ? undefined : yield* spawn.resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
+              // A child whose agent names no model inherits again at each continuation, as a new child would: it runs
+              // on the model the parent's turn is on now, so a fallback it was started on lasts only for the turn that
+              // switched. A child that moves to such an agent keeps the model its previous agent gave it.
               if (existing !== undefined) {
                 const switched = existing.agent !== agent.id
-                const model = override ?? (switched ? agent.model : undefined)
+                const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
+                const model =
+                  override ??
+                  (switched ? agent.model : undefined) ??
+                  (agent.model === undefined && given === undefined
+                    ? yield* spawn.inheritedBy(parent, existing, inherited)
+                    : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
                   model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),

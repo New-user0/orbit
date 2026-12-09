@@ -305,6 +305,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     modelCosts: new Map<string, Model.Info["cost"]>(),
     // What the catalog lists for the session model; unset lists nothing.
     modelInfo: undefined as Model.Info | undefined,
+    // The models the catalog offers, which a subagent's explicit model must be one of.
+    availableModels: [] as Model.Info[],
     compaction,
     modelResolveHook: resolvesModel,
     // Runs when a model of this ID resolves, after `modelResolveHook`: a model its provider removed fails here.
@@ -704,7 +706,7 @@ const makeLayer = (persist: boolean, real = false) =>
     const promptModels = Layer.mock(Model.Service, {
       get: () => Effect.sync(() => state.modelInfo),
       all: () => Effect.succeed([]),
-      available: () => Effect.succeed([]),
+      available: () => Effect.sync(() => state.availableModels),
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
@@ -16207,7 +16209,7 @@ describe("clients-ux-26 part 2", () => {
       expected: unreasonedModel,
     },
   ] as const
-  const subagentWarnings = () => part2Warnings.filter((warning) => warning.includes("a new subagent"))
+  const subagentWarnings = () => part2Warnings.filter((warning) => warning.includes("so a subagent runs"))
   for (const spawner of spawners)
     for (const turn of turns)
       scenarioOn(warnedIt)(
@@ -16261,6 +16263,136 @@ describe("clients-ux-26 part 2", () => {
           expect(children.map((child) => child.model?.id)).toEqual([undefined])
         },
       )
+
+  // FU-M2-087 (D8, D9): a child the Agent tool continues by its sessionID inherits again, as a new child does, so it runs
+  // on the model the parent's turn is on now. A child started in a switched turn is stored on the fallback, and a later
+  // turn that did not switch continues it on the Session's model, also once the fallback no longer resolves; a child
+  // started on the Session's model and continued inside a switched turn takes the fallback. Controls: a child of an agent
+  // that names its own model keeps it, an explicit model on the continuing call wins, and a child started and continued
+  // in turns that did not switch is never given a model of its own.
+  const continuedCells = [
+    {
+      name: "started in a switched turn, continued in a later turn that did not switch",
+      switched: [true, false],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [replacementModel, model],
+      stored: "fake-model",
+    },
+    {
+      name: "started in a switched turn, continued in a later turn that did not switch after its fallback was removed",
+      switched: [true, false],
+      lost: true,
+      own: undefined,
+      override: undefined,
+      expected: [replacementModel, model],
+      stored: "fake-model",
+    },
+    {
+      name: "started in a turn that did not switch, continued in a switched turn",
+      switched: [false, true],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [model, replacementModel],
+      stored: "replacement",
+    },
+    {
+      name: "started and continued in turns that did not switch (control)",
+      switched: [false, false],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [model, model],
+      stored: undefined,
+    },
+    {
+      name: "an agent that names its own model, started in a switched turn (control)",
+      switched: [true, false],
+      lost: false,
+      own: ownRef,
+      override: undefined,
+      expected: [unreasonedModel, unreasonedModel],
+      stored: "fake-model",
+    },
+    {
+      name: "an explicit model on the call that continues it in a switched turn (control)",
+      switched: [false, true],
+      lost: false,
+      own: undefined,
+      override: "fake/fake-model#none",
+      expected: [model, unreasonedModel],
+      stored: "fake-model",
+    },
+  ] as const
+  for (const cell of continuedCells)
+    scenario(`a child continued by its sessionID inherits the parent's turn model again (${cell.name})`, function* (s) {
+      yield* registerSubagentTools
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("general"), (agent) => {
+          agent.mode = "subagent"
+          if (cell.own) agent.model = cell.own
+        }),
+      )
+      s.availableModels = [
+        Model.Info.make({
+          ...Model.Info.default(Provider.ID.make("fake"), ID.make("fake-model")),
+          variants: [{ id: Model.VariantID.make("none") }],
+        }),
+      ]
+      const children = s.db
+        .select({ id: SessionTable.id, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.parent_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+
+      yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+      if (cell.switched[0]) yield* s.llm.push(...overloads())
+      yield* s.llm.push(
+        spawners[0].call(),
+        TestLLM.text("Child done", "continued-child-first"),
+        TestLLM.text("Parent done", "continued-parent-first"),
+      )
+      expect(limitOf(yield* resumeThroughRetries(s))).toBeUndefined()
+      // The terminal the real execution records when the busy period ends, which writes the idle marker: the next prompt
+      // begins a turn of its own.
+      const store = yield* SessionStore.Service
+      yield* s.bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit: () => store.release(sessionID) })
+      const [child] = yield* children
+      if (cell.lost)
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id }),
+          ),
+        )
+
+      yield* s.session.prompt({ sessionID, text: "Delegate again", turn: { fallbackModel: fallbackRef }, resume: false })
+      if (cell.switched[1]) yield* s.llm.push(...overloads())
+      yield* s.llm.push(
+        TestLLM.tool("call-agent-again", "Agent", {
+          agent: "general",
+          description: "Child task",
+          prompt: "Inspect the module again",
+          sessionID: child!.id,
+          ...(cell.override ? { model: cell.override } : {}),
+        }),
+        TestLLM.text("Child done again", "continued-child-second"),
+        TestLLM.text("Parent done again", "continued-parent-second"),
+      )
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(childRequests(s).map((request) => request.model)).toEqual([...cell.expected])
+      expect(s.requests.at(-1)?.model).toBe(cell.switched[1] ? replacementModel : model)
+      // One child, continued rather than started again, on the model it ran on last.
+      const stored = yield* children
+      expect(stored.map((row) => row.id)).toEqual([child!.id])
+      expect(stored[0]?.model?.id).toBe(cell.stored)
+    })
 
   // §2a "What part 2 inherits", through the restart start: the fallback notice is durable, so a switched turn that a
   // stopped process left mid-work (its fallback's response called a tool of Orbit's and its stream ended there) continues
@@ -16324,9 +16456,61 @@ describe("clients-ux-26 part 2", () => {
       },
     )
 
-  // FU-M2-033: a compaction handled at a boundary of a switched turn, automatic or a person's steered one, runs on the
-  // fallback, as the turn's requests do. A compaction after the turn ended (a queued one, delivered after the turn's
-  // last response, or one sent after its idle marker) runs on the Session's model, as the next turn will.
+  // §2a "What part 2 inherits" for compaction, through the restart start: a switched turn that a stopped process left
+  // mid-work, with a person's steered compaction pending at the restart, delivers the compaction at the recovered drain's
+  // first boundary and summarises on the fallback, then goes on, also on the fallback, with the restart notice on that
+  // continuation and not on the summary request. Control: an unswitched turn stopped the same way does both on the
+  // Session's model.
+  for (const switched of [true, false])
+    scenario(
+      `a switched turn cut off by a restart compacts on the fallback at its first boundary (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const primaryRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
+        if (switched)
+          yield* s.bus.publish(SessionEvent.Synthetic, {
+            sessionID,
+            text: "The previous model was overloaded, so this turn continues on a different model.",
+            description: "Switched from fake/fake-model to fake/replacement after repeated overloads",
+            metadata: { notice: "fallback", model: fallbackRef, previous: primaryRef },
+          })
+        const assistantMessageID = SessionMessage.ID.create()
+        const base = { sessionID, assistantMessageID }
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          ...base,
+          agent: Agent.ID.make("build"),
+          model: switched ? fallbackRef : primaryRef,
+          started: DateTime.toEpochMillis(yield* DateTime.now),
+        })
+        const id = `call-${assistantMessageID}`
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...base, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...base, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, { ...base, id, input: { text: "x" }, executed: false })
+        yield* s.bus.publish(SessionEvent.Step.Streamed, { ...base, finish: "tool-calls" })
+        // The person asked for a compaction while the stopped process ran the tool; it is still in the inbox.
+        yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: "steer" })
+        yield* s.llm.push(summary("recovered"), TestLLM.text("Parent done", "recovered-compaction-done"))
+        yield* claim(s, sessionID)
+        const started = yield* restartOf
+        yield* resumed(s, started.restart.resumeSuspendedSessions)
+        const execution = yield* SessionExecution.Service
+        yield* execution.awaitIdle(sessionID)
+
+        expect(limitOf(s.outcomes.get(sessionID)!)).toBeUndefined()
+        expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+        const on = switched ? replacementModel : model
+        expect(s.requests.map((request) => request.model)).toEqual([on, on])
+        const notice = "The server restarted while you were working"
+        expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(notice)
+        expect(JSON.stringify(s.requests[1]?.messages)).toContain(notice)
+      },
+    )
+
+  // FU-M2-033: a compaction that joins a switched turn runs on the fallback, as the turn's requests do: an automatic one,
+  // a person's steered one, a queued one delivered where a moved turn goes on, and a steered one delivered after the
+  // turn's last response, where a steer behind it joins the turn too. A compaction that begins the next turn (a queued
+  // one delivered after the turn's last response, or one sent after its idle marker) runs on the Session's model.
   scenario("compaction in a switched turn uses the fallback (a manual compaction steered into the turn)", function* (s) {
     yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
     yield* s.llm.push(
@@ -16346,6 +16530,49 @@ describe("clients-ux-26 part 2", () => {
     expect(limitOf(exit)).toBeUndefined()
     expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
     // Three overloads, the fallback's tool call, the summary request, and the turn going on after it.
+    expect(s.requests.map((request) => request.model)).toEqual([
+      model,
+      model,
+      model,
+      replacementModel,
+      replacementModel,
+      replacementModel,
+    ])
+  })
+
+  // A steered move ends the drain mid-turn, and the drain in the new folder goes on with the turn. Its entry boundary
+  // delivers queued controls too, so a queued compaction admitted with the move runs there, inside the turn that goes on,
+  // and on its fallback.
+  scenario("compaction in a switched turn uses the fallback (a queued compaction delivered where a moved turn goes on)", function* (s) {
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+    yield* s.llm.push(
+      ...overloads(),
+      TestLLM.tool("call-held", "held", { text: "moving" }),
+      summary("moved"),
+      TestLLM.text("Done", "after-moved-compaction"),
+    )
+    const hold = s.hold("moving")
+    const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+    yield* Deferred.await(hold.started)
+    yield* s.sessionInbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID,
+      item: {
+        type: "move",
+        payload: {
+          location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+          projectID: Project.ID.global,
+        },
+        delivery: "steer",
+      },
+    })
+    yield* s.session.compact({ sessionID, delivery: "queue" })
+    yield* Deferred.succeed(hold.release, undefined)
+    const exit = yield* Fiber.join(run)
+
+    expect(limitOf(exit)).toBeUndefined()
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+    // Three overloads, the fallback's tool call, the summary request after the move, and the turn going on after it.
     expect(s.requests.map((request) => request.model)).toEqual([
       model,
       model,
@@ -16391,7 +16618,8 @@ describe("clients-ux-26 part 2", () => {
 
       expect(limitOf(exit)).toBeUndefined()
       expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
-      // The turn's last response ended it, so the compaction the same drain delivers next runs on the Session's model.
+      // A queued compaction waits for the turn to end, so the one the same drain delivers after the turn's last response
+      // begins the next turn and runs on the Session's model, as that turn will.
       expect(s.requests.map((request) => request.model)).toEqual([
         model,
         model,
@@ -16400,6 +16628,48 @@ describe("clients-ux-26 part 2", () => {
         replacementModel,
         model,
       ])
+    },
+  )
+
+  // A steered compaction and a steer admitted while the turn's last response streams are delivered after that response,
+  // before the idle marker. The steer joins the finished turn (SessionTurn.current) and runs on its fallback, so the
+  // compaction in front of it runs on the fallback too, and the steer's request carries a summary its own model made.
+  scenario(
+    "compaction in a switched turn uses the fallback (a steered compaction delivered after the turn's last response, then a steer)",
+    function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* s.llm.push(
+        ...overloads(),
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+            Stream.drain,
+          ),
+          Stream.fromIterable(TestLLM.text("Done", "before-steered-compaction")),
+        ),
+        summary("after-last"),
+        TestLLM.text("Answered", "after-steered-compaction-steer"),
+      )
+      const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(streaming)
+      yield* s.session.compact({ sessionID })
+      yield* s.session.prompt({ sessionID, text: "One more thing", resume: false })
+      yield* Deferred.succeed(release, undefined)
+      const exit = yield* Fiber.join(run)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+      // Three overloads, the turn's last response, the summary request, and the steer's answer.
+      expect(s.requests.map((request) => request.model)).toEqual([
+        model,
+        model,
+        model,
+        replacementModel,
+        replacementModel,
+        replacementModel,
+      ])
+      expect(userTexts(s.requests.at(-1)!)).toContain("One more thing")
     },
   )
 
@@ -16529,6 +16799,36 @@ describe("clients-ux-26 part 2", () => {
         expect(cleared).toHaveLength(1)
         const on = switched ? replacementModel : model
         expect(s.requests.map((request) => request.model)).toEqual([...(switched ? [model, model, model] : []), on, on])
+      },
+    )
+
+  // D8: a subagent has no fallback of its own. A child Session under a config `fallback_model` that takes three overloads
+  // keeps retrying its own model and records no fallback notice. Control: the same config moves a top-level Session's turn
+  // to the fallback.
+  for (const child of [true, false])
+    scenario(
+      `a subagent gets no fallback of its own (${child ? "a subagent under a config fallback_model" : "a top-level Session, control"})`,
+      function* (s) {
+        yield* s.configControl!.setEntries([
+          new Document({
+            type: "document",
+            info: new Info({ fallback_model: { providerID: fallbackRef.providerID, model: fallbackRef.id } }),
+          }),
+        ])
+        if (child)
+          yield* s.db
+            .update(SessionTable)
+            .set({ parent_id: Session.ID.make("ses_runner_fallback_parent") })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+        yield* s.llm.push(...overloads(), TestLLM.text("Done", "child-own-model"))
+        const exit = yield* resumeThroughRetries(s)
+
+        expect(limitOf(exit)).toBeUndefined()
+        expect(s.requests.map((request) => request.model)).toEqual([model, model, model, child ? model : replacementModel])
+        expect(yield* fallbackNotices(s)).toHaveLength(child ? 0 : 1)
       },
     )
 
