@@ -163,6 +163,7 @@ test.each<[string, Shown, ReadonlyArray<Shown>]>([
   deliver({ type: "mode", view: view(mode, available) })
   const shown = button()
   expect(shown.textContent.startsWith(labels[mode][0])).toBe(true)
+  expect(shown.title).toBe(labels[mode][1])
   expect(shown.disabled).toBe(false)
   expect(has(shown, "danger")).toBe(mode === "bypass" || mode === "dont-ask")
 
@@ -171,6 +172,7 @@ test.each<[string, Shown, ReadonlyArray<Shown>]>([
   expect(listed.map(label)).toEqual([...available])
   expect(listed.map((node) => node.title)).toEqual(available.map((entry) => labels[entry][1]))
   expect(listed.filter((node) => has(node, "checked")).map(label)).toEqual([mode])
+  expect(listed.filter((node) => node.textContent.includes("✓")).map(label)).toEqual([mode])
   expect(listed.some((node) => node.textContent.includes(labels.bypass[0]))).toBe(available.includes("bypass"))
 
   posted.length = 0
@@ -183,10 +185,13 @@ test.each<[string, Shown, ReadonlyArray<Shown>]>([
 
 // T4's webview half, row 6: a server that cannot say the mode leaves the button disabled, with the reason as its tooltip.
 test("a server that cannot change modes disables the button", () => {
-  deliver({ type: "mode", view: view("default", ring) })
+  deliver({ type: "mode", view: view("bypass", ring) })
   const shown = button()
+  expect(has(shown, "danger")).toBe(true)
   deliver({ type: "mode", view: "unknown" })
   expect(shown.disabled).toBe(true)
+  // A mode the server no longer confirms is not drawn as on.
+  expect(has(shown, "danger")).toBe(false)
   expect(shown.title).toBe("This server cannot change permission modes")
   deliver({ type: "mode", view: view("default", ring) })
   expect(shown.disabled).toBe(false)
@@ -224,7 +229,8 @@ test.each([
   expect(lines.some((node) => has(node, "muted"))).toBe(true)
 })
 
-// The mode menu closes on a click anywhere else, and when the model menu opens; a click inside it leaves it open.
+// The mode menu closes on a click anywhere else, on a second click of its button, and when the model menu opens; a click
+// inside it leaves it open. Opening it closes the model menu.
 test("a click outside the mode menu closes it", () => {
   deliver({ type: "mode", view: view("default", ring) })
   const menu = () => all(body).find((node) => node.children.some((child) => has(child, "mode-option")))!
@@ -253,7 +259,15 @@ test("a click outside the mode menu closes it", () => {
   expect(menu().hidden).toBe(true)
 
   open()
+  click(button())
+  expect(menu().hidden).toBe(true)
+
+  open()
   const model = all(body).find((node) => node.tag === "button" && node.textContent.startsWith("Default model"))!
   click(model)
   expect(menu().hidden).toBe(true)
+  const models = all(body).find((node) => node.className === "menu" && node !== menu())!
+  expect(models.hidden).toBe(false)
+  click(button())
+  expect(models.hidden).toBe(true)
 })

@@ -694,43 +694,61 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
   other.controller.dispose()
 }, 90_000)
 
-// Class 13: a mode chosen before the first session that the server refuses at the create (here bypass, which the
-// organization turned off) costs that prompt: one error note with the server's sentence, no session and no prompt, and
-// the menu back on Ask first. The next prompt asks for no mode and runs.
-test("a mode refused at the create is a note, and the prompt waits for the person", async () => {
-  const chat = await modeChat("managed", true)
-  await chat.controller.setMode("bypass")
-  expect(modeOf(chat.last())).toBe("bypass")
+// Class 13: a mode chosen before the first session that the server refuses at the create costs that prompt: one error
+// note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it), no
+// session and no prompt, and the menu back on Ask first. The next prompt asks for no mode and runs. The 403 row is bypass,
+// which the organization turned off; the 400 row is auto, which nothing here can decide.
+test.each([
+  ["bypass", 403],
+  ["auto", 400],
+] as const)(
+  "a mode refused at the create is a note, and the prompt waits for the person (%s)",
+  async (mode, status) => {
+    const added = "‮"
+    const refused: number[] = []
+    const chat = await modeChat("managed", true, async (request, response) => {
+      if (request.method !== "POST" || !request.path.endsWith("/api/session") || response.ok) return response
+      refused.push(response.status)
+      const body = await response.json()
+      return Response.json({ ...body, message: `${body.message}${added}` }, { status: response.status })
+    })
+    await chat.controller.setMode(mode)
+    expect(modeOf(chat.last())).toBe(mode)
 
-  await chat.controller.send("Say hello for the refused create")
-  const created = posted(chat.requests, "/api/session")
-  expect(created.map((request) => JSON.parse(request.body))).toEqual([
-    expect.objectContaining({ permission_mode: "bypass", allow_bypass: true }),
-  ])
-  expect(posted(chat.requests, "/prompt")).toEqual([])
-  const notes = () =>
-    [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
-  expect(notes()).toEqual([expect.stringMatching(/^The message was not sent: /)])
-  expect(chat.last()).toEqual({
-    mode: "default",
-    available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
-    allowBypass: true,
-  })
+    await chat.controller.send("Say hello for the refused create")
+    expect(refused).toEqual([status])
+    const created = posted(chat.requests, "/api/session")
+    expect(created.map((request) => JSON.parse(request.body))).toEqual([
+      expect.objectContaining({ permission_mode: mode, allow_bypass: true }),
+    ])
+    expect(posted(chat.requests, "/prompt")).toEqual([])
+    const notes = () =>
+      [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
+    expect(notes()).toEqual([expect.stringMatching(/^The message was not sent: /)])
+    expect(notes()[0]).not.toContain(added)
+    expect(notes()[0]).toContain(plain(added))
+    expect(chat.last()).toEqual({
+      mode: "default",
+      available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+      allowBypass: true,
+    })
 
-  const first = chat.mark()
-  await chat.controller.send("Say hello after the refused create")
-  await chat.settled(first)
-  expect(JSON.parse(posted(chat.requests, "/api/session")[1]?.body ?? "{}")).not.toHaveProperty("permission_mode")
-  expect(posted(chat.requests, "/prompt")).toHaveLength(1)
-  expect(notes()).toHaveLength(1)
-  // Once the session exists, the menu offers what the server offers it, which leaves bypass out here.
-  expect(chat.last()).toEqual({
-    mode: "default",
-    available: ["default", "accept-edits", "plan", "dont-ask"],
-    allowBypass: false,
-  })
-  chat.controller.dispose()
-}, 60_000)
+    const first = chat.mark()
+    await chat.controller.send("Say hello after the refused create")
+    await chat.settled(first)
+    expect(JSON.parse(posted(chat.requests, "/api/session")[1]?.body ?? "{}")).not.toHaveProperty("permission_mode")
+    expect(posted(chat.requests, "/prompt")).toHaveLength(1)
+    expect(notes()).toHaveLength(1)
+    // Once the session exists, the menu offers what the server offers it, which leaves bypass out here.
+    expect(chat.last()).toEqual({
+      mode: "default",
+      available: ["default", "accept-edits", "plan", "dont-ask"],
+      allowBypass: false,
+    })
+    chat.controller.dispose()
+  },
+  60_000,
+)
 
 // T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
 // with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it), then the state

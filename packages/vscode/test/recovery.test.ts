@@ -217,6 +217,12 @@ test.each([
   ["without the route", () => new Response("not found", { status: 404 }), "unknown"],
   ["that fails the read", () => new Response("broken", { status: 500 }), "unknown"],
   ["that answers no state", () => Response.json({ data: { mode: "default" } }), "unknown"],
+  ["that answers nothing", () => Response.json({ data: null }), "unknown"],
+  [
+    "that leaves out the modes on offer",
+    () => Response.json({ data: { mode: "default", allow_bypass: false, unavailable: [] } }),
+    "unknown",
+  ],
   [
     "that leaves out allow_bypass",
     () => Response.json({ data: { mode: "plan", available: ["default", "plan"], unavailable: [] } }),
@@ -296,6 +302,166 @@ test.each([
   }
 })
 
+// Class 7: a server older than workspace trust (its trust route answers 404) has not said it is new enough, so the chat
+// asks it nothing that names the session about the mode. Opening a session and choosing a mode send no mode request, the
+// view is `unknown`, and neither makes a note or a log line. Control: the row "with the route" above reads the mode.
+test("a server older than workspace trust is asked nothing about the mode", async () => {
+  const asked: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old")
+        return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/permission-mode") {
+        asked.push(request.method)
+        return Response.json({ data: { mode: "plan", allow_bypass: false, available: ["default", "plan"] } })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const logs: string[] = []
+  const notes: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "log") logs.push(update.text)
+      if (update.type === "item" && update.item.type === "note") notes.push(update.item.text)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    await controller.open("ses_old")
+    expect(views.at(-1)).toBe("unknown")
+    await controller.setMode("plan")
+    expect(views.at(-1)).toBe("unknown")
+    expect(asked).toEqual([])
+    expect(notes).toEqual([])
+    expect(logs.filter((text) => text.includes("permission mode"))).toEqual([])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// Class 7, a timeout: a mode read or change that the server never answers ends at the chat's time limit. A held read
+// leaves the view `unknown` with one log line; a held change is one error note, and the mode is read again. Each row holds
+// one request until the test ends; the other is answered. The limits are generous until the folder's trust is answered,
+// and then only the held request's limit is cut short, so a slow trust read or answered read never times out.
+test.each(["GET", "POST"] as const)("a mode %s the server holds ends at its time limit", async (held) => {
+  const release = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const wait = { read: 10_000, grant: 10_000 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname !== "/api/session/ses_old/permission-mode") return new Response("not found", { status: 404 })
+      if (request.method === held) await release.promise
+      return Response.json({ data: { mode: "default", allow_bypass: false, available: ["default", "plan"] } })
+    },
+  })
+  const views: ModeView[] = []
+  const logs: string[] = []
+  const notes: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "log") logs.push(update.text)
+      if (update.type === "item" && update.item.type === "note") notes.push(update.item.text)
+      if (update.type === "trust") answered.resolve()
+    },
+    () => Promise.resolve("later"),
+    wait,
+  )
+  opened.push(controller)
+  try {
+    await answered.promise
+    if (held === "GET") wait.read = 200
+    if (held === "POST") wait.grant = 200
+    await controller.open("ses_old")
+    if (held === "GET") {
+      expect(views.at(-1)).toBe("unknown")
+      expect(logs.filter((text) => text.startsWith("could not read the permission mode"))).toHaveLength(1)
+      return
+    }
+    await controller.setMode("plan")
+    expect(notes).toEqual([expect.stringMatching(/^The permission mode was not changed: /)])
+    expect(views.at(-1)).toMatchObject({ mode: "default" })
+  } finally {
+    release.resolve()
+    await server.stop(true)
+  }
+})
+
+// A reload of the config before the chat has a session reads no mode: there is no session to ask about, and the view
+// stays on the mode the create will ask for. The trust read that the same reload makes is the control that it happened.
+test("a reload of the config before the first session asks nothing about the mode", async () => {
+  const trustReads = { count: 0 }
+  const asked: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust") {
+        trustReads.count++
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      }
+      if (url.pathname.endsWith("/permission-mode")) asked.push(url.pathname)
+      if (url.pathname !== "/api/event") return new Response("not found", { status: 404 })
+      return new Response(
+        new ReadableStream({
+          start(stream) {
+            stream.enqueue(
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({ id: "evt_config", type: "config.updated", created: 0, data: {} })}\n\n`,
+              ),
+            )
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    const deadline = Date.now() + 5000
+    while (trustReads.count < 2 && Date.now() < deadline) await Bun.sleep(20)
+    expect(trustReads.count).toBeGreaterThanOrEqual(2)
+    await Bun.sleep(300)
+    expect(asked).toEqual([])
+    expect(views).toEqual([
+      { mode: "default", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false },
+    ])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 // clients-ux-21 §2a.1 step 7: a reload of the config and a reconnect each read the mode again, so the view follows a
 // change that sent no mode event. The stub server's stream says `config.updated`, then the stream ends and the chat
 // reconnects (`server.connected`); each time the mode it answers has moved on.
@@ -327,7 +493,9 @@ test("a reload of the config and a reconnect read the mode again", async () => {
           async start(stream) {
             await ready.promise
             stream.enqueue(
-              new TextEncoder().encode(`data: ${JSON.stringify({ id: `evt_${connections}`, type, created: 0, data: {} })}\n\n`),
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({ id: `evt_${connections}`, type, created: 0, data: {} })}\n\n`,
+              ),
             )
             if (connections === 1) stream.close()
           },
