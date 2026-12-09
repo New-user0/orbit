@@ -8,6 +8,7 @@ import { Options } from "@orbit/schema/session-turn"
 import { Database } from "../database/database.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
+import type { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionUsage } from "./usage.js"
@@ -29,6 +30,8 @@ export interface Current {
     | undefined
   /** The model a fallback notice named in this turn, until the Session switches model again. */
   readonly fallback: Model.Ref | undefined
+  /** The notice that named `fallback`, set whenever it is. */
+  readonly fallbackNotice?: SessionMessage.ID
   /**
    * How many notices of each kind (`metadata.notice` of a synthetic message) the turn holds. A kind the turn holds none
    * of is absent, whatever its name: the record has no prototype, so `constructor` or `toString` are not inherited.
@@ -195,6 +198,7 @@ export const current: (
     boundary: read.boundary,
     options: own ?? (yield* wakeUpOptions(db, sessionID, read.boundary, visible)),
     fallback: model?._tag === "Some" ? model.value : undefined,
+    fallbackNotice: model?._tag === "Some" ? named?.id : undefined,
     // fromEntries defines own properties, so a kind named `__proto__` is still a plain count, and assigning them onto an
     // object without a prototype keeps every other name from reading as an inherited member.
     notices: Object.assign(

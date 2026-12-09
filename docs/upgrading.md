@@ -5157,9 +5157,11 @@ that the provider blocked ends as its run ends it, failed with "Provider blocked
 `content-filter` finish, and counts as a step too, whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
 one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
 its run would have failed or continued. A response stored by an earlier version
-while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
-priced at the session's model (at the fixed tier when that no longer resolves), which the turn's cost and token limits
-count. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
+while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the
+process stopped in fails, and records an estimate of its request, the stored history it covered, which the turn's cost
+and token limits count. The session records the model a compaction runs on when it starts, and the estimate is priced
+at that model (at the fixed tier when that no longer resolves), so a model you switch to after it started does not
+price it. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
 its responses and its compaction, and so is every subagent below it, so the parent's turn counts what they sent; a
 background subagent that restart recovery resumes ends its own. A subagent is ended from its stored history, without
 loading its folder, so one that moved to another folder does not stop its parent's run. A response or compaction that
@@ -5315,6 +5317,108 @@ recorded as tool.input-json and never executed or asked").
 `tool-call` now means only that the call had no argument text.
 
 **What to do:** Nothing. Code that read a repaired `tool-call` with `partialInput` should handle `tool-input-error`.
+
+### Subagents and compaction in a turn that switched to the fallback model use the fallback
+
+Once three overloads in a row move a turn to its fallback model, the subagents that turn starts and the compactions
+run at its step boundaries now use the fallback too. Before, they went back to the session's own model, the one that
+was overloaded. This covers the `Agent` tool and the agents of a `Workflow` script whose agent names no model of its
+own; an explicit `model` on the call or the agent's configured model still wins.
+
+A subagent that the `Agent` tool continues by its `sessionID` while it is idle takes its model again the same way, from
+the turn that continues it: a child started on the fallback goes back to the session's model in a later turn that did
+not switch, including when the fallback has since been removed from your config, and a child started earlier on the
+session's model runs on the fallback when a switched turn continues it. A child whose agent names a model keeps that
+model, and an explicit `model` on the continuing call still wins (`session-runner.test.ts`, "a child continued by its
+sessionID inherits the parent's turn model again (...)"). A child that is still running when the call continues it keeps
+the model it runs on, and the new prompt joins the turn it is in: a child that started on the fallback is not moved back
+to the overloaded model in the middle of its work, and a running child is not moved onto the fallback either
+(`session-runner.test.ts`, "a child continued by its sessionID while it runs keeps its model (...)";
+`tool-subagent.test.ts`, "keeps the model of a child it continues while the child runs (...)"). This holds even when the
+continuing call names a `model`: a running child keeps its model, and only a call that continues it once it is idle
+switches it (`tool-subagent.test.ts`, "keeps the agent and model of a running child the call names others for (...)").
+A call that continues a running child must name the agent the child runs as. One that names another agent is refused
+with an error naming both agents (`permission.rejected`), and nothing is asked, queued or switched; before, the call
+moved the running child to the agent it named, and to that agent's model, in the middle of its work. So a Plan-mode session
+cannot hand a running `general` child new work by naming `explore`, and a `deny` rule on the `Agent` permission for a
+child's agent blocks every continuation of that child while it runs, whatever agent the call names
+(`tool-subagent.test.ts`, "admits a continued child by the agent that runs it (...)"). A child that moves to an agent with no model of its own keeps the model
+its previous agent gave it (`tool-subagent.test.ts`, "rejects unrelated children and switches agents on continuation"). A
+child gets no fallback of its own: a subagent that hits three overloads in a row keeps
+retrying its own model, even when config sets `fallback_model` (`session-runner.test.ts`, "a subagent gets no fallback
+of its own (...)").
+
+A compaction that joins the switched turn runs on the fallback: one you ask for while the turn is still going on, one
+queued that runs where a moved turn goes on, and a steered one delivered after the turn's last response but before the
+session goes idle, where a message you steer in behind it joins that turn and runs on the fallback too. A queued
+compaction delivered after the turn's last response, or any compaction after the session went idle, runs on the
+session's model, as the next turn will. A turn that a restart interrupted after its switch goes on, starts its
+subagents and compacts on the fallback as well (`session-runner.test.ts`, "a child started in a switched turn inherits
+the fallback (...)", "compaction in a switched turn uses the fallback (...)", "a switched turn cut off by a restart
+continues on the fallback, and a child it starts inherits it (...)" and "a switched turn cut off by a restart compacts
+on the fallback at its first boundary (...)"). The session records the model a compaction runs on when it starts it,
+and a compaction that a restart cut off is priced at that model: the fallback for an automatic one or one you asked for
+that joined the switched turn, and the session's model for a queued one delivered after the turn's last response. A
+model you switch to after the compaction started does not change its price, and a recorded model that no longer
+resolves prices it at the fixed tier (`session-runner.test.ts`, "a compaction a restart cut off in a switched turn is
+priced at the model it ran on (...)", including the "then a person's switch" rows, and "a compaction a restart cut off
+with a recorded model that no longer resolves is priced at the fixed tier, control";
+`session-native-compaction.test.ts`, "an automatic provider compaction records the model it runs on when it starts").
+A compaction stored by an earlier version carries no such record: it is priced as before, at a switched turn's
+fallback while the turn still names it and otherwise at the session's model as it stood when the compaction started,
+and the server logs one warning naming the session and the compaction (`session-runner.test.ts`, "a compaction a
+restart cut off with no recorded model is priced as before, with a log line", "a compaction cut off by a restart is
+priced at the model the turn ran it on (...)" and "a compaction a restart cut off is priced at the Session's model
+when it started (...)").
+
+The session works out the model for a compaction you asked for before it starts it, which can wait on a credential
+refresh or a provider package install. You can stop it during that wait: an interrupt ends the session's work and
+records the compaction as cancelled. Cancelling it, sending another `/compact`, or moving it between steer and queue
+takes effect at once during the wait, and the session then runs what the queue holds, on the model that item runs on
+(`session-runner.test.ts`, "a manual compaction's model resolution waits outside the inbox lock (...)" and "a manual
+compaction moved to queue while its model resolves is delivered by the same drain").
+
+**Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start or continue subagents or
+compact, and anyone with `fallback_model` in config whose subagents get overloaded.
+
+**What to do:** Nothing.
+
+### A fallback model that no longer resolves returns the turn to the session's model
+
+A turn that switched to its fallback model keeps it, because Orbit reads it from the turn's `fallback` notice. When that
+model no longer resolves (its provider or model was removed from your config after the switch), the step failed with a
+model-unavailable error. It now goes on with the session's own model, and the server logs one warning for the turn,
+naming the session and the notice's message ID but no model (`session-runner.test.ts`, "a fallback that no longer
+resolves returns to the session's model (...)" and "a fallback that no longer resolves is logged once however many steps
+follow"). A subagent that the `Agent` tool or a `Workflow` script starts after that, and that names no model of its own,
+runs on the session's model as well instead of failing on the lost fallback; each such start logs one warning naming the
+session and the calling message but no model (`session-runner.test.ts`, "a child started in a switched turn inherits the
+fallback (..., a switched turn whose fallback stopped resolving before the call)"). A subagent whose agent names its own
+model, or whose call names one, runs on that model and logs no warning (`session-runner.test.ts`, "a child started in a
+switched turn inherits the fallback (..., a switched turn whose fallback stopped resolving, and whose agent names its own
+model)"); such a call does not read the parent's turn at all, so it also starts its child when that turn cannot be read
+(`tool-subagent.test.ts`, "fails a call whose parent's turn cannot be read, and starts no child"). A subagent started on a fallback
+that has since been removed goes back to the session's model when a later turn continues it, instead of failing
+(`session-runner.test.ts`, "a child continued by its sessionID inherits the parent's turn model again (started in a
+switched turn, continued in a later turn that did not switch after its fallback was removed)").
+
+**Affects:** people who change their providers or models while a session that switched to a fallback is running.
+
+**What to do:** Nothing.
+
+### A turn refused at its limit starts no title
+
+An untitled session's title used to be asked for as soon as its input was delivered, before the turn's step, cost or
+token limit was checked, so a turn refused before its first request still sent the title request. The title now starts
+only once the first step's limit check lets the request go, so a refused turn sends nothing. It starts once per
+delivery, however often that step is retried, and never for a subagent's session (`session-runner.test.ts`, "a turn
+refused before its first request sends no title request (...)", "a turn's title starts once, however many times its
+first step retries" and "a subagent's turn starts no title (...)").
+
+**Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, including wake-ups that find the limit
+already spent.
+
+**What to do:** Nothing.
 
 ## Prompts and instructions
 

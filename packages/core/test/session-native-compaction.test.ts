@@ -432,6 +432,24 @@ it.live("automatic native failures, interruptions, and overflows retain the chec
   }),
 )
 
+// clients-ux-26 part 2 (class 7): an automatic provider compaction records on its Started event the model it calls, so
+// a restart that cuts it off prices it there whatever the Session names by then. Mutation: dropping the model from this
+// Started event leaves the running row without one.
+it.live("an automatic provider compaction records the model it runs on when it starts", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    yield* fixture.prompt("Original durable request")
+    fixture.state.hang = true
+    const pending = yield* fixture.overflow.pipe(Effect.forkScoped)
+    yield* Deferred.await(fixture.blocked)
+    const running = (yield* fixture.store.context(fixture.sessionID)).findLast((message) => message.type === "compaction")
+    expect(running?.type === "compaction" && running.status === "running" ? running.model : "missing").toEqual(
+      fixture.model.ref,
+    )
+    yield* Fiber.interrupt(pending)
+  }),
+)
+
 it.live("compaction hooks supply the summary instead of provider compaction", () =>
   Effect.gen(function* () {
     const fixture = yield* setup()

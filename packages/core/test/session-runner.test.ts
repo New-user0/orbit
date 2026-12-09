@@ -22,6 +22,7 @@ import { AnthropicMessages, OpenAIResponses } from "@orbit/ai/protocols"
 import { compileRequest } from "@orbit/ai/route/client"
 import { TestLLM } from "@orbit/ai/testing"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
+import type { Context as PluginContext } from "@orbit/plugin/effect/plugin"
 import { Database } from "@orbit/core/database/database"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -66,6 +67,8 @@ import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { OptimizePlugin } from "@orbit/core/plugin/optimize"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { QuestionTool } from "@orbit/core/tool/plugin/question"
+import { SubagentTool } from "@orbit/core/tool/plugin/subagent"
+import { WorkflowTool } from "@orbit/core/tool/plugin/workflow"
 import { Agent } from "@orbit/core/agent"
 import { Config } from "@orbit/core/config"
 import { Document, Info } from "@orbit/schema/config"
@@ -83,7 +86,11 @@ import {
   SessionUsageTable,
 } from "@orbit/core/session/sql"
 import { SessionCall } from "@orbit/core/session/call"
+import { SessionRecap } from "@orbit/core/session/recap"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { offlineModels } from "./fixture/models"
 import { Instance } from "@orbit/core/instance/service"
 import { Job } from "@orbit/core/job"
 import { KV } from "@orbit/core/kv"
@@ -115,6 +122,7 @@ import {
   LayerMap,
   Logger,
   Queue,
+  References,
   Schema,
   Scope,
   Stream,
@@ -127,6 +135,7 @@ import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { overloaded } from "./lib/provider-failure"
+import { seedStep } from "./lib/context-history"
 import { tempGlobalLayer } from "./fixture/global"
 import { SessionContext } from "@orbit/core/session/context"
 import { SessionHistory } from "@orbit/core/session/history"
@@ -296,6 +305,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     modelCosts: new Map<string, Model.Info["cost"]>(),
     // What the catalog lists for the session model; unset lists nothing.
     modelInfo: undefined as Model.Info | undefined,
+    // The models the catalog offers, which a subagent's explicit model must be one of.
+    availableModels: [] as Model.Info[],
     compaction,
     modelResolveHook: resolvesModel,
     // Runs when a model of this ID resolves, after `modelResolveHook`: a model its provider removed fails here.
@@ -335,6 +346,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     asking: Deferred.makeUnsafe<void>(),
     answer: Deferred.makeUnsafe<void>(),
     closedTransports: new Array<Session.ID>(),
+    // Every Session the runner started a title for, in order, recorded the moment it decides to start one.
+    titled: new Array<Session.ID>(),
     blockTools: (count = 1) =>
       Effect.acquireRelease(
         Effect.all({ started: Deferred.make<void>(), release: Deferred.make<void>() }).pipe(
@@ -693,7 +706,7 @@ const makeLayer = (persist: boolean, real = false) =>
     const promptModels = Layer.mock(Model.Service, {
       get: () => Effect.sync(() => state.modelInfo),
       all: () => Effect.succeed([]),
-      available: () => Effect.succeed([]),
+      available: () => Effect.sync(() => state.availableModels),
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
@@ -729,6 +742,22 @@ const makeLayer = (persist: boolean, real = false) =>
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
       SessionModelTransport.node.replace(modelTransport),
       SessionTurnEnd.node.replace(SessionTurnEnd.layerWith([{ name: "test", run: (input) => state.turnEnd(input) }])),
+      // The real title service, which records the moment the runner decides to start a title for a Session.
+      SessionTitle.node.replace(
+        SessionTitle.node.mapLayer((real) =>
+          Layer.effect(
+            SessionTitle.Service,
+            Effect.map(SessionTitle.Service, (title) =>
+              SessionTitle.Service.of({
+                generate: (id) => {
+                  state.titled.push(id)
+                  return title.generate(id)
+                },
+              }),
+            ),
+          ).pipe(Layer.provide(real)),
+        ),
+      ),
     ]
     const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
       ...replacements,
@@ -12523,9 +12552,11 @@ describe("SessionRunnerLLM message budget", () => {
     expect(wrapped(s.requests[1])).toEqual(["call_1", "call_2", "call_3", "call_4"])
   })
 
-  // A manual compaction steered into a turn that moved to a fallback model of another provider leaves a native window
-  // the fallback cannot replay, so the report after it measures the whole history, overridden results included. Whole,
-  // the five results are about 56,000 tokens; as one result and four wrappers they are about 14,000 (class 3).
+  // A manual compaction queued behind a turn that moved to a fallback model of another provider runs on the Session's
+  // model once the turn's last response has ended it, and leaves a native window the fallback cannot replay. Until an
+  // idle marker ends the turn its fallback still holds, so the report after the compaction measures the whole history,
+  // overridden results included. Whole, the five results are about 56,000 tokens; as one result and four wrappers they
+  // are about 14,000 (class 3). A compaction steered into the turn would run on the fallback (clients-ux-26 part 2).
   budgetScenario("reports the wrappers after a manual compaction the fallback model cannot replay", function* (s) {
     modelLimits.set("native-budget", { context: 1_000_000, output: 32_000 })
     yield* Effect.addFinalizer(() => Effect.sync(() => modelLimits.delete("native-budget")))
@@ -12553,11 +12584,11 @@ describe("SessionRunnerLLM message budget", () => {
     yield* s.llm.push(
       emits("", 45_000, 45_000, 45_000, 45_000, 45_000),
       TestLLM.tool("call_wait", "echo", { text: "wait" }),
+      TestLLM.text("Done", "done-fallback-report"),
       CompactionCheckpointResponse.make({
         responseID: "resp_budget_window",
         checkpoint: { type: "compaction", provider: s.currentModel.provider, encrypted: "budget-window" },
       }),
-      TestLLM.text("Done", "done-fallback-report"),
     )
     const blocked = yield* s.blockTools()
     const scheduled = yield* subscribeRetries(s)
@@ -12567,7 +12598,7 @@ describe("SessionRunnerLLM message budget", () => {
       yield* TestClock.adjust("1 minute")
     }
     yield* blocked.started
-    yield* s.session.compact({ sessionID })
+    yield* s.session.compact({ sessionID, delivery: "queue" })
     yield* blocked.release
     yield* Fiber.join(run)
     for (let turn = 0; turn < 200 && !reports.some((report) => report.stale === true); turn++) yield* Effect.yieldNow
@@ -12581,6 +12612,36 @@ describe("SessionRunnerLLM message budget", () => {
     expect(after[0]!.used).toBeGreaterThan(11_000)
     expect(after[0]!.used).toBeLessThan(30_000)
   })
+
+  // A step of a switched turn that saves oversized results reloads its context, and the reload keeps the turn on its
+  // fallback (clients-ux-26 part 2). Control: the same turn, unswitched, sends the wrappers on the Session's model.
+  for (const switched of [true, false])
+    budgetScenario(
+      `a switched turn's step that saves oversized results stays on the fallback (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* limit(s, 60_000)
+        yield* s.session.prompt({
+          sessionID,
+          text: "Search five ways",
+          turn: { fallbackModel: { providerID: Provider.ID.make("fake"), id: ID.make("replacement") } },
+          resume: false,
+        })
+        if (switched) yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
+        yield* s.llm.push(emits("", 45_000, 45_000, 45_000, 45_000, 45_000), TestLLM.text("Done", "done-switched-budget"))
+        const scheduled = yield* subscribeRetries(s)
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        if (switched)
+          for (let index = 0; index < 2; index++) {
+            yield* Queue.take(scheduled)
+            yield* TestClock.adjust("1 minute")
+          }
+        yield* Fiber.join(run)
+
+        const on = switched ? replacementModel : model
+        expect(wrapped(s.requests.at(-1))).toEqual(["call_1", "call_2", "call_3", "call_4"])
+        expect(s.requests.map((request) => request.model)).toEqual([...(switched ? [model, model, model] : []), on, on])
+      },
+    )
 })
 
 // Startup recovery as a server start runs it (clients-ux-26 §2a, §5a "Entry point"): its own Job service over the
@@ -13601,6 +13662,50 @@ describe("clients-ux-26 part 1 restart settle", () => {
     expect(usage[0]?.tokens_input).toBeGreaterThan(900)
     expect(usage[0]?.tokens_input).toBeLessThan(2_000)
   })
+
+  // clients-ux-26 part 2 (FU-M2-033, class 7): a compaction that a switched turn ran on its fallback and a restart cut
+  // off is recorded and priced at the fallback, as the compaction itself ran there. Controls: an unswitched turn and a
+  // fallback that no longer resolves, where the turn goes on on the Session's model, price it at the Session's model.
+  for (const [name, switched, removed, recorded, rate] of [
+    ["switched", true, false, expensive, [price]],
+    ["unswitched, control", false, false, sessionModel, [cheap]],
+    ["switched to a fallback that no longer resolves, control", true, true, sessionModel, [cheap]],
+  ] as const)
+    scenario(`a compaction cut off by a restart is priced at the model the turn ran it on (${name})`, function* (s) {
+      s.modelCost = [cheap]
+      s.modelCosts.set("replacement", [price])
+      if (removed)
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: expensive.providerID, modelID: expensive.id })),
+        )
+      yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: expensive }, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      if (switched)
+        yield* s.bus.publish(SessionEvent.Synthetic, {
+          sessionID,
+          text: "The previous model was overloaded, so this turn continues on a different model.",
+          description: "Switched after repeated overloads",
+          metadata: { notice: "fallback", model: expensive, previous: sessionModel },
+        })
+      const inputID = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto", inputID, recent: "" })
+      yield* s.llm.push(TestLLM.text("Answered", "after-switched-compaction-restart"))
+      yield* restartedExit(s)
+
+      const usage = yield* s.db
+        .select()
+        .from(SessionUsageTable)
+        .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+        .all()
+        .pipe(Effect.orDie)
+      const settled = (yield* s.session.context(sessionID)).find((message) => message.id === inputID)
+      expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+      expect(usage).toHaveLength(1)
+      expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(recorded)
+      expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+      expect(usage[0]?.cost).toBe(SessionUsage.estimate(rate, { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost)
+    })
 
   // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
   // estimate and no error, and the next request still carries its reasoning's provider state. Control: a row cut off
@@ -16035,4 +16140,1412 @@ describe("clients-ux-26 part 1 a call cut off by a restart", () => {
       expect(rows.map((row) => [row.source, row.tokens_input])).toEqual([["webfetch.summarize", 10]])
       expect(yield* s.db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
     })
+})
+
+// clients-ux-26 part 2: what a switched turn reaches. Once three overloads move a turn to its fallback model, a child the
+// turn starts that inherits its model and a compaction handled at one of its boundaries use the fallback too (FU-M2-087,
+// FU-M2-033, D8); a fallback that no longer resolves returns the turn to the Session's model (FU-M2-034, D9); a turn
+// refused before its first request starts no title (FU-M2-109, D10). Every turn here is moved by real overloads.
+// Registers the Agent and Workflow tools themselves on the runner's tool registry, so that a model's call starts a real
+// child Session that the same runner drains. They wait for their children through a job store of their own.
+const registerSubagentTools = Effect.gen(function* () {
+  const hooks = yield* PluginHooks.Service
+  const jobs = yield* jobsOf
+  const session: Partial<PluginContext["session"]> = {
+    hook: (name, callback) => hooks.register("session", name, callback),
+  }
+  for (const plugin of [SubagentTool.Plugin, WorkflowTool.Plugin])
+    yield* registerToolPlugin(plugin, { session }, (name, callback) => hooks.register("tool", name, callback)).pipe(
+      Effect.provideService(Job.Service, jobs),
+      Effect.provide(permission),
+    )
+})
+// The warnings logged while a scenario of `warnedIt` runs, with their annotations. The coordinator forks the drain when
+// the layer is built, so the logger joins the layer rather than the test body.
+const part2Warnings: string[] = []
+const warnedIt = testEffect(
+  layer.pipe(
+    Layer.provideMerge(
+      Logger.layer([
+        Logger.make((entry) => {
+          if (entry.logLevel === "Warn")
+            part2Warnings.push(JSON.stringify([entry.message, entry.fiber.getRef(References.CurrentLogAnnotations)]))
+        }),
+      ]),
+    ),
+  ),
+)
+describe("clients-ux-26 part 2", () => {
+  const fallbackRef = { providerID: Provider.ID.make("fake"), id: ID.make("replacement") }
+  // What the catalog resolves to `unreasonedModel`: an agent's own model, distinct from the Session's and the fallback.
+  const ownRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model"), variant: Model.VariantID.make("none") }
+  const overloads = () => [0, 1, 2].map(() => Stream.fail(overloaded()))
+  // Resumes the Session, firing each retry it schedules, and returns how its busy period ended.
+  const resumeThroughRetries = (s: Scenario) =>
+    Effect.gen(function* () {
+      const scheduled = yield* subscribeRetries(s)
+      const run = yield* s.resume.pipe(Effect.exit, Effect.forkChild)
+      while (
+        yield* Effect.raceFirst(Queue.take(scheduled).pipe(Effect.as(true)), Fiber.await(run).pipe(Effect.as(false)))
+      )
+        yield* TestClock.adjust("1 minute")
+      return yield* Fiber.join(run)
+    })
+  // The limit a busy period failed with, or undefined when it did not fail; any other failure is shown whole.
+  const limitOf = (exit: Exit.Exit<unknown, unknown>) => {
+    if (Exit.isSuccess(exit)) return undefined
+    const error = Cause.squash(exit.cause)
+    return error instanceof StepFailedError ? error.error.type : Cause.pretty(exit.cause)
+  }
+  const fallbackNotices = (s: Scenario) =>
+    s.context.pipe(
+      Effect.map((messages) =>
+        messages.filter((message) => message.type === "synthetic" && message.metadata?.notice === "fallback"),
+      ),
+    )
+  const compactions = (s: Scenario) =>
+    s.messages.pipe(Effect.map((messages) => messages.filter((message) => message.type === "compaction").toReversed()))
+  const summary = (text: string) => TestLLM.text(`## Objective\n- ${text}`, `summary-${text}`)
+  // The requests a child Session made: the only ones whose person's text is the brief the parent wrote.
+  const childRequests = (s: Scenario) =>
+    s.requests.filter((request) => userTexts(request).some((text) => text.includes("Inspect the module")))
+
+  // FU-M2-087 (D8): a child that inherits its model takes the turn's fallback once the turn has switched. An agent's own
+  // model still wins, and an unswitched turn's child takes the Session's model. The Agent tool and the Workflow tool's
+  // agents are the two tools that start a child which inherits.
+  const spawners = [
+    {
+      name: "the Agent tool",
+      call: () =>
+        TestLLM.tool("call-agent", "Agent", {
+          agent: "general",
+          description: "Child task",
+          prompt: "Inspect the module",
+        }),
+    },
+    {
+      name: "the Workflow tool",
+      call: () =>
+        TestLLM.tool("call-workflow", "Workflow", {
+          description: "Child workflow",
+          script: 'return await tools.agent({ description: "Child task", prompt: "Inspect the module" })',
+        }),
+    },
+  ] as const
+  // A fallback that stopped resolving before the call (its provider dropped it while the fallback's tool ran) has
+  // returned the parent's turn to the Session's model (D9), so the child takes the Session's model too, with one warning
+  // that names no model. The live fallback is the control. A child whose agent names its own model runs on it whether
+  // the fallback resolves or not, so it is never warned about the Session's model (mutation: admission resolving the
+  // fallback before it knows the child's model fails that cell for both tools).
+  const turns = [
+    { name: "a switched turn", switched: true, lost: false, own: undefined, expected: replacementModel, warned: false },
+    {
+      name: "a switched turn whose fallback stopped resolving before the call",
+      switched: true,
+      lost: true,
+      own: undefined,
+      expected: model,
+      warned: true,
+    },
+    {
+      name: "an unswitched turn (control)",
+      switched: false,
+      lost: false,
+      own: undefined,
+      expected: model,
+      warned: false,
+    },
+    {
+      name: "a switched turn whose agent names its own model (control)",
+      switched: true,
+      lost: false,
+      own: ownRef,
+      expected: unreasonedModel,
+      warned: false,
+    },
+    {
+      name: "a switched turn whose fallback stopped resolving, and whose agent names its own model",
+      switched: true,
+      lost: true,
+      own: ownRef,
+      expected: unreasonedModel,
+      warned: false,
+    },
+  ] as const
+  const subagentWarnings = () => part2Warnings.filter((warning) => warning.includes("so a subagent runs"))
+  for (const spawner of spawners)
+    for (const turn of turns)
+      scenarioOn(warnedIt)(
+        `a child started in a switched turn inherits the fallback (${spawner.name}, ${turn.name})`,
+        function* (s) {
+          part2Warnings.length = 0
+          yield* registerSubagentTools
+          const agents = yield* Agent.Service
+          yield* agents.transform((editor) =>
+            editor.update(Agent.ID.make("general"), (agent) => {
+              agent.mode = "subagent"
+              if (turn.own) agent.model = turn.own
+            }),
+          )
+          yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+          if (turn.switched) yield* s.llm.push(...overloads())
+          if (turn.lost) {
+            yield* s.llm.push(TestLLM.tool("call-lost", "echo", { text: "x" }))
+            s.echoProbe = Effect.sync(() =>
+              s.modelHooks.set(
+                "replacement",
+                Effect.fail(
+                  new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id }),
+                ),
+              ),
+            )
+          }
+          yield* s.llm.push(
+            spawner.call(),
+            TestLLM.text("Child done", "child-done"),
+            TestLLM.text("Parent done", "parent-done"),
+          )
+          const exit = yield* resumeThroughRetries(s)
+
+          expect(limitOf(exit)).toBeUndefined()
+          expect(yield* fallbackNotices(s)).toHaveLength(turn.switched ? 1 : 0)
+          expect(childRequests(s).map((request) => request.model)).toEqual([turn.expected])
+          // The parent's own requests stay on the model its turn is on.
+          expect(s.requests.at(-1)?.model).toBe(turn.switched && !turn.lost ? replacementModel : model)
+          expect(subagentWarnings()).toHaveLength(turn.warned ? 1 : 0)
+          if (!turn.warned) return
+          expect(subagentWarnings()[0]).toContain(sessionID)
+          expect(subagentWarnings()[0]).not.toContain("replacement")
+          // It names the parent's response that made the call (mutation: dropping `messageID` from the warning).
+          const calling = (yield* s.messages).find(
+            (message) =>
+              message.type === "assistant" &&
+              message.content.some((part) => part.type === "tool" && (part.id === "call-agent" || part.id === "call-workflow")),
+          )
+          expect(calling).toBeDefined()
+          expect(subagentWarnings()[0]).toContain(calling!.id)
+          // The child Session is stored on the parent's own model (none here: the default), not on the lost fallback.
+          const children = yield* s.db
+            .select({ model: SessionTable.model })
+            .from(SessionTable)
+            .where(eq(SessionTable.parent_id, sessionID))
+            .all()
+            .pipe(Effect.orDie)
+          expect(children.map((child) => child.model?.id)).toEqual([undefined])
+        },
+      )
+
+  // FU-M2-087 (D8, D9): a child the Agent tool continues by its sessionID inherits again, as a new child does, so it runs
+  // on the model the parent's turn is on now. A child started in a switched turn is stored on the fallback, and a later
+  // turn that did not switch continues it on the Session's model, also once the fallback no longer resolves; a child
+  // started on the Session's model and continued inside a switched turn takes the fallback. Controls: a child of an agent
+  // that names its own model keeps it, an explicit model on the continuing call wins, and a child started and continued
+  // in turns that did not switch is never given a model of its own.
+  const continuedCells = [
+    {
+      name: "started in a switched turn, continued in a later turn that did not switch",
+      switched: [true, false],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [replacementModel, model],
+      stored: "fake-model",
+    },
+    {
+      name: "started in a switched turn, continued in a later turn that did not switch after its fallback was removed",
+      switched: [true, false],
+      lost: true,
+      own: undefined,
+      override: undefined,
+      expected: [replacementModel, model],
+      stored: "fake-model",
+    },
+    {
+      name: "started in a turn that did not switch, continued in a switched turn",
+      switched: [false, true],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [model, replacementModel],
+      stored: "replacement",
+    },
+    {
+      name: "started and continued in turns that did not switch (control)",
+      switched: [false, false],
+      lost: false,
+      own: undefined,
+      override: undefined,
+      expected: [model, model],
+      stored: undefined,
+    },
+    {
+      name: "an agent that names its own model, started in a switched turn (control)",
+      switched: [true, false],
+      lost: false,
+      own: ownRef,
+      override: undefined,
+      expected: [unreasonedModel, unreasonedModel],
+      stored: "fake-model",
+    },
+    {
+      name: "an explicit model on the call that continues it in a switched turn (control)",
+      switched: [false, true],
+      lost: false,
+      own: undefined,
+      override: "fake/fake-model#none",
+      expected: [model, unreasonedModel],
+      stored: "fake-model",
+    },
+  ] as const
+  for (const cell of continuedCells)
+    scenario(`a child continued by its sessionID inherits the parent's turn model again (${cell.name})`, function* (s) {
+      yield* registerSubagentTools
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("general"), (agent) => {
+          agent.mode = "subagent"
+          if (cell.own) agent.model = cell.own
+        }),
+      )
+      s.availableModels = [
+        Model.Info.make({
+          ...Model.Info.default(Provider.ID.make("fake"), ID.make("fake-model")),
+          variants: [{ id: Model.VariantID.make("none") }],
+        }),
+      ]
+      const children = s.db
+        .select({ id: SessionTable.id, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.parent_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+
+      yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+      if (cell.switched[0]) yield* s.llm.push(...overloads())
+      yield* s.llm.push(
+        spawners[0].call(),
+        TestLLM.text("Child done", "continued-child-first"),
+        TestLLM.text("Parent done", "continued-parent-first"),
+      )
+      expect(limitOf(yield* resumeThroughRetries(s))).toBeUndefined()
+      // The terminal the real execution records when the busy period ends, which writes the idle marker: the next prompt
+      // begins a turn of its own.
+      const store = yield* SessionStore.Service
+      yield* s.bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit: () => store.release(sessionID) })
+      const [child] = yield* children
+      if (cell.lost)
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id }),
+          ),
+        )
+
+      yield* s.session.prompt({ sessionID, text: "Delegate again", turn: { fallbackModel: fallbackRef }, resume: false })
+      if (cell.switched[1]) yield* s.llm.push(...overloads())
+      yield* s.llm.push(
+        TestLLM.tool("call-agent-again", "Agent", {
+          agent: "general",
+          description: "Child task",
+          prompt: "Inspect the module again",
+          sessionID: child!.id,
+          ...(cell.override ? { model: cell.override } : {}),
+        }),
+        TestLLM.text("Child done again", "continued-child-second"),
+        TestLLM.text("Parent done again", "continued-parent-second"),
+      )
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(childRequests(s).map((request) => request.model)).toEqual([...cell.expected])
+      expect(s.requests.at(-1)?.model).toBe(cell.switched[1] ? replacementModel : model)
+      // One child, continued rather than started again, on the model it ran on last.
+      const stored = yield* children
+      expect(stored.map((row) => row.id)).toEqual([child!.id])
+      expect(stored[0]?.model?.id).toBe(cell.stored)
+    })
+
+  // A child continued by its sessionID while it still runs only takes the prompt into the turn it is in, as the
+  // reference's follow-up to a running agent does, so it keeps the model it runs on: here the fallback of the switched
+  // turn that started it, although the later turn that continues it did not switch. The cell above that starts a child in
+  // a switched turn and continues it once idle in an unswitched one is the control, where the child moves to the
+  // Session's model. Mutation: dropping the running check moves this child to the Session's model mid-run.
+  scenario(
+    "a child continued by its sessionID while it runs keeps its model (started in a switched turn, continued in a later turn that did not switch)",
+    function* (s) {
+      yield* registerSubagentTools
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("general"), (agent) => {
+          agent.mode = "subagent"
+        }),
+      )
+      const execution = yield* SessionExecution.Service
+      const children = s.db
+        .select({ id: SessionTable.id, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.parent_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      const held = (id: string, text: string) => LLMEvent.toolCall({ id, name: "held", input: { text } })
+
+      // The parent starts the child detached and waits in a held call of its own until the child has parked in its
+      // held call, so each takes its own response in order.
+      yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        ...overloads(),
+        TestLLM.toolCalls(
+          LLMEvent.toolCall({
+            id: "call-agent-detached",
+            name: "Agent",
+            input: { agent: "general", description: "Child task", prompt: "Inspect the module", background: true },
+          }),
+          held("call-parent-held", "parent"),
+        ),
+        TestLLM.toolCalls(held("call-child-held", "child")),
+        TestLLM.text("Parent done", "running-parent-first"),
+      )
+      const first = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(s.hold("child").started)
+      yield* Deferred.succeed(s.hold("parent").release, undefined)
+      expect(limitOf(yield* Fiber.join(first))).toBeUndefined()
+      const store = yield* SessionStore.Service
+      yield* s.bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit: () => store.release(sessionID) })
+      const [child] = yield* children
+      expect(yield* execution.isActive(child!.id)).toBe(true)
+
+      yield* s.session.prompt({ sessionID, text: "Delegate again", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        TestLLM.tool("call-agent-running", "Agent", {
+          agent: "general",
+          description: "Child task",
+          prompt: "Inspect the module again",
+          sessionID: child!.id,
+          background: true,
+        }),
+        TestLLM.text("Parent done again", "running-parent-second"),
+      )
+      expect(limitOf(yield* resumeThroughRetries(s))).toBeUndefined()
+      expect(s.requests.at(-1)?.model).toBe(model)
+      expect((yield* children)[0]?.model?.id).toBe("replacement")
+
+      // The child's next step answers the prompt the parent steered into it, on the model it ran on.
+      yield* s.llm.push(TestLLM.text("Child done", "running-child-done"), TestLLM.text("Noted", "running-parent-noted"))
+      yield* Deferred.succeed(s.hold("child").release, undefined)
+      yield* execution.awaitIdle(child!.id)
+      const requests = childRequests(s)
+      expect(requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+      expect(userTexts(requests.at(-1)!).some((text) => text.includes("Inspect the module again"))).toBe(true)
+      expect((yield* children).map((row) => [row.id, row.model?.id])).toEqual([[child!.id, "replacement"]])
+    },
+  )
+
+  // §2a "What part 2 inherits", through the restart start: the fallback notice is durable, so a switched turn that a
+  // stopped process left mid-work (its fallback's response called a tool of Orbit's and its stream ended there) continues
+  // on the fallback, and a child the continuation starts inherits it. Control: an unswitched turn stopped the same way
+  // continues, and starts its child, on the Session's model.
+  for (const switched of [true, false])
+    scenario(
+      `a switched turn cut off by a restart continues on the fallback, and a child it starts inherits it (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* registerSubagentTools
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(Agent.ID.make("general"), (agent) => {
+            agent.mode = "subagent"
+          }),
+        )
+        yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const primaryRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
+        // What the switch records after three overloads: the notice that moves the rest of the turn to the fallback.
+        if (switched)
+          yield* s.bus.publish(SessionEvent.Synthetic, {
+            sessionID,
+            text: "The previous model was overloaded, so this turn continues on a different model.",
+            description: "Switched from fake/fake-model to fake/replacement after repeated overloads",
+            metadata: { notice: "fallback", model: fallbackRef, previous: primaryRef },
+          })
+        // The stopped process's last response, on the model the turn was on: it called a tool of Orbit's, and its stream
+        // ended with `tool-calls` before the process died.
+        const assistantMessageID = SessionMessage.ID.create()
+        const base = { sessionID, assistantMessageID }
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          ...base,
+          agent: Agent.ID.make("build"),
+          model: switched ? fallbackRef : primaryRef,
+          started: DateTime.toEpochMillis(yield* DateTime.now),
+        })
+        const id = `call-${assistantMessageID}`
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...base, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...base, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, { ...base, id, input: { text: "x" }, executed: false })
+        yield* s.bus.publish(SessionEvent.Step.Streamed, { ...base, finish: "tool-calls" })
+        yield* s.llm.push(
+          spawners[0].call(),
+          TestLLM.text("Child done", "restart-child-done"),
+          TestLLM.text("Parent done", "restart-parent-done"),
+        )
+        yield* claim(s, sessionID)
+        const started = yield* restartOf
+        // Two drains end: the child's, which the continuation's Agent call starts, and then the recovered parent's.
+        yield* resumed(s, started.restart.resumeSuspendedSessions, 2)
+        const execution = yield* SessionExecution.Service
+        yield* execution.awaitIdle(sessionID)
+
+        expect(limitOf(s.outcomes.get(sessionID)!)).toBeUndefined()
+        const on = switched ? replacementModel : model
+        const parent = s.requests.filter((request) => !childRequests(s).includes(request))
+        expect(parent.map((request) => request.model)).toEqual([on, on])
+        expect(JSON.stringify(parent[0]?.messages)).toContain("The server restarted while you were working")
+        expect(childRequests(s).map((request) => request.model)).toEqual([on])
+      },
+    )
+
+  // §2a "What part 2 inherits" for compaction, through the restart start: a switched turn that a stopped process left
+  // mid-work, with a person's steered compaction pending at the restart, delivers the compaction at the recovered drain's
+  // first boundary and summarises on the fallback, then goes on, also on the fallback, with the restart notice on that
+  // continuation and not on the summary request. Control: an unswitched turn stopped the same way does both on the
+  // Session's model.
+  for (const switched of [true, false])
+    scenario(
+      `a switched turn cut off by a restart compacts on the fallback at its first boundary (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        const primaryRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
+        if (switched)
+          yield* s.bus.publish(SessionEvent.Synthetic, {
+            sessionID,
+            text: "The previous model was overloaded, so this turn continues on a different model.",
+            description: "Switched from fake/fake-model to fake/replacement after repeated overloads",
+            metadata: { notice: "fallback", model: fallbackRef, previous: primaryRef },
+          })
+        const assistantMessageID = SessionMessage.ID.create()
+        const base = { sessionID, assistantMessageID }
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          ...base,
+          agent: Agent.ID.make("build"),
+          model: switched ? fallbackRef : primaryRef,
+          started: DateTime.toEpochMillis(yield* DateTime.now),
+        })
+        const id = `call-${assistantMessageID}`
+        yield* s.bus.publish(SessionEvent.Tool.Input.Started, { ...base, id, name: "echo" })
+        yield* s.bus.publish(SessionEvent.Tool.Input.Ended, { ...base, id, text: '{"text":"x"}' })
+        yield* s.bus.publish(SessionEvent.Tool.Called, { ...base, id, input: { text: "x" }, executed: false })
+        yield* s.bus.publish(SessionEvent.Step.Streamed, { ...base, finish: "tool-calls" })
+        // The person asked for a compaction while the stopped process ran the tool; it is still in the inbox.
+        yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: "steer" })
+        yield* s.llm.push(summary("recovered"), TestLLM.text("Parent done", "recovered-compaction-done"))
+        yield* claim(s, sessionID)
+        const started = yield* restartOf
+        yield* resumed(s, started.restart.resumeSuspendedSessions)
+        const execution = yield* SessionExecution.Service
+        yield* execution.awaitIdle(sessionID)
+
+        expect(limitOf(s.outcomes.get(sessionID)!)).toBeUndefined()
+        expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+        const on = switched ? replacementModel : model
+        expect(s.requests.map((request) => request.model)).toEqual([on, on])
+        const notice = "The server restarted while you were working"
+        expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(notice)
+        expect(JSON.stringify(s.requests[1]?.messages)).toContain(notice)
+      },
+    )
+
+  // FU-M2-033: a compaction that joins a switched turn runs on the fallback, as the turn's requests do: an automatic one,
+  // a person's steered one, a queued one delivered where a moved turn goes on, and a steered one delivered after the
+  // turn's last response, where a steer behind it joins the turn too. A compaction that begins the next turn (a queued
+  // one delivered after the turn's last response, or one sent after its idle marker) runs on the Session's model.
+  scenario("compaction in a switched turn uses the fallback (a manual compaction steered into the turn)", function* (s) {
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+    yield* s.llm.push(
+      ...overloads(),
+      TestLLM.tool("call-held", "held", { text: "steered" }),
+      summary("steered"),
+      TestLLM.text("Done", "after-steered-compaction"),
+    )
+    const hold = s.hold("steered")
+    const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+    yield* Deferred.await(hold.started)
+    // Admitted while the fallback's tool runs, so the next boundary of the same turn delivers it.
+    yield* s.session.compact({ sessionID })
+    yield* Deferred.succeed(hold.release, undefined)
+    const exit = yield* Fiber.join(run)
+
+    expect(limitOf(exit)).toBeUndefined()
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+    // Three overloads, the fallback's tool call, the summary request, and the turn going on after it.
+    expect(s.requests.map((request) => request.model)).toEqual([
+      model,
+      model,
+      model,
+      replacementModel,
+      replacementModel,
+      replacementModel,
+    ])
+  })
+
+  // A steered move ends the drain mid-turn, and the drain in the new folder goes on with the turn. Its entry boundary
+  // delivers queued controls too, so a queued compaction admitted with the move runs there, inside the turn that goes on,
+  // and on its fallback.
+  scenario("compaction in a switched turn uses the fallback (a queued compaction delivered where a moved turn goes on)", function* (s) {
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+    yield* s.llm.push(
+      ...overloads(),
+      TestLLM.tool("call-held", "held", { text: "moving" }),
+      summary("moved"),
+      TestLLM.text("Done", "after-moved-compaction"),
+    )
+    const hold = s.hold("moving")
+    const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+    yield* Deferred.await(hold.started)
+    yield* s.sessionInbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID,
+      item: {
+        type: "move",
+        payload: {
+          location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+          projectID: Project.ID.global,
+        },
+        delivery: "steer",
+      },
+    })
+    yield* s.session.compact({ sessionID, delivery: "queue" })
+    yield* Deferred.succeed(hold.release, undefined)
+    const exit = yield* Fiber.join(run)
+
+    expect(limitOf(exit)).toBeUndefined()
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+    // Three overloads, the fallback's tool call, the summary request after the move, and the turn going on after it.
+    expect(s.requests.map((request) => request.model)).toEqual([
+      model,
+      model,
+      model,
+      replacementModel,
+      replacementModel,
+      replacementModel,
+    ])
+  })
+
+  scenario("compaction in a switched turn uses the fallback (an automatic compaction)", function* (s) {
+    const previous = modelLimits.get("replacement")
+    modelLimits.set("replacement", { context: 40_000, output: 32_000 })
+    yield* Effect.addFinalizer(() => Effect.sync(() => modelLimits.set("replacement", previous ?? defaultModelLimit)))
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "auto-earlier", 30_000))
+    yield* s.runPrompt("Earlier question")
+    s.requests.length = 0
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+    yield* s.llm.push(...overloads(), summary("automatic"), TestLLM.text("Done", "after-auto-compaction"))
+    const exit = yield* resumeThroughRetries(s)
+
+    expect(limitOf(exit)).toBeUndefined()
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "auto" }])
+    expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, replacementModel])
+  })
+
+  scenario(
+    "compaction in a switched turn uses the fallback (a queued compaction delivered after the turn's last response, control)",
+    function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        ...overloads(),
+        TestLLM.tool("call-held", "held", { text: "queued" }),
+        TestLLM.text("Done", "before-queued-compaction"),
+        summary("queued"),
+      )
+      const hold = s.hold("queued")
+      const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(hold.started)
+      yield* s.session.compact({ sessionID, delivery: "queue" })
+      yield* Deferred.succeed(hold.release, undefined)
+      const exit = yield* Fiber.join(run)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+      // A queued compaction waits for the turn to end, so the one the same drain delivers after the turn's last response
+      // begins the next turn and runs on the Session's model, as that turn will.
+      expect(s.requests.map((request) => request.model)).toEqual([
+        model,
+        model,
+        model,
+        replacementModel,
+        replacementModel,
+        model,
+      ])
+    },
+  )
+
+  // A steered compaction and a steer admitted while the turn's last response streams are delivered after that response,
+  // before the idle marker. The steer joins the finished turn (SessionTurn.current) and runs on its fallback, so the
+  // compaction in front of it runs on the fallback too, and the steer's request carries a summary its own model made.
+  scenario(
+    "compaction in a switched turn uses the fallback (a steered compaction delivered after the turn's last response, then a steer)",
+    function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* s.llm.push(
+        ...overloads(),
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+            Stream.drain,
+          ),
+          Stream.fromIterable(TestLLM.text("Done", "before-steered-compaction")),
+        ),
+        summary("after-last"),
+        TestLLM.text("Answered", "after-steered-compaction-steer"),
+      )
+      const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(streaming)
+      yield* s.session.compact({ sessionID })
+      yield* s.session.prompt({ sessionID, text: "One more thing", resume: false })
+      yield* Deferred.succeed(release, undefined)
+      const exit = yield* Fiber.join(run)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+      // Three overloads, the turn's last response, the summary request, and the steer's answer.
+      expect(s.requests.map((request) => request.model)).toEqual([
+        model,
+        model,
+        model,
+        replacementModel,
+        replacementModel,
+        replacementModel,
+      ])
+      expect(userTexts(s.requests.at(-1)!)).toContain("One more thing")
+    },
+  )
+
+  scenario("compaction in a switched turn uses the fallback (a compaction after the turn's idle marker, control)", function* (s) {
+    yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+    yield* s.llm.push(...overloads(), TestLLM.text("Done", "before-later-compaction"))
+    expect(limitOf(yield* resumeThroughRetries(s))).toBeUndefined()
+    // The terminal the real execution records when the busy period ends, which writes the idle marker.
+    const store = yield* SessionStore.Service
+    yield* s.bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit: () => store.release(sessionID) })
+    expect((yield* s.messages).some((message) => message.type === "idle")).toBe(true)
+    yield* s.llm.push(summary("later"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "manual" }])
+    expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, model])
+  })
+
+  // Fix round 7 (TIMING, interrupt mid-wait): a manual compaction's model resolves before its Started event records it,
+  // and resolving can wait on a credential refresh, a provider package install or the model catalog. Each cell holds
+  // that resolution at the boundary after a switched turn's last response and acts on the Session while it waits. An
+  // interrupt ends the drain and settles the compaction as cancelled. A cancel, a /compact that replaces or joins it and
+  // a move between queue and steer are not held behind the resolution, and the boundary then delivers what the inbox
+  // holds, on the model that item runs on: a steered one joins the turn and runs on its fallback, a queued one begins
+  // the next turn on the Session's model.
+  // Mutations: resolving outside `restore` hangs the interrupt cell; resolving under the inbox lock (round 6) hangs every
+  // cell; delivering without taking the item again from the inbox fails the cancel, replace and both move cells;
+  // dropping the delivery check runs a moved one on the model decided before the move; dropping the type check delivers
+  // a prompt steered in after a cancel as the compaction; publishing Started for an interrupted resolution, or going on
+  // after it, fails the interrupt cell; naming the item taken first on the cancelled compaction fails the replaced one.
+  const heldResolutions = [
+    { name: "an interrupt", delivery: "steer", act: "interrupt" },
+    { name: "an interrupt after a /compact with other instructions", delivery: "steer", act: "replace-interrupt" },
+    { name: "a cancel", delivery: "steer", act: "cancel" },
+    { name: "a cancel and a steering prompt", delivery: "steer", act: "cancel-prompt" },
+    { name: "a /compact with other instructions", delivery: "steer", act: "replace" },
+    { name: "a bare /compact", delivery: "steer", act: "join" },
+    { name: "a queued one moved to steer", delivery: "queue", act: "steer" },
+    { name: "a steered one moved to queue", delivery: "steer", act: "queue" },
+  ] as const
+  for (const cell of heldResolutions)
+    scenario(`a manual compaction's model resolution waits outside the inbox lock (${cell.name})`, function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* s.llm.push(
+        ...overloads(),
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+            Stream.drain,
+          ),
+          Stream.fromIterable(TestLLM.text("Done", "before-held-compaction")),
+        ),
+        summary("held"),
+      )
+      const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(streaming)
+      const first = yield* s.session.compact({ sessionID, delivery: cell.delivery })
+      // The turn's last response has resolved its model, so the next resolution is the compaction's.
+      const resolving = yield* Deferred.make<void>()
+      const resolved = yield* Deferred.make<void>()
+      s.modelResolveHook = Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Deferred.await(resolved)))
+      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.await(resolving)
+
+      if (cell.act === "interrupt" || cell.act === "replace-interrupt") {
+        // A /compact that replaces the held one is the compaction the interrupt cancels.
+        const cancelled =
+          cell.act === "replace-interrupt"
+            ? yield* s.session.compact({ sessionID, instructions: "Keep the held notes", delivery: cell.delivery })
+            : first
+        if (cell.act === "replace-interrupt") expect(cancelled.id).not.toBe(first.id)
+        yield* s.session.interrupt(sessionID)
+        // The drain ends while the resolution still waits.
+        const exit = yield* Fiber.join(run)
+        yield* Deferred.succeed(resolved, undefined)
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        expect(yield* s.inbox).toEqual([])
+        expect(yield* compactions(s)).toMatchObject([
+          {
+            id: cancelled.id,
+            status: "failed",
+            reason: "manual",
+            error: { type: "aborted", message: "Compaction cancelled" },
+          },
+        ])
+        const types = yield* recordedEventTypes(sessionID)
+        expect(types).not.toContain(Bus.versionedType(SessionEvent.Compaction.Started.type, 1))
+        expect(types.filter((type) => type === Bus.versionedType(SessionEvent.Compaction.Failed.type, 1))).toHaveLength(1)
+        expect(s.requests).toHaveLength(4)
+        return
+      }
+      if (cell.act === "cancel" || cell.act === "cancel-prompt")
+        yield* s.session.cancelInbox({ sessionID, inboxID: first.id })
+      // A prompt steered in after the cancel is next in the inbox, with the cancelled compaction's delivery.
+      if (cell.act === "cancel-prompt")
+        yield* s.session.prompt({ sessionID, text: "Steered after the cancel", resume: false })
+      const second =
+        cell.act === "replace"
+          ? yield* s.session.compact({ sessionID, instructions: "Keep the held notes", delivery: cell.delivery })
+          : cell.act === "join"
+            ? yield* s.session.compact({ sessionID, delivery: cell.delivery })
+            : undefined
+      if (cell.act === "steer") yield* s.session.steerInbox({ sessionID, inboxID: first.id })
+      if (cell.act === "queue") yield* s.session.queueInbox({ sessionID, inboxID: first.id })
+      yield* Deferred.succeed(resolved, undefined)
+      const exit = yield* Fiber.join(run)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(yield* s.inbox).toEqual([])
+      if (cell.act === "cancel") {
+        expect(yield* compactions(s)).toEqual([])
+        expect(s.requests).toHaveLength(4)
+        return
+      }
+      if (cell.act === "cancel-prompt") {
+        // The prompt is delivered as a prompt and answered, and no compaction starts.
+        expect(yield* compactions(s)).toEqual([])
+        expect(yield* recordedEventTypes(sessionID)).not.toContain(
+          Bus.versionedType(SessionEvent.Compaction.Started.type, 1),
+        )
+        expect(s.requests).toHaveLength(5)
+        expect(userTexts(s.requests[4]!)).toContain("Steered after the cancel")
+        return
+      }
+      const delivered = second?.id ?? first.id
+      if (cell.act === "replace") expect(delivered).not.toBe(first.id)
+      if (cell.act === "join") expect(delivered).toBe(first.id)
+      expect(yield* compactions(s)).toMatchObject([{ id: delivered, status: "completed", reason: "manual" }])
+      if (cell.act === "replace") expect(JSON.stringify(s.requests[4]?.messages)).toContain("Keep the held notes")
+      // Three overloads, the turn's last response on the fallback, and the summary request.
+      expect(s.requests.map((request) => request.model)).toEqual([
+        model,
+        model,
+        model,
+        replacementModel,
+        cell.act === "queue" ? model : replacementModel,
+      ])
+    })
+
+  // The boundary decides again in the same drain: a compaction a person moves to queue while its model resolves, with no
+  // wake behind it (its admission started this drain and a move to queue rings nothing), is delivered by this drain at
+  // its idle boundary, on the Session's model. Mutation: ending the boundary when the item moved (dropping its
+  // `continue`) leaves the compaction pending after the drain.
+  scenario("a manual compaction moved to queue while its model resolves is delivered by the same drain", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "text-moved-while-resolving-history"))
+    yield* s.runPrompt("Earlier question")
+    yield* s.llm.push(summary("moved while resolving"))
+    s.requests.length = 0
+    const resolving = yield* Deferred.make<void>()
+    const resolved = yield* Deferred.make<void>()
+    s.modelResolveHook = Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Deferred.await(resolved)))
+    // The admission's wake starts the drain; waiting for it to settle starts no other.
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* Deferred.await(resolving)
+    yield* s.session.queueInbox({ sessionID, inboxID: compaction.id })
+    yield* Deferred.succeed(resolved, undefined)
+    yield* s.session.wait(sessionID)
+
+    expect(yield* s.inbox).toEqual([])
+    expect(yield* compactions(s)).toMatchObject([{ id: compaction.id, status: "completed", reason: "manual" }])
+    expect(s.requests.map((request) => request.model)).toEqual([model])
+  })
+
+  // FU-M2-033 and §2a step 2's pricing rule (class 7), through the live drain and the restart start: a compaction that a
+  // process death cut off while its summary request ran is priced at the model its drain ran it on. Its Started event
+  // records that model, as the drain resolved it to run the compaction, and the settle prices the row from that record
+  // alone, so a person's model switch after the compaction started moves nothing. A steered one at a boundary of the
+  // switched turn, a steered one delivered after the turn's last response, and an automatic one ran on the fallback; a
+  // queued one delivered after the turn's last response ran on the Session's model, so it is priced there and not at
+  // the fallback the turn still names.
+  // Mutations: reading the model from the turn at settle (the end of history) prices the cells switched after the start
+  // at the Session's earlier model; resolving every manual compaction on the turn fails the queued cells' record and
+  // price; dropping the model from the Started event fails every cell's record.
+  const sessionRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
+  const switchedTo = { providerID: Provider.ID.make("fake"), id: ID.make("child-model") }
+  const cheapRate = {
+    input: Money.USDPerMillionTokens.make(1),
+    output: Money.USDPerMillionTokens.make(1),
+    cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+  }
+  const cutCompactions = [
+    { name: "steered into the turn at a boundary", kind: "steer", admitted: "tool", switched: false, on: fallbackRef },
+    { name: "steered, delivered after the turn's last response", kind: "steer", admitted: "last", switched: false, on: fallbackRef },
+    { name: "queued, delivered after the turn's last response", kind: "queue", admitted: "tool", switched: false, on: sessionRef },
+    { name: "steered into the turn, then a person's switch", kind: "steer", admitted: "tool", switched: true, on: fallbackRef },
+    { name: "automatic, then a person's switch", kind: "auto", admitted: "summary", switched: true, on: fallbackRef },
+    { name: "queued, then a person's switch, control", kind: "queue", admitted: "tool", switched: true, on: sessionRef },
+  ] as const
+  for (const cell of cutCompactions)
+    scenario(`a compaction a restart cut off in a switched turn is priced at the model it ran on (${cell.name})`, function* (s) {
+      s.modelCost = [cheapRate]
+      s.modelCosts.set("replacement", [price])
+      const joins = cell.on === fallbackRef
+      const runner = yield* SessionRunner.Service
+      if (cell.kind === "auto") {
+        // The fallback's window is small enough that the history the earlier answer reported starts a compaction.
+        const previous = modelLimits.get("replacement")
+        modelLimits.set("replacement", { context: 40_000, output: 32_000 })
+        yield* Effect.addFinalizer(() => Effect.sync(() => modelLimits.set("replacement", previous ?? defaultModelLimit)))
+        yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "cut-auto-earlier", 30_000))
+        yield* s.runPrompt("Earlier question")
+        s.requests.length = 0
+      }
+      const scheduled = yield* subscribeRetries(s)
+      yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: fallbackRef }, resume: false })
+      const summarizing = yield* Deferred.make<void>()
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      // The summary request never ends: the process dies while it runs.
+      const heldSummary = Stream.fromEffect(Deferred.succeed(summarizing, undefined).pipe(Effect.andThen(Effect.never))).pipe(
+        Stream.drain,
+      )
+      const lastResponse = Stream.concat(
+        Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+          Stream.drain,
+        ),
+        Stream.fromIterable(TestLLM.text("Done", `before-cut-${cell.kind}-${cell.admitted}`)),
+      )
+      yield* s.llm.push(
+        ...overloads(),
+        ...(cell.admitted === "tool"
+          ? [TestLLM.tool("call-held", "held", { text: "cut" }), ...(joins ? [] : [TestLLM.text("Done", "before-cut")])]
+          : cell.admitted === "last"
+            ? [lastResponse]
+            : []),
+        heldSummary,
+      )
+      const hold = s.hold("cut")
+      // The process that dies: its drain is never joined, so nothing it would publish after the restart counts.
+      const dead = yield* runner.drain({ sessionID, force: true }).pipe(Effect.forkChild)
+      const admitted = cell.admitted === "tool" ? hold.started : cell.admitted === "last" ? streaming : summarizing
+      while (
+        yield* Effect.raceFirst(Queue.take(scheduled).pipe(Effect.as(true)), Deferred.await(admitted).pipe(Effect.as(false)))
+      )
+        yield* TestClock.adjust("1 minute")
+      if (cell.kind !== "auto") {
+        yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: cell.kind })
+        yield* Deferred.succeed(cell.admitted === "tool" ? hold.release : release, undefined)
+      }
+      yield* Deferred.await(summarizing)
+      expect(s.requests.at(-1)?.model).toEqual(joins ? replacementModel : model)
+      // A person's switch once the compaction runs: it names neither the model the compaction runs on nor the Session's.
+      if (cell.switched) yield* s.session.switchModel({ sessionID, model: switchedTo })
+      const running = (yield* compactions(s))[0]
+      expect(running?.type === "compaction" && running.status === "running" ? running.model : "missing").toMatchObject(
+        cell.on,
+      )
+      // The durable event keeps the model too, so a replay of the log projects the same row (mutation: dropping the
+      // field from the Started event's schema stores the event without it).
+      const started = yield* s.db
+        .select({ data: EventTable.data })
+        .from(EventTable)
+        .where(
+          and(
+            eq(EventTable.aggregate_id, sessionID),
+            eq(EventTable.type, Bus.versionedType(SessionEvent.Compaction.Started.type, 1)),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      expect(started.map((row) => row.data.model)).toMatchObject([cell.on])
+
+      yield* s.llm.push(TestLLM.text("Answered", `after-cut-${cell.kind}-${cell.admitted}`))
+      yield* restartedExit(s)
+      yield* Fiber.interrupt(dead)
+
+      const usage = yield* s.db
+        .select()
+        .from(SessionUsageTable)
+        .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+        .all()
+        .pipe(Effect.orDie)
+      expect(usage).toHaveLength(1)
+      expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(cell.on)
+      expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+      expect(usage[0]?.cost).toBe(
+        SessionUsage.estimate(joins ? [price] : [cheapRate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+      )
+    })
+
+  // A person's model switch after a compaction started does not move the model it ran on: a restart that cut it off
+  // prices it at the Session's model as it stood when the row started, the switch's previous model. A switch before the
+  // row started names the model it ran on, so the Session's model as it is now prices it. Control: with no switch, the
+  // Session's model prices it. Mutations: reading the Session's model as it is now prices the "after" cell at the model
+  // switched to; reading a switch from before the row prices the "before" cell at the model switched from.
+  const modelSwitches = [
+    { name: "switched after it", switched: "after", on: sessionRef, rate: cheapRate },
+    { name: "switched before it", switched: "before", on: fallbackRef, rate: price },
+    { name: "not switched, control", switched: undefined, on: sessionRef, rate: cheapRate },
+  ] as const
+  for (const cell of modelSwitches)
+    scenario(
+      `a compaction a restart cut off is priced at the Session's model when it started (${cell.name})`,
+      function* (s) {
+        s.modelCost = [cheapRate]
+        s.modelCosts.set("replacement", [price])
+        yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        if (cell.switched === "before") yield* s.session.switchModel({ sessionID, model: fallbackRef })
+        yield* s.bus.publish(SessionEvent.Compaction.Started, {
+          sessionID,
+          reason: "auto",
+          inputID: SessionMessage.ID.create(),
+          recent: "",
+        })
+        if (cell.switched === "after") yield* s.session.switchModel({ sessionID, model: fallbackRef })
+        yield* s.llm.push(TestLLM.text("Answered", `after-switched-model-${cell.switched ?? "none"}`))
+        yield* restartedExit(s)
+
+        const usage = yield* s.db
+          .select()
+          .from(SessionUsageTable)
+          .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+          .all()
+          .pipe(Effect.orDie)
+        expect(usage).toHaveLength(1)
+        expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(cell.on)
+        expect(usage[0]?.cost).toBe(
+          SessionUsage.estimate([cell.rate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+        )
+      },
+    )
+
+  // A row recorded before compactions named their model keeps the earlier rule, with one log line that names the Session
+  // and the row and no model: in a switched turn whose Session a person switched after the row started, the row is
+  // priced at the Session's model before the switch. Controls: the same history with the recorded model is priced at
+  // that model and logs nothing, at the fixed tier once that model no longer resolves. Mutations: logging for a recorded
+  // row, or not logging for an older one, fails a cell's warning count; pricing an older row at the recorded rule's
+  // answer, or a recorded one by the turn, fails its price.
+  for (const cell of [
+    { name: "with no recorded model is priced as before, with a log line", recorded: false, removed: false },
+    { name: "with its recorded model is priced at it, control", recorded: true, removed: false },
+    { name: "with a recorded model that no longer resolves is priced at the fixed tier, control", recorded: true, removed: true },
+  ])
+    warnedIt.effect(
+      `a compaction a restart cut off ${cell.name}`,
+      Effect.gen(function* () {
+        const s = yield* setup
+        const recorded = cell.recorded
+        s.modelCost = [cheapRate]
+        s.modelCosts.set("replacement", [price])
+        if (cell.removed)
+          s.modelHooks.set(
+            "replacement",
+            Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id })),
+          )
+        yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: fallbackRef }, resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        yield* s.bus.publish(SessionEvent.Synthetic, {
+          sessionID,
+          text: "The previous model was overloaded, so this turn continues on a different model.",
+          description: "Switched after repeated overloads",
+          metadata: { notice: "fallback", model: fallbackRef, previous: sessionRef },
+        })
+        const compactionID = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Compaction.Started, {
+          sessionID,
+          reason: "auto",
+          inputID: compactionID,
+          recent: "",
+          ...(recorded ? { model: fallbackRef } : {}),
+        })
+        yield* s.session.switchModel({ sessionID, model: switchedTo })
+        part2Warnings.length = 0
+        yield* s.llm.push(TestLLM.text("Answered", `after-older-row-${cell.name}`))
+        yield* restartedExit(s)
+
+        const usage = yield* s.db
+          .select()
+          .from(SessionUsageTable)
+          .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+          .all()
+          .pipe(Effect.orDie)
+        expect(usage).toHaveLength(1)
+        const on = recorded ? fallbackRef : sessionRef
+        expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(on)
+        expect(usage[0]?.cost).toBe(
+          SessionUsage.estimate(cell.removed ? SessionUsage.FIXED_TIER : recorded ? [price] : [cheapRate], {
+            input: usage[0]?.tokens_input ?? 0,
+            output: 0,
+          }).cost,
+        )
+        const logged = part2Warnings.filter((warning) => warning.includes("recorded no model"))
+        if (recorded) return expect(logged).toEqual([])
+        expect(logged).toHaveLength(1)
+        expect(logged[0]).toContain(sessionID)
+        expect(logged[0]).toContain(compactionID)
+        expect(logged[0]).not.toContain("replacement")
+        expect(logged[0]).not.toContain("fake-model")
+      }),
+    )
+
+  // FU-M2-034 (D9): a turn whose fallback stops resolving (here its provider drops it while the fallback's tool runs) goes
+  // on with the Session's model instead of failing. The one warning names the Session and the fallback notice and no
+  // model text, since a model ID comes from config. Control: a fallback that still resolves keeps the turn on it.
+  for (const removed of [true, false])
+    warnedIt.effect(
+      `a fallback that no longer resolves returns to the session's model (${removed ? "removed" : "still resolves, control"})`,
+      Effect.gen(function* () {
+        const s = yield* setup
+        part2Warnings.length = 0
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+        yield* s.llm.push(...overloads(), TestLLM.tool("call-removed", "echo", { text: "x" }), TestLLM.text("Done", "after-removal"))
+        s.echoProbe = Effect.sync(() => {
+          if (removed)
+            s.modelHooks.set(
+              "replacement",
+              Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id })),
+            )
+          // Only what the turn logs from here on.
+          part2Warnings.length = 0
+        })
+        const exit = yield* resumeThroughRetries(s)
+
+        expect(limitOf(exit)).toBeUndefined()
+        expect(s.requests.map((request) => request.model)).toEqual([
+          model,
+          model,
+          model,
+          replacementModel,
+          removed ? model : replacementModel,
+        ])
+        if (!removed) return expect(part2Warnings).toEqual([])
+        expect(yield* fallbackNotices(s)).toHaveLength(1)
+        expect(part2Warnings).toHaveLength(1)
+        expect(part2Warnings[0]).toContain(sessionID)
+        // A message of the Session's history (such as the fallback notice) identifies what was skipped.
+        const ids = (yield* s.messages).map((message) => message.id)
+        expect(ids.some((id) => part2Warnings[0]!.includes(id))).toBe(true)
+        expect(part2Warnings[0]).not.toContain("replacement")
+      }),
+    )
+
+  // The turn's notice still names the lost fallback at every later load, so the warning is kept to one for the notice
+  // however many steps the turn takes after the loss.
+  warnedIt.effect(
+    "a fallback that no longer resolves is logged once however many steps follow",
+    Effect.gen(function* () {
+      const s = yield* setup
+      part2Warnings.length = 0
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        ...overloads(),
+        TestLLM.tool("call-lost-1", "echo", { text: "x" }),
+        TestLLM.tool("call-lost-2", "echo", { text: "y" }),
+        TestLLM.tool("call-lost-3", "echo", { text: "z" }),
+        TestLLM.text("Done", "after-lost"),
+      )
+      let lost = false
+      s.echoProbe = Effect.sync(() => {
+        if (lost) return
+        lost = true
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id })),
+        )
+        part2Warnings.length = 0
+      })
+      const exit = yield* resumeThroughRetries(s)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, model, model, model])
+      expect(part2Warnings).toHaveLength(1)
+    }),
+  )
+
+  // A step of a switched turn that clears old tool results reloads its context, and the reload keeps the turn on its
+  // fallback. Eight earlier reads, then an hour of quiet while the fallback's tool runs: the next step clears the three
+  // oldest reads and still asks the fallback. Control: the same turn, unswitched, clears on the Session's model.
+  for (const switched of [true, false])
+    scenario(
+      `a switched turn's step that clears old tool results stays on the fallback (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* seedStep(s.bus, sessionID, {
+          id: "msg_part2_reads",
+          calls: Array.from({ length: 8 }, (_, index) => ({
+            id: `call_read${index + 1}`,
+            name: "Read",
+            text: `read ${index + 1}`.padEnd(400, "x"),
+          })),
+          finish: "stop",
+        })
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+        if (switched) yield* s.llm.push(...overloads())
+        yield* s.llm.push(TestLLM.tool("call-held", "held", { text: "idle" }), TestLLM.text("Done", "after-idle-clear"))
+        const hold = s.hold("idle")
+        const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+        yield* Deferred.await(hold.started)
+        yield* TestClock.adjust("61 minutes")
+        yield* Deferred.succeed(hold.release, undefined)
+        const exit = yield* Fiber.join(run)
+
+        expect(limitOf(exit)).toBeUndefined()
+        const cleared = yield* s.db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, "session.context.cleared.1")))
+          .all()
+          .pipe(Effect.orDie)
+        expect(cleared).toHaveLength(1)
+        const on = switched ? replacementModel : model
+        expect(s.requests.map((request) => request.model)).toEqual([...(switched ? [model, model, model] : []), on, on])
+      },
+    )
+
+  // D8: a subagent has no fallback of its own. A child Session under a config `fallback_model` that takes three overloads
+  // keeps retrying its own model and records no fallback notice. Control: the same config moves a top-level Session's turn
+  // to the fallback.
+  for (const child of [true, false])
+    scenario(
+      `a subagent gets no fallback of its own (${child ? "a subagent under a config fallback_model" : "a top-level Session, control"})`,
+      function* (s) {
+        yield* s.configControl!.setEntries([
+          new Document({
+            type: "document",
+            info: new Info({ fallback_model: { providerID: fallbackRef.providerID, model: fallbackRef.id } }),
+          }),
+        ])
+        if (child)
+          yield* s.db
+            .update(SessionTable)
+            .set({ parent_id: Session.ID.make("ses_runner_fallback_parent") })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        yield* s.session.prompt({ sessionID, text: "Work", resume: false })
+        yield* s.llm.push(...overloads(), TestLLM.text("Done", "child-own-model"))
+        const exit = yield* resumeThroughRetries(s)
+
+        expect(limitOf(exit)).toBeUndefined()
+        expect(s.requests.map((request) => request.model)).toEqual([model, model, model, child ? model : replacementModel])
+        expect(yield* fallbackNotices(s)).toHaveLength(child ? 0 : 1)
+      },
+    )
+
+  // FU-M2-109 (D10): nothing reaches a provider for a turn refused before its first request, a title included. A wake-up
+  // (a background job's notice after the turn's idle marker) continues the turn's options, and the turn's spend already
+  // reached its cost limit, so the wake-up is refused at its first step. The title is decided when the runner starts it,
+  // so this does not wait on a title request that might come later. Control: a wake-up under its limit starts a title.
+  for (const row of [
+    { name: "a wake-up whose turn spent its cost limit", maxCost: 1, limit: "limit.cost" },
+    { name: "a wake-up under its cost limit (control)", maxCost: 1_000_000, limit: undefined },
+  ] as const)
+    scenario(`a turn refused before its first request sends no title request (${row.name})`, function* (s) {
+      s.modelCost = [price]
+      yield* s.session.prompt({ sessionID, text: "Spend", turn: { maxCost: Money.USD.make(row.maxCost) }, resume: false })
+      // One token in and one out: $1 at `price`.
+      yield* s.llm.push(
+        TestLLM.complete(
+          { reason: { normalized: "stop" }, usage: { nonCachedInputTokens: 1, outputTokens: 1 } },
+          LLMEvent.textStart({ id: "spend" }),
+          LLMEvent.textDelta({ id: "spend", text: "Spent" }),
+          LLMEvent.textEnd({ id: "spend" }),
+        ),
+      )
+      expect(limitOf(yield* s.resume.pipe(Effect.exit))).toBeUndefined()
+      yield* prepareTitleGeneration
+      s.requests.length = 0
+      s.titled.length = 0
+      yield* s.session.synthetic({ sessionID, text: "Background job finished", resume: false })
+      if (!row.limit) yield* s.llm.push(TestLLM.text("Generated title", "wake-title"), TestLLM.text("Noted", "wake-noted"))
+      const exit = yield* s.resume.pipe(Effect.exit)
+
+      expect(limitOf(exit)).toBe(row.limit)
+      if (!row.limit) return expect(s.titled).toEqual([sessionID])
+      expect(s.titled).toEqual([])
+      expect(s.requests).toHaveLength(0)
+    })
+
+  // The title starts at the first pass of the step's limit check, and a retry passes that check again: it starts no
+  // second title. The title's own request takes whichever response comes first, so the main request gets an overload
+  // and a retry in every order, and a spare answer is left for whichever asks last.
+  scenario("a turn's title starts once, however many times its first step retries", function* (s) {
+    yield* prepareTitleGeneration
+    yield* s.session.prompt({ sessionID, text: "Name me", resume: false })
+    yield* s.llm.push(
+      Stream.fail(overloaded()),
+      Stream.fail(overloaded()),
+      TestLLM.text("Answered", "title-once-1"),
+      TestLLM.text("Answered", "title-once-2"),
+    )
+    const exit = yield* resumeThroughRetries(s)
+
+    expect(limitOf(exit)).toBeUndefined()
+    // The title's request and at least two attempts of the step.
+    expect(s.requests.length).toBeGreaterThanOrEqual(3)
+    expect(s.titled).toEqual([sessionID])
+  })
+
+  // A subagent's Session answers its parent and gets no title of its own, even with none set. Control: the same untitled
+  // Session at the top level, as the cells above start one for.
+  for (const child of [true, false])
+    scenario(`a subagent's turn starts no title (${child ? "a subagent" : "a top-level Session, control"})`, function* (s) {
+      yield* prepareTitleGeneration
+      if (child)
+        yield* s.db
+          .update(SessionTable)
+          .set({ parent_id: Session.ID.make("ses_runner_title_parent") })
+          .where(eq(SessionTable.id, sessionID))
+          .run()
+          .pipe(Effect.orDie)
+      yield* s.llm.push(TestLLM.text("Answered", "child-untitled"), TestLLM.text("Answered", "child-untitled-spare"))
+      yield* s.runPrompt("Look into it")
+
+      expect(s.titled).toEqual(child ? [] : [sessionID])
+    })
+})
+
+// FU-M2-069 (class 8): a folder that is not trusted cannot pick the model or the budget the runner spends on. Its
+// `orbit.json` sets the fallback model, the output cap and the side agent's model, and the person's own config sets other
+// values of all three. The real Config, Session, runner and side query run under the real ProjectTrust (no implicit
+// trust, so the core tests' trust of every folder does not apply). In the folder that is not trusted nothing reaches a
+// provider; the trusted folder (control) sends the project's three values, so the test sees each one that is read.
+// Only the catalog and model resolution stand in, and they name each model as it was asked for.
+const trustLLM = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected request", "trust-unexpected") })
+const trustStack = (trusted: boolean) =>
+  Layer.merge(
+    trustLLM,
+    AppNodeBuilder.build(
+      LayerNode.group([Database.node, Bus.node, Session.node, SessionRecap.node, LocationServiceMap.node, Global.node]),
+      [
+        Global.node.replace(tempGlobalLayer),
+        offlineModels,
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
+        LayerNodePlatform.llmClient.replace(trustLLM),
+        ...(trusted ? [] : [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))]),
+        Model.node.replace(
+          Layer.mock(Model.Service, {
+            get: (providerID, id) =>
+              Effect.succeed(
+                Model.Info.make({
+                  ...Model.Info.default(providerID, id),
+                  capabilities: { tools: true, input: ["text"], output: ["text"] },
+                }),
+              ),
+            all: () => Effect.succeed([]),
+            available: () => Effect.succeed([]),
+            default: () => Effect.undefined,
+            small: () => Effect.undefined,
+          }),
+        ),
+        SessionRunnerModel.node.replace(
+          Layer.succeed(SessionRunnerModel.Service, {
+            resolve: (session) =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  LanguageModel.make({ id: session.model?.id ?? "parent", provider: "test", route: OpenAIChat.route }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 200_000, output: 32_000 },
+                  },
+                ),
+              ),
+          }),
+        ),
+      ],
+    ),
+  )
+describe("clients-ux-26 part 2 untrusted config", () => {
+  for (const folder of [
+    { name: "a folder that is not trusted", trusted: false, chosen: "user", cap: 1_000 },
+    { name: "a trusted folder (control)", trusted: true, chosen: "project", cap: 500 },
+  ] as const)
+    testEffect(trustStack(folder.trusted)).live(
+      `an untrusted folder's model and budget fields never reach the runner (${folder.name})`,
+      () =>
+        Effect.gen(function* () {
+          const global = yield* Global.Service
+          const tmp = yield* tmpdirScoped()
+          const fields = (who: string, cap: number) =>
+            JSON.stringify({
+              fallback_model: `test/${who}-fallback`,
+              output_token_cap: cap,
+              agents: { side: { model: `test/${who}-side` } },
+            })
+          yield* Effect.promise(async () => {
+            await Bun.write(path.join(global.config, "orbit.json"), fields("user", 1_000))
+            await Bun.write(path.join(tmp.path, "orbit.json"), fields("project", 500))
+          })
+          const sessions = yield* Session.Service
+          const llm = yield* TestLLM.Test
+          const session = yield* sessions.create({
+            location: { directory: AbsolutePath.make(tmp.path) },
+            title: "Trust session",
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
+          })
+          // Three overloads move the turn to the fallback model that config names. In the folder that is not trusted no
+          // turn runs to take them, so they are left out there and the recap gets the next answer; a turn that ran
+          // anyway would get the fixture's unexpected answers and show in the requests.
+          if (folder.trusted)
+            yield* llm.push(...[0, 1, 2].map(() => Stream.fail(overloaded())), TestLLM.text("Done", "trust-done"))
+          yield* sessions.prompt({ sessionID: session.id, text: "Work" })
+          if (folder.trusted) yield* llm.wait(4)
+          yield* sessions.wait(session.id)
+          // A recap is a side query: it runs on the side agent's model.
+          yield* llm.push(TestLLM.text("Recap of the work", "trust-recap"))
+          const recap = yield* SessionRecap.Service
+          const recapped = yield* recap.generate(session.id)
+          const requests = yield* llm.requests()
+
+          // Since trust-first no turn starts in a folder that is not trusted, so neither its fallback nor its output cap
+          // can reach a request: the prompt waits in the inbox and there is nothing to recap yet.
+          if (!folder.trusted) {
+            expect(requests).toEqual([])
+            expect(recapped).toBeUndefined()
+            expect((yield* sessions.inbox(session.id)).map((item) => item.type)).toEqual(["user"])
+            // A side query has no trust gate of its own: once the prompt is delivered, a recap does reach a provider, and
+            // it runs on the person's side model, never the project's.
+            const db = (yield* Database.Service).db
+            const bus = yield* Bus.Service
+            yield* SessionInbox.promote(db, bus, session.id, "steer")
+            expect((yield* recap.generate(session.id))?.text).toBe("Recap of the work")
+            return expect((yield* llm.requests()).map((request) => String(request.model.id))).toEqual([
+              `${folder.chosen}-side`,
+            ])
+          }
+          expect(requests.map((request) => String(request.model.id))).toEqual([
+            "parent",
+            "parent",
+            "parent",
+            `${folder.chosen}-fallback`,
+            `${folder.chosen}-side`,
+          ])
+          expect(requests.slice(0, 4).map((request) => request.generation?.maxTokens)).toEqual(Array(4).fill(folder.cap))
+          expect(recapped?.text).toBe("Recap of the work")
+        }),
+      30_000,
+    )
 })

@@ -47,6 +47,7 @@ import { Node } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
+import { SessionTurn } from "./session/turn.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionInstructionPreview } from "./session/instruction-preview.js"
@@ -161,6 +162,10 @@ export interface Interface {
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /** The fallback model this Session's running turn moved to after repeated overloads, if it has moved. */
+  readonly turnFallback: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<Model.Ref | undefined, NotFoundError | MessageDecodeError>
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables
@@ -465,6 +470,10 @@ const layer = Layer.effect(
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
       get: (sessionID) => sessions.forSession(sessionID).get(),
+      turnFallback: Effect.fn("Session.turnFallback")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return (yield* SessionTurn.current(db, sessionID)).fallback
+      }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
