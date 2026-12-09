@@ -5,49 +5,57 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 
-test("standalone server exits when its owner is killed", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-cli-standalone-"))
-  // The start gate admits the owner before it starts, so the 10 s below measures its start and not the queue behind
-  // other files' children.
-  const { owner, line } = await startSlot(async () => {
-    const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/standalone-owner.ts")], {
-      cwd: path.join(import.meta.dir, ".."),
-      env: isolatedEnv(root, { ORBIT_SERVER_USERNAME: "custom" }),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
+// Every row here starts a server, whose start can wait out a stall of the runner's C: disk, so each takes the measured
+// limit of core/test/fixture/runner-stall.ts.
+test(
+  "standalone server exits when its owner is killed",
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-cli-standalone-"))
+    // The start gate admits the owner before it starts, so the wait below measures its start and not the queue behind
+    // other files' children. The wait for its start and the wait for the server's exit each take two fifths of the row's
+    // limit, where they took 10 s and 5 s of 30 s, and leave the rest to the queue and the removal.
+    const { owner, line } = await startSlot(async () => {
+      const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/standalone-owner.ts")], {
+        cwd: path.join(import.meta.dir, ".."),
+        env: isolatedEnv(root, { ORBIT_SERVER_USERNAME: "custom" }),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const line = await Promise.race([
+        readLine(owner.stdout, "STANDALONE_READY "),
+        Bun.sleep(CLI_STALL_LIMIT * 0.4).then(() => undefined),
+      ])
+      return { owner, line }
     })
-    const line = await Promise.race([
-      readLine(owner.stdout, "STANDALONE_READY "),
-      Bun.sleep(10_000).then(() => undefined),
-    ])
-    return { owner, line }
-  })
-  const [, rawPID, url, status] = line?.split(" ") ?? []
-  const pid = Number(rawPID)
+    const [, rawPID, url, status] = line?.split(" ") ?? []
+    const pid = Number(rawPID)
 
-  try {
-    expect(pid).toBeGreaterThan(0)
-    expect(url).toStartWith("http://127.0.0.1:")
-    expect(status).toBe("200")
-    expect(running(pid)).toBe(true)
+    try {
+      expect(pid).toBeGreaterThan(0)
+      expect(url).toStartWith("http://127.0.0.1:")
+      expect(status).toBe("200")
+      expect(running(pid)).toBe(true)
 
-    owner.kill("SIGKILL")
-    await owner.exited
+      owner.kill("SIGKILL")
+      await owner.exited
 
-    expect(await waitForExit(pid)).toBe(true)
-  } finally {
-    owner.kill("SIGKILL")
-    await owner.exited
-    if (running(pid)) process.kill(pid, "SIGKILL")
-    // The server's database is in the folder, and on Windows an exited server can still hold it for a moment (EBUSY in
-    // Windows CI run 47364369020), so the removal waits for it and names what still runs past its deadline.
-    await removeTree(root, { parents: [process.pid, owner.pid, pid].filter((id) => id > 0) })
-  }
-})
+      expect(await waitForExit(pid, (CLI_STALL_LIMIT * 0.4) / 50)).toBe(true)
+    } finally {
+      owner.kill("SIGKILL")
+      await owner.exited
+      if (running(pid)) process.kill(pid, "SIGKILL")
+      // The server's database is in the folder, and on Windows an exited server can still hold it for a moment (EBUSY in
+      // Windows CI run 47364369020), so the removal waits for it and names what still runs past its deadline.
+      await removeTree(root, { parents: [process.pid, owner.pid, pid].filter((id) => id > 0) })
+    }
+  },
+  CLI_STALL_LIMIT,
+)
 
 // A server that exits before it is ready, for example because orbit.db is still locked, says why on stderr: the error
 // carries its exit code and the end of that output, escaped, so the cause reaches the person (class 13), not only
@@ -74,7 +82,7 @@ test.each([
     expect(error.message).not.toContain("\x1b")
     expect(error.message.length).toBeLessThan(2_100)
   },
-  30_000,
+  CLI_STALL_LIMIT,
 )
 
 // The end of a command stops its private server, which keeps running until then, so the reason a server gives for an
@@ -101,7 +109,7 @@ test.each([
     await Effect.runPromise(run(Standalone.start({ command: [process.execPath, "-e", script] })))
     expect(Date.now() - started).toBeLessThan(5_000)
   },
-  30_000,
+  CLI_STALL_LIMIT,
 )
 
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
@@ -123,7 +131,7 @@ async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   return (chunks.join("") + decoder.decode()).split("\n").find((line) => line.startsWith(prefix))
 }
 
-async function waitForExit(pid: number, attempts = 100): Promise<boolean> {
+async function waitForExit(pid: number, attempts: number): Promise<boolean> {
   if (!running(pid)) return true
   if (attempts === 0) return false
   await Bun.sleep(50)

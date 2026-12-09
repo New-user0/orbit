@@ -517,6 +517,35 @@ this section was taken on 1.4.2.
   SQLite syncs to disk by default. Linux jobs keep no runner trace, so the disk itself was not measured. The fixture now
   builds each database in memory and writes it with one `Bun.write` (`database` and the unrelated-database row);
   writing an empty file instead fails four rows.
+- Measured limits for the C: stalls (the owner, 9 Dec: "Measured limits"). A stall here is consecutive seconds of a
+  runner trace (`trace.csv`) with C: under 10% idle and at least one request queued. The traces of every red Windows
+  job since #223 turned off Defender's scanning and signature updates, tui 2/2 of run 48153077435 and cli 3/6, 6/6,
+  5/6 and 4/6 of runs 48170753614, 48177602228, 48181146773 and 48187193781 (2,609 samples), hold 37 such stalls, 7
+  of them 5 s or longer. The longest is 18 s, 23:05:26 to 23:05:43 in run 48181146773, or 23 s, to 23:05:48, counting
+  the three seconds inside it when C: was 10-17% idle. Two red rows fell in one: that run's `stream-end-race.test.ts`
+  'a stream that breaks while the SIGINT's interrupt is still waiting ...', whose child started at about 23:05:23 and
+  was killed at its 20 s deadline with no output (exit 137), and in run 48153077435 `status-line.test.ts` 'a command
+  that a newer run replaces ...', whose control command wrote no marker in its 9.5 s while C: stalled from 20:29:54 to
+  20:30:02. The other red jobs of those runs failed on assertions or also failed on Linux. The traces of six red
+  Windows jobs of 4 December, before #223, held longer stalls: 166 s in cli 5/6 of run 47409275209, where both
+  `standalone.test.ts` 'exits before it is ready' rows met their 30 s and the `server-process.test.ts` retention row
+  ran 70 s against its 60 s; 119 s in cli 5/6 of 47394857900 ('exits before it is ready and says why', 30 s); 40 s in
+  cli 5/6 of 47387416489 (the stream-end-race row); 31 s and 15 s in core 2/3 of 47409275209 and 47416254627 (the
+  supervisor 8.3 row, whose lookup #223 moved into the test's process); and 12 s in core 1/3 of 47412411447
+  (`command-text-log.test.ts` 'spawner: a program that does not start: no arguments at INFO', 5.9 s against 5 s).
+  Each row that starts a process or a server under a fixed limit in those files now takes its package's limit from
+  `packages/core/test/fixture/runner-stall.ts`: twice the 23 s stall and the slowest normal time of the package's rows
+  in the Windows JUnit of ten green runs (48136396512 to 48184964314), rounded up to 5 s. core is 55 s (slowest
+  2.19 s, 'AppProcess.run: a program that times out'), for every row of `command-text-log.test.ts` but the four refused
+  before a program starts. cli is 75 s (slowest 12.71 s, the retention row), for that row, the stream-end-race child
+  row, whose kill timer stays 10 s under it, and all seven rows of `standalone.test.ts`, whose owner row waits two
+  fifths of it for the start and two fifths for the server's exit, where it waited 10 s and 5 s of 30 s. tui is 55 s
+  (slowest 3.09 s), for `status-line.test.ts` 'a real command that takes longer than two seconds still draws its
+  line', whose wait for the line stays 5 s under it. `runner-stall-policy.test.ts` pins each row to its limit, the
+  deadlines inside the rows and the formula. Not covered: a stall longer than 23 s, such as those of 4 December; the
+  status-line row that failed and its neighbours that start a command, which wait fixed times instead of for a signal,
+  so a longer limit would lengthen every run and leave them as they are; and the two `standalone.test.ts` 'ends without
+  waiting' rows, which assert that the command ends within 5 s, which a stall can still break.
 
 ## runner-c-busy
 

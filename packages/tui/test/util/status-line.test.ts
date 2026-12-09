@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { createRoot, createSignal } from "solid-js"
 import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { createStatusLine, firstLine } from "../../src/util/status-line"
 import { statusLinePayload } from "../../src/util/status-line-payload"
 
@@ -357,18 +358,24 @@ test("a real command that prints and then fails keeps the last good line", async
 }, 15_000)
 
 // The status line used to give up on a command after 2 s, so a slow script on a loaded machine never showed its line.
-test("a real command that takes longer than two seconds still draws its line", async () => {
-  const slow = process.platform === "win32" ? "ping -n 4 127.0.0.1 >nul & echo slow" : "sleep 2.5; echo slow"
-  const dispose = { current: () => {} }
-  const status = createRoot((stop) => {
-    dispose.current = stop
-    return createStatusLine({ command: () => slow, interval: () => 60_000, payload: () => ({}) })
-  })
-  const started = Date.now()
-  while (status.line() === undefined && Date.now() - started < 10_000) await wait(50)
-  dispose.current()
-  expect({ line: status.line(), slow: Date.now() - started > 2_000 }).toEqual({ line: "slow", slow: true })
-}, 15_000)
+// The command's start can wait out a stall of the runner's C: disk, so the row takes the measured limit of
+// core/test/fixture/runner-stall.ts and its wait for the line stays 5 s under it, as its 10 s did under the 15 s.
+test(
+  "a real command that takes longer than two seconds still draws its line",
+  async () => {
+    const slow = process.platform === "win32" ? "ping -n 4 127.0.0.1 >nul & echo slow" : "sleep 2.5; echo slow"
+    const dispose = { current: () => {} }
+    const status = createRoot((stop) => {
+      dispose.current = stop
+      return createStatusLine({ command: () => slow, interval: () => 60_000, payload: () => ({}) })
+    })
+    const started = Date.now()
+    while (status.line() === undefined && Date.now() - started < TUI_STALL_LIMIT - 5_000) await wait(50)
+    dispose.current()
+    expect({ line: status.line(), slow: Date.now() - started > 2_000 }).toEqual({ line: "slow", slow: true })
+  },
+  TUI_STALL_LIMIT,
+)
 
 test("a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-kill-"))
