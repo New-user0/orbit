@@ -2186,8 +2186,9 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   the project and the working directories, and moves to exactly that folder once answered. The move route and a
   plugin's `session.move` are the person's and trusted code's doors and ask nothing (class 3, class 12). Proof:
   `packages/core/test/tool-session-move.test.ts` 'session_move asks for a destination outside the working set and moves
-  to the folder it asked about', 'an untrusted destination is refused before any question' and 'the move route and a
-  plugin's move ask nothing, and still check trust'.
+  to the folder it asked about', 'an untrusted destination is refused before any question' and 'a plugin's move asks
+  nothing, and still checks trust'; `packages/server/test/session-working-directories.test.ts` 'the move route asks
+  nothing for a folder outside, and still checks trust'.
 - Doors outside the server that act on a folder besides the one they were asked about: the Effect SDK's
   `sessions.create` checks the folder named, or the parent's, before it calls core (`packages/sdk/src/internal/host.ts`),
   and its `sessions.move` meets `SessionMove` (proof: `packages/sdk/test/trust-first.test.ts` 'the Effect SDK's
@@ -2443,6 +2444,16 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   a working directory that points out of it, a dangling one and a file not yet made under an outward link are asked
   about where they lead, and the other case or the 8.3 name of the folder is the folder
   (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+- A session's move destination is a folder too: `SessionMove` asks `LinkShare.blocked` about it, reading only the links
+  on the way, before its stat or the project walk, and refuses a share or device spelling, or a folder that a link on
+  the way leads to a share, as `Session.DestinationUnavailableError`, so every door that calls it meets the refusal (the
+  route and the SDK answer `InvalidRequestError` "Directory is unavailable", and the model's `session_move` fails
+  without a question). Proof, on Windows:
+  `packages/core/test/tool-session-move.test.ts` 'session_move refuses a share, a device and a link to a share before
+  anything reads it or asks', `packages/server/test/session-working-directories.test.ts` 'the move route refuses a
+  share, a device and a link to a share before anything reads it' (both record every file system call and assert that
+  none names the share, and that the link is only read with `readLink`), and the share and device rows of
+  `packages/sdk/test/embedded.test.ts` 'sessions.move fails with the HTTP endpoint's errors'.
 - Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
   outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
   is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every

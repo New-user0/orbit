@@ -973,9 +973,11 @@ it.live("preserves unknown workspace provider errors", () =>
 
 // permissions-6-p2 T16 (§2.7, §4.0 M5; FU-M4-212; class 13). The embedded host's `sessions.move` fails with the errors
 // the `session.move` route answers with, so a caller gets one set of typed errors whichever transport it uses: an unknown
-// session, a destination that is not there, one that is a file, and one that is not trusted. Each row runs on both
+// session, a destination that is not there, one that is a file, and one that is not trusted, and on Windows a share and
+// a device, which are refused as unavailable before anything reads them (row 43, class 4). Each row runs on both
 // transports and compares the tag and the message. The host trusts no folder by itself; the session's folder is granted.
-// Mutation: pass `host.sessions.move` through (the host answers with core's own errors).
+// Mutations: pass `host.sessions.move` through (the host answers with core's own errors); remove the share check in
+// `SessionMove` (the share and device rows answer "Directory does not exist").
 it.live(
   "sessions.move fails with the HTTP endpoint's errors",
   () =>
@@ -1010,6 +1012,22 @@ it.live(
           },
           { name: "a file", sessionID: session.id, directory: file, tag: "InvalidRequestError" },
           { name: "untrusted folder", sessionID: session.id, directory: untrusted, tag: "UntrustedFolderError" },
+          ...(process.platform === "win32"
+            ? [
+                {
+                  name: "share",
+                  sessionID: session.id,
+                  directory: `\\\\orbit-sdk-move-${Date.now()}.invalid\\share\\x`,
+                  tag: "InvalidRequestError",
+                },
+                {
+                  name: "device",
+                  sessionID: session.id,
+                  directory: "\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\x",
+                  tag: "InvalidRequestError",
+                },
+              ]
+            : []),
         ]
         const seen = (error: { readonly _tag: string; readonly message: string }) => ({
           tag: error._tag,
@@ -1031,6 +1049,11 @@ it.live(
         expect(answers.map((answer) => ({ name: answer.name, answer: answer.embedded }))).toEqual(
           answers.map((answer) => ({ name: answer.name, answer: answer.http })),
         )
+        expect(
+          answers
+            .filter((answer) => answer.name === "share" || answer.name === "device")
+            .map((answer) => answer.http.message.startsWith("Directory is unavailable: ")),
+        ).toEqual(process.platform === "win32" ? [true, true] : [])
         // Nothing moved.
         expect((yield* orbit.sessions.get({ sessionID: session.id })).location.directory).toBe(
           fixture.sdk.AbsolutePath.make(repo),

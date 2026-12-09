@@ -3861,6 +3861,24 @@ nothing, as before, and still refuses a folder that is not trusted.
 
 **What to do:** Nothing. To let the model move to a folder without the question, add it to `additional_directories`.
 
+### A session move to a network share or device is refused before anything reads it
+
+On Windows, a session's move to a network share or device path (`\\server\share\…`, `//server/share/…`, `\\?\UNC\…`,
+`\\.\…`), or to a folder that a link on the way leads to one, used to read the destination first and then answer as
+for any folder: "Directory does not exist", or a refusal of an untrusted folder. Reading a share connects to its host
+with your credentials. The move now reads only the links on the way and refuses such a destination before anything
+else reads it, as an unavailable folder: `POST /api/session/:sessionID/move` and the SDK's `session.move` and embedded
+`sessions.move` answer `InvalidRequestError` (HTTP 400) "Directory is unavailable: <folder>", and the model's
+`orbit_session_move` fails without asking anything. The check is in core's session move, which a plugin's
+`session.move` calls too (`packages/server/test/session-working-directories.test.ts`, "the move route refuses a share,
+a device and a link to a share before anything reads it"; `packages/core/test/tool-session-move.test.ts`,
+"session_move refuses a share, a device and a link to a share before anything reads it or asks";
+`packages/sdk/test/embedded.test.ts`, "sessions.move fails with the HTTP endpoint's errors").
+
+**Affects:** people and code that move sessions to a share or device path on Windows.
+
+**What to do:** Move the session to a folder on a local drive.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
