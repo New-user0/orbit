@@ -3973,9 +3973,10 @@ PowerShell 7 sends usage data to Microsoft and checks for a new release unless `
 `POWERSHELL_UPDATECHECK` say not to, and a long command gives it time to do both. Orbit now sets
 `POWERSHELL_TELEMETRY_OPTOUT=1` and `POWERSHELL_UPDATECHECK=Off` for every `pwsh` it starts: the shell tool's commands,
 hooks, the shell spans of a command template, terminals (persistent ones included), the PowerShell parser and the
-processor check of the `orb` launcher on Windows. A value you set yourself, in your environment or in the settings'
-`env`, is kept, so `POWERSHELL_TELEMETRY_OPTOUT=0` still turns usage data on in your shells; only the parser, which is
-Orbit's own and never runs your commands, keeps both off whatever you set. Other shells get neither variable from Orbit.
+processor check of the `orb` launcher on Windows. A value you set yourself is kept, so `POWERSHELL_TELEMETRY_OPTOUT=0`
+still turns usage data on in your shells: one in your environment everywhere, and one in the settings' `env` wherever
+that `env` applies (persistent terminals never receive the settings' `env`). Only the parser, which is Orbit's own and
+never runs your commands, keeps both off whatever you set. Other shells get neither variable from Orbit.
 
 **Affects:** people whose shell is `pwsh` (Orbit's default on Windows when it is installed) and who relied on its usage
 data or release notice.

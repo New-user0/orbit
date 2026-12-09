@@ -596,9 +596,10 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
   }, 10_000)
 
   // CI run 48262027336: a host started per text, 460 starts in one file, and three texts were lost to pwsh dying with
-  // SIGABRT while it started. Fast texts asked of a parser at once now queue on its running host; the rows' shared
-  // parser may still have one running, or none after its idle time.
-  test("twelve fast texts asked of a parser at once start at most one host", async () => {
+  // SIGABRT while it started. Texts asked of a parser at once now queue on its running host, and a text that a loaded
+  // runner takes past the stall time to walk may start one more, so on the real host this row allows the cap; that
+  // fast texts start exactly one is pinned on the test clock below.
+  test("twelve texts asked of a parser at once start no more than four hosts", async () => {
     spawned.splice(0)
     const texts = Array.from({ length: 12 }, (_, index) => `Remove-Item a${index}`)
     const results = await shared.runPromise(
@@ -613,7 +614,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     expect(results.map((result) => result.valid && result.summary.commands[0].arguments[0].value)).toEqual(
       texts.map((_, index) => `a${index}`),
     )
-    expect(spawned.length).toBeLessThanOrEqual(1)
+    expect(spawned.length).toBeLessThanOrEqual(4)
   }, 30_000)
 
   // PowerShell 7 writes a telemetry id to its cache folder on a start that sends usage data. Windows keeps that folder
@@ -790,8 +791,12 @@ const ok = JSON.stringify({
   requires: false,
 })
 
-// `ready: false` makes a host that never says it reads requests, as one still starting.
-function fake(steps: (request: number, text?: string) => Step, options: { ready?: boolean } = {}) {
+// `ready: false` makes a host that never says it reads requests, as one still starting; `start` is how long a start
+// takes on the parser's clock.
+function fake(
+  steps: (request: number, text?: string) => Step,
+  options: { ready?: boolean; start?: Duration.Duration } = {},
+) {
   const calls: Array<{
     command: string
     args: ReadonlyArray<string>
@@ -814,6 +819,7 @@ function fake(steps: (request: number, text?: string) => Step, options: { ready?
         env: command.options.env,
         extendEnv: command.options.extendEnv,
       })
+      if (options.start) yield* Effect.sleep(options.start)
       if (steps(numbered + 1).fail) {
         numbered++
         return yield* Effect.fail(
@@ -1174,6 +1180,36 @@ describe("PowerShellParse fails closed", () => {
         }
         yield* Effect.repeat(Effect.yieldNow, { times: 50 })
         expect(host.calls).toHaveLength(1)
+        yield* Fiber.interrupt(all)
+      }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
+    )
+  })
+
+  // While a start is under way no other begins, so the texts that wait behind stalled hosts start one host per stall
+  // time, not one each.
+  test("texts that wait while a start is under way start one host per stall time, not one each", async () => {
+    const host = fake(() => ({ hang: true }), { start: Duration.millis(100) })
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const parser = yield* PowerShellParse.Service
+        const settle = Effect.repeat(Effect.yieldNow, { times: 50 })
+        const all = yield* Effect.forkChild(
+          Effect.all(
+            Array.from({ length: 8 }, (_, index) => parser.parse(`Get-Date ${index}`)),
+            { concurrency: "unbounded" },
+          ),
+        )
+        yield* settle
+        expect(host.calls).toHaveLength(1)
+        // The first host is up at 100 ms and stalled at 350 ms: one text starts a second, which takes until 450 ms.
+        yield* TestClock.adjust("100 millis")
+        yield* settle
+        yield* TestClock.adjust("250 millis")
+        yield* settle
+        expect(host.calls).toHaveLength(2)
+        yield* TestClock.adjust("100 millis")
+        yield* settle
+        expect(host.calls).toHaveLength(2)
         yield* Fiber.interrupt(all)
       }).pipe(Effect.provide(host.layer({ timeout: Duration.minutes(1) })), Effect.provide(TestClock.layer())),
     )

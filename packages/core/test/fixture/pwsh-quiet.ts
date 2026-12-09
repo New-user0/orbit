@@ -28,6 +28,21 @@ export const withoutPwshSettings = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   )
 
 /**
+ * This process's environment with PowerShell 7's usage data and update check turned off, as Orbit starts pwsh, unless
+ * a name of either is set in any case: Windows reads names in any case, and a child gets only one of two spellings.
+ */
+export function quietEnvironment(): Record<string, string | undefined> {
+  const env = { ...process.env }
+  const set = Object.keys(env).map((name) => name.toUpperCase())
+  for (const [name, value] of [
+    ["POWERSHELL_TELEMETRY_OPTOUT", "1"],
+    ["POWERSHELL_UPDATECHECK", "Off"],
+  ])
+    if (!set.includes(name)) env[name] = value
+  return env
+}
+
+/**
  * A program named `pwsh` in `directory` that prints `probe:<POWERSHELL_TELEMETRY_OPTOUT>:<POWERSHELL_UPDATECHECK>` and
  * ignores its arguments, for a door that starts the shell it is given. POSIX only.
  */

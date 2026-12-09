@@ -124,7 +124,13 @@ windows(
     }
     await launch({})
     await launch({ POWERSHELL_TELEMETRY_OPTOUT: "0" })
-    expect((await Bun.file(path.join(bin, "env.txt")).text()).split(/\r?\n/).filter(Boolean)).toEqual(["1 Off", "0 Off"])
+    // Windows reads the name in any case, so the person's value under another spelling is theirs too.
+    await launch({ Powershell_Telemetry_Optout: "0" })
+    expect((await Bun.file(path.join(bin, "env.txt")).text()).split(/\r?\n/).filter(Boolean)).toEqual([
+      "1 Off",
+      "0 Off",
+      "0 Off",
+    ])
   },
   120_000,
 )

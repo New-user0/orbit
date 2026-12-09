@@ -469,8 +469,11 @@ export function layerWith(options: Options = {}) {
         })
 
       // A host for one text: one that waits, or else a new one when there is none, or when every running host has been
-      // on its text for `stall` and fewer than POOL run; otherwise the text waits until one of those holds. Hosts that
-      // ended while they waited are logged and dropped first. `cold` says whether the host was started for the text.
+      // on its text for `stall` and fewer than POOL run; otherwise the text waits until one of those holds. The wait is
+      // not first come, first served: one wake signal wakes every waiting text and the first to run takes the host.
+      // Growth on a stall bounds that in practice, since a host that stays on one text for `stall` lets a waiting text
+      // start another. Hosts that ended while they waited are logged and dropped first. `cold` says whether the host was
+      // started for the text.
       const acquire = (program: string, state: { host?: Host; cold: boolean }) =>
         Effect.gen(function* () {
           while (true) {

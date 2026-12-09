@@ -1,3 +1,4 @@
+import { quietEnvironment } from "./pwsh-quiet"
 import { runProgram } from "./run-program"
 
 // PowerShellParse gives its host five seconds from the moment it spawns it (ORBIT_PWSH_PARSE_TIMEOUT_MS), and a host that
@@ -14,7 +15,7 @@ export function pwshStarted(program: string) {
   // PowerShell 7's usage data and update check are off, as for every pwsh Orbit starts.
   const start = runProgram([program, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "1"], {
     deadline: 120_000,
-    env: { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off", ...process.env },
+    env: quietEnvironment(),
   }).then(
     (result) => {
       if (!result.success)

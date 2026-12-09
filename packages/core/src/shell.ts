@@ -402,23 +402,25 @@ const layer = (options: Options) =>
           location.workspaceID === undefined && Schema.is(SessionSchema.ID)(sessionID)
             ? yield* environments.get(sessionID)
             : undefined
-        const program = input.shell ?? (yield* shell.resolve({ priority: "config" }))
-        const base = sessionEnvironment ?? process.env
-        const settings = location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {}
         const invocation: ShellCreateBefore = {
           command: input.command,
           cwd: input.cwd ?? location.directory,
           timeout: input.timeout ?? 0,
-          shell: program,
-          // pwsh's quiet defaults, then the session's environment, then the settings' `env`, then Orbit's own variables,
-          // so a value the person set wins. A workspace-bound location takes no settings overlay: its environment is not
-          // this host's.
+          shell: input.shell ?? (yield* shell.resolve({ priority: "config" })),
+          // The session's environment, then the settings' `env`, then Orbit's own variables. A workspace-bound location
+          // takes no settings overlay: its environment is not this host's.
           env: ConfigEnv.applyTo(
-            ConfigEnv.applyTo({ ...ShellSelect.quiet(program, base, settings), ...base }, settings),
+            ConfigEnv.applyTo(
+              { ...(sessionEnvironment ?? process.env) },
+              location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {},
+            ),
             { TERM: "xterm-256color", ORBIT_TERMINAL: "1" },
           ),
         }
         yield* hooks.trigger("shell", "create.before", invocation)
+        // pwsh's quiet defaults where the environment sets neither, after the plugins' hook so that the shell it leaves
+        // decides: a value the person set wins.
+        invocation.env = { ...ShellSelect.quiet(invocation.shell, invocation.env), ...invocation.env }
         if (before) yield* before(invocation)
 
         const id = Shell.ID.ascending()

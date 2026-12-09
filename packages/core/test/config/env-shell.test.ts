@@ -6,9 +6,11 @@ import { Environment } from "@orbit/core/environment/index"
 import { Location } from "@orbit/core/location"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Shell } from "@orbit/core/shell"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Document, Info } from "@orbit/schema/config"
 import { WorkspaceID } from "@orbit/schema/workspace-id"
 import { Global } from "@orbit/util/global"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 import { spellingEnv, withLookupVariable } from "../fixture/child-env"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tempGlobalLayer } from "../fixture/global"
@@ -34,7 +36,7 @@ const configLayer = Layer.succeed(
 )
 
 const harness = (workspaceID?: WorkspaceID) =>
-  AppNodeBuilder.build(Shell.node, [
+  AppNodeBuilder.build(LayerNode.group([Shell.node, PluginHooks.node]), [
     Location.node.replace(
       Layer.succeed(
         Location.Service,
@@ -145,6 +147,22 @@ it.live("keeps a value the person set for PowerShell's usage data, in the settin
         Effect.ensuring(Effect.sync(() => delete process.env.POWERSHELL_UPDATECHECK)),
       )
       expect([fromEnvironment.POWERSHELL_TELEMETRY_OPTOUT, fromEnvironment.POWERSHELL_UPDATECHECK]).toEqual(["1", "Default"])
+    }),
+  ).pipe(Effect.provide(harness())),
+)
+
+it.live("gives a command that a plugin's hook moves to pwsh PowerShell's usage data and update check off", () =>
+  withoutPwshSettings(
+    Effect.gen(function* () {
+      entries = []
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("shell", "create.before", (event) =>
+        Effect.sync(() => {
+          event.shell = "pwsh"
+        }),
+      )
+      const env = yield* environmentOf
+      expect([env.POWERSHELL_TELEMETRY_OPTOUT, env.POWERSHELL_UPDATECHECK]).toEqual(["1", "Off"])
     }),
   ).pipe(Effect.provide(harness())),
 )
