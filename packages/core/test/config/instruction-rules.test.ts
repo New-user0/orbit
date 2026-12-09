@@ -600,12 +600,12 @@ describe("permissions-3a test 19: # and brackets in paths:", () => {
   test("drops a part that starts with an unescaped # and counts it", () => {
     expect(ConfigInstructionFile.rulePatterns(front(`paths: "#x"`))).toEqual({ patterns: [], malformed: false, dropped: 1 })
     expect(ConfigInstructionFile.rulePatterns(front(`paths: "a, #b"`))).toEqual({ patterns: ["a"], malformed: false, dropped: 1 })
-    expect(ConfigInstructionFile.rulePatterns(front(`paths: '\#x'`)).dropped).toBe(0)
+    expect(ConfigInstructionFile.rulePatterns(front(`paths: '\\#x'`)).dropped).toBe(0)
   })
 
   const meanings: ReadonlyArray<readonly [string, string, string, boolean]> = [
-    ["\# is a literal #", "\#x", "#x", true],
-    ["\# is not a separator", "\#x", "x", false],
+    ["\\# is a literal #", "\\#x", "#x", true],
+    ["\\# is not a separator", "\\#x", "x", false],
     ["[!x] takes !", "[!x]", "!", true],
     ["[!x] takes x", "[!x]", "x", true],
     ["[!x] takes nothing else", "[!x]", "a", false],
@@ -629,7 +629,7 @@ describe("permissions-3a test 19: # and brackets in paths:", () => {
       Effect.gen(function* () {
         const rules = {
           hash: ["#h", "HASH MARKER"],
-          escaped: ["\#e", "ESCAPED MARKER"],
+          escaped: ["\\#e", "ESCAPED MARKER"],
           bang: ["[!b]", "BANG MARKER"],
           caret: ["[^d]", "CARET MARKER"],
         } as const
