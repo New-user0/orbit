@@ -29,6 +29,7 @@ import { Logging } from "@orbit/util/observability/logging"
 import { AppProcess } from "@orbit/util/process"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -88,6 +89,8 @@ type Row = {
   readonly shows: string
   /** Whether a line at Debug holds the marker; a row whose control is a race runs at Info only. */
   readonly debug: boolean | undefined
+  /** False for a row refused before any program starts, which keeps the default limit; the others wait for a start. */
+  readonly starts?: false
   /** Starts the program or command; what it returns (an error or a result) is searched for the marker. */
   readonly run: (
     marker: string,
@@ -234,19 +237,22 @@ const rows: ReadonlyArray<Row> = [
     }),
   ),
   // Refused before anything starts, so nothing logs the arguments even at Debug.
-  processRow("AppProcess.run: input for a piped command", false, "(3 arguments) | ", (marker) =>
-    Effect.gen(function* () {
-      const processes = yield* AppProcess.Service
-      return yield* Effect.flip(
-        processes.run(
-          ChildProcess.make(process.execPath, ["-e", "0", marker]).pipe(
-            ChildProcess.pipeTo(ChildProcess.make(process.execPath, ["-e", "0", marker])),
+  {
+    ...processRow("AppProcess.run: input for a piped command", false, "(3 arguments) | ", (marker) =>
+      Effect.gen(function* () {
+        const processes = yield* AppProcess.Service
+        return yield* Effect.flip(
+          processes.run(
+            ChildProcess.make(process.execPath, ["-e", "0", marker]).pipe(
+              ChildProcess.pipeTo(ChildProcess.make(process.execPath, ["-e", "0", marker])),
+            ),
+            { stdin: "input" },
           ),
-          { stdin: "input" },
-        ),
-      )
-    }),
-  ),
+        )
+      }),
+    ),
+    starts: false,
+  },
   processRow("AppProcess.runStream: a program that exits non-zero", true, "(exit 3)", (marker) =>
     Effect.gen(function* () {
       const processes = yield* AppProcess.Service
@@ -268,15 +274,21 @@ const rows: ReadonlyArray<Row> = [
     }),
   ),
   shellRow("shell: a shell that does not start", {}, undefined, (directory) => unrunnable(directory, "bash")),
-  shellRow(
-    "shell: a sandbox whose tool is missing",
-    { sandbox: { enabled: true } },
-    { platform: "linux", release: "6.1.0", env: {}, interop: false },
-    () => Effect.succeed(process.execPath),
-  ),
-  shellRow("shell: a sandbox the machine cannot give", { sandbox: { enabled: true } }, wsl1, () =>
-    Effect.succeed(process.execPath),
-  ),
+  {
+    ...shellRow(
+      "shell: a sandbox whose tool is missing",
+      { sandbox: { enabled: true } },
+      { platform: "linux", release: "6.1.0", env: {}, interop: false },
+      () => Effect.succeed(process.execPath),
+    ),
+    starts: false,
+  },
+  {
+    ...shellRow("shell: a sandbox the machine cannot give", { sandbox: { enabled: true } }, wsl1, () =>
+      Effect.succeed(process.execPath),
+    ),
+    starts: false,
+  },
   {
     name: "formatter: the line for each file it formats",
     line: "formatting file",
@@ -359,6 +371,7 @@ const rows: ReadonlyArray<Row> = [
     line: "command execution failed",
     shows: "command=probe error=Error",
     debug: true,
+    starts: false,
     run: (marker, directory, capture) =>
       withSandboxHost(wsl1)(
         inLocation(
@@ -404,21 +417,24 @@ const rows: ReadonlyArray<Row> = [
 describe("command text in the log", () => {
   rows.forEach((row) =>
     (row.debug === undefined ? (["Info"] as const) : (["Info", "Debug"] as const)).forEach((level) =>
-      it.live(`${row.name}: ${level === "Info" ? "no arguments at INFO" : "the arguments at Debug"}`, () =>
-        Effect.gen(function* () {
-          const directory = (yield* tmpdirScoped()).path
-          const marker = `orbit-command-text-${crypto.randomUUID()}`
-          const target = path.join(directory, "orbit.log")
-          const value = yield* row.run(marker, directory, capture(level, target))
-          const lines = (yield* Effect.promise(() => fs.readFile(target, "utf8"))).split("\n")
-          expect(lines.some((line) => line.includes(`message="${row.line}"`) && line.includes(row.shows))).toBe(true)
-          if (level === "Debug") {
-            expect(lines.some((line) => line.includes(marker))).toBe(row.debug === true)
-            return
-          }
-          expect(lines.filter((line) => line.includes(marker))).toEqual([])
-          expect(strings(value).filter((text) => text.includes(marker))).toEqual([])
-        }),
+      it.live(
+        `${row.name}: ${level === "Info" ? "no arguments at INFO" : "the arguments at Debug"}`,
+        () =>
+          Effect.gen(function* () {
+            const directory = (yield* tmpdirScoped()).path
+            const marker = `orbit-command-text-${crypto.randomUUID()}`
+            const target = path.join(directory, "orbit.log")
+            const value = yield* row.run(marker, directory, capture(level, target))
+            const lines = (yield* Effect.promise(() => fs.readFile(target, "utf8"))).split("\n")
+            expect(lines.some((line) => line.includes(`message="${row.line}"`) && line.includes(row.shows))).toBe(true)
+            if (level === "Debug") {
+              expect(lines.some((line) => line.includes(marker))).toBe(row.debug === true)
+              return
+            }
+            expect(lines.filter((line) => line.includes(marker))).toEqual([])
+            expect(strings(value).filter((text) => text.includes(marker))).toEqual([])
+          }),
+        row.starts === false ? undefined : CORE_STALL_LIMIT,
       ),
     ),
   )

@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { Effect, Fiber, Logger, Option } from "effect"
 import { TestClock } from "effect/testing"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { it } from "../../core/test/lib/effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { ServerProcess } from "../src/server-process"
@@ -224,5 +225,7 @@ it.effect(
         Promise.all([managed, config].map((folder) => fs.rm(folder, { recursive: true, force: true }))),
       )
     }),
-  60_000,
+  // Two servers boot here. The row ran past its 60 s inside a stall of the runner's C: disk in Windows cli 5/6 of run
+  // 47409275209 (core/test/fixture/runner-stall.ts).
+  CLI_STALL_LIMIT,
 )
