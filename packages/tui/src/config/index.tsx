@@ -450,19 +450,31 @@ export function ConfigProvider(props: {
     return info
   }
   let reload = Promise.resolve()
+  let settle: ReturnType<typeof setTimeout> | undefined
   // The keybindings file sits in the directory that holds cli.json, so this one watcher covers both.
   const watcher = host?.path
     ? watch(path.dirname(host.path), () => {
-        reload = reload
-          .then(() => read(host))
-          .then((next) => {
-            keybindings = next.keybindings
-            apply(next.info)
-          })
-          .catch(() => {})
+        const load = () => {
+          reload = reload
+            .then(() => read(host))
+            .then((next) => {
+              keybindings = next.keybindings
+              apply(next.info)
+            })
+            .catch(() => {})
+        }
+        load()
+        // Bun drops a change event for a file when it comes within about 2 ms of the last one it delivered for that
+        // file, so a save landing just after the read above would never be read. One more read once the folder has
+        // been quiet for 50 ms picks it up.
+        clearTimeout(settle)
+        settle = setTimeout(load, 50)
       })
     : undefined
-  onCleanup(() => watcher?.close())
+  onCleanup(() => {
+    clearTimeout(settle)
+    watcher?.close()
+  })
   return (
     <ConfigContext.Provider value={{ data: config, path: host?.path, update }}>{props.children}</ConfigContext.Provider>
   )
