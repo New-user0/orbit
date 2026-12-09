@@ -4,8 +4,9 @@ import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from 
 
 // The rows that start a process or a server under a fixed limit, and met a stall of a Windows runner's C: disk or share
 // a file with one that did, take their package's measured limit (fixture/runner-stall.ts). Each row here is pinned to
-// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails
-// (docs/known-failures.md, server-load-timeouts).
+// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. No row
+// sleeps a fixed time before an assertion or ends its work on a fixed timer (docs/known-failures.md,
+// server-load-timeouts).
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
@@ -47,11 +48,49 @@ const rows = [
     end: ",CLI_STALL_LIMIT)",
     inside: [],
   },
+  // The status-line rows that run a real command wait for what it does (`until`), not for a fixed time.
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title: "a real command that hangs keeps the last good line and the next trigger starts a new run",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
+  },
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title: "a real command that prints and then fails keeps the last good line",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
+  },
   {
     file: "packages/tui/test/util/status-line.test.ts",
     title: "a real command that takes longer than two seconds still draws its line",
     end: ",TUI_STALL_LIMIT)",
-    inside: ["Date.now()-started<TUI_STALL_LIMIT-5_000"],
+    inside: ["until("],
+  },
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title:
+      "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
+  },
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title: "a command that closes its stdout and keeps running is stopped, and the next trigger starts a new run",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
+  },
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title: "the command head is not looked up in the working folder",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
+  },
+  {
+    file: "packages/tui/test/util/status-line.test.ts",
+    title: "a cmd.exe and an .exe of the working folder are not run for the head",
+    end: ",TUI_STALL_LIMIT)",
+    inside: ["until("],
   },
 ]
 
@@ -83,12 +122,23 @@ test("each row that starts a process under a fixed limit has its package's stall
         found: start !== -1,
         end: body.endsWith(row.end),
         inside: row.inside.filter((text) => body.includes(text)),
+        // A fixed sleep (`await wait(8_500)`) or a fixed timer that ends the row's work (`setTimeout(dispose, 9_000)`).
+        fixed: body.match(/awaitwait\(\d[\d_]*\)|setTimeout\(dispose,/g) ?? [],
       }
     }),
   )
   expect(seen).toEqual(
-    rows.map((row) => ({ file: row.file, title: row.title, found: true, end: true, inside: row.inside })),
+    rows.map((row) => ({ file: row.file, title: row.title, found: true, end: true, inside: row.inside, fixed: [] })),
   )
+})
+
+test("the status-line rows wait until 5 s before their limit, and watch a line that must not change for half a second", async () => {
+  const text = (await Bun.file(path.join(repo, "packages/tui/test/util/status-line.test.ts")).text()).replace(
+    /\s+/g,
+    "",
+  )
+  expect(text).toContain("constdeadline=()=>Date.now()+TUI_STALL_LIMIT-5_000")
+  expect(text).toContain("constEXIT_WINDOW=500")
 })
 
 test("the rows of the command text table that keep the default limit are the four refused before a start", async () => {

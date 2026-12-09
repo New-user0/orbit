@@ -539,12 +539,19 @@ this section was taken on 1.4.2.
   2.19 s, 'AppProcess.run: a program that times out'), for every row of `command-text-log.test.ts` but the four refused
   before a program starts. cli is 75 s (slowest 12.71 s, the retention row), for that row, the stream-end-race child
   row, whose kill timer stays 10 s under it, and all seven rows of `standalone.test.ts`, whose owner row waits two
-  fifths of it for the start and two fifths for the server's exit, where it waited 10 s and 5 s of 30 s. tui is 55 s
-  (slowest 3.09 s), for `status-line.test.ts` 'a real command that takes longer than two seconds still draws its
-  line', whose wait for the line stays 5 s under it. `runner-stall-policy.test.ts` pins each row to its limit, the
-  deadlines inside the rows and the formula. Not covered: a stall longer than 23 s, such as those of 4 December; the
-  status-line row that failed and its neighbours that start a command, which wait fixed times instead of for a signal,
-  so a longer limit would lengthen every run and leave them as they are; and the two `standalone.test.ts` 'ends without
+  fifths of it for the start and two fifths for the server's exit, where it waited 10 s and 5 s of 30 s. tui is 70 s
+  (slowest 9.52 s, the status-line row that failed, as it ran before this change), for the seven rows of
+  `status-line.test.ts` that run a real command. Those rows slept fixed times before their assertions (8.5 s, 2.8 s,
+  1.8 s, 1.2 s, 1 s, 0.9 s and 0.7 s) and ended their status lines on fixed timers (9 s, 1.5 s, 1 s), which a stall turns
+  into a failure. Each now waits with `until` for what it asserts, up to 5 s before its limit: the line drawn, a marker
+  the command writes when it runs or before it exits, or the marker of the head that was looked up. In the row that
+  failed, each command writes a marker once it has started and is stopped only after all three have, and the control,
+  which nothing stops, starts after them and waits 8 s where they wait 7 s, so once its marker is there each of them
+  would have written its own. The row that fails a command watches the line for 500 ms after the command's last
+  marker, a step that starts no program. The row takes 8.7 s here; a stop that never ends the command fails it, and so
+  does drawing a failed command's output. `runner-stall-policy.test.ts` pins each row to its limit, the deadlines
+  inside the rows and the formula, and fails a listed row that sleeps a fixed time or ends its work on a timer. Not
+  covered: a stall longer than 23 s, such as those of 4 December, and the two `standalone.test.ts` 'ends without
   waiting' rows, which assert that the command ends within 5 s, which a stall can still break.
 
 ## runner-c-busy
