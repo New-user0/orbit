@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
 import type { Permission } from "@orbit/schema/permission"
+import { CompatNames } from "@orbit/compat/names"
 import { PermissionMatch } from "@orbit/core/permission/match"
 import { PathRules } from "@orbit/core/permission/rules"
 import { native } from "../lib/path-rules"
@@ -19,7 +20,8 @@ const at = (...parts: string[]) => path.join(root, ...parts)
 const session = { source: "session" } as const
 
 describe("PathRules.matches", () => {
-  // Mutation: add the pattern as a string, which the library splits at line breaks (`*` then matches everything).
+  // Mutation: add the pattern as a string, which the library splits at line breaks, and read the last rule it makes (`*`
+  // then matches everything).
   test("a line break in a pattern does not make it two patterns", () => {
     expect(PathRules.matches(native("Read", "//x\n*", "deny", session), at("y"), folders)).toBe(false)
   })
@@ -42,7 +44,7 @@ describe("PathRules.matches", () => {
     )
   })
 
-  // Mutation: drop `isPathValid`; the library then throws for the empty path and for one that climbs out.
+  // Mutation: drop `isPathValid`; `**` then matches the empty path and one that climbs out.
   test("the anchor's folder itself and a place outside it match nothing", () => {
     const rule = native("Read", "**", "deny", session)
     expect({
@@ -95,6 +97,98 @@ describe("PathRules.rootOf", () => {
       managed: PathRules.rootOf({ source: "config", scope: "managed", document: at("managed", "orbit.json") }, folders),
       user: PathRules.rootOf({ source: "config", scope: "user" }, folders),
     }).toEqual({ agent: at("repo"), managed: folders.directory, user: folders.config })
+  })
+
+  // An agent or mode file's rules are stamped with the file. Mutations: take the holder of the file's own folder (every
+  // project row then names its agents or modes folder); find the agents folder by its name alone (the last row then
+  // names `elsewhere`, whose `agents` folder is not in a config folder).
+  test("an agent or mode file's rules take the folder that holds the config folder of its agents folder", () => {
+    const file = (scope: string, ...parts: string[]) =>
+      PathRules.rootOf({ source: "agent", scope, document: at(...parts) }, folders)
+    expect({
+      agents: file("project", "repo", ".orbit", "agents", "x.md"),
+      agent: file("local", "repo", ".orbit", "agent", "x.md"),
+      nested: file("project", "repo", ".orbit", "agents", "agents", "team", "x.md"),
+      modes: file("project", "repo", ".orbit", "modes", "m.md"),
+      mode: file("project", "repo", ".orbit", "mode", "m.md"),
+      compat: file("project", "repo", CompatNames.vendor.directory, "agents", "x.md"),
+      shared: file("project", "repo", CompatNames.agents, "agents", "x.md"),
+      user: file("user", "config", "agents", "x.md"),
+      plain: file("project", "elsewhere", "agents", "repo", "orbit.json"),
+    }).toEqual({
+      agents: at("repo"),
+      agent: at("repo"),
+      nested: at("repo"),
+      modes: at("repo"),
+      mode: at("repo"),
+      compat: at("repo"),
+      shared: at("repo"),
+      user: folders.config,
+      plain: at("elsewhere", "agents", "repo"),
+    })
+  })
+})
+
+describe("PathRules.matches: a ! rule takes back an earlier match of its group", () => {
+  const subject = path.join(folders.directory, "src", "secret.txt")
+  const user = { source: "config", scope: "user", document: at("config", "orbit.json") } as const
+  const taken = (later: ReadonlyArray<Permission.Rule>, rule = native("Read", "src/*", "deny", user)) =>
+    PathRules.matches(rule, subject, folders, later)
+
+  // Mutations: drop the effect check (the allow row then takes back the deny); leave the action out of the group (the
+  // Edit row then takes it back); leave the anchor out of it (the `/` row then takes it back); match a legacy rule's
+  // resource as a native `!` (the legacy row then takes it back).
+  test("only a later ! rule of the same action, effect and anchor takes a match back", () => {
+    expect({
+      same: taken([native("Read", "!src/secret.txt", "deny", user)]),
+      spelled: taken([native("read", "!src/secret.txt", "deny", user)]),
+      other: taken([native("Read", "!src/other.txt", "deny", user)]),
+      effect: taken([native("Read", "!src/secret.txt", "allow", user)]),
+      action: taken([native("Edit", "!src/secret.txt", "deny", user)]),
+      // `/` of a session's rule is the session folder too, but a `/x` rule and a floating one are two groups.
+      anchor: taken([native("Read", "!/src/secret.txt", "deny", session)]),
+      legacy: taken([
+        { action: "Read", resource: "!src/secret.txt", effect: "deny", origin: { ...user, syntax: "legacy" } },
+      ]),
+      itself: PathRules.matches(native("Read", "!src/secret.txt", "deny", user), subject, folders),
+    }).toEqual({
+      same: false,
+      spelled: false,
+      other: true,
+      effect: true,
+      action: true,
+      anchor: true,
+      legacy: true,
+      itself: false,
+    })
+  })
+
+  // `/x` rules of one folder are one group, whatever the document: the anchor is the folder, as the reference keys its
+  // patterns by root. A `!` cannot take back a file whose folder an earlier rule matched, as in a `.gitignore` file.
+  // Mutations: key `/x` rules by the anchor alone (the row of another folder is then taken back); test only the subject
+  // itself, not the folders above it (the folder row is then taken back).
+  test("a ! rule of the same folder takes back; one of another folder or under a matched folder does not", () => {
+    const project = { source: "config", scope: "project", document: at("repo", "pkg", ".orbit", "orbit.json") } as const
+    const rooted = native("Read", "/src/*", "deny", session)
+    expect({
+      same: taken([native("Read", "!/src/secret.txt", "deny", project)], rooted),
+      other: taken([native("Read", "!/src/secret.txt", "deny", user)], rooted),
+      folder: taken([native("Read", "!src/secret.txt", "deny", user)], native("Read", "src", "deny", user)),
+    }).toEqual({ same: false, other: true, folder: true })
+  })
+})
+
+describe("Gitignore: what the machine does not run matches nothing", () => {
+  // The library writes `\x41` for the code of `A` and `{2}` for a count after `\\`; both are lint's `backslash` or
+  // `unreadable` problems. Mutations: drop `x` from the escapes the machine refuses (the pattern then matches `x41`); drop
+  // the count check (`a\\{2}` then matches `a\{2}`).
+  test("a code escape and a count match nothing", () => {
+    const rule = (pattern: string) => native("Read", pattern, "deny", session)
+    expect({
+      code: PathRules.matches(rule("\\x41"), path.join(folders.directory, "x41"), folders),
+      count: PathRules.matches(rule("a\\\\{2}"), path.join(folders.directory, "a\\{2}"), folders),
+      lint: PathRules.lint(rule("a\\\\{2}")).map((problem) => problem.kind),
+    }).toEqual({ code: false, count: false, lint: ["unreadable"] })
   })
 })
 

@@ -1,0 +1,179 @@
+import { describe, expect, test } from "bun:test"
+import path from "path"
+import ignore from "ignore"
+import type { Permission } from "@orbit/schema/permission"
+import { PathRules } from "@orbit/core/permission/rules"
+import { native } from "../lib/path-rules"
+
+// permissions-3a-p1 (D1, class 7): `Gitignore` runs what the `ignore` library writes for a pattern as an automaton
+// instead of the library's backtracking regular expression, and `PathRules.matches` combines a list's `!` rules as one
+// `.gitignore` file does. These rows compare the two with the library itself, `ignore().add(patterns).ignores(path)`, on
+// the patterns of the runner rows and on lists drawn from every character the library reads as more than itself. A
+// pattern that `PathRules` changes before the library sees it (an anchor, a trailing `/**`, an escaped `?`) is left out:
+// those meanings are the runner rows'. Mutations: read `$` as nothing (`end` "none"); test `(?=$|\/$)` as `$`; start a
+// match only at the subject's first character; drop the folders above the subject; let a `!` rule take back an earlier
+// rule's match only for the subject itself; each fails rows here.
+
+const folders = {
+  directory: path.resolve("/orbit-differential/repo"),
+  config: path.resolve("/orbit-differential/config"),
+  home: path.resolve("/orbit-differential/home"),
+}
+const session = { source: "session" } as const
+
+// Whether a list of rules matches the subject, as `PermissionMatch.last` asks each rule with the rules after it.
+const orbit = (patterns: ReadonlyArray<string>, subject: string) => {
+  const rules: ReadonlyArray<Permission.Rule> = patterns.map((pattern) => native("Read", pattern, "deny", session))
+  return rules.some((rule, index) =>
+    PathRules.matches(rule, path.join(folders.directory, ...subject.split("/")), folders, rules.slice(index + 1)),
+  )
+}
+
+const library = (patterns: ReadonlyArray<string>, subject: string) =>
+  ignore()
+    .add([...patterns])
+    .ignores(subject)
+
+const throws = (pattern: string) => {
+  try {
+    ignore().add(pattern).test("a")
+    return false
+  } catch {
+    return true
+  }
+}
+
+const differences = (cases: ReadonlyArray<{ readonly patterns: ReadonlyArray<string>; readonly subject: string }>) =>
+  cases.flatMap((item) => {
+    const ours = orbit(item.patterns, item.subject)
+    return ours === library(item.patterns, item.subject) ? [] : [{ ...item, orbit: ours }]
+  })
+
+describe("Gitignore means what the library means", () => {
+  test("the patterns of the runner rows", () => {
+    const patterns = [
+      "*.env",
+      "notes",
+      "dir",
+      "x.txt",
+      "t-float.txt",
+      "\\#a",
+      "[!x]",
+      "src/*",
+      "src/secret.txt",
+      ".env*",
+    ]
+    const subjects = [
+      ".env",
+      "a/.env",
+      "a/b/c/.env",
+      "a.env.example",
+      "deep/notes/a.txt",
+      "dir/f.txt",
+      "other/dir/g.txt",
+      "dirx/h.txt",
+      "x.txt",
+      "sub/x.txt",
+      "x.txt.bak",
+      "#a",
+      "!",
+      "x",
+      "a",
+      "src/a.txt",
+      "src/secret.txt",
+      "src/deep/a.txt",
+      ".env.example",
+      ".env.local",
+    ]
+    expect(
+      differences([
+        ...patterns.flatMap((pattern) => subjects.map((subject) => ({ patterns: [pattern], subject }))),
+        ...subjects.map((subject) => ({ patterns: ["src/*", "!src/secret.txt"], subject })),
+        ...subjects.map((subject) => ({ patterns: [".env*", "!.env.example"], subject })),
+        ...subjects.map((subject) => ({ patterns: ["src", "!src/a.txt"], subject })),
+        ...subjects.map((subject) => ({ patterns: ["*.txt", "!src/*", "src/secret.txt"], subject })),
+        // `a/` ends in `$` and `!a` in `(?=$|\/$)`: the `!` takes back the folder `a/`, and `a/` matches no deeper path.
+        ...["a", "a/b", "a/b/c", "b/a/c"].map((subject) => ({ patterns: ["a/", "!a"], subject })),
+        // The library writes `x\\|y` for the name `x\|y`, so `|` there is a choice, and the end belongs only to the last
+        // choice. A name with a backslash in it exists on POSIX only.
+        ...(process.platform === "win32" ? [] : ["x\\b", "zx\\", "y", "x\\|y"]).map((subject) => ({
+          patterns: ["x\\\\|y"],
+          subject,
+        })),
+      ]),
+    ).toEqual([])
+  })
+
+  test("lists drawn from every character the library reads as more than itself", () => {
+    // A fixed seed, so a failure names the same case on every run.
+    const random = (() => {
+      const state = { seed: 0x3a3a }
+      return (bound: number) => {
+        state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+        return state.seed % bound
+      }
+    })()
+    const tokens = [
+      ...[
+        "a",
+        "b",
+        "A",
+        "K",
+        "é",
+        "É",
+        ".",
+        "-",
+        "*",
+        "**",
+        "?",
+        "/",
+        " ",
+        "#",
+        "!",
+        "$",
+        "(",
+        ")",
+        "{",
+        "}",
+        "+",
+        "|",
+        "^",
+      ],
+      ...["[ab]", "[!a]", "[^a]", "[a-b]", "[b-a]", "[a-]", "[\\]]", "[]", "[", "]"],
+      ...["\\*", "\\[", "\\]", "\\ ", "\\#", "\\!", "\\\\", "\\{", "\\|", "\\$", "\\.", "\\d", "\\s"],
+    ]
+    const parts = [
+      "a",
+      "b",
+      "A",
+      "k",
+      "K",
+      "é",
+      "É",
+      "ab",
+      "a.b",
+      ".a",
+      "a b",
+      "[a]",
+      "#a",
+      "!a",
+      "*",
+      "$",
+      "(a)",
+      "a+b",
+      "^",
+    ]
+    const pattern = () =>
+      `${random(4) === 0 ? "!" : ""}${Array.from({ length: 1 + random(5) }, () => tokens[random(tokens.length)]).join("")}`
+    // What `PathRules` reads before the library: anchors, a trailing `/**`, an escaped `?`. A pattern whose expression the
+    // engine refuses makes the library throw for the whole list, and matches nothing here (rules-lint.test.ts).
+    const plain = (text: string) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$|\\\?/.test(text) && !throws(text)
+    const cases = Array.from({ length: 3_000 }, () => {
+      const patterns = Array.from({ length: 1 + random(3) }, pattern).filter(plain)
+      const subject = Array.from({ length: 1 + random(4) }, () => parts[random(parts.length)]).join("/")
+      return { patterns, subject }
+    }).filter((item) => item.patterns.length > 0)
+    expect(cases.length).toBeGreaterThan(2_000)
+    expect(differences(cases).slice(0, 5)).toEqual([])
+  })
+})

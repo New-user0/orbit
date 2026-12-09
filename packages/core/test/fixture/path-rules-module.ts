@@ -9,7 +9,11 @@ export interface PathRules {
   /** Compiles a native Read or Edit rule's pattern, once per pattern. */
   readonly compile: (rule: Permission.Rule) => unknown
   /** Whether a native rule matches one absolute subject. */
-  readonly matches: (rule: Permission.Rule, subject: string) => boolean
+  readonly matches: (
+    rule: Permission.Rule,
+    subject: string,
+    folders?: { readonly directory: string; readonly config: string; readonly home: string },
+  ) => boolean
   /** The problems of one native path rule (§2.5); none for a rule that applies. */
   readonly lint: (rule: Permission.Rule) => ReadonlyArray<unknown>
   /** A `//` pattern that matches the one absolute path given and nothing else (§2.6). */

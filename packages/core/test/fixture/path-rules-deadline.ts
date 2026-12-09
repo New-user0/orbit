@@ -17,7 +17,10 @@ const subject = (last: string) => {
   return path.normalize(`${root}${filler}/${middle}${last}`)
 }
 
-// A `//` rule: from the filesystem root, so it needs no anchor folder.
+// The session folder that a pattern with no leading `/` is matched below.
+const folders = { directory: path.join(root, "w"), config: path.join(root, "cfg"), home: path.join(root, "home") }
+
+// A rule from a session: a `//` one needs no anchor folder, and any other is below the session folder.
 const rule = (pattern: string) => ({
   action: "Read",
   resource: pattern,
@@ -30,17 +33,40 @@ self.onmessage = () => {
   const capped = `//${"**/".repeat(340)}xy`
   // Over the cap, and it would match `y`: the cap, not the time it takes, decides it.
   const over = `//${"**/".repeat(700)}y`
+  // 17 characters that lint passes: eight `*` parts in one name. A regular expression tries every way of placing the
+  // eight dots among a long name's dots before it gives up.
+  const dots = "*.*.*.*.*.*.*.*.x"
+  // `**/a/` seven times: groups that are not next to each other, against a path 60 folders of `a` deep.
+  const folders7 = `${"**/a/".repeat(7)}xy`
+  const deep = (last: string) => path.join(folders.directory, ...Array.from({ length: 60 }, () => "a"), last)
   const rows = [
     { name: "capped, no match", pattern: capped, subject: subject("xz") },
     { name: "capped, a match", pattern: capped, subject: subject("xy") },
     { name: "over the cap", pattern: over, subject: subject("y") },
+    {
+      name: "*. parts, one long name, no match",
+      pattern: dots,
+      subject: path.join(folders.directory, ".".repeat(100)),
+    },
+    {
+      name: "*. parts, one long name, a match",
+      pattern: dots,
+      subject: path.join(folders.directory, `${".".repeat(99)}x`),
+    },
+    { name: "**/a/ parts, a deep path, no match", pattern: folders7, subject: deep("xz") },
+    { name: "**/a/ parts, a deep path, a match", pattern: folders7, subject: deep("xy") },
   ]
   postMessage({
     type: "done",
-    lengths: { capped: capped.length, subject: subject("xy").length },
+    lengths: {
+      capped: capped.length,
+      subject: subject("xy").length,
+      dots: dots.length,
+      name: path.basename(rows[3]!.subject).length,
+    },
     rows: rows.map((row) => {
       PathRules.compile(rule(row.pattern))
-      return { name: row.name, matched: PathRules.matches(rule(row.pattern), row.subject) }
+      return { name: row.name, matched: PathRules.matches(rule(row.pattern), row.subject, folders) }
     }),
   })
 }

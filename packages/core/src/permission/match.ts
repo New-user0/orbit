@@ -9,7 +9,13 @@ import { PathRules } from "./rules.js"
 /** The folders of the Location a request is decided in, which a native path rule's anchors stand for. */
 export type Folders = PathRules.Folders
 
-type Matcher = (rule: Permission.Rule, subject: string, folders: Folders | undefined) => boolean
+// `later` is the rules after `rule` in its list, whose `!` path rules can take back what it matched.
+type Matcher = (
+  rule: Permission.Rule,
+  subject: string,
+  folders: Folders | undefined,
+  later: ReadonlyArray<Permission.Rule>,
+) => boolean
 
 /**
  * How a rule written in the native syntax matches a resource, by the family of its action (keyed by the canonical name
@@ -35,10 +41,12 @@ export function actionMatches(action: string, pattern: string) {
 
 /** The last rule of `rules` for `action` that matches any of `subjects`, which are the spellings of one resource. */
 export function last(action: string, subjects: ReadonlyArray<string>, rules: Permission.Ruleset, folders?: Folders) {
-  return rules.findLast(
-    (rule) =>
-      actionMatches(action, rule.action) && subjects.some((subject) => matcher(action, rule)(rule, subject, folders)),
-  )
+  return rules.findLast((rule, index) => {
+    if (!actionMatches(action, rule.action)) return false
+    const match = matcher(action, rule)
+    const later = rules.slice(index + 1)
+    return subjects.some((subject) => match(rule, subject, folders, later))
+  })
 }
 
 // The resource and its own aliases form one combined subject: the last rule matching any of them decides, so a later

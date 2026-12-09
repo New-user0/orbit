@@ -34,6 +34,10 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a drive path with a backslash", action: "Read", pattern: "C:\\keys\\secret", says: "//c/keys/secret" },
   { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c/" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
+  // The library writes `[\.-\+]` for it, which the engine refuses; before `Gitignore` caught that, the check of every
+  // Read in the runner row below threw. Mutation: drop the `unreadable` check; these two rows then have no problem.
+  { problem: "a range out of order", action: "Read", pattern: "[.-+]", says: "out of order" },
+  { problem: "a blank pattern", action: "Edit", pattern: "   ", says: "blank" },
   { problem: "Write with a pattern", action: "Write", pattern: "src/x", says: "Edit(" },
   { problem: "NotebookEdit with a pattern", action: "NotebookEdit", pattern: "src/x.ipynb", says: "Edit(" },
   { problem: "Glob with a pattern", action: "Glob", pattern: "src/**", says: "Read(" },

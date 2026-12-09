@@ -1,16 +1,19 @@
 export * as PathRules from "./rules.js"
 
 import path from "path"
-import ignore, { type Ignore } from "ignore"
+import ignore from "ignore"
 import type { Permission } from "@orbit/schema/permission"
 import { ConfigTrust } from "../config/trust.js"
 import { ToolNames } from "../tool/names.js"
+import { Gitignore } from "./gitignore.js"
 
 // Native `Read(…)` and `Edit(…)` rules (permissions-3a). A pattern follows the rules of a `.gitignore` file, as the
-// `ignore` library reads them with its default options, so case is ignored on every platform. Where a pattern is anchored
-// depends on how it starts: `//` is the filesystem root (on Windows `//c/x` is `C:\x`), `~/` is the home folder, `/` is the
-// folder of the document the rule came from, and anything else is the session folder, where a name with no slash in it
-// matches at any depth. A subject outside the anchor's folder never matches.
+// `ignore` library reads them with its default options, so case is ignored on every platform; `Gitignore` runs what the
+// library makes of a pattern in bounded time. Where a pattern is anchored depends on how it starts, after a leading `!`:
+// `//` is the filesystem root (on Windows `//c/x` is `C:\x`), `~/` is the home folder, `/` is the folder of the document
+// the rule came from, and anything else is the session folder, where a name with no slash in it matches at any depth. A
+// subject outside the anchor's folder never matches. A `!` rule takes back what the earlier rules of its list with the
+// same action, effect and anchor matched, as a later `!` line of one `.gitignore` file does.
 
 /** The folders of the Location a request is decided in, which the anchors of a native path rule stand for. */
 export interface Folders {
@@ -28,12 +31,13 @@ type Anchor = "root" | "home" | "origin" | "session"
 
 interface Compiled {
   readonly anchor: Anchor
-  readonly matcher: Ignore
+  readonly pattern: Gitignore.Pattern
 }
 
 /**
- * A native rule's pattern compiled: its anchor and the matcher for the path below that anchor. Nothing for a pattern
- * longer than `LENGTH`, which matches nothing. Each pattern is compiled once while the table holds it.
+ * A native rule's pattern compiled: its anchor and the automaton for the path below that anchor. Nothing for a pattern
+ * longer than `LENGTH` and for one that is no rule (a comment), which match nothing. Each pattern is compiled once while
+ * the table holds it.
  */
 export function compile(rule: Permission.Rule): Compiled | undefined {
   const pattern = rule.resource
@@ -50,39 +54,61 @@ const compiled = new Map<string, Compiled | undefined>()
 
 function build(pattern: string): Compiled | undefined {
   if (pattern.length > LENGTH) return undefined
-  const [anchor, body]: readonly [Anchor, string] = pattern.startsWith("//")
-    ? ["root", pattern.slice(1)]
-    : pattern.startsWith("~/")
-      ? ["home", pattern.slice(1)]
-      : pattern.startsWith("/")
-        ? ["origin", pattern]
-        : ["session", pattern.startsWith("./") ? pattern.slice(2) : pattern]
+  const negative = pattern.startsWith("!")
+  const rest = negative ? pattern.slice(1) : pattern
+  const [anchor, body]: readonly [Anchor, string] = rest.startsWith("//")
+    ? ["root", rest.slice(1)]
+    : rest.startsWith("~/")
+      ? ["home", rest.slice(1)]
+      : rest.startsWith("/")
+        ? ["origin", rest]
+        : ["session", rest.startsWith("./") ? rest.slice(2) : rest]
   // A folder pattern already covers what is below it, so a trailing `/**` goes, unless nothing is before it.
   const text = body
     .replace(/(?<=.)\/\*\*$/, "")
-    // `**/**` is `**`. The library makes each `**` an optional group, and a run of them backtracks without bound on a long
-    // path that does not match, so a run is one group before it is compiled.
-    .replace(/(^|\/)\*\*(?:\/\*\*)+(?=\/|$)/g, "$1**")
     // The library has no spelling for a literal `?` (`\?` and `[?]` match nothing), so an escaped `?` is written as a
     // character no file name holds, and `matches` writes each `?` of a path as that character.
     .replace(/(?<!\\)((?:\\\\)*)\\\?/g, `$1${QUESTION}`)
-  // As one pattern, so a line break in it does not make it several.
-  return { anchor, matcher: ignore().add({ pattern: text }) }
+  const result = Gitignore.compile(`${negative ? "!" : ""}${text}`)
+  return result === undefined ? undefined : { anchor, pattern: result }
 }
 
 // What a literal `?` is written as on both sides of a match: NUL, which no file name on any platform holds.
 const QUESTION = "\u0000"
 
 /**
- * Whether the native rule `rule` matches the absolute path `subject`. A relative subject is taken from the session
- * folder. A rule anchored to a folder needs `folders`; without them only a `//` rule over an absolute subject can match.
+ * Whether the native rule `rule` matches the absolute path `subject`, once the `!` rules among `later` (the rules after
+ * it in its list) take back what they take. A `!` rule itself matches nothing. A relative subject is taken from the
+ * session folder. A rule anchored to a folder needs `folders`; without them only a `//` rule over an absolute subject can
+ * match.
  */
-export function matches(rule: Permission.Rule, subject: string, folders?: Folders) {
-  const pattern = compile(rule)
-  if (pattern === undefined) return false
-  const below = relative(pattern.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
-  // A fresh manager over the compiled rule: the library keeps every path it was asked about, and this one is dropped.
-  return below !== undefined && ignore.isPathValid(below) && ignore().add(pattern.matcher).ignores(below)
+export function matches(
+  rule: Permission.Rule,
+  subject: string,
+  folders?: Folders,
+  later: ReadonlyArray<Permission.Rule> = [],
+) {
+  const own = compile(rule)
+  if (own === undefined || own.pattern.negative) return false
+  const below = relative(own.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
+  if (below === undefined || !ignore.isPathValid(below)) return false
+  const group = groupOf(rule, own.anchor, folders)
+  const taken = later.flatMap((other) => {
+    if (other.origin?.syntax !== "native" || other.effect !== rule.effect) return []
+    const taker = compile(other)
+    return taker?.pattern.negative === true && groupOf(other, taker.anchor, folders) === group
+      ? [Gitignore.hits(taker.pattern, below)]
+      : []
+  })
+  // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the library
+  // leaves a path ignored once a folder above it is.
+  return Gitignore.hits(own.pattern, below).some((hit, index) => hit && !taken.some((hits) => hits[index]))
+}
+
+// The rules one `.gitignore` file would hold together: one action and one anchor, a `/x` one by the folder it stands for.
+function groupOf(rule: Permission.Rule, anchor: Anchor, folders: Folders | undefined) {
+  const root = anchor === "origin" && folders !== undefined ? rootOf(rule.origin, folders) : anchor
+  return `${ToolNames.canonical(rule.action)}\0${root}`
 }
 
 // The subject from the anchor's folder, with `/` between its parts, or nothing when it is not below that folder.
@@ -109,7 +135,8 @@ function relative(
 
 /**
  * The folder a `/x` pattern of a rule from `origin` is relative to: for a project or local document the folder that holds
- * its `.orbit` folder or its file, for the person's own document Orbit's config folder, for a settings file named on the
+ * its `.orbit` folder or its file (for an agent file, the one that holds the `.orbit` folder its `agents` folder is
+ * in), for the person's own document Orbit's config folder, for a settings file named on the
  * command line or in `ORBIT_CONFIG` that file's folder, and for everything else (inline config, managed rules, a
  * session's rules, saved approvals, built-in rules) the session folder.
  */
@@ -119,9 +146,25 @@ export function rootOf(origin: Permission.Origin | undefined, folders: Folders) 
   if (origin.scope === "user") return folders.config
   // A document read from no file is named by its place in the load, which is not a path.
   if (document === undefined || !path.isAbsolute(document)) return folders.directory
-  if (origin.scope === "project" || origin.scope === "local") return ConfigTrust.holder(path.dirname(document))
+  if (origin.scope === "project" || origin.scope === "local") return ConfigTrust.holder(folderOf(document))
   if (origin.scope === "flag") return path.dirname(document)
   return folders.directory
+}
+
+// The config folder a document was read in: for an agent or mode file (`.orbit/agents/team/x.md`) the one that holds its
+// `agents` folder, as `AgentFile` scans it, and for anything else the document's own folder.
+function folderOf(document: string) {
+  const source = ancestors(path.dirname(document)).find(
+    (folder) => sources.has(path.basename(folder)) && ConfigTrust.holder(path.dirname(folder)) !== path.dirname(folder),
+  )
+  return path.dirname(source ?? document)
+}
+
+const sources = new Set(["agent", "agents", "mode", "modes"])
+
+function ancestors(folder: string): string[] {
+  const parent = path.dirname(folder)
+  return parent === folder ? [folder] : [folder, ...ancestors(parent)]
 }
 
 // A path as a `//` pattern reads it: `/` between parts, and on Windows the drive as a lower-case first part.
@@ -144,7 +187,7 @@ export function exact(place: string) {
 
 /** What is wrong with a native path rule, said in words a person can act on. */
 export interface Problem {
-  readonly kind: "empty" | "length" | "colon" | "wildcard" | "comment" | "drive" | "backslash" | "tool"
+  readonly kind: "empty" | "length" | "colon" | "wildcard" | "comment" | "drive" | "backslash" | "unreadable" | "tool"
   readonly message: string
 }
 
@@ -178,7 +221,7 @@ export function lint(rule: Permission.Rule): Problem[] {
   if (pattern.length > LENGTH)
     return [{ kind: "length", message: `the pattern is longer than ${LENGTH} characters, so it would match nothing` }]
   const drive = /^([A-Za-z]):[\\/]/.exec(pattern)
-  return [
+  const found = [
     ...(pattern.includes(":*")
       ? [{ kind: "colon" as const, message: "`:*` belongs to command rules; a path pattern cannot hold it" }]
       : []),
@@ -204,6 +247,14 @@ export function lint(rule: Permission.Rule): Problem[] {
         pattern.replace(/\\[\\#!*?[\] ]/g, "").includes("\\")
         ? [{ kind: "backslash" as const, message: "a backslash escapes the next character; write `/` between folders" }]
         : []),
+  ]
+  if (found.length > 0 || compile(rule) !== undefined) return found
+  // What the library makes no rule of (a blank pattern) or writes an expression for that the engine refuses.
+  return [
+    {
+      kind: "unreadable" as const,
+      message: "the pattern is blank or holds a range out of order (such as `[.-+]`), so it would match nothing",
+    },
   ]
 }
 

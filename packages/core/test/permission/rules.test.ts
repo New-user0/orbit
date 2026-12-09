@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
+import { CompatNames } from "@orbit/compat/names"
 import { pathRules } from "../fixture/path-rules-module"
 import { testEffect } from "../lib/effect"
 import {
@@ -98,6 +99,12 @@ describe("permissions-3a test 2: anchors (P3)", () => {
   // On the base no inside file is refused: a wildcard `/x` never matches a resource, and `//`, `~/` and a floating name
   // are taken as written. Mutation: anchor `/x` at the session folder for every origin; the project, local, user and
   // settings-file rows then fail both ways.
+  // The origin a project agent or mode file's rules carry: the file under `repo`.
+  const agentFile = (root: string, ...parts: string[]) => ({
+    source: "agent" as const,
+    scope: "project",
+    document: path.join(root, "repo", ...parts),
+  })
   type Row = {
     readonly name: string
     readonly origin: (root: string) => Omit<Permission.Origin, "syntax">
@@ -113,6 +120,36 @@ describe("permissions-3a test 2: anchors (P3)", () => {
       pattern: () => "/t-project.txt",
       inside: "repo/t-project.txt",
       outside: "repo/pkg/t-project.txt",
+    },
+    // An agent or mode file is a document of its own (config/plugin/agent-file.ts), and its rules are stamped with the
+    // file. Mutation: take the holder of the file's own folder (`.orbit/agents`); these four rows then fail inside.
+    {
+      name: "a project agent file: the folder that holds the .orbit folder of its agents folder",
+      origin: (root) => agentFile(root, ".orbit", "agents", "x.md"),
+      pattern: () => "/t-agent.txt",
+      inside: "repo/t-agent.txt",
+      outside: "repo/pkg/t-agent.txt",
+    },
+    {
+      name: "a project agent file in a folder of its agents folder",
+      origin: (root) => agentFile(root, ".orbit", "agents", "team", "y.md"),
+      pattern: () => "/t-team.txt",
+      inside: "repo/t-team.txt",
+      outside: "repo/pkg/t-team.txt",
+    },
+    {
+      name: "a project mode file",
+      origin: (root) => agentFile(root, ".orbit", "modes", "m.md"),
+      pattern: () => "/t-mode.txt",
+      inside: "repo/t-mode.txt",
+      outside: "repo/pkg/t-mode.txt",
+    },
+    {
+      name: "a project agent file in another product's folder",
+      origin: (root) => agentFile(root, CompatNames.vendor.directory, "agents", "z.md"),
+      pattern: () => "/t-compat.txt",
+      inside: "repo/t-compat.txt",
+      outside: "repo/pkg/t-compat.txt",
     },
     {
       name: "a local document: the folder that holds it",
@@ -313,6 +350,38 @@ describe("permissions-3a test 5: # and brackets mean what the library means (P6)
         r2: "refused",
         r3: "ran",
       })
+    }),
+  )
+})
+
+describe("permissions-3a: a ! rule takes back an earlier match of its list (§1.2, coordinator decision of 9 Dec)", () => {
+  // The rules of one list with one action, effect and anchor are one `.gitignore` file, so a later `!p` takes back what
+  // an earlier rule matched for `p`, as the reference's one `ignore` instance per root does. On the code before this, each
+  // rule matched alone and a `!` rule matched nothing: the allow then allowed `src/secret.txt`, and the deny refused
+  // `.env.example`. Mutation: drop the rules after a rule from its match (`later`); both exception rows then fail.
+  it.live("an allow with a ! exception asks for the exception and allows the rest", () =>
+    Effect.gen(function* () {
+      const names = ["repo/src/a.txt", "repo/src/secret.txt"]
+      const s = yield* runner({ files: tokenFiles(names) })
+      const user = fromDocument("user", path.join(s.config, "orbit.json"))
+      yield* replace(s, (item) => !everything(item), [
+        native("Read", "src/*", "allow", user),
+        native("Read", "!src/secret.txt", "allow", user),
+      ])
+      expect(yield* step(s, [readAt("control", s.root, "repo/src/a.txt")])).toEqual({ control: "ran" })
+      expect(yield* step(s, [readAt("exception", s.root, "repo/src/secret.txt")])).toEqual({ exception: "asked" })
+    }),
+  )
+
+  it.live("a deny with a ! exception reads the exception and refuses the rest", () =>
+    Effect.gen(function* () {
+      const names = ["repo/.env.example", "repo/.env.local"]
+      const s = yield* runner({ files: tokenFiles(names) })
+      const user = fromDocument("user", path.join(s.config, "orbit.json"))
+      yield* inject(s, [native("Read", ".env*", "deny", user), native("Read", "!.env.example", "deny", user)])
+      expect(
+        yield* step(s, [readAt("exception", s.root, "repo/.env.example"), readAt("control", s.root, "repo/.env.local")]),
+      ).toEqual({ exception: "ran", control: "refused" })
     }),
   )
 })
