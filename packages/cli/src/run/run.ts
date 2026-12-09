@@ -208,9 +208,12 @@ async function execute(
   // `/context` reports the session the run resolved and sends nothing to the model. Stream input reads its own lines.
   if (!input.stream && contextCommand(prepared.message)) return printContext(input, client, target.session.id)
   if (!input.stream && costCommand(prepared.message)) return printCost(input, client, { id: target.session.id, location: target.location })
-  const launch = await launchMode(input, client, target, notice)
-  if (launch.restores) restores.add(launch.restore)
+  // The restore is registered before anything is selected, so a failure or a signal that comes once the selection was
+  // sent puts the session back too.
+  const launch = launchMode(input, client, target, notice)
+  restores.add(launch.restore)
   try {
+    const mode = await launch.apply()
     const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
     const variant = target.model?.variant
     if (!target.resume && input.title !== undefined) {
@@ -246,14 +249,14 @@ async function execute(
         jsonSchema: input.jsonSchema,
         turn,
         // Each prompt the stream admits selects the run's mode again: the server undoes it when a busy period ends.
-        reselect: launch.reselect,
+        reselect: mode.reselect,
         attached: options.attached ?? true,
         envelope: {
           cwd: target.location.directory,
           agent: target.agent,
           model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
           version: ORBIT_VERSION,
-          permissionMode: launch.state?.mode,
+          permissionMode: mode.state?.mode,
         },
         first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
         // A terminal is not a stream of inputs: the message on the command line is then the only input.
@@ -282,7 +285,7 @@ async function execute(
             agent: target.agent,
             model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
             version: ORBIT_VERSION,
-            permissionMode: launch.state?.mode,
+            permissionMode: mode.state?.mode,
           }
         : undefined,
       partial: input.partial,
@@ -301,12 +304,12 @@ async function execute(
 }
 
 /**
- * Puts the session in the mode the launch asks for and prints what a person should know about it. A session the run made
- * was created in that mode already. A session that exists gets a selection with `scope: "run"`, which the server undoes
- * when the busy period after it ends, and `restore` puts the session back as it was before the run unless another
+ * Puts the session in the mode the launch asks for (`apply`) and prints what a person should know about it. A session the
+ * run made was created in that mode already. A session that exists gets a selection with `scope: "run"`, which the server
+ * undoes when the busy period after it ends, and `restore` puts the session back as it was before the run unless another
  * client changed it in between. A fork is a new session, so it is not put back.
  */
-async function launchMode(
+function launchMode(
   input: RunCommandInput,
   client: OrbitClient,
   target: SessionTarget,
@@ -315,48 +318,70 @@ async function launchMode(
   const sessionID = target.session.id
   const requested = input.mode && (input.mode.candidates.length > 0 || input.mode.allowBypass) ? input.mode : undefined
   const scope = target.resume && !input.fork ? "run" : undefined
-  const before = requested && scope ? await readMode(client, sessionID) : undefined
-  const selected =
-    requested && target.resume
-      ? await selectLaunchMode({
-          client,
-          sessionID,
-          requested,
-          scope,
-          current: () => client.session.permissionMode.get({ sessionID }),
-          notice,
-        })
-      : undefined
-  // Read once the mode is applied, for the init line and the notice of a configured mode that could not start. A launch
-  // that asked for a mode stops when the server cannot say which one is in force.
-  const state = requested
-    ? await readMode(client, sessionID)
-    : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
-  // A session this run made was created before the server could say it refuses bypass as root.
-  if (requested && state) refuseAsRoot(requested, state)
-  // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
-  if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
-  if (!target.resume && state?.notice) notice(state.notice)
-  const restoring = { done: undefined as Promise<void> | undefined }
+  const run = {
+    before: undefined as Awaited<ReturnType<typeof readMode>> | undefined,
+    selection: undefined as ReturnType<typeof selectLaunchMode> | undefined,
+    restored: undefined as Promise<void> | undefined,
+  }
   return {
-    state,
-    restores: before !== undefined && selected !== undefined,
-    reselect:
-      before && selected
-        ? () =>
-            client.session.permissionMode
-              .set({
-                sessionID,
-                mode: selected,
-                ...(requested?.allowBypass ? { allow_bypass: true } : {}),
-                scope: "run",
-              })
-              .then(() => undefined)
-        : undefined,
+    apply: async () => {
+      run.before = requested && scope ? await readMode(client, sessionID) : undefined
+      run.selection =
+        requested && target.resume
+          ? selectLaunchMode({
+              client,
+              sessionID,
+              requested,
+              scope,
+              current: () => client.session.permissionMode.get({ sessionID }),
+              notice,
+            })
+          : undefined
+      const selected = await run.selection
+      // Read once the mode is applied, for the init line and the notice of a configured mode that could not start. A
+      // launch that asked for a mode stops when the server cannot say which one is in force.
+      const state = requested
+        ? await readMode(client, sessionID)
+        : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
+      // A session this run made was created before the server could say it refuses bypass as root.
+      if (requested && state) refuseAsRoot(requested, state)
+      // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
+      if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
+      if (!target.resume && state?.notice) notice(state.notice)
+      const before = run.before
+      return {
+        state,
+        reselect:
+          before && selected
+            ? () =>
+                client.session.permissionMode
+                  .set({
+                    sessionID,
+                    mode: selected,
+                    ...(requested?.allowBypass ? { allow_bypass: true } : {}),
+                    scope: "run",
+                  })
+                  .then(() => undefined)
+            : undefined,
+      }
+    },
     restore: () => {
-      if (!before || !selected) return Promise.resolve()
-      restoring.done ??= restoreMode({ client, sessionID, before, selected, limit: REPORT_TIMEOUT })
-      return restoring.done
+      const before = run.before
+      const selection = run.selection
+      if (!before || !selection) return Promise.resolve()
+      run.restored ??= (async () => {
+        // A selection still on its way when the command ends may yet be applied, so the restore waits for its answer,
+        // within the restore's time limit. A refused one selected nothing, and one still unanswered then is not put back.
+        const deadline = Date.now() + REPORT_TIMEOUT
+        const signal = AbortSignal.timeout(REPORT_TIMEOUT)
+        const selected = await Promise.race([
+          selection,
+          new Promise<never>((_, reject) => signal.addEventListener("abort", reject, { once: true })),
+        ]).catch(() => undefined)
+        if (selected === undefined) return
+        await restoreMode({ client, sessionID, before, selected, limit: Math.max(0, deadline - Date.now()) })
+      })()
+      return run.restored
     },
   }
 }

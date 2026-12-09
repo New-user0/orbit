@@ -7,7 +7,7 @@ import { createMiniHost, INTERACTIVE_INPUT_ERROR, usingInteractiveStdin } from "
 import { parseSessionTargetModel, resolveSessionTarget, type SessionTargetPreparation } from "./session-target"
 import { Env } from "./env"
 import type { Requested } from "./permission-flags"
-import { selectLaunchMode } from "./permission-launch"
+import { readMode, refuseAsRoot, selectLaunchMode } from "./permission-launch"
 import { printModeNotice } from "./util/managed-bypass"
 
 export type MiniCommandInput = {
@@ -79,6 +79,9 @@ export async function runMini(input: MiniCommandInput) {
                     current: () => client.session.permissionMode.get({ sessionID: target.session.id }),
                     notice: (text) => printModeNotice(text),
                   })
+                // A session Mini made was created before the server could say it refuses bypass as root.
+                if (launch.mode?.allowBypass && !target.resume)
+                  refuseAsRoot(launch.mode, await readMode(client, target.session.id))
                 launch.mode = undefined
                 return target
               })
