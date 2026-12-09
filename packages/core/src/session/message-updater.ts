@@ -137,6 +137,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.metadata.updated": () => Effect.void,
       "session.permissions": () => Effect.void,
       "session.permission.mode.selected": () => Effect.void,
+      "session.directories.updated": () => Effect.void,
       "session.deleted": () => Effect.void,
       "session.forked": () => Effect.void,
       "session.inbox.delivered": () => Effect.void,

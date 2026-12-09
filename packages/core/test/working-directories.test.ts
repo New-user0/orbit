@@ -6,13 +6,17 @@ import { Event, type Entry } from "@orbit/schema/config"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { eq } from "drizzle-orm"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
+import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
 import { AbsolutePath } from "@orbit/core/schema"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { Session } from "@orbit/core/session"
+import { SessionTable } from "@orbit/core/session/sql"
 import { WorkingDirectories } from "@orbit/core/working-directories"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { shortName } from "./fixture/short-name"
@@ -35,6 +39,17 @@ import {
   sessionID,
   type Layout,
 } from "./lib/working-directories"
+import {
+  DIRECTORIES_EVENT,
+  askedFolders,
+  directoriesOf,
+  done,
+  family,
+  read,
+  slashed,
+  spawn,
+  type Reason,
+} from "./lib/session-working-directories"
 
 // permissions-6-p1: the working directories of a session from the config (`additional_directories`), what the
 // `WorkingDirectories` service makes of each entry, and how the folder question decides a place in one. Every row that
@@ -666,6 +681,50 @@ describe("WorkingDirectories entries and contains", () => {
     }),
   )
 
+  // Added by the test gate of permissions-6-p2. The session's own part is made once for each list the session has, and
+  // again when that list changes, so an entry that is no longer a folder is logged once over two checks, and once more
+  // after the list changes. The list is written to the session's row, as the projection of `session.directories.updated`
+  // writes it. Mutation: make the session part at every check (the file is logged three times).
+  it.live("makes the session part once for each list the session has", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "a-file")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const lines: { readonly level: string; readonly text: string }[] = []
+      const list = (directories: readonly string[]) =>
+        Database.Service.use((database) =>
+          database.db
+            .update(SessionTable)
+            .set({ directories: directories.map((folder) => AbsolutePath.make(folder)) })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie),
+        )
+      const sets = yield* Effect.gen(function* () {
+        const service = yield* WorkingDirectories.Service
+        yield* insertSession({ id: sessionID, directory: l.project, agent })
+        yield* list([file, l.working])
+        const first = yield* service.current(sessionID)
+        const second = yield* service.current(sessionID)
+        yield* list([file, l.outside])
+        const changed = yield* service.current(sessionID)
+        return [first, second, changed].map((set) => set.map((item): string => item.folder))
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([...nodes, WorkingDirectories.node]), replacements(l, [])),
+        ),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => void lines.push({ level: entry.logLevel, text: JSON.stringify(entry.message) })),
+          ]),
+        ),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+      )
+      expect(sets).toEqual([[l.working], [l.working], [l.outside]])
+      expect(naming(lines, file)).toEqual(["Warn", "Warn"])
+    }),
+  )
+
   // A folder whose path a link leads to a share is not a working directory, and the share is not touched: reading it
   // connects (class 4). The link to a share needs the privilege to make a symbolic link. Mutation: drop the share check
   // of where the entry leads (the share's real path is read, and the entry is refused only after, for its spelling).
@@ -679,10 +738,24 @@ describe("WorkingDirectories entries and contains", () => {
         const result = yield* using(
           l,
           { entries: [directoriesDocument("user", [linked, l.working])] },
-          (service) => service.current(sessionID),
+          (service) =>
+            Effect.gen(function* () {
+              return {
+                current: yield* service.current(sessionID),
+                // The same entry given to `set` is refused as a share, which a client shows. Mutation: refuse it with
+                // another reason (this row reads that reason).
+                refused: yield* service.set(sessionID, [linked]).pipe(
+                  Effect.catchTag("Session.NotFoundError", Effect.die),
+                  Effect.flip,
+                  Effect.orDie,
+                  Effect.map((error) => error.reason),
+                ),
+              }
+            }),
           [FSUtil.node.replace(recorded.layer)],
         )
-        expect(result.value.map((item): string => item.folder)).toEqual([l.working])
+        expect(result.value.current.map((item): string => item.folder)).toEqual([l.working])
+        expect(result.value.refused).toBe("share")
         expect(sharesTouched(recorded.touched)).toEqual([])
         expect(naming(result.lines, linked)).toEqual(["Warn"])
         // Refused for where its links lead, before the path is read whole: making the real path of a share opens it with
@@ -718,5 +791,221 @@ describe("WorkingDirectories entries and contains", () => {
       )
       expect(result.value).toEqual({ named: true, real: true, outward: false, outside: false })
     }),
+  )
+})
+
+// permissions-6-p2 (§2a A, §4.0 D3 to D8): the session's own list, set through `WorkingDirectories.set` on a server with
+// the real runner, and observed through the runner's questions. Unlike a config entry, which is skipped alone, one entry
+// that `set` refuses refuses the whole call: nothing is published and the old list stays.
+describe("WorkingDirectories.set", () => {
+  // Each row starts a server over a new git repository and runs scripted steps, as the rows of
+  // session-working-directories.test.ts do, and takes their limit.
+  const limit = 60_000
+
+  // T9 "wildcard rows" (D4 to D6, D13, ownership B3; class 4). A share or device spelling is refused before any disk
+  // access, a name holding `*` or `?` (outside Windows also `\`) is refused as written, as it resolves and where it
+  // really leads, and a name with a null byte or relative to another drive is refused as relative. The control, a plain
+  // folder, is set and lifts the folder question. Mutations: remove the share check (a share is statted, or set); remove
+  // the check of where an entry leads (the `~` link to `w*` is set); drop the `\` (the backslash row is set).
+  it.live("set refuses share, device and wildcard entries before any disk access", () =>
+    Effect.gen(function* () {
+      const recorded = recordedFileSystem()
+      const f = yield* family({ replace: [FSUtil.node.replace(recorded.layer)] })
+      const at = (...parts: string[]) => path.join(f.root, ...parts)
+      yield* Effect.promise(async () => {
+        if (win) return
+        // Where a name may hold the character, the folder is there, so only the refusal keeps it out.
+        for (const name of ["w*", "w?", "w\\x"]) await fs.mkdir(at(name))
+        await link(at("w*"), path.join(f.home, "to-star"))
+      })
+      const drive = f.working.slice(0, 2)
+      const other = drive[0]!.toUpperCase() === "C" ? "D" : "C"
+      const rows: ReadonlyArray<readonly [string, Reason]> = [
+        ...(win
+          ? ([
+              [`\\\\localhost\\${drive[0]}$${f.working.slice(2)}`, "share"],
+              [`\\\\?\\${f.working}`, "share"],
+              [`\\\\.\\${f.working}`, "share"],
+              ["\\\\orbit-test.invalid\\share\\working", "share"],
+              [`${other}:working`, "relative"],
+            ] as const)
+          : ([
+              ["\\\\orbit-test.invalid\\share\\working", "wildcard"],
+              [at("w\\x"), "wildcard"],
+              ["~/to-star", "wildcard"],
+            ] as const)),
+        [at("w*"), "wildcard"],
+        [at("w?"), "wildcard"],
+        [`${f.working}\u0000`, "relative"],
+      ]
+      const refused = yield* Effect.forEach(rows, ([entry]) =>
+        Effect.gen(function* () {
+          recorded.touched.length = 0
+          const error = yield* f.set(f.sessionID, [entry]).pipe(Effect.flip)
+          return {
+            entry,
+            reason: error.reason,
+            shares: sharesTouched(recorded.touched),
+            named: recorded.touched.filter((file) => /w[*?]/.test(file)),
+          }
+        }),
+      )
+      expect(refused).toEqual(rows.map(([entry, reason]) => ({ entry, reason, shares: [], named: [] })))
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toEqual([])
+      yield* f.push(read("refused", path.join(f.working, "a.txt")), done("refused-done"))
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+
+      // The control: the same folder named plainly is set, and a read in it is not asked about.
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      yield* f.push(read("set", path.join(f.working, "b.txt")), done("set-done"))
+      expect(yield* f.run("Read b.txt")).toEqual([])
+    }),
+    limit,
+  )
+
+  // T18's set row (D3; class 7). A folder that is not there, or a file, beside a valid folder refuses the whole call
+  // with a typed error naming the entry: nothing is published, the old list stays, and the valid folder is still asked
+  // about. Mutation: skip a bad entry and set the rest, as a config entry is skipped (the valid folder is no longer asked
+  // about and a second event is written).
+  it.live("set: failure matrix of an entry", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const missing = path.join(f.root, "missing")
+      const file = path.join(f.root, "a-file")
+      // An entry whose links do not end is refused as not there, as a config entry is skipped (class 7).
+      const loop = path.join(f.root, "loop-a")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(file, "not a folder")
+        await link(path.join(f.root, "loop-b"), loop)
+        await link(loop, path.join(f.root, "loop-b"))
+      })
+      yield* f.set(f.sessionID, [f.outside])
+      const rows = [
+        [[missing, f.working], "missing", missing],
+        [[f.working, file], "not-directory", file],
+        [[f.working, loop], "missing", loop],
+      ] as const
+      const refused = yield* Effect.forEach(rows, ([entries]) =>
+        f.set(f.sessionID, entries).pipe(
+          Effect.flip,
+          Effect.map((error) => ({ reason: error.reason, directory: error.directory, message: error.message })),
+        ),
+      )
+      // The message a client shows names the entry and says why it was refused.
+      const why = { missing: "it is not there", "not-directory": "it is not a folder" }
+      expect([...refused]).toEqual(
+        rows.map(([, reason, directory]) => ({
+          reason,
+          directory,
+          message: `${directory} cannot be a working directory: ${why[reason]}`,
+        })),
+      )
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      yield* f.push(
+        read("valid", path.join(f.working, "a.txt")),
+        done("valid-done"),
+        read("old", path.join(f.outside, "a.txt")),
+        done("old-done"),
+      )
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+      expect(yield* f.run("Read the other a.txt")).toEqual([])
+    }),
+    limit,
+  )
+
+  // T13 (D7, D8, D4 of §7; class 3). A subagent reads its root's list at each check. The control: before any set, a
+  // subagent's read in the folder is asked about. A set named on the subagent writes its root's list and leaves its own
+  // row with none. Forced timing: the next subagent's read is held after it starts, the root sets the folder, and the
+  // read, released, is not asked about. Mutation: read the child's own session instead of the root (the held read asks).
+  it.live("a subagent sees its root's directories, including one set while it runs", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      yield* f.push(
+        spawn("first", "Read a.txt"),
+        read("first-read", path.join(f.working, "a.txt")),
+        done("first-child-done"),
+        done("first-done"),
+      )
+      const before = yield* f.run("Ask a subagent")
+      expect(before.map((request) => [request.sessionID === f.sessionID, askedFolders([request])])).toEqual([
+        [false, [slashed(path.join(f.working, "*"))]],
+      ])
+      const child = before[0]!.sessionID
+
+      yield* f.set(child, [f.outside])
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([f.outside])
+      expect(directoriesOf(yield* f.sessions().get(child)) ?? []).toEqual([])
+      expect(yield* f.events(child, DIRECTORIES_EVENT)).toEqual([])
+      yield* f.push(read("root-read", path.join(f.outside, "a.txt")), done("root-done"))
+      expect(yield* f.run("Read the other a.txt")).toEqual([])
+
+      const held = yield* f.holdTool("Read", f.sessionID)
+      yield* f.push(
+        spawn("second", "Read b.txt"),
+        read("second-read", path.join(f.working, "b.txt")),
+        done("second-child-done"),
+        done("second-done"),
+      )
+      const running = yield* f.run("Ask another subagent").pipe(Effect.forkChild)
+      expect(yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))).not.toBe(f.sessionID)
+      yield* f.set(f.sessionID, [f.outside, f.working])
+      yield* Deferred.succeed(held.release, undefined)
+      expect(yield* Fiber.join(running)).toEqual([])
+    }),
+    limit,
+  )
+
+  // A `~` entry reads Orbit's home folder (`Global.Service`), as a session move does, not the process's: this server's
+  // home is a folder of its own, and the folder under it is set and lifts the folder question. The control: before the
+  // set, a read there is asked about. Mutation: read `~` from the process's home (`Global.Path.home`; the entry is not
+  // there, and the set is refused as missing).
+  it.live("set reads a ~ entry from Orbit's home folder", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const folder = path.join(f.home, "tilde-working")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(folder)
+        await fs.writeFile(path.join(folder, "a.txt"), "in the home folder")
+        await fs.writeFile(path.join(folder, "b.txt"), "in the home folder")
+      })
+      yield* f.push(read("before", path.join(folder, "a.txt")), done("before-done"))
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(folder, "*"))])
+
+      yield* f.set(f.sessionID, ["~/tilde-working"])
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([folder])
+      yield* f.push(read("after", path.join(folder, "b.txt")), done("after-done"))
+      expect(yield* f.run("Read b.txt")).toEqual([])
+    }),
+    limit,
+  )
+
+  // Class 7: a session that is not there has no top-level session, so `set` fails with the typed not-found error and
+  // publishes nothing, and its working directories are the config part alone (none here). The control: the top-level
+  // session of the same server is set. Mutation: drop the check for a session that is not there (the walk is handed
+  // nothing, and `set` and `current` die).
+  it.live("set on a session that is not there fails as not found and writes nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const missing = Session.ID.make("ses_working_directories_missing")
+      const result = yield* f.inSession(
+        f.sessionID,
+        WorkingDirectories.Service.use((service) =>
+          Effect.gen(function* () {
+            return {
+              refused: yield* service.set(missing, [f.working]).pipe(Effect.flip),
+              current: yield* service.current(missing),
+            }
+          }),
+        ),
+      )
+      expect(result.refused).toMatchObject({ _tag: "Session.NotFoundError", sessionID: missing })
+      expect(result.current).toEqual([])
+      expect(yield* f.events(missing, DIRECTORIES_EVENT)).toEqual([])
+
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+    }),
+    limit,
   )
 })

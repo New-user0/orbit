@@ -164,11 +164,20 @@ export function make(input: {
           : input.client.message.list({ sessionID: attached.id, limit: 200, order: "asc" }),
       ).pipe(Effect.map((page) => [page.data, Option.fromNullishOr(page.cursor.next)] as const)),
     ).pipe(
-      // Each message carries on from what the one before left open of the model's text.
-      Stream.runFoldEffect(
-        () => ACPTranslate.texts,
-        (before, message) => replayMessage(attached, message, before),
-      ),
+      Stream.runCollect,
+      Effect.flatMap((messages) => {
+        // A call ran in the folder the session was in when it was made, so a shell call without a workdir is replayed
+        // with that folder (FU-M3-039, class 3): before the first move, the folder that move left (or the session's
+        // folder, when the move did not record it), and after each move, the folder it went to.
+        const moved = messages.find((message) => message.type === "location-switched")
+        const start =
+          moved?.type === "location-switched" ? (moved.previous?.location.directory ?? attached.cwd) : attached.cwd
+        // Each message carries on from what the one before left open of the model's text.
+        return Effect.reduce(messages, () => ({ texts: ACPTranslate.texts, cwd: start }), (state, message) => {
+          const cwd = message.type === "location-switched" ? message.location.directory : state.cwd
+          return replayMessage(attached, message, state.texts, cwd).pipe(Effect.map((texts) => ({ texts, cwd })))
+        })
+      }),
     )
 
   // A message that fails to translate keeps the updates before the failure and does not stop the replay; what it left
@@ -177,8 +186,9 @@ export function make(input: {
     attached: Attached,
     message: SessionMessageInfo,
     before: ACPTranslate.Texts,
+    cwd: string,
   ) {
-    const updates = ACPTranslate.replayMessage(message, attached.cwd, before)
+    const updates = ACPTranslate.replayMessage(message, cwd, before)
     while (true) {
       const next = yield* Effect.result(Effect.try(() => updates.next()))
       if (Result.isFailure(next)) {

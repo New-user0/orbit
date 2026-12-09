@@ -2,7 +2,8 @@ export * as Orbit from "./orbit"
 
 import { Orbit, type OrbitClient } from "@orbit/client/effect"
 import type { Session } from "@orbit/core/session"
-import { SessionNotFoundError } from "@orbit/protocol/errors"
+import { InvalidRequestError, SessionNotFoundError, UntrustedFolderError } from "@orbit/protocol/errors"
+import { moveFailures } from "@orbit/server/handlers/session-error"
 import type { Workspace } from "@orbit/core/workspace"
 import { Context, Effect, Layer } from "effect"
 import type { Config, Scope } from "effect"
@@ -22,7 +23,10 @@ export type Interface = Omit<OrbitClient, "plugin" | "workspace"> & {
     readonly create: EmbeddedHost.Interface["sessions"]["create"]
     // The protocol's error, as the HTTP client gives it: an unknown session reads the same through either transport.
     readonly get: (input: { readonly sessionID: Session.ID }) => Effect.Effect<Session.Info, SessionNotFoundError>
-    readonly move: Session.Interface["move"]
+    // The `session.move` route's errors, as the HTTP client gives them.
+    readonly move: (
+      input: Parameters<Session.Interface["move"]>[0],
+    ) => Effect.Effect<void, SessionNotFoundError | InvalidRequestError | UntrustedFolderError>
   }
   readonly events: OrbitClient["event"]
   readonly workspace: {
@@ -62,7 +66,8 @@ export const create: <R = never>(
             Effect.fail(new SessionNotFoundError({ sessionID: error.sessionID, message: `Session not found: ${error.sessionID}` })),
           ),
         ),
-      move: host.sessions.move,
+      // Mapped by the function the `session.move` route maps with, so the two transports cannot drift apart.
+      move: (input: Parameters<Session.Interface["move"]>[0]) => moveFailures(host.sessions.move(input)),
     },
     events: client.event,
     workspace: {

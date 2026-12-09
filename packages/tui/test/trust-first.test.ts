@@ -105,6 +105,38 @@ test("choosing Trust this folder trusts it for good, and the question does not c
   expect(setup.renderer.isDestroyed).toBe(false)
 })
 
+// The grant's own answer says the folder is trusted, so a read after it that fails or times out (a loaded runner, the
+// Windows tui run of PR #230 at abd3f535, where the row above timed out) must not count as a person who left: before,
+// the old untrusted status stayed, closing the question ended the terminal UI with status 1, and "Ask anything" never
+// came. The reads after the grant are held past the read's two-second limit. Mutation: drop the grant's answer when the
+// read after it fails (the terminal UI ends, as before).
+test("choosing Trust keeps the terminal UI on the grant's answer when the read after it fails", async () => {
+  await using state = await tmpdir()
+  const grants: unknown[] = []
+  const held = Promise.withResolvers<void>()
+  await using setup = await createAppFixture({
+    state: state.path,
+    fetch: async (url, request) => {
+      if (url.pathname !== "/api/location/trust") return undefined
+      if (request.method === "POST") {
+        grants.push(await request.json())
+        return json(trusted(root))
+      }
+      // Every read after the grant waits past its limit.
+      if (grants.length > 0) await held.promise
+      return json(clean(root))
+    },
+  })
+
+  await setup.waitForFrame((frame) => frame.includes(title))
+  setup.mockInput.pressEnter()
+
+  await setup.waitForFrame((frame) => !frame.includes(title) && frame.includes("Ask anything"), { timeout: 10_000 })
+  expect(grants).toEqual([{ trust: true, persist: true }])
+  expect(setup.renderer.isDestroyed).toBe(false)
+  held.resolve()
+}, 20_000)
+
 test("a home directory is offered trust until Orbit restarts, or exit", async () => {
   await using state = await tmpdir()
   const server = trustServer(() => ({ ...clean(root), persistent: false }))

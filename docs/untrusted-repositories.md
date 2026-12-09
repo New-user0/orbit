@@ -208,6 +208,17 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `wd\x` beside a working directory `wd` is asked about: `FileAccess` keeps a `\` in a resource outside Windows, and a
   placed allow needs a place with no lead to be in the real folder too), "recovers list items for additional_directories" in
   `test/config/normalization.test.ts` and "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
+- A top-level session's own working directories (`Session.Info.directories`, written by `WorkingDirectories.set` as
+  `session.directories.updated`): no folder supplies them; only a door of the person or of trusted code sets them, and
+  in this release that is `@orbit/core` alone. A set checks every entry as a config entry is checked (a share or device
+  spelling and a wildcard name, `\` outside Windows included, are refused before that entry reads the disk, and where
+  its links lead is checked after) and refuses the whole list on one bad entry, writing nothing (class 4, class 7). A
+  set named on a subagent writes its top-level session's list, which every session of the family reads at each check,
+  and a fork starts with none (class 3). An import drops the list, since an imported file is as untrusted as a clone
+  (classes 5 and 8). Proof: `test/working-directories.test.ts` "set refuses share, device and wildcard entries before
+  any disk access" (an `FSUtil` spy), "set: failure matrix of an entry" and "a subagent sees its root's directories,
+  including one set while it runs"; `test/session-fork.test.ts` "a fork starts with no session directories";
+  `test/session-transfer.test.ts` "import drops session directories".
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
   each command, so none is started while the folder is untrusted. The provider answers an empty branch, status and
@@ -2214,6 +2225,15 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   move and the `session_move` tool); `packages/server/test/trust-first.test.ts` 'a route that acts on a folder the
   request names refuses one that is not trusted, however it is spelled, though the Location is trusted' (dangling
   links, a file link outside Windows, the temporary folder).
+- The model's `session_move` takes its destination from `SessionMove.destination`, the same resolution and trust check
+  that a move makes, so a folder that is not trusted is refused before any question; it then asks the
+  `external_directory` question, with that folder in `metadata.paths`, when the folder is outside the session folder,
+  the project and the working directories, and moves to exactly that folder once answered. The move route and a
+  plugin's `session.move` are the person's and trusted code's doors and ask nothing (class 3, class 12). Proof:
+  `packages/core/test/tool-session-move.test.ts` 'session_move asks for a destination outside the working set and moves
+  to the folder it asked about', 'an untrusted destination is refused before any question' and 'a plugin's move asks
+  nothing, and still checks trust'; `packages/server/test/session-working-directories.test.ts` 'the move route asks
+  nothing for a folder outside, and still checks trust'.
 - Doors outside the server that act on a folder besides the one they were asked about: the Effect SDK's
   `sessions.create` checks the folder named, or the parent's, before it calls core (`packages/sdk/src/internal/host.ts`),
   and its `sessions.move` meets `SessionMove` (proof: `packages/sdk/test/trust-first.test.ts` 'the Effect SDK's
@@ -2469,6 +2489,16 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   a working directory that points out of it, a dangling one and a file not yet made under an outward link are asked
   about where they lead, and the other case or the 8.3 name of the folder is the folder
   (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+- A session's move destination is a folder too: `SessionMove` asks `LinkShare.blocked` about it, reading only the links
+  on the way, before its stat or the project walk, and refuses a share or device spelling, or a folder that a link on
+  the way leads to a share, as `Session.DestinationUnavailableError`, so every door that calls it meets the refusal (the
+  route and the SDK answer `InvalidRequestError` "Directory is unavailable", and the model's `session_move` fails
+  without a question). Proof, on Windows:
+  `packages/core/test/tool-session-move.test.ts` 'session_move refuses a share, a device and a link to a share before
+  anything reads it or asks', `packages/server/test/session-working-directories.test.ts` 'the move route refuses a
+  share, a device and a link to a share before anything reads it' (both record every file system call and assert that
+  none names the share, and that the link is only read with `readLink`), and the share and device rows of
+  `packages/sdk/test/embedded.test.ts` 'sessions.move fails with the HTTP endpoint's errors'.
 - Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
   outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
   is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every

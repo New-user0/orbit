@@ -6,7 +6,7 @@ import { Event } from "./event.js"
 import { FinishReason } from "./llm.js"
 import { Content } from "./tool.js"
 import { Model } from "./model.js"
-import { NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
+import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
 import { FileAttachment } from "./prompt.js"
 import { SessionID } from "./session-id.js"
 import { SessionMetadata } from "./session-metadata.js"
@@ -130,6 +130,20 @@ export const Permissions = Event.durable({
   },
 })
 export type Permissions = typeof Permissions.Type
+
+/**
+ * The whole list of folders outside the project that a top-level session works in besides its own, as it was set. Its
+ * subagents read their top-level session's list; a fork and an import start with none.
+ */
+export const DirectoriesUpdated = Event.durable({
+  type: "session.directories.updated",
+  ...options,
+  schema: {
+    ...Base,
+    directories: Schema.Array(AbsolutePath),
+  },
+})
+export type DirectoriesUpdated = typeof DirectoriesUpdated.Type
 
 export const PermissionModeSelected = Event.durable({
   type: "session.permission.mode.selected",
@@ -823,6 +837,7 @@ export const Definitions = Event.inventory(
   MetadataUpdated,
   Permissions,
   PermissionModeSelected,
+  DirectoriesUpdated,
   Viewed,
   UsageUpdated,
   ContextUpdated,
