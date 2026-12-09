@@ -64,6 +64,7 @@ import { ToolOutput } from "./tool-output.js"
 import { Vcs } from "./vcs.js"
 import { VcsInstructions } from "./vcs/instructions.js"
 import { Instructions } from "./instructions/index.js"
+import { WorkingDirectories } from "./working-directories.js"
 
 export * as Instance from "./instance.js"
 export { Service, node, type Interface } from "./instance/service.js"
@@ -106,6 +107,7 @@ const nodes = [
   Permission.node,
   PermissionPolicy.node,
   PermissionModeNode.node,
+  WorkingDirectories.node,
   Tool.node,
   ToolOutput.node,
   Image.node,

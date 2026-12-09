@@ -5,7 +5,7 @@ import { Agent } from "./agent.js"
 import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
-import { DateTimeUtcFromMillis, optional, RelativePath } from "./schema.js"
+import { AbsolutePath, DateTimeUtcFromMillis, optional, RelativePath } from "./schema.js"
 import { SessionEvent } from "./session-event.js"
 import { SessionID } from "./session-id.js"
 import { SessionMetadata } from "./session-metadata.js"
@@ -65,6 +65,11 @@ export const Info = Schema.Struct({
   permissionMode: Permission.Mode.pipe(optional),
   /** Whether bypass has been made available to the session; policy can still refuse it. Absent reads as false. */
   allowBypass: Schema.Boolean.pipe(optional),
+  /**
+   * Folders outside the project that this top-level session works in without the folder question, besides those its
+   * config names. A subagent works with its top-level session's list and leaves this out. Absent reads as none.
+   */
+  directories: Schema.Array(AbsolutePath).pipe(optional),
   revert: Revert.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 

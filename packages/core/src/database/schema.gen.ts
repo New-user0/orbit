@@ -264,6 +264,7 @@ const schema: Omit<DatabaseMigration.Migration, "id"> = {
           \`permission_mode\` text,
           \`allow_bypass\` integer,
           \`permission_run\` text,
+          \`directories\` text,
           \`agent\` text,
           \`model\` text,
           \`time_created\` integer NOT NULL,
