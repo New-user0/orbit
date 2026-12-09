@@ -2705,6 +2705,20 @@ gives each call the folder it ran in").
 
 **What to do:** Nothing.
 
+### Trusting a folder in the terminal UI holds when the read after the grant fails
+
+When "Trust this folder" was chosen and the server granted it, the terminal UI read the folder's trust again before it
+closed the question. A read that failed or took longer than its two seconds, as on a loaded machine, kept the answer
+from before the grant, so closing the question counted as leaving: the terminal UI ended with status 1. The grant's own
+answer now stands for the folder until a read answers, and only for the folder it was made for
+(`packages/tui/test/trust-first.test.ts`, "choosing Trust keeps the terminal UI on the grant's answer when the read
+after it fails"; `packages/tui/test/trust-prompt.test.ts`, "a grant that answers after a session's folder came into
+view is not taken for that folder").
+
+**Affects:** terminal UI users who trust a folder on a slow or loaded machine.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
