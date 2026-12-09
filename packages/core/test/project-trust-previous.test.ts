@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
-import { realpathSync } from "fs"
+import { existsSync, realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Logger } from "effect"
+import { Effect, Logger, Scope } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -1930,7 +1930,10 @@ describe("a session follows the working tree that resolve names its folder by", 
 // real paths; and a session recorded on a share is never read when a resolve decides which working tree it belongs to,
 // and it stays. The file system records every path it is asked about. Mutations: replacing `LinkShare.blocked` by `false`
 // asks the file system for the share's real path and fails the share row; selecting the projects without version control
-// by the range of the spelled tree fails the drive and case rows on Windows.
+// by the range of the spelled tree fails the drive and case rows on Windows. Side fix round 4: a folder recorded through
+// a `subst` drive or under a folder spelled by its 8.3 short name is adopted too. Mutations: comparing a stored spelling
+// without replacing its root by the root's real path fails the two subst rows; comparing parts without letting a short
+// name match any part fails the 8.3 row.
 describe("a folder recorded under another spelling, and one on a share", () => {
   const recorded = recordedFileSystem()
   const watched = testEffect(
@@ -1963,29 +1966,87 @@ describe("a folder recorded under another spelling, and one on a share", () => {
         .get())?.project_id
     })
 
-  for (const spelling of [
-    { name: "as the disk spells it (control)", spell: (real: string) => real, adopted: true },
+  // A drive letter that names `target` (`subst`) for the rest of the test, taken away when it ends.
+  const substed = (target: string) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const letter = [..."QRSTUVWXYZ"].find((candidate) => !existsSync(`${candidate}:\\`))
+        if (letter === undefined) throw new Error("no drive letter is free")
+        const made = Bun.spawnSync(["subst", `${letter}:`, target])
+        if (made.exitCode !== 0) throw new Error("subst failed: " + made.stderr.toString())
+        return `${letter}:\\`
+      }),
+      (drive) => Effect.sync(() => Bun.spawnSync(["subst", drive.slice(0, 2), "/d"])),
+    )
+  // Each row names the repository's folder (`main`), whether the folder without version control is that folder or a
+  // subfolder of it, and how it is spelled when it is opened, from the real paths of the temporary folder and of it.
+  const spellings: ReadonlyArray<{
+    name: string
+    main?: string
+    sub: boolean
+    spell: (real: string, root: string) => Effect.Effect<string, unknown, Scope.Scope>
+    adopted: boolean
+  }> = [
+    { name: "as the disk spells it (control)", sub: true, spell: (real) => Effect.succeed(real), adopted: true },
     ...(process.platform === "win32"
       ? [
           {
             name: "with a lower-case drive letter",
-            spell: (real: string) => real[0]!.toLowerCase() + real.slice(1),
+            sub: true,
+            spell: (real: string) => Effect.succeed(real[0]!.toLowerCase() + real.slice(1)),
+            adopted: true,
+          },
+          // A drive made by `subst` stays in the spelling Orbit records, though every folder on it is on another drive.
+          {
+            name: "through a subst drive",
+            sub: false,
+            spell: (real: string, root: string) =>
+              substed(root).pipe(Effect.map((drive) => path.join(drive, path.relative(root, real)))),
+            adopted: true,
+          },
+          {
+            name: "in a subfolder, through a subst drive",
+            sub: true,
+            spell: (real: string, root: string) =>
+              substed(root).pipe(Effect.map((drive) => path.join(drive, path.relative(root, real)))),
+            adopted: true,
+          },
+          // The repository's own folder spelled by its 8.3 short name, which Orbit records as it was given. A volume that
+          // makes no 8.3 short names fails the row visibly.
+          {
+            name: "in a subfolder of a folder spelled by its 8.3 short name",
+            main: "long repository folder",
+            sub: true,
+            spell: (real: string) =>
+              Effect.sync(() => {
+                const repository = path.dirname(real)
+                const short = shortName(path.dirname(repository), path.basename(repository))
+                if (short === undefined) throw new Error("this volume makes no 8.3 short names")
+                return path.join(path.dirname(repository), short, path.basename(real))
+              }),
             adopted: true,
           },
         ]
       : []),
     // One folder on Windows, whose file system ignores case; another, which is not there, elsewhere.
-    { name: "in upper case", spell: (real: string) => real.toUpperCase(), adopted: process.platform === "win32" },
-  ])
+    {
+      name: "in upper case",
+      sub: true,
+      spell: (real) => Effect.succeed(real.toUpperCase()),
+      adopted: process.platform === "win32",
+    },
+  ]
+
+  for (const spelling of spellings)
     watched.live(
       `a folder without version control opened ${spelling.name}: its session ${spelling.adopted ? "is adopted by" : "stays out of"} the repository around it`,
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
-          const main = path.join(root, "main")
-          const sub = path.join(main, "sub")
-          yield* Effect.promise(() => fs.mkdir(sub, { recursive: true }))
-          const spelled = spelling.spell(realpathSync.native(sub))
+          const main = path.join(root, spelling.main ?? "main")
+          const folder = spelling.sub ? path.join(main, "sub") : main
+          yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+          const spelled = yield* spelling.spell(realpathSync.native(folder), realpathSync.native(root))
           const plain = (yield* resolved(spelled)).id
           const database = yield* Database.Service
           yield* database.db

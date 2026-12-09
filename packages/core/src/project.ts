@@ -110,12 +110,8 @@ interface Home {
 // Two real paths name the same place. `path.relative` ignores case on Windows, as the file system does.
 const same = (left: string, right: string) => path.relative(left, right) === ""
 
-// The parts of a folder as it is spelled, to compare two spellings without asking the disk.
-const spelled = (folder: string) =>
-  path
-    .resolve(folder)
-    .split(/[\\/]+/)
-    .filter((part) => part !== "")
+// The parts of a path as it is spelled, to compare two spellings without asking the disk.
+const spelled = (file: string) => file.split(/[\\/]+/).filter((part) => part !== "")
 
 // Whether a folder spelled `parts` could be the folder `tree` (`exact`) or lie inside it. Case is ignored, and a part
 // that may be an 8.3 short name (`RUNNER~1`) matches any part; the real paths settle every yes afterwards.
@@ -233,11 +229,15 @@ const layer = Layer.effect(
         return own !== undefined && key !== undefined && same(key, own)
       }
       // Every folder Orbit holds a row for, as stored. A row is asked of the disk only when it could belong to this
-      // repository: under an ID that one of its working trees or the resolve names, or spelled at or inside one of its
-      // working trees, case and 8.3 short names aside. Orbit records a folder by the path its resolve read through every
-      // link, so this takes each row Orbit wrote for the repository, and the disk is asked nothing about the rows of other
-      // repositories, however many there are. A row reached only through a link made after it was written is passed over.
-      const stored = [
+      // repository: under an ID that has a row at the canonical or resolved folder, under `previous` or `earlier`, or
+      // spelled at or inside one of the repository's working trees. The disk is asked nothing about the rows of other
+      // repositories, however many there are. A stored folder is spelled as the resolve that recorded it was given it,
+      // with its links followed part by part: that keeps the drive it was opened on (a `subst` drive, whose folders are
+      // all on another drive), the case it was typed in and 8.3 short names. So the root of every spelling is replaced
+      // by the real path of that root, asked once per root, and the parts are then compared with case ignored and a part
+      // that may be a short name matching any part (`near`). What this misses is a folder whose stored spelling leads
+      // into the repository only through a link made after it was recorded; its row is passed over.
+      const recorded = [
         ...(yield* db
           .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree, time: ProjectTable.time_created })
           .from(ProjectTable)
@@ -252,7 +252,25 @@ const layer = Layer.effect(
           .from(WorktreeTable)
           .all()
           .pipe(Effect.orDie)),
-      ].map((row) => ({ ...row, parts: spelled(row.directory) }))
+      ]
+      const drives = new Map(
+        yield* Effect.forEach(
+          [
+            ...new Set(
+              [...recorded.map((row) => row.directory), project.canonical, project.directory].map(
+                (folder) => path.parse(path.resolve(folder)).root,
+              ),
+            ),
+          ],
+          (root) => realOf(root).pipe(Effect.map((real) => [root, spelled(real ?? root)] as const)),
+        ),
+      )
+      const spell = (folder: string) => {
+        const resolved = path.resolve(folder)
+        const root = path.parse(resolved).root
+        return [...(drives.get(root) ?? spelled(root)), ...spelled(resolved.slice(root.length))]
+      }
+      const stored = recorded.map((row) => ({ ...row, parts: spell(row.directory) }))
       const located = (row: (typeof stored)[number]) =>
         realOf(row.directory).pipe(Effect.map((real) => ({ ...row, real })))
       // The working trees of the repository that Orbit knows of: the canonical folder, the resolved one, and every folder
@@ -261,7 +279,7 @@ const layer = Layer.effect(
       const known = yield* Effect.forEach([project.canonical, project.directory], (folder) =>
         realOf(folder).pipe(Effect.map((real) => real ?? folder)),
       )
-      const at = [project.canonical, project.directory, ...known].map(spelled)
+      const at = [project.canonical, project.directory, ...known].map(spell)
       const named = new Set(
         (yield* Effect.forEach(
           stored.filter((row) => at.some((tree) => near(tree, row.parts, true))),
@@ -279,7 +297,7 @@ const layer = Layer.effect(
         [...new Set([...known, ...held.flatMap((row) => (row.real !== undefined ? [row.real] : []))])],
         (root) => homeOf(root).pipe(Effect.map(ours)),
       )
-      const within = [...roots, project.canonical, project.directory, ...held.map((row) => row.directory)].map(spelled)
+      const within = [...roots, project.canonical, project.directory, ...held.map((row) => row.directory)].map(spell)
       const ids = new Set<ID | undefined>([...named, project.previous, ...(project.earlier ?? [])])
       const rows = yield* Effect.forEach(
         stored.filter((row) => ids.has(row.projectID) || within.some((tree) => near(tree, row.parts))),
