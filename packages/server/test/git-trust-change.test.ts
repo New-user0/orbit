@@ -3,8 +3,9 @@ import { realpathSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import { AppProcess, AppProcessError } from "@orbit/util/process"
-import { Effect, Logger, Schedule } from "effect"
+import { Effect, Fiber, Logger, Option, Schedule } from "effect"
 import { systemError } from "effect/PlatformError"
+import { HttpServerRequest } from "effect/unstable/http"
 import { ChildProcess } from "effect/unstable/process"
 import { git } from "../../core/test/fixture/git"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -19,30 +20,37 @@ setDefaultTimeout(60_000)
 // be started", logged once, and the next caller starts git again. The answers git gave stay kept: T15 and T16 in core's
 // `git-trust-change.test.ts` are the control.
 //
-// The server's real process spawner is wrapped: it fails the first `rev-parse` that asks which repository git uses in the
-// Location's folder `repo/src` with a spawn error, and passes every other command to the real process. The Location is a
+// The server's real process spawner is wrapped: it fails the next `rev-parse` questions a test names (`plan`) that ask
+// which repository git uses in the Location's folder `repo/src` with a spawn error, and passes every other command to the
+// real process. The Location is a
 // folder below its project so that the project's own question (`Project.resolve`, asked in `repo`) is never the one that
 // fails. The Git provider asks for the branch as soon as trust arrives, so its question is the first start: the routes
 // read its empty branch, and the next `GET /api/vcs/status` is the caller after it.
 //
 // Mutation: keep the failed fiber in the map. The next request then starts no `rev-parse` and lists nothing.
 
-/** What the wrapped spawner does with the first question in `repo/src`. */
+/** What the wrapped spawner does with the questions in `repo/src`. */
 interface Plan {
+  /** Whether the questions fail yet: the ones asked while the Location opens untrusted run. */
   armed: boolean
-  /** Hold the failing start until `release`, and count the callers that join it meanwhile. */
-  readonly hold: boolean
+  /** How each of the next questions fails, in order: at once, or held until `release`. The rest run. */
+  fails: ("now" | "held")[]
   /** Questions asked in `repo/src`, failed or not. */
   starts: number
+  /** Callers that joined a held start while it waited. */
   joined: number
+  /** The request whose question is the held start, when a request asked it. */
+  starter?: Request
+  /** The fiber of the held start. */
+  held?: Fiber.Fiber<unknown, unknown>
   readonly entered: PromiseWithResolvers<void>
   readonly release: PromiseWithResolvers<void>
   readonly bothJoined: PromiseWithResolvers<void>
 }
 
-const plan = (hold: boolean): Plan => ({
+const plan = (...fails: ("now" | "held")[]): Plan => ({
   armed: false,
-  hold,
+  fails,
   starts: 0,
   joined: 0,
   entered: Promise.withResolvers(),
@@ -63,13 +71,17 @@ const spawner = (state: Plan, folder: string) => (real: AppProcess.Interface) =>
     run: (command, options) => {
       if (!asksRepository(command, folder)) return real.run(command, options)
       state.starts++
-      if (!state.armed) return real.run(command, options)
-      state.armed = false
+      const fail = state.armed ? state.fails.shift() : undefined
+      if (fail === undefined) return real.run(command, options)
       return Effect.gen(function* () {
-        if (state.hold) {
+        if (fail === "held") {
+          // The start runs in a fiber forked from the caller that started it, with that caller's services.
+          state.starter = Option.getOrUndefined(yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest))
+            ?.source as Request | undefined
           // Each caller that waits on this start joins its fiber, which adds an observer to it.
           yield* Effect.withFiber((fiber) =>
             Effect.sync(() => {
+              state.held = fiber
               const add = fiber.addObserver.bind(fiber)
               Object.assign(fiber, {
                 addObserver: (observer: Parameters<typeof add>[0]) => {
@@ -126,7 +138,7 @@ const changed = (files: readonly string[]) => files.some((file) => file.endsWith
 describe("asks git again after a start that failed, and keeps an answer git gave", () => {
   it.live("T17: the first start fails: no branch, one refusal; the next request starts git once and lists the change", () =>
     Effect.gen(function* () {
-      const state = plan(false)
+      const state = plan("now")
       const s = yield* setup(state)
       expect((yield* s.grant).status).toBe(200)
       // The provider's question after the grant is the start that fails; its refusal is logged once it is answered.
@@ -154,7 +166,7 @@ describe("asks git again after a start that failed, and keeps an answer git gave
     "T18 (forced): the start fails while two requests are joined to it: both are empty, and a third starts git once",
     () =>
       Effect.gen(function* () {
-        const state = plan(true)
+        const state = plan("held")
         const s = yield* setup(state)
         expect((yield* s.grant).status).toBe(200)
         // The provider's question holds the start; two requests arrive while it waits and join it.
@@ -175,6 +187,43 @@ describe("asks git again after a start that failed, and keeps an answer git gave
       }),
   )
 
+  // §2a, steps 3 and 5: a failed start takes itself out whether or not anyone still waits on it. The provider's question
+  // fails at once, as in T17; the next `GET /api/vcs/status` then starts the held question and is the only caller waiting
+  // on it. Its client goes away, so the server interrupts the request (the web handler's abort listener, the path a
+  // closed connection takes), and only then does the start fail. No caller sees the failure, and the next request still
+  // starts git once and lists the change.
+  // Mutation: take the entry out in the caller that joined the start, after the join (round 2's code); the request after
+  // the failure then starts no `rev-parse` and lists nothing.
+  it.live("forced: the only request waiting on a start is cancelled before it fails; the next request starts git once", () =>
+    Effect.gen(function* () {
+      const state = plan("now", "held")
+      const s = yield* setup(state)
+      expect((yield* s.grant).status).toBe(200)
+      yield* Effect.sync(() => s.refusals.length).pipe(
+        Effect.filterOrFail((count) => count > 0),
+        Effect.retry(Schedule.spaced("20 millis")),
+        Effect.timeout("15 seconds"),
+      )
+      expect(state.starts).toBe(1)
+
+      const cancelled = Effect.runPromise(s.server.request("GET", "/api/vcs/status", { location: s.src }))
+      yield* Effect.promise(() => state.entered.promise).pipe(Effect.timeout("15 seconds"))
+      expect(state.starts).toBe(2)
+      expect(state.starter).toBeDefined()
+      state.starter!.signal.dispatchEvent(new Event("abort"))
+      expect((yield* Effect.promise(() => cancelled)).status).toBe(499)
+      expect(state.joined).toBe(0)
+      state.release.resolve()
+      yield* Fiber.await(state.held!)
+
+      const next = yield* s.server.status(s.src)
+
+      expect(changed(next)).toBe(true)
+      expect(state.starts).toBe(3)
+      expect(s.refusals).toEqual(["git could not be started"])
+    }),
+  )
+
   // §2a, step 3: a failed start takes out only its own entry. A trust event while the start is held clears the kept
   // answers, and the next request starts git anew and keeps git's answer; when the held start then fails, that newer
   // answer stays kept. A request sent before the event has cleared the map joins the held start instead, so requests are
@@ -183,7 +232,7 @@ describe("asks git again after a start that failed, and keeps an answer git gave
   // then starts git a third time.
   it.live("forced: a start that fails after a trust event replaced it leaves the newer answer kept", () =>
     Effect.gen(function* () {
-      const state = plan(true)
+      const state = plan("held")
       const s = yield* setup(state)
       expect((yield* s.grant).status).toBe(200)
       yield* Effect.promise(() => state.entered.promise)

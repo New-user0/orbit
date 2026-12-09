@@ -160,8 +160,9 @@ const layer = Layer.effect(
 
     // The repository git works in from each folder that Orbit starts it in, as git answered, until trust changes. The
     // question runs in a fiber of the layer, so a caller that is interrupted leaves no interrupt behind for the next one.
-    // A start of git that failed is no answer: the callers joined to it get the failure, and the first of them to see it
-    // takes it out, so the next caller starts git again.
+    // A start of git that failed is no answer: the callers joined to it get the failure, and the start takes itself out,
+    // so the next caller starts git again. It does so in its own fiber, because every caller waiting on it may have been
+    // interrupted and none of them would see the failure.
     const vcs = yield* Git.Service
     const bus = yield* Bus.Service
     const scope = yield* Effect.scope
@@ -182,24 +183,19 @@ const layer = Layer.effect(
     const repositoryOf = (directory: string) =>
       Effect.suspend(() => {
         const known = used.get(directory)
-        const fiber =
-          known !== undefined
-            ? Effect.succeed(known)
-            : vcs.repo.used(AbsolutePath.make(directory), AbsolutePath.make(location.project.directory)).pipe(
-                Effect.forkIn(scope),
-                Effect.tap((started) => Effect.sync(() => used.set(directory, started))),
-              )
-        return fiber.pipe(
-          Effect.flatMap((joined) =>
-            Fiber.join(joined).pipe(
-              Effect.tap((answer) =>
-                Effect.sync(() => {
-                  // Only the entry that still holds this start: a trust event may have put a newer one there.
-                  if (answer.type === "failed" && used.get(directory) === joined) used.delete(directory)
-                }),
-              ),
+        if (known !== undefined) return Fiber.join(known)
+        return vcs.repo.used(AbsolutePath.make(directory), AbsolutePath.make(location.project.directory)).pipe(
+          Effect.tap((answer) =>
+            Effect.withFiber((self) =>
+              Effect.sync(() => {
+                // Only the entry that still holds this start: a trust event may have put a newer one there.
+                if (answer.type === "failed" && used.get(directory) === self) used.delete(directory)
+              }),
             ),
           ),
+          Effect.forkIn(scope),
+          Effect.tap((started) => Effect.sync(() => used.set(directory, started))),
+          Effect.flatMap(Fiber.join),
         )
       })
 
