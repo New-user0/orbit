@@ -416,7 +416,7 @@ async function runID(directory: string) {
 function environment(directory: string, extra: Record<string, string> = {}) {
   return isolatedEnv(root, {
     USERPROFILE: root,
-    PWD: directory,
+    ORBIT_DEV_DIRECTORY: directory,
     ORBIT_CONFIG: undefined,
     ORBIT_CONFIG_CONTENT: undefined,
     OLLAMA_CONTEXT_LENGTH: undefined,

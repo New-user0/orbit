@@ -33,7 +33,7 @@ export interface Item {
 }
 
 export function orb(executable: string, directory: string, args: ReadonlyArray<string>, timeout = 60_000) {
-  // orb takes the working directory from PWD, which VS Code's own environment would otherwise supply.
+  // An older orb took its working directory from PWD, which VS Code's own environment would otherwise supply.
   return launch(executable, args, { cwd: directory, env: { ...process.env, PWD: directory }, timeout })
 }
 

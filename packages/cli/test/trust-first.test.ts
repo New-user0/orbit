@@ -114,7 +114,7 @@ async function orb(directory: string, args: string[]) {
     cwd: path.join(import.meta.dir, ".."),
     env: isolatedEnv(root, {
       USERPROFILE: root,
-      PWD: directory,
+      ORBIT_DEV_DIRECTORY: directory,
       ORBIT_TRUST_PROJECT: undefined,
       ORBIT_CONFIG: undefined,
       ORBIT_CONFIG_CONTENT: undefined,
@@ -192,9 +192,8 @@ test.each(doors)(
   180_000,
 )
 
-// A probe lists the models of the folder it asked about and starts its session in, which the shell names in PWD, not of
-// the folder the process happens to run in (class 3). Here the process runs in the package folder, which names no
-// provider, and only the probed folder's own config names `clone`.
+// A probe lists the models of the folder it asked about and starts its session in (class 3). The source run is started
+// in the package folder, which names no provider, and works in the probed folder, whose own config alone names `clone`.
 test("orb doctor --probe lists the models of the folder it asked about, not of the process's folder", async () => {
   const folder = await clone("doctor-folder")
   await Bun.write(

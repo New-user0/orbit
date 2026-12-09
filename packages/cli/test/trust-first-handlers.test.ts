@@ -12,7 +12,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // `orb doctor --probe` and `orb session import` start work in a folder, so each asks the server whether that folder is
 // trusted before it starts anything there (trust-first, class 12), and the folder it asks about is the one the work then
-// lands in (class 3): the folder `orb` was started in (PWD), or the one `--directory` names. `trust-first.test.ts` runs
+// lands in (class 3): the folder `orb` was started in, or the one `--directory` names. `trust-first.test.ts` runs
 // both in an untrusted folder as separate processes and sees each stop; these run the same handlers in this process
 // against a server that answers "trusted", and see each ask first and then work in the very folder it asked about. The
 // test process's own folder is a different one, so a handler that used it would be seen.
@@ -68,7 +68,7 @@ const session = {
   location: { directory: "/project" },
 }
 const file = path.join(root, "session.json")
-const before = process.env.PWD
+const before = process.cwd()
 
 beforeAll(async () => {
   await Promise.all([started, named].map((folder) => fs.mkdir(folder, { recursive: true })))
@@ -79,13 +79,12 @@ beforeAll(async () => {
       messages: [{ id: "msg_first", type: "user", text: "First", time: { created: 1 } }],
     }),
   )
-  // The handlers take their folder from PWD, as `orb` started in that folder would.
-  process.env.PWD = started
+  // The handlers take their folder from the process, as `orb` started in that folder would.
+  process.chdir(started)
 })
 
 afterAll(async () => {
-  if (before === undefined) delete process.env.PWD
-  else process.env.PWD = before
+  process.chdir(before)
   await server.stop(true)
   await removeTree(root)
 })

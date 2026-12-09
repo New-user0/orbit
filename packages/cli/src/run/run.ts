@@ -2,7 +2,6 @@ import { Service, type Endpoint } from "@orbit/client/effect/service"
 import { Orbit, type JsonValue, type OrbitClient, type SessionMessageAssistantTool } from "@orbit/client/promise"
 import { body, jsonLine, plain, progress } from "@orbit/flow/plain"
 import { FSUtil } from "@orbit/util/fs-util"
-import { open } from "node:fs/promises"
 import { EOL } from "node:os"
 import path from "node:path"
 import { readStdin } from "../util/io"
@@ -15,6 +14,7 @@ import { runStream } from "./stream"
 import { UI } from "./ui"
 import { Env } from "../env"
 import { errorMessage } from "../util/error"
+import { readInputFile } from "../util/input-file"
 import { ORBIT_VERSION } from "../version"
 
 export type RunCommandInput = {
@@ -98,7 +98,8 @@ export function runNonInteractiveWithOptions(input: RunCommandInput, options: Ex
 
 async function run(input: RunCommandInput, options: ExecutionOptions) {
   if (input.fork && !input.continue && !input.session) fail("--fork requires --continue, --session or --resume")
-  const root = options.root ?? process.env.PWD ?? process.cwd()
+  // The process's own folder, never the one PWD names (class 3).
+  const root = options.root ?? process.cwd()
   const local = localDirectory(root)
   const directory = options.useServerDirectory ? undefined : (options.directory ?? local)
   // Stream input leaves standard input to the protocol, and needs no message: the first one may come down the stream.
@@ -110,7 +111,7 @@ async function run(input: RunCommandInput, options: ExecutionOptions) {
     fail("/context takes no --file: it reports the session's context and sends nothing")
   if (!input.stream && costCommand(message) && input.file.length > 0)
     fail("/cost takes no --file: it reports the session's cost and sends nothing")
-  const files = await Promise.all(input.file.map((file) => prepareFile(file, root, options)))
+  const files = await Promise.all(input.file.map((file) => prepareFile(file, root)))
   const prepared = { directory, message: message ?? "", files }
   return execute(input, prepared, input.server.endpoint, options, root)
 }
@@ -235,7 +236,7 @@ async function execute(
       first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
       // A terminal is not a stream of inputs: the message on the command line is then the only input.
       stdin: process.stdin.isTTY ? undefined : process.stdin,
-      resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root, options)),
+      resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root)),
     }).catch((error) => {
       reportRunError(input, errorMessage(error), target.session.id)
       return 1
@@ -390,38 +391,22 @@ export function parseRunModel(value?: string) {
   }
 }
 
-async function prepareFile(input: string, directory: string, options: ExecutionOptions): Promise<FilePart> {
-  const file = path.resolve(directory, input)
-  const handle = await open(file, "r").catch(() => fail(`File not found: ${input}`))
-  try {
-    const stat = await handle.stat()
-    if (options.compatibility === "v1" && options.attached && stat.isDirectory())
-      fail(`Cannot attach local directory without a shared filesystem: ${input}`)
-    if (!stat.isFile() || stat.size > ATTACH_FILE_MAX_BYTES)
-      fail(`Cannot attach a directory, special file, or file larger than 10 MiB: ${input}`)
-    const content = Buffer.alloc(Number(stat.size))
-    let offset = 0
-    while (offset < content.length) {
-      const read = await handle.read(content, offset, content.length - offset, offset)
-      if (read.bytesRead === 0) break
-      offset += read.bytesRead
-    }
-    const bytes = content.subarray(0, offset)
-    const detected = FSUtil.mimeType(file)
-    const text = bytes.toString("utf8")
-    const mime =
-      detected.startsWith("image/") || detected === "application/pdf"
-        ? detected
-        : !isBinaryContent(bytes) && Buffer.from(text, "utf8").equals(bytes)
-          ? "text/plain"
-          : detected
-    return {
-      url: `data:${mime};base64,${bytes.toString("base64")}`,
-      filename: path.basename(file),
-      mime,
-    }
-  } finally {
-    await handle.close()
+async function prepareFile(input: string, directory: string): Promise<FilePart> {
+  const read = await readInputFile(input, directory, ATTACH_FILE_MAX_BYTES).catch((error: Error) =>
+    fail(`Cannot attach a file: ${error.message}`),
+  )
+  const detected = FSUtil.mimeType(read.file)
+  const text = read.bytes.toString("utf8")
+  const mime =
+    detected.startsWith("image/") || detected === "application/pdf"
+      ? detected
+      : !isBinaryContent(read.bytes) && Buffer.from(text, "utf8").equals(read.bytes)
+        ? "text/plain"
+        : detected
+  return {
+    url: `data:${mime};base64,${read.bytes.toString("base64")}`,
+    filename: path.basename(read.file),
+    mime,
   }
 }
 

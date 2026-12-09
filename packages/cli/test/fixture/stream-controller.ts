@@ -36,7 +36,7 @@ export function controller(
       cwd: path.join(import.meta.dir, "..", ".."),
       env: isolatedEnv(home, {
         USERPROFILE: home,
-        PWD: options.workspace,
+        ORBIT_DEV_DIRECTORY: options.workspace,
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
         OLLAMA_CONTEXT_LENGTH: undefined,

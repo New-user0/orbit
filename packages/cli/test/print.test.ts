@@ -177,7 +177,7 @@ test("--json-schema takes inline JSON, and files with a byte order mark or in UT
 
 // A schema that cannot be used is a usage error in the requested format, before any session or model request exists.
 test.each([
-  ["a missing file", () => path.join(root, "no-such-schema.json"), "does not exist"],
+  ["a missing file", () => path.join(root, "no-such-schema.json"), "was not found"],
   ["inline JSON that lost its quotes", () => "{type:object}", "PowerShell"],
   ["a file that is not JSON", () => path.join(root, "not-json.txt"), "not valid JSON"],
   ["an array in a file", () => path.join(root, "array.json"), 'declares "type": "object"'],

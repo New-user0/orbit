@@ -103,11 +103,11 @@ export const trustRefusal = Effect.fn("cli.trust.refusal")(function* (
 })
 
 /**
- * The folder the command started in, which a bare `orb trust` trusts. The dev script runs from packages/cli, so like
- * `orb run` it comes from PWD.
+ * The folder the command started in, which a bare `orb trust` trusts: the process's own folder. PWD is only what a shell
+ * or a parent process says, and is never read (class 3).
  */
 export function directory() {
-  return process.env.PWD ?? process.cwd()
+  return process.cwd()
 }
 
 /** Prints the refusal, if there is one, the way `orb run` prints an error, and exits 1: for a command with nothing of its own to report it through. */

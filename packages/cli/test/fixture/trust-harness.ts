@@ -255,7 +255,7 @@ export async function orb(directory: string, given: string[], env: Record<string
       cwd: path.join(import.meta.dir, "..", ".."),
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: directory,
+        ORBIT_DEV_DIRECTORY: directory,
         ORBIT_TRUST_PROJECT: undefined,
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
