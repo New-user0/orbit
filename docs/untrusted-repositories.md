@@ -361,12 +361,26 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     that check leaves unverified.
   - The ceiling does not help where the folder's `.git` leads git elsewhere, because git follows it without walking up: a
     `.git` file that names another git directory (as a submodule's does), a `.git` directory whose `commondir` names one,
-    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in. So before
-    Orbit's own git does anything in a trusted folder that can start a program, git is asked which work tree, git
-    directory and common directory it would use there (`Git.repo.used`: `rev-parse` under the ceiling, which starts no
-    program that a config names), and nothing more runs unless each of the three lies in the folders of the Location's
-    decision or in a folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or
-    the directory itself (`GitAccess.check`, `packages/core/src/git/access.ts`). A linked worktree that its repository
+    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in, and it
+    reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
+    Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first `.git` from the folder up
+    to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which follows a
+    link to its real path, a `gitdir:` and a `commondir` as git resolves them, and the target's own `commondir`; a
+    pointer that names a share or a device, or a place that is not there, is refused without being opened). Only when
+    each place passes does git start, to say which work tree, git directory and common directory it would use there
+    (`Git.repo.used`: `rev-parse` under the ceiling, which starts no program that a config names), and nothing more runs
+    unless each of the three passes too. A place passes when it lies in the folders of the Location's decision or in a
+    folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or the directory
+    itself (`GitAccess.check`, `packages/core/src/git/access.ts`; classes 1, 3, 4 and 6). Proof of the precheck:
+    `packages/server/test/git-pointer-precheck.test.ts` (rows T1 to T11 of the shared table
+    `packages/flow/test/fixture/git-pointers.ts` through `GET /api/vcs/status`, each refused row with no `rev-parse` in
+    git's trace and no mark from the file system monitor and clean filter that the outside repository's included config
+    names, and a trusted control that runs them; and T2 at every route that starts git), and
+    `packages/core/test/git-pointer-doors.test.ts` (the undo snapshot and `Lsp.ignored` through the real runner).
+    Mutation: dropping the `precheck` call in `GitAccess.check` fails every refused row. A start of git that failed is
+    not an answer: `Git.repo.used` tells it apart (`failed`), `GitAccess.check` refuses it as "git could not be started",
+    and `ProjectTrust` drops it so that the next caller starts git again (`packages/server/test/git-trust-change.test.ts`,
+    T17 and the forced T18). A linked worktree that its repository
     lists goes on once its main checkout is trusted, and a submodule once the repository around it is. Otherwise the
     folder has no repository for Orbit's git, and a log line, `git not used for this folder`, names the folder to trust.
     `ProjectTrust.git` asks it for a Location before the git snapshot, the provider, `Lsp.ignored` and the undo snapshot
@@ -378,10 +392,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     rows; a `trust.updated` subscription that no longer clears the kept answers and refusals fails the last row).
     `Project.resolve` and `WorktreeGit` (a list or a new worktree) ask
     `GitAccess.check` themselves, and a trusted folder that it refuses keeps the project that its files name, as before
-    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: the three must lie in the run's
+    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: every place must lie in the run's
     folder or the project's folders as the server resolved them, which `orb flow run`, `orb eval` and `orb flow clean`
-    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), and every git it starts has a ceiling of its own
-    (`Git.git`). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
+    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), first where the `.git` leads, read from the files by
+    `Git.pointer` before any git starts, then git's own answer, and every git it starts has a ceiling of its own
+    (`Git.git`). Proof of `Git.pointer`: `packages/flow/test/git-pointer.test.ts` (T12, every row of the shared table
+    through `orb flow run`, and T13, `orb flow clean`; a place in a second trusted folder is refused there, the stricter
+    answer). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
     .git into an untrusted repository" (four shapes: a `.git` file that names the git directory above, a `.git` directory
     whose `commondir` names it, a `.git` junction or link to it, and a `.git` file that names a submodule's directory in
     the repository above holding that repository's config; each with the git snapshot, the provider, `Lsp.ignored`, the
@@ -454,7 +471,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   source asks `ProjectTrust.trusted()` first at every read, whatever else it knows, and starts no git for a folder that is
   not trusted, and before it captures it asks `ProjectTrust.git` whether the repository git uses there lies in trusted
   folders (the `GitAccess` bullet above). A snapshot that a session holds is removed at the next step when trust is taken away, and one is captured
-  once when trust is granted, as a durable update. A repository is told by `Location.vcs`, which `Project.resolve` reads
+  once when trust is granted, as a durable update. Trust is asked again once a capture ends, so a capture that a revoke
+  overtook reaches no model request and is not kept (`test/session-context-vcs.test.ts`, "drops a snapshot whose capture
+  outlived the folder's trust", T20 forced and its control T23; mutation: dropping that second question). A repository is told by `Location.vcs`, which `Project.resolve` reads
   from files, never by `Git.repo.discover`, which starts `git rev-parse`. `git_status` is a filter in `ConfigTrust` that keeps
   only `false`, as does the agent `context`: the later document wins, so a folder above a trusted project could
   otherwise switch the snapshot back on over the person's own `false` (`test/config/config-trust.test.ts`,
@@ -4417,12 +4436,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   passes false, and with it false the runner starts no git and finds the run store from the files; since round 6
   `resume` and `replay` refuse an untrusted folder before they open the store;
   `packages/cli/test/trust.test.ts`, the rows for `core.fsmonitor`, `filter.<driver>.clean` and `hooks/post-checkout`, each with a
-  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted); a repository with no config of its own, which shows no
-  branch, changes or diff while it is not trusted, and no dialog or indicator says why (FU-M4-003, the owner's call, as
-  for hooks and stdio MCP servers below); and the question that decides whether
-  a trusted folder's git may follow its `.git` elsewhere (`Git.repo.used` and `Git.root` of the flow, which run `rev-parse`):
-  git reads the config of the repository it lands in, includes and all, before Orbit has decided anything about that
-  repository, so it can open a file or a share that an include there names. A project is still named by the remote URL in the folder's config, which a
+  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted).
+  Two gaps listed here are closed: a folder that is not trusted shows no branch, changes or diff, and the trust question
+  and the footer's "Untrusted" mark now show for every such folder, whatever it holds (FU-M4-003; the reference reads
+  nothing from git before trust either), and the question whether a trusted folder's git may follow its `.git`
+  elsewhere is now answered from the files before git starts, so git no longer reads the config of an untrusted
+  repository, includes and all, to answer it (FU-M4-344, the `GitAccess` bullet in the inventory). A project is still named by the remote URL in the folder's config, which a
   clone can write (Shared approvals, above). Mercurial was never part of this gap: neither `Project.resolve` nor the
   Mercurial VCS provider starts an `hg` in a folder that `WorkspaceTrust` does not trust
   (`packages/core/test/project-hg-trust.test.ts` and `test/vcs-hg-trust.test.ts`, each with a trusted control that does

@@ -139,8 +139,9 @@ A folder's `.git` can send git to another repository: a `.git` file that names a
 does, a `.git` directory whose `commondir` names one, or a `.git` that is a link or a junction. Git then applies that
 repository's config and hooks. Orbit used to treat such a folder as a project of its own and, once you trusted it, ran
 git there with the other repository's config, so a program that repository named ran although nobody had trusted it.
-Now, once you trust the folder, Orbit first asks git which work tree, git directory and common directory it would use,
-and runs nothing more unless each of them lies in a folder that is trusted. Until then the folder gets no git snapshot,
+Now, once you trust the folder, Orbit checks which work tree, git directory and common directory git would use, and
+runs nothing more unless each of them lies in a folder that is trusted. (It first asked git; it now reads the `.git`
+from the files before git starts, see "Orbit reads where a folder's `.git` leads before it starts git".) Until then the folder gets no git snapshot,
 no branch, changes or diff from the Git provider, no undo snapshot, no ignore check of language server results, no
 worktree list and no new worktree, and a line in Orbit's log names the folder to trust. A linked worktree that its
 repository lists works once its main checkout is trusted, and a submodule once the repository around it is. `orb flow
@@ -412,6 +413,8 @@ What changed:
   folder is trusted, and is not resumed after a restart until then. The same holds for a background subagent whose
   folder is no longer trusted when the server restarts: it is not resumed, its parent is not told that it failed, and
   the next start after the folder is trusted resumes it and tells the parent then.
+- Until the folder is trusted, its review shows no branch, changes or diff, because nothing is read from git there, as
+  in the reference, which asks about the folder before it reads anything from git.
 
 **Affects:** scripts, CI jobs and SDK hosts that ran in folders nobody trusted, and anyone who answered "Not now" in the
 terminal UI and kept working.
@@ -1060,6 +1063,39 @@ lands in, as any other write is.
 
 **What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
 
+### Orbit reads where a folder's `.git` leads before it starts git
+
+In a trusted folder whose `.git` leads into a folder nobody trusted (a `.git` file whose `gitdir:` names another
+repository, by an absolute or a relative path, a `.git` that is a link or a junction, or a `.git` directory whose
+`commondir` names another repository), Orbit used to start git to ask which repository it would use. Git read that
+repository's config, and every file the config includes, before Orbit refused it. Orbit now reads the pointer from the
+files first and starts no git at all in such a folder: not for the project, the Git provider (`GET /api/vcs`, its status
+and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
+results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
+place that does not exist is refused without being opened. `orb flow run` uses no git there and says so, and `orb flow
+clean` stops, both before git starts. A trusted folder with no `.git` up to its project's folder, such as one whose
+`.git` was removed after it was opened, starts no git either. The log line `git not used for this folder` gives the new reason, and names the
+folder to trust when one would do (`packages/server/test/git-pointer-precheck.test.ts`,
+`packages/core/test/git-pointer-doors.test.ts`, `packages/flow/test/git-pointer.test.ts`).
+
+**Affects:** people who open a submodule, a linked worktree, or another folder whose `.git` leads into a repository
+they have not trusted.
+
+**What to do:** Nothing. To use git there, trust the folder the `.git` leads to as well.
+
+### A git that could not be started is started again at the next use
+
+When git could not be started in a trusted folder (the system refused to start the process, or git was not on `PATH`),
+Orbit took that for "no repository here" and kept the answer until trust changed or the server restarted, so the
+folder had no branch, changes, diff or git snapshot until then. Now a failed start is not kept: the requests waiting
+on it get no answer from git, the log line `git not used for this folder` says `git could not be started` once, and the
+next request starts git again. An answer git gave, a repository or none, is still kept until trust changes
+(`packages/server/test/git-trust-change.test.ts`, `packages/core/test/git-trust-change.test.ts`).
+
+**Affects:** people on a loaded system or a fresh install where the first git start failed.
+
+**What to do:** Nothing.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -1276,9 +1312,8 @@ The terminal UI could not trust a folder, and it imported the `tui` entrypoint o
 about the folder of the session in view, when it starts, whenever the location, the configuration or a grant changes,
 and after it reconnects.
 
-- **The question:** when the folder in view, on Home or in a session, is untrusted and holds something of its own back,
-  a dialog lists the files and directories that hold it, by path from the folder, with what each holds, and offers
-  "Trust this folder" or "Not now". Enter on its own is "Not now", so a key typed ahead of the dialog never trusts a
+- **The question:** when the folder in view, on Home or in a session, is not trusted, a dialog offers "Trust this
+  folder" or "Not now". Enter on its own is "Not now", so a key typed ahead of the dialog never trusts a
   folder, and closing the dialog with Esc counts as "Not now". (Since trust-first the question about the folder the
   terminal UI starts in offers Exit, starts on "Trust this folder", and comes while the prompt takes no keys; see
   "Nothing in a folder loads or runs until you trust it".) Either one keeps it from opening by itself again for that
@@ -1292,9 +1327,7 @@ and after it reconnects.
   says which folder to trust for it, as the command `orb trust <folder>`. When a grant leaves such config off, the
   confirmation says so and names the same folder.
 - **The reminder:** an "Untrusted" indicator in the prompt's footer, and the `/trust` command ("Trust this folder"),
-  open the dialog again. Both show only while the folder is untrusted and holds something of its own back, so a
-  repository with no project config of its own never shows them, and neither does one whose only held-back config is
-  above it, because trusting it would turn nothing on.
+  open the dialog again. Both show while the folder is not trusted, whatever it holds.
 - **Plugins:** the plugins in a project's `.orbit/plugins` are imported only while the folder is trusted, and are
   dropped when the trust is taken away. The question for them is about the folder they are found from, which is the one
   the terminal UI was started in, whatever folder the server calls its default. The terminal UI finds its project's
@@ -1307,10 +1340,8 @@ and after it reconnects.
   so the project's plugins stay off and the terminal UI starts as usual; the next change, or a reconnect, asks again.
   The plugins in your own config directory, in `.orbit` in your home directory and in the `plugins` of your terminal UI
   settings load either way.
-- **`orb mini`:** it prints one line before the session starts when its folder is untrusted and holds something of its
-  own back, which points to `orb trust`. Config in a folder above the project is named in the same line, with the
-  `orb trust <folder>` command for the folder that holds it, whether or not the project is trusted, as `orb run` says
-  on stderr.
+- **`orb mini`:** it refuses to start in a folder that is not trusted, as every headless door does; it no longer prints
+  a line and goes on. See "Nothing in a folder loads or runs until you trust it".
 
 **Affects:** people who start the terminal UI in a clone that has plugins in `.orbit/plugins`, which stop loading until
 the folder is trusted, and everyone who now sees the dialog. Code that calls `localPluginDirectories` from
