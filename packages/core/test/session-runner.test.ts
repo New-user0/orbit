@@ -16844,11 +16844,14 @@ describe("clients-ux-26 part 2", () => {
   // the next turn on the Session's model.
   // Mutations: resolving outside `restore` hangs the interrupt cell; resolving under the inbox lock (round 6) hangs every
   // cell; delivering without taking the item again from the inbox fails the cancel, replace and both move cells;
-  // dropping the delivery check runs a moved one on the model decided before the move; dropping the type check fails
-  // the cancel cell; publishing Started for an interrupted resolution, or going on after it, fails the interrupt cell.
+  // dropping the delivery check runs a moved one on the model decided before the move; dropping the type check delivers
+  // a prompt steered in after a cancel as the compaction; publishing Started for an interrupted resolution, or going on
+  // after it, fails the interrupt cell; naming the item taken first on the cancelled compaction fails the replaced one.
   const heldResolutions = [
     { name: "an interrupt", delivery: "steer", act: "interrupt" },
+    { name: "an interrupt after a /compact with other instructions", delivery: "steer", act: "replace-interrupt" },
     { name: "a cancel", delivery: "steer", act: "cancel" },
+    { name: "a cancel and a steering prompt", delivery: "steer", act: "cancel-prompt" },
     { name: "a /compact with other instructions", delivery: "steer", act: "replace" },
     { name: "a bare /compact", delivery: "steer", act: "join" },
     { name: "a queued one moved to steer", delivery: "queue", act: "steer" },
@@ -16879,7 +16882,13 @@ describe("clients-ux-26 part 2", () => {
       yield* Deferred.succeed(release, undefined)
       yield* Deferred.await(resolving)
 
-      if (cell.act === "interrupt") {
+      if (cell.act === "interrupt" || cell.act === "replace-interrupt") {
+        // A /compact that replaces the held one is the compaction the interrupt cancels.
+        const cancelled =
+          cell.act === "replace-interrupt"
+            ? yield* s.session.compact({ sessionID, instructions: "Keep the held notes", delivery: cell.delivery })
+            : first
+        if (cell.act === "replace-interrupt") expect(cancelled.id).not.toBe(first.id)
         yield* s.session.interrupt(sessionID)
         // The drain ends while the resolution still waits.
         const exit = yield* Fiber.join(run)
@@ -16887,7 +16896,12 @@ describe("clients-ux-26 part 2", () => {
         expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
         expect(yield* s.inbox).toEqual([])
         expect(yield* compactions(s)).toMatchObject([
-          { id: first.id, status: "failed", reason: "manual", error: { type: "aborted", message: "Compaction cancelled" } },
+          {
+            id: cancelled.id,
+            status: "failed",
+            reason: "manual",
+            error: { type: "aborted", message: "Compaction cancelled" },
+          },
         ])
         const types = yield* recordedEventTypes(sessionID)
         expect(types).not.toContain(Bus.versionedType(SessionEvent.Compaction.Started.type, 1))
@@ -16895,7 +16909,11 @@ describe("clients-ux-26 part 2", () => {
         expect(s.requests).toHaveLength(4)
         return
       }
-      if (cell.act === "cancel") yield* s.session.cancelInbox({ sessionID, inboxID: first.id })
+      if (cell.act === "cancel" || cell.act === "cancel-prompt")
+        yield* s.session.cancelInbox({ sessionID, inboxID: first.id })
+      // A prompt steered in after the cancel is next in the inbox, with the cancelled compaction's delivery.
+      if (cell.act === "cancel-prompt")
+        yield* s.session.prompt({ sessionID, text: "Steered after the cancel", resume: false })
       const second =
         cell.act === "replace"
           ? yield* s.session.compact({ sessionID, instructions: "Keep the held notes", delivery: cell.delivery })
@@ -16912,6 +16930,16 @@ describe("clients-ux-26 part 2", () => {
       if (cell.act === "cancel") {
         expect(yield* compactions(s)).toEqual([])
         expect(s.requests).toHaveLength(4)
+        return
+      }
+      if (cell.act === "cancel-prompt") {
+        // The prompt is delivered as a prompt and answered, and no compaction starts.
+        expect(yield* compactions(s)).toEqual([])
+        expect(yield* recordedEventTypes(sessionID)).not.toContain(
+          Bus.versionedType(SessionEvent.Compaction.Started.type, 1),
+        )
+        expect(s.requests).toHaveLength(5)
+        expect(userTexts(s.requests[4]!)).toContain("Steered after the cancel")
         return
       }
       const delivered = second?.id ?? first.id
