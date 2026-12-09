@@ -984,7 +984,10 @@ Three changes to the project ID of a folder and the sessions that follow it:
   directory, decided by real path. Whenever Orbit opens a folder and names it by another project than before, the
   sessions of that repository now move to the new project, and no other session does. The sessions looked at are those
   under the names the folder had before, under any project that Orbit recorded a folder of for a working tree of the
-  repository (the project of its first commit, of an old remote, of its path), and under no project. That covers the
+  repository (the project of its first commit, of an old remote, of its path), and under no project. Orbit finds those
+  recorded folders by the path it recorded, case and 8.3 short names aside, and asks the disk nothing about the folders
+  of other repositories ("a resolve asks the disk nothing about the rows of other repositories"), so a recorded folder
+  that leads into the repository only through a link made after it was recorded is not found. That covers the
   first grant, trust taken back and given again, a remote added, removed, added back or replaced, and another repository
   cloned at the same path, whether the folder is trusted or not, and every later time the same change comes round
   again. Sessions used to stay under the earlier project in most of these cases, among them a trusted folder whose
