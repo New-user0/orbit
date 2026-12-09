@@ -57,40 +57,24 @@ beforeAll(async () => {
   await unopenable()
 })
 
-// A file that cannot be opened, so that its open fails with a code other than "not found": on POSIX a link to itself
-// (ELOOP); on Windows a file another process holds open without sharing it (EBUSY), since a loop of links there is
-// refused as a chain not followed to its end before anything opens it. An ACL that denies reading does not do: the CI
-// runner's account read through one, and the row sent the file. A sharing violation holds for every account.
-const locked = windows ? "locked.json" : "loop.json"
-let holder: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined
+// A name whose open fails with a code other than "not found": on POSIX a link to itself (ELOOP); on Windows a stream
+// name NTFS refuses on a file that is there (EINVAL), since a loop of links there is refused as a chain not followed to
+// its end before anything opens it. A file that fails only for some accounts or while some process runs does not do:
+// on the Windows CI runner the row sent the file both when its ACL denied reading to everyone (run 48187193781) and
+// when a PowerShell process was to hold it open without sharing (run 48224258919). The test process opens the name
+// first, so the rows start only from a name that fails as they need.
+const locked = windows ? "locked.json:x:$INDEX_ALLOCATION" : "loop.json"
 async function unopenable() {
-  if (!windows) return fs.symlink(locked, path.join(folder, locked))
-  await Bun.write(path.join(folder, locked), markerSchema)
-  const powershell = path.join(
-    process.env.SystemRoot ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
+  if (windows) await Bun.write(path.join(folder, "locked.json"), markerSchema)
+  if (!windows) await fs.symlink(locked, path.join(folder, locked))
+  const opened = await fs.open(path.join(folder, locked)).then(
+    (handle) => handle.close().then(() => "opened"),
+    (error: NodeJS.ErrnoException) => error.code,
   )
-  holder = Bun.spawn(
-    [
-      powershell,
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "$h = [IO.File]::Open($env:LOCKED_FILE, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $h.Close()",
-    ],
-    { stdin: "pipe", stdout: "pipe", env: { ...process.env, LOCKED_FILE: path.join(folder, locked) } },
-  )
-  // The file is held once the holder says so: the row never starts before the open it depends on.
-  const said = await holder.stdout.getReader().read()
-  expect(new TextDecoder().decode(said.value).trim()).toBe("held")
+  expect(opened).toBe(windows ? "EINVAL" : "ELOOP")
 }
 
 afterAll(async () => {
-  holder?.stdin.end()
-  await holder?.exited
   await model.stop()
   await removeTree(home)
 })
@@ -216,7 +200,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       const before = model.requests.length
       const result = await run(args(locked))
       refused(result, before)
-      expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EBUSY" : "ELOOP"})`)
+      expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EINVAL" : "ELOOP"})`)
       expect(result.stdout + result.stderr).not.toContain(path.join(folder, locked))
     }, 300_000)
 
