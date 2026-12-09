@@ -638,6 +638,24 @@ const layer = Layer.effectDiscard(
     // are untouched: the session did not move, its directory got identified.
     yield* bus.project(Worktree.Event.Resolved, (event) =>
       Effect.gen(function* () {
+        const move = (sessionID: SessionSchema.ID, relative: string) =>
+          db
+            .update(SessionTable)
+            .set({
+              project_id: event.data.projectID,
+              path: RelativePath.make(relative.replaceAll("\\", "/")),
+              // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
+              time_updated: sql`${SessionTable.time_updated}`,
+            })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        // The resolve names the sessions it moved, by the repository of each session's real folder, which the projection
+        // cannot read. An event written before it did names them by its earlier projects and its folder, as below.
+        if (event.data.sessions) {
+          yield* Effect.forEach(event.data.sessions, (session) => move(session.id, session.path), { discard: true })
+          return
+        }
         const candidates = [
           ...new Set(
             [event.data.previous, Project.ID.global, ...(event.data.adopted ?? [])].filter(
@@ -677,17 +695,7 @@ const layer = Layer.effectDiscard(
               ? row.canonical
               : AbsolutePath.make(path.resolve(row.directory))
             if (!FSUtil.contains(event.data.directory, directory)) return Effect.void
-            return db
-              .update(SessionTable)
-              .set({
-                project_id: event.data.projectID,
-                path: RelativePath.make(path.relative(event.data.directory, directory).replaceAll("\\", "/")),
-                // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
-                time_updated: sql`${SessionTable.time_updated}`,
-              })
-              .where(eq(SessionTable.id, row.id))
-              .run()
-              .pipe(Effect.orDie)
+            return move(row.id, path.relative(event.data.directory, directory))
           },
           { discard: true },
         )
