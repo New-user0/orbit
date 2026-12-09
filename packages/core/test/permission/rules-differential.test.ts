@@ -233,6 +233,40 @@ describe("Gitignore means what the library means", () => {
     expect(lists.length).toBeGreaterThan(300)
     expect(found.slice(0, 5)).toEqual([])
   })
+
+  // A check that meets more than 16 new states reads on without keeping any (`loose`), from whatever places are live
+  // there, with lists that grow and shrink as it reads. Long subjects of many folders take each list past that point.
+  // Mutation: start the loose lists at the size of the state they start from (a fix of this round: places past it were
+  // lost); start reading loose at the first new state (`FRESH` of 0) and the results must not change.
+  test("long glob lists against subjects long enough to read on without keeping states", () => {
+    const random = (() => {
+      const state = { seed: 0x10a5e }
+      return (bound: number) => {
+        state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+        return state.seed % bound
+      }
+    })()
+    const tokens = ["*", "**/", "/**/", "a", "b", "?", "a*", "*a", "[ab]", "a/", "**/a/", "*/", "b/"]
+    const segments = ["a", "b", "ab", "ba", "aa", "aba", "bab", "aab"]
+    const lists = Array.from({ length: 300 }, () =>
+      Array.from({ length: 1 + random(2) }, () =>
+        `${random(6) === 0 ? "!" : ""}${Array.from({ length: 2 + random(12) }, () => tokens[random(tokens.length)]).join("")}`,
+      ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
+    ).filter((patterns) => patterns.length > 0)
+    const found = lists.flatMap((patterns) => {
+      const rules = patterns.map((pattern) => native("Read", pattern, "deny", session))
+      return Array.from({ length: 4 }, () =>
+        Array.from({ length: 20 + random(60) }, () => segments[random(segments.length)]).join("/"),
+      ).flatMap((subject) => {
+        const ours = rules.some((rule, index) =>
+          PathRules.matches(rule, path.join(folders.directory, ...subject.split("/")), folders, rules.slice(index + 1)),
+        )
+        return ours === library(patterns, subject) ? [] : [{ patterns, subject, orbit: ours }]
+      })
+    })
+    expect(lists.length).toBeGreaterThan(250)
+    expect(found.slice(0, 3)).toEqual([])
+  })
 })
 
 describe("Gitignore writes the expression the library writes", () => {

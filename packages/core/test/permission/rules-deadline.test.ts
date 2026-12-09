@@ -122,9 +122,11 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
 // `ignore` library took 2.5 to 3.5 ms to compile each 1 KB pattern. Of this round's lines, letting no later loop stand
 // in for a place (`drop` returning the list as it is) or not carrying an earlier loop's reach (`reach`) fires the 4,096
 // deadline; the other reductions are pinned by the counted rows below, which do not depend on the machine's load.
+// Measured on Windows, idle and beside 12 busy loops: linting the 9 lists 3.0 s and 11.1 s; the 200-character checks
+// 0.4 s and 1.3 s; the 4,096-character checks 3.7 s and 16.1 s; writing the 128 KB patterns 0.4 s and 2.1 s.
 const COMPILE = 30_000
 const CHECK = 10_000
-const LONG = 20_000
+const LONG = 40_000
 const WRITE = 5_000
 
 // Re-plan of review round 4 (class 7): `Gitignore.expression` writes the library's expression in one pass per replacer,
@@ -248,8 +250,8 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       name: "one * then 1,018 a, a long name",
       pattern: `*${"a".repeat(1_018)}x`,
       subject: "a".repeat(4_096),
-      first: 24,
-      again: 24,
+      first: 80,
+      again: 80,
     },
     { name: "a literal name, a long name", pattern: longest("a"), subject: "a".repeat(4_096), first: 4, again: 4 },
     { name: "? parts, a long name of dots", pattern: longest("?"), subject: ".".repeat(4_096), first: 4, again: 4 },
@@ -270,17 +272,17 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       expect({ first, again }).toEqual({ first: Math.min(first, row.first), again: Math.min(again, row.again) })
     })
 
-  // A check keeps at most `FRESH` (64) new states, and a pattern at most `STATES` (128), however many states its
-  // subjects pass through. Mutations: keep every new state of a check (the deep row then keeps 128); keep every state
+  // A check keeps at most `FRESH` (16) new states, and a pattern at most `STATES` (128), however many states its
+  // subjects pass through. Mutations: keep every new state of a check (the forty row then keeps about 120); keep every state
   // (the pattern then keeps 300 or more).
-  test("a check keeps at most 64 new states, and a pattern at most 128", () => {
+  test("a check keeps at most 16 new states, and a pattern at most 128", () => {
     // A path of 60 folders leads `**/a/` forty times through about 120 states.
     const forty = Gitignore.compile(`${"**/a/".repeat(40)}x`)!
     Gitignore.hits(forty, `${"a/".repeat(60)}zz`)
     const pattern = Gitignore.compile(longest("**/a/"))!
     Array.from({ length: 300 }, (_, index) => Gitignore.hits(pattern, `${"a/".repeat(index + 210)}zz`))
     expect({ one: forty.program.cache.kept, all: pattern.program.cache.kept <= 128 }).toEqual({
-      one: Math.min(forty.program.cache.kept, 65),
+      one: Math.min(forty.program.cache.kept, 17),
       all: true,
     })
   })
