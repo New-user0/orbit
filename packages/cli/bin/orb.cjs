@@ -47,6 +47,19 @@ const arch = { x64: "x64", arm64: "arm64", arm: "arm" }[os.arch()] || os.arch()
 const base = `@orbit/cli${nodeBuild ? "-node" : ""}-` + platform + "-" + arch
 const binary = platform === "windows" ? `${sourceCommand}.exe` : sourceCommand
 
+// PowerShell 7 sends usage data and checks for a release unless told not to. A value the person set wins, in any case of
+// its name: Windows reads names in any case, and Node passes only one of two spellings of a name to a child.
+function quietPowerShell() {
+  const env = { ...process.env }
+  const names = Object.keys(env).map((name) => name.toUpperCase())
+  for (const [name, value] of [
+    ["POWERSHELL_TELEMETRY_OPTOUT", "1"],
+    ["POWERSHELL_UPDATECHECK", "Off"],
+  ])
+    if (!names.includes(name)) env[name] = value
+  return env
+}
+
 function supportsAvx2() {
   if (arch !== "x64") return false
   if (platform === "linux") {
@@ -73,6 +86,7 @@ function supportsAvx2() {
           encoding: "utf8",
           timeout: 3000,
           windowsHide: true,
+          env: quietPowerShell(),
         })
         if (result.status !== 0) continue
         const output = (result.stdout || "").trim().toLowerCase()

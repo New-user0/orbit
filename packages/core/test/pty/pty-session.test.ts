@@ -10,6 +10,8 @@ import { Pty } from "@orbit/core/pty"
 import { AbsolutePath } from "@orbit/core/schema"
 import { ShellSelect } from "@orbit/core/shell/select"
 import { location } from "../fixture/location"
+import { fakePwsh, withoutPwshSettings } from "../fixture/pwsh-quiet"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
 type PtyEvent = { type: "created" | "exited" | "deleted"; id: Pty.ID }
@@ -132,6 +134,27 @@ describe("pty", () => {
       const watching = yield* attachCollecting(info.id)
       expect(yield* waitForOutput(watching.output, "probe:from-settings:caller:xterm-256color:1")).toContain("probe:")
     }),
+  )
+
+  // A program named pwsh that prints the two variables stands in for PowerShell 7.
+  ptyTest("starts a pwsh terminal with PowerShell's usage data off, under the caller's own value", () =>
+    withoutPwshSettings(
+      Effect.gen(function* () {
+        const pty = yield* Pty.Service
+        const directory = yield* tmpdirScoped()
+        const pwsh = yield* Effect.promise(() => fakePwsh(directory.path))
+        const probe = (env: Record<string, string>) =>
+          Effect.gen(function* () {
+            const info = yield* Effect.acquireRelease(pty.create({ command: pwsh, cwd: "/tmp", env }), (created) =>
+              pty.remove(created.id).pipe(Effect.ignore),
+            )
+            return yield* attachCollecting(info.id)
+          })
+        expect(yield* waitForOutput((yield* probe({})).output, "probe:1:Off")).toContain("probe:1:Off")
+        const own = yield* probe({ POWERSHELL_TELEMETRY_OPTOUT: "0" })
+        expect(yield* waitForOutput(own.output, "probe:0:Off")).toContain("probe:0:Off")
+      }),
+    ),
   )
 
   ptyTest("retains exited sessions until removed", () =>

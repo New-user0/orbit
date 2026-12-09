@@ -3945,6 +3945,44 @@ a device and a link to a share before anything reads it"; `packages/core/test/to
 
 **What to do:** Move the session to a folder on a local drive.
 
+### One PowerShell process reads PowerShell commands, and a slow command gets one of its own
+
+To judge a PowerShell command, Orbit asks PowerShell's own parser about it. It used to start `pwsh` (or Windows
+PowerShell) once for every command, with the command inside the start's arguments. Now one PowerShell process reads the
+commands from its input, one at a time, and stays while Orbit uses it; commands asked together queue on it. Only when
+every running process has been on its command for a quarter of a second does a waiting command start another one, up
+to four, so a slow command holds up only itself. Only the first command after a process ends needs a start of its own,
+and a command waits for a free process only while every running one is busy. A process with no command for 30 seconds
+is closed, and so is one that does not answer in time; the processes end with Orbit as well.
+
+A command that a running process does not answer in time is asked about as a whole, as before, and is no longer tried
+again; one whose process had to be started for it is still tried once more. When a process stops without answering,
+Orbit logs a warning with its exit code or signal and the last 2,000 characters it wrote to its error output, never the
+command. A command over 4,500 bytes of UTF-8 is asked about as a whole on every system; on Windows the limit used to
+follow from the length of a command line and came to nearly the same size.
+
+**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: a `pwsh` or
+`powershell` child, and up to three more while commands are slow, can now stay for 30 seconds after the last command
+it read.
+
+**What to do:** Nothing.
+
+### Every pwsh that Orbit starts has PowerShell's usage data and update check turned off
+
+PowerShell 7 sends usage data to Microsoft and checks for a new release unless `POWERSHELL_TELEMETRY_OPTOUT` and
+`POWERSHELL_UPDATECHECK` say not to, and a long command gives it time to do both. Orbit now sets
+`POWERSHELL_TELEMETRY_OPTOUT=1` and `POWERSHELL_UPDATECHECK=Off` for every `pwsh` it starts: the shell tool's commands,
+hooks, the shell spans of a command template, terminals (persistent ones included), the PowerShell parser and the
+processor check of the `orb` launcher on Windows. A value you set yourself is kept, so `POWERSHELL_TELEMETRY_OPTOUT=0`
+still turns usage data on in your shells: one in your environment everywhere, and one in the settings' `env` wherever
+that `env` applies (persistent terminals never receive the settings' `env`). Only the parser, which is Orbit's own and
+never runs your commands, keeps both off whatever you set. Other shells get neither variable from Orbit.
+
+**Affects:** people whose shell is `pwsh` (Orbit's default on Windows when it is installed) and who relied on its usage
+data or release notice.
+
+**What to do:** Nothing, or set either variable yourself to keep PowerShell's own behaviour.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

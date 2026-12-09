@@ -336,8 +336,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     command: ChildProcess.StandardCommand,
     opts: NodeChildProcess.SpawnOptions,
   ) {
-    // Arguments can hold the text of a command that was declined or never runs (the PowerShell parse script carries the
-    // whole command), and what is logged can reach a configured OTLP endpoint, so they are logged only at Debug (class 8).
+    // Arguments can hold the text of a command that was declined or never runs (a hook's shell command carries the whole
+    // command), and what is logged can reach a configured OTLP endpoint, so they are logged only at Debug (class 8).
     yield* Effect.logInfo("spawning process", { command: command.command, argc: command.args.length, cwd: opts.cwd })
     yield* Effect.logDebug("spawning process arguments", { command: command.command, args: command.args })
     const [proc, closed, exited] = yield* launchProcess(command, opts)
