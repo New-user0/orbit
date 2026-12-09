@@ -23,6 +23,7 @@ import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { VcsInstructions } from "../vcs/instructions.js"
+import { WorkingDirectories } from "../working-directories.js"
 import { Tool } from "../tool.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionCompaction } from "./compaction.js"
@@ -132,6 +133,7 @@ const layer = Layer.effect(
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
     const vcsInstructions = yield* VcsInstructions.Service
+    const directories = yield* WorkingDirectories.Service
     const registry = yield* Tool.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
@@ -289,7 +291,8 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory, then the git snapshot, which
         // varies by the moment the session began, then the scratchpad, which varies by the session
         // the lineage goes back to. The tool-results section follows, in the reference's section order; it is the same text
-        // for every default-prompt main thread with the same setting. The entries of the API come last.
+        // for every default-prompt main thread with the same setting. The working directories come after it, as they are
+        // the session's own and can change while it runs. The entries of the API come last.
         instructions: Instructions.combine([
           // `core/mcp-guidance` and `core/codemode` carry the MCP and deferred-tool deltas. The native deferred-tool
           // source that file-web-tools adds belongs in this group, before the references.
@@ -305,6 +308,7 @@ const layer = Layer.effect(
           vcsInstructions.source(session, { enabled: agent.info.context?.git_status !== false }),
           scratchpad.source(session),
           defaultPrompt ? builtins.toolResults(compaction.clearing) : Instructions.empty,
+          directories.source(session),
           loaded.entries,
         ]),
         tools,
@@ -368,5 +372,6 @@ export const node = makeLocationNode({
     SkillInstructions.node,
     Tool.node,
     VcsInstructions.node,
+    WorkingDirectories.node,
   ],
 })

@@ -86,7 +86,11 @@ export function createTrustStatus(input: {
   onCleanup(input.client.event.on("config.updated", schedule))
   onCleanup(input.client.event.on("server.connected", schedule))
   onCleanup(() => clearTimeout(timer))
-  return { status, settled, refresh }
+  // The answer of a grant the server has just made for this folder. It is the server's word now, so it stands until a
+  // read answers: a read that fails or times out on a loaded machine does not put back the status from before the grant.
+  // The read made right after it is newer than any read made before it, so none of those can put it back either.
+  const accept = (granted: TrustStatus) => void setStatus(granted)
+  return { status, settled, refresh, accept }
 }
 
 export const { use: useTrust, provider: TrustProvider, context: TrustContext } = createSimpleContext({
@@ -152,7 +156,10 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
         .update({ location: { directory: target }, trust: true, persist })
         .then(async (status) => {
           // The dialog closes on the answer the server gives now, not on the one it gave before. If another folder came
-          // into view while the server was answering, the dialog that is up asks about that one and stays.
+          // into view while the server was answering, the dialog that is up asks about that one and stays. The grant's
+          // answer stands for this folder until a read answers, so a read that fails is not taken, when the dialog closes,
+          // as a person who left.
+          if (directory() === target) current.accept(status)
           await Promise.all([current.refresh(), startup.refresh()])
           if (directory() === target && dialog.key === DialogTrustKey) dialog.clear()
           const folder = abbreviateHome(status.directory, paths.home)

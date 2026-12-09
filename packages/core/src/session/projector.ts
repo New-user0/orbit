@@ -769,6 +769,17 @@ const layer = Layer.effectDiscard(
         .run()
         .pipe(Effect.orDie),
     )
+    yield* bus.project(SessionEvent.DirectoriesUpdated, (event) =>
+      db
+        .update(SessionTable)
+        .set({
+          directories: event.data.directories.length === 0 ? null : [...event.data.directories],
+          time_updated: event.created,
+        })
+        .where(eq(SessionTable.id, event.data.sessionID))
+        .run()
+        .pipe(Effect.orDie),
+    )
     yield* bus.project(SessionEvent.PermissionModeSelected, (event) =>
       db
         .update(SessionTable)

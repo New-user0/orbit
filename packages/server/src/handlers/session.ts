@@ -35,7 +35,7 @@ import { Project } from "@orbit/core/project"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { FSUtil } from "@orbit/util/fs-util"
 import { plain } from "@orbit/util/plain"
-import { failedMessageDecode, failedSnapshot, missingMessage, missingSession } from "./session-error"
+import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, moveFailures } from "./session-error"
 import { requireTrusted, requireTrustedAt, untrustedFolder } from "./trust-error"
 import { locationDirectory } from "../location"
 
@@ -416,25 +416,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fn(function* (ctx) {
           // `SessionMove` reads the destination from the session's own folder and refuses one that is not trusted, the
           // same check a plugin's or the model's move meets (class 3).
-          yield* session
-            .move({
+          yield* moveFailures(
+            session.move({
               sessionID: ctx.params.sessionID,
               directory: ctx.payload.directory,
               delivery: ctx.payload.delivery,
-            })
-            .pipe(
-              Effect.catchTag("Session.NotFoundError", missingSession),
-              Effect.catchTag("WorkspaceTrust.UntrustedError", (error) => Effect.fail(untrustedFolder(error))),
-              Effect.catchTag("Session.DestinationNotFoundError", (error) =>
-                Effect.fail(new InvalidRequestError({ message: `Directory does not exist: ${error.directory}` })),
-              ),
-              Effect.catchTag("Session.DestinationNotDirectoryError", (error) =>
-                Effect.fail(new InvalidRequestError({ message: `Not a directory: ${error.directory}` })),
-              ),
-              Effect.catchTag("Session.DestinationUnavailableError", (error) =>
-                Effect.fail(new InvalidRequestError({ message: `Directory is unavailable: ${error.directory}` })),
-              ),
-            )
+            }),
+          )
           return HttpApiSchema.NoContent.make()
         }),
       )

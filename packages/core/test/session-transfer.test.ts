@@ -15,6 +15,7 @@ import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
 import { Watcher } from "@orbit/core/filesystem/watcher"
+import { FileAccess } from "@orbit/core/file-access"
 import { Form } from "@orbit/core/form"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
@@ -49,6 +50,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
+import { directoriesOf, setDirectories } from "./lib/session-working-directories"
 import { executeTool, toolIdentity } from "./lib/tool"
 
 // permissions-5b-p2: a session file is as untrusted as a clone (classes 5 and 8). An import takes the file's history but
@@ -1300,6 +1302,54 @@ describe("SessionTransfer.import: the places it names", () => {
             diff.status,
           ]),
         ).toEqual([[notes, "modified"]])
+      }).pipe(Effect.provide(setup.stack))
+    }),
+  )
+})
+
+describe("SessionTransfer.import: session directories", () => {
+  // permissions-6-p2 T15 (§2a C, §4.0 D13; classes 5 and 8). A session's own working directories decide which folders
+  // are asked about, so an import drops them, as it drops the file's rules (FU-M1-082): the imported session's read of a
+  // file in the folder is asked about. The control: the export of a session that has them carries them, and the source
+  // reads there with no question. This row calls `SessionTransfer.import` itself; the row through the export and import
+  // routes (`POST /api/experimental/session/import`), the entry point §4.0 names, is in
+  // `server/test/session-working-directories.test.ts`. Mutation: keep them on import (the imported session has the
+  // folder and reads there with no question).
+  it.live("import drops session directories", () =>
+    Effect.gen(function* () {
+      const setup = yield* project()
+      const working = path.join(path.dirname(setup.repo), "working")
+      yield* Effect.promise(() => fs.mkdir(working))
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const instances = yield* Instance.Service
+        const transfer = yield* SessionTransfer.Service
+        // Whether the session's Location lets a read of `file` through without the folder question, as Read asks it.
+        const folderAllowed = (info: Session.Info, file: string) =>
+          instances.provide(info)(
+            Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              yield* plugins.awaitActivation
+              const access = yield* FileAccess.Service
+              const permission = yield* Permission.Service
+              const request = access.externalRequest([yield* access.resolve({ path: file })], { sessionID: info.id })
+              if (request === undefined) return yield* Effect.die(new Error(`${file} is not outside the project`))
+              return yield* permission.allowed(request)
+            }),
+          )
+        const source = yield* sessions.create({ location: setup.location })
+        yield* instances.provide(source)(setDirectories(source.id, [working]))
+        expect(yield* folderAllowed(yield* sessions.get(source.id), path.join(working, "a.txt"))).toBe(true)
+        const data = yield* transfer.export({ sessionID: source.id })
+        expect(directoriesOf(data.info)).toEqual([working])
+
+        const imported = yield* transfer.import({
+          data: { ...data, info: { ...data.info, id: Session.ID.create() } },
+          location: setup.location,
+        })
+        const stored = yield* sessions.get(imported.id)
+        expect([directoriesOf(imported) ?? [], directoriesOf(stored) ?? []]).toEqual([[], []])
+        expect(yield* folderAllowed(stored, path.join(working, "a.txt"))).toBe(false)
       }).pipe(Effect.provide(setup.stack))
     }),
   )
