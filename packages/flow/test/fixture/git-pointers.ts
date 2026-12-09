@@ -183,6 +183,28 @@ export const rows: readonly Row[] = [
     },
   },
   {
+    // The same link, to a share that answers: this computer's own administrative share, where the file names the `.git`
+    // directory itself. A reader that opened the link would find a pointer that leads only into the trusted folder and
+    // start git, so only a link left unopened is refused (class 6).
+    id: "T8",
+    name: "a .git directory whose commondir file is a link to a share that answers",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const { work } = await pair(root)
+      const entry = path.join(work, ".git")
+      await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      const named = path.join(root, "commondir-on-share")
+      await fs.writeFile(named, `${entry}\n`)
+      const share = loopbackShare(real(named))
+      // The row means nothing unless the share answers.
+      if ((await fs.readFile(share, "utf8")) !== `${entry}\n`) throw new Error(`${share} does not answer`)
+      await fs.symlink(share, path.join(entry, "commondir"), "file")
+      return made(root, work, [work])
+    },
+  },
+  {
     // The same link, in the git directory that a `gitdir:` reaches inside the trusted folder.
     id: "T8",
     name: "a .git file whose gitdir: names a directory in the trusted folder whose commondir file is a link to a share",
@@ -648,3 +670,5 @@ async function git(cwd: string, ...args: string[]) {
 
 const real = (folder: string) => realpathSync.native(folder)
 const slashed = (file: string) => file.replaceAll("\\", "/")
+// A file on a local drive as this computer's administrative share of that drive names it: `C:\x` is `\\127.0.0.1\C$\x`.
+const loopbackShare = (file: string) => `\\\\127.0.0.1\\${file.slice(0, 1)}$${file.slice(2)}`

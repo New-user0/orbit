@@ -19,7 +19,8 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 //
 // Mutations: call `spawn` before `pointer` in `Git.root`; the refused rows then show the command's own `rev-parse` line.
 // Walk from the folder as `holder` walked before (`existsSync` and `statSync`, any `.git` directory with a `HEAD`); the
-// `orb flow run` and `orb flow clean` rows S4, S5 and S7 then go on to git.
+// `orb flow run` and `orb flow clean` rows S4, S5 and S7 then go on to git. Drop the share check on a `commondir` link in
+// `Git.pointer`; the T8 row whose link leads to a share that answers then reads it and starts git.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))
