@@ -1135,3 +1135,15 @@ test("the V1 bridge's dangerouslySkipPermissions creates its session in bypass",
   process.exitCode = exitCode
   expect(t.creates()).toEqual([expect.objectContaining({ mode: "bypass", allowBypass: true, status: 200 })])
 })
+
+// When the server has undone the run's selection by the time the run ends, the restore reads the mode, finds the session
+// as it was, and sends nothing. Mutation: always send the restore (it is refused with 409 and the run says so).
+test("a run whose selection the server undid first sends no restore", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const done = await t.run(["-p", "-r", sessionID, "--permission-mode", "accept-edits", "say ok"])
+  expect(done.code).toBe(0)
+  expect(t.selections(sessionID).filter((selection) => selection.body?.expected !== undefined)).toEqual([])
+  expect(linesOf(done.stderr, /permission mode/i)).toEqual([])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
