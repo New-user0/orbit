@@ -21,11 +21,15 @@ const it = testEffect(Layer.empty)
 setDefaultTimeout(120_000)
 
 const document = path.resolve("/orbit-lint/config/orbit.json")
-const entry = (action: string, pattern: string) =>
-  native(action, pattern, "deny", fromDocument("user", document))
+const entry = (action: string, pattern: string) => native(action, pattern, "deny", fromDocument("user", document))
 
 // Each bad entry, the problem of §2.5 it has, and text its report must hold where §2.5 says what to write instead.
-const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; readonly pattern: string; readonly says?: string }> = [
+const bad: ReadonlyArray<{
+  readonly problem: string
+  readonly action: string
+  readonly pattern: string
+  readonly says?: string
+}> = [
   // Mutation: drop the empty check; the library makes no rule of it, so it is then reported as unreadable instead.
   { problem: "an empty pattern", action: "Read", pattern: "", says: "empty" },
   { problem: "a pattern longer than 1,024 characters", action: "Read", pattern: `${"a/".repeat(512)}b` },
@@ -47,8 +51,18 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   // Coordinator decision of 9 Dec (after review round 4): a drive after an anchor or a `!` matches nothing on Windows
   // either, so it is reported with the `//c/` spelling, keeping the `!`. Mutation: look for the drive at the start of the
   // pattern only (round 3); these rows then have no problem.
-  { problem: "a drive path after //", action: "Read", pattern: "//C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
-  { problem: "a drive path after /", action: "Read", pattern: "/C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
+  {
+    problem: "a drive path after //",
+    action: "Read",
+    pattern: "//C:/Users/me/secret/**",
+    says: "//c/Users/me/secret/**",
+  },
+  {
+    problem: "a drive path after /",
+    action: "Read",
+    pattern: "/C:/Users/me/secret/**",
+    says: "//c/Users/me/secret/**",
+  },
   { problem: "a lower-case drive path after //", action: "Edit", pattern: "//c:/x", says: "//c//x" },
   { problem: "a drive path after !", action: "Read", pattern: "!C:/Users/me/secret", says: "!//c/Users/me/secret" },
   { problem: "a drive path after !//", action: "Read", pattern: "!//C:\\x", says: "!//c//x" },
@@ -103,7 +117,12 @@ const good: ReadonlyArray<readonly [string, string]> = [
 // keeps it, so these are not in the runner row's list below (rules.test.ts drives what they do). The reviewer's list of
 // round 5 is 1,000 rules of about 100 choices each (7 characters of `a` and `b`, then `\\|`), which took 1.3 to 3.8 s a
 // check. Mutation: `bounded` always true in `Gitignore.compile`; these rows then have no problem.
-const over: ReadonlyArray<{ readonly problem: string; readonly action: string; readonly pattern: string; readonly says?: string }> = [
+const over: ReadonlyArray<{
+  readonly problem: string
+  readonly action: string
+  readonly pattern: string
+  readonly says?: string
+}> = [
   { problem: "a choice after an escaped backslash", action: "Read", pattern: "a\\\\|b", says: "every Read path" },
   {
     problem: "top-level choices of 1,022 characters",
@@ -112,7 +131,12 @@ const over: ReadonlyArray<{ readonly problem: string; readonly action: string; r
     says: "a choice, a group or a repeat",
   },
   { problem: "a group with a choice", action: "Read", pattern: "x\\\\(a\\\\|b\\\\)y" },
-  { problem: "a group of choices repeated", action: "Edit", pattern: "\\\\(a\\\\|b\\\\)\\\\+", says: "every Edit path" },
+  {
+    problem: "a group of choices repeated",
+    action: "Edit",
+    pattern: "\\\\(a\\\\|b\\\\)\\\\+",
+    says: "every Edit path",
+  },
   { problem: "a + after an escaped backslash", action: "Read", pattern: "a\\\\+b" },
   { problem: "a * after an escaped backslash", action: "Read", pattern: "a\\\\*.txt" },
   { problem: "a * after a [ that is not closed before it", action: "Read", pattern: "x[a-z*.md" },
@@ -146,7 +170,12 @@ describe("permissions-3a test 9: each bad path rule is reported once and costs o
         ...bad.map((row) => native(row.action, row.pattern, "deny", user)),
         native("Read", "secret.txt", "deny", user),
       ])
-      expect(yield* step(s, names.map((name, index) => readAt(`r${index}`, s.root, name)))).toEqual({
+      expect(
+        yield* step(
+          s,
+          names.map((name, index) => readAt(`r${index}`, s.root, name)),
+        ),
+      ).toEqual({
         r0: "refused",
         r1: "ran",
         r2: "ran",
@@ -171,6 +200,20 @@ describe("PathRules.lint: what a rule over the budget does instead", () => {
       const problems = PathRules.lint(native("Read", pattern, effect, fromDocument("user", document)))
       expect(problems.map((problem) => [problem.kind, problem.message.endsWith(says)])).toEqual([["budget", true]])
     })
+
+  // Review round 7 (class 7): a pattern whose sets tell apart more than a table of 4,096 entries holds (170 ranges that
+  // end apart, each after a `*` of its own) is over the budget, and the report names that cause. Mutation: report a
+  // choice's cause for every pattern over the budget (`own.over` unread in `lint`).
+  test("a pattern over the table's cap says so", () => {
+    const ranges = `*${Array.from({ length: 170 }, (_, k) => `*[一-${String.fromCharCode(0x4e00 + k * 100 + 99)}]`).join("")}x`
+    const problems = PathRules.lint(native("Read", ranges, "deny", fromDocument("user", document)))
+    expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([
+      [
+        "budget",
+        "the pattern's characters and classes tell apart more than a path rule's table of 4,096 entries holds, so it asks for every Read path instead of denying, unless the rules before it deny",
+      ],
+    ])
+  })
 })
 
 // Coordinator decision of 9 Dec (after review round 5, class 8): what the report of a drive path says to write matches

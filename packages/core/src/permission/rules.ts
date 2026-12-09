@@ -38,6 +38,8 @@ interface Compiled {
   readonly negative: boolean
   /** The automaton, or nothing for a pattern over the budget (`over`), which is never run. */
   readonly pattern?: Gitignore.Pattern
+  /** Why a pattern is over the budget (`Gitignore.Pattern.over`). */
+  readonly over?: "choice" | "table"
 }
 
 /**
@@ -85,14 +87,14 @@ function build(pattern: string): Compiled | undefined {
     anchor,
     ...(drive === null ? {} : { drive: drive[1]!.toLowerCase() }),
     negative,
-    ...(result.bounded ? { pattern: result } : {}),
+    ...(result.over === undefined ? { pattern: result } : { over: result.over }),
   }
 }
 
 /**
  * Whether the native rule's pattern is over the budget: its expression holds a choice, a group or a repeat that the
- * person wrote (`Gitignore.Pattern.bounded`), whose work per character no reduction of the machine bounds, so it is never
- * run (class 7). Lint reports it at its source, and the rule stays in its list with an outcome that never widens what the
+ * person wrote, whose work per character no reduction of the machine bounds, or its sets tell apart more than a table of
+ * `Gitignore.ENTRIES` entries holds (`Gitignore.Pattern.over`), so it is never run (class 7). Lint reports it at its source, and the rule stays in its list with an outcome that never widens what the
  * list allows: an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny
  * (`PermissionMatch.last`); a `!` allow takes back every path the allows before it match; a `!` deny or ask takes back
  * nothing.
@@ -223,10 +225,7 @@ function takenFrom(takers: ReadonlyArray<Taker>, state: Taken, below: string, fi
 
 // The native `!` path rules of a list, in its order, by the effect, action and anchor whose matches they take back: the
 // rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for and a `//c/` one by its drive.
-function takersOf(
-  rules: ReadonlyArray<Permission.Rule>,
-  anchorOf: (rule: Permission.Rule, own: Compiled) => string,
-) {
+function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permission.Rule, own: Compiled) => string) {
   const found = rules.flatMap((rule, index) => {
     if (rule.origin?.syntax !== "native") return []
     const taker = compile(rule)
@@ -409,11 +408,17 @@ export function lint(rule: Permission.Rule): Problem[] {
       },
     ]
   if (own.pattern !== undefined) return []
-  return [{ kind: "budget" as const, message: `${BUDGET}, ${overOutcome(rule, action, own.negative)}` }]
+  return [
+    {
+      kind: "budget" as const,
+      message: `${own.over === "table" ? TABLE : BUDGET}, ${overOutcome(rule, action, own.negative)}`,
+    },
+  ]
 }
 
 const BUDGET =
   "an escaped backslash before `|`, `(`, `)`, `*` or `+`, or a `*` after a `[` that is not closed before it, makes a choice, a group or a repeat that a path rule does not run"
+const TABLE = `the pattern's characters and classes tell apart more than a path rule's table of ${Gitignore.ENTRIES.toLocaleString("en-US")} entries holds`
 
 // What a rule over the budget does instead (`over`).
 function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {

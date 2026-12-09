@@ -148,11 +148,9 @@ describe("Gitignore: writing and compiling are linear in the pattern", () => {
   test("patterns of 128 KB of each backtracking shape are written and compiled inside the deadline", async () => {
     const worker = await open("expression-deadline.ts")
     try {
-      const done = await worker.ask<{ readonly rows: ReadonlyArray<{ readonly name: string; readonly written: boolean }> }>(
-        "go",
-        WRITE,
-        "writing the patterns",
-      )
+      const done = await worker.ask<{
+        readonly rows: ReadonlyArray<{ readonly name: string; readonly written: boolean }>
+      }>("go", WRITE, "writing the patterns")
       expect(done.rows.map((row) => [row.name, row.written])).toEqual([
         ["a run of names", true],
         ["a run of folders", true],
@@ -209,7 +207,13 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
     ["**/ then é/ parts", "é/ parts"],
     ["one * then a long name of ?", "CJK name"],
   ]
-  type Row = { readonly family: string; readonly subject: string; readonly pass: number; readonly length: number; readonly found: string | null }
+  type Row = {
+    readonly family: string
+    readonly subject: string
+    readonly pass: number
+    readonly length: number
+    readonly found: string | null
+  }
 
   test("linting compiles 16 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
     const worker = await open("shape-deadline.ts")
@@ -236,7 +240,9 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
       )
       expect(over.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
         choices.flatMap((family) =>
-          ["deep", "name", "dots", "ab"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 1_000, "*"])),
+          ["deep", "name", "dots", "ab"].flatMap((subject) =>
+            [0, 1].map((pass) => [family, subject, pass, 1_000, "*"]),
+          ),
         ),
       )
       const letter = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
@@ -245,7 +251,9 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
         "checking the lists of characters outside ASCII",
       )
       expect(letter.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
-        outside.flatMap((family) => letters.flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 200, "*"]))),
+        outside.flatMap((family) =>
+          letters.flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 200, "*"])),
+        ),
       )
       const own = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
         { type: "check", length: 200, passes: 10, families: outside, subjects: letters, pairs: OWN },
@@ -287,24 +295,22 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
   }, 120_000)
 })
 
-// Coordinator decision of 9 Dec, after review round 5 (class 7): the bound holds for generated lists, not only for named
-// shapes. `generated-deadline.ts` makes a seeded list of 1,000 native Read and Edit rules that mixes every syntax feature
-// the matcher accepts (`*`, `**`, `?`, classes, escapes, choices, groups and repeats after an escaped backslash, every
-// anchor, `!`, each effect), each up to the 1,024 characters lint keeps and kept only when lint finds no problem but the
-// budget's, and checks it through `PermissionMatch.last` for Read and Edit against 14 paths of 200 characters, timing
-// the legacy matcher on the same rules beside each. Each check's time is the least of three runs, each on a fresh copy
-// of the list, so a moment the machine spends elsewhere is not taken for the check's own. Each of 50 seeds runs in a
-// child process of its own, three at a time, and must finish inside `SEED`; in each, every check stays within
-// max(100 ms, 2x legacy) and the heap grows by no more than 20 MB from before the list is made to after its checks.
-// Measured on Windows, idle and beside 12 busy loops: the slowest check of any seed 6.4 ms and 39.7 ms (100 ms is more
-// than twice that), the most a heap grew 12.2 MB both times, the longest process 2.8 s and 7.8 s (so `SEED` is 20 s).
-// Review round 6 adds Latin-1 and CJK characters to the tokens and the paths, alone, repeated and in classes and ranges;
-// measured again the same way: the slowest check 4.8 ms and 8.7 ms, the most a heap grew 15.5 MB both times, the
-// longest process 2.3 s and 5.9 s. Random lists rarely keep a run of one character outside ASCII live for long, so the
-// shapes that cost the most on such characters are the fixed rows above and the counted rows below.
-// The lists' rules over the budget hold a few choices each and would be cheap to run; the reviewer's costly shape is the
-// fixed rows above. Mutation: run patterns over the budget (`bounded` always true); no list then holds a rule over the
-// budget (`mixed`).
+// Coordinator decisions of 9 Dec, after review round 5, and of 10 Dec, after review round 7 (class 7): the bound holds
+// for generated lists, not only for named shapes. `generated-deadline.ts` makes a seeded list of 1,000 native Read and
+// Edit rules that mixes every syntax feature the matcher accepts (`*`, `**`, `?`, classes, ranges, escapes, choices,
+// groups and repeats after an escaped backslash, every anchor, `!`, each effect) and characters from the whole range
+// (ASCII, Latin-1, CJK, astral pairs and lone halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each up
+// to the 1,024 characters lint keeps and kept only when lint finds no problem but the budget's, and checks it through
+// `PermissionMatch.last` for Read and Edit against 14 paths of 200 code units, four of them names of codes drawn from
+// wide ranges, timing the legacy matcher on the same rules beside each. Each of 50 seeds runs in a child process of its
+// own, three at a time, and must finish inside `SEED`; each check is timed once, from nothing kept (`fresh`: the units
+// kept before the first check, 0), and stays within max(100 ms, 2x legacy), and the heap grows by no more than 20 MB
+// from before the list is made to after its checks. Round 6 took each check's least of three runs over the caches the
+// first had filled, which hid the first check; mutation: run two seeds in one process, sharing what the first kept (the
+// second's `fresh` is then above 0).
+// Measured on Windows, idle and beside 12 busy loops: see the PR body. The lists' rules over the budget hold a few
+// choices each and would be cheap to run; the reviewer's costly shape is the fixed rows above. Mutation: run patterns
+// over the budget (`bounded` always true); no list then holds a rule over the budget (`mixed`).
 const SEED = 20_000
 
 describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decision of 9 Dec, after review round 5)", () => {
@@ -313,6 +319,7 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
     readonly rules: number
     readonly over: number
     readonly negative: number
+    readonly fresh: number
     readonly lengths: ReadonlyArray<number>
     readonly checks: number
     readonly slowest: { readonly ms: number; readonly legacy: number }
@@ -324,9 +331,14 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
     const at = performance.now()
     const proc = Bun.spawn([process.execPath, fixture, String(seed)], { stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => proc.kill(), SEED)
-    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
     clearTimeout(timer)
-    if (code !== 0) throw new Error(`seed ${seed} ended with ${code} (over ${SEED} ms when killed): ${err.slice(0, 500)}`)
+    if (code !== 0)
+      throw new Error(`seed ${seed} ended with ${code} (over ${SEED} ms when killed): ${err.slice(0, 500)}`)
     return { ...(JSON.parse(out.trim().split("\n").at(-1)!) as Seed), process: Math.round(performance.now() - at) }
   }
 
@@ -351,15 +363,116 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
           seed: result.seed,
           rules: result.rules,
           mixed: result.over > 0 && result.negative > 0,
+          fresh: result.fresh,
           lengths: result.lengths,
           checks: result.checks,
           beyond: result.beyond,
           heap: result.heap <= 20,
         })),
     ).toEqual(
-      seeds.map((seed) => ({ seed, rules: 1_000, mixed: true, lengths: [200], checks: 28, beyond: 0, heap: true })),
+      seeds.map((seed) => ({
+        seed,
+        rules: 1_000,
+        mixed: true,
+        fresh: 0,
+        lengths: [200],
+        checks: 28,
+        beyond: 0,
+        heap: true,
+      })),
     )
   }, 600_000)
+})
+
+// Review round 7 (class 7; coordinator decision of 10 Dec): lists of many character classes, against names of
+// characters no check met before. `class-deadline.ts` lints a deny of `*` and 1,000 native denies of `*` then the shape's
+// classes, then checks the list through `PermissionMatch.last` against six names of 197 characters new to each check, in
+// a process of its own, so the first check starts from nothing kept (`kept`: `Gitignore.cached()` is 0 before it). Each
+// check is timed once, beside the legacy matcher, and must stay within max(100 ms, 2x legacy); the heap may grow by no
+// more than 20 MB over the six. The shapes: the reviewer's 160 classes of a CJK range and one character each, no two
+// alike in the list, and the same 160 in every rule; 190 ranges whose ends cut the CJK range apart, against names that
+// take a different class at each place; 88 such ranges each after a `*` (a table of 4,007 entries, just under the cap);
+// 250 classes of `!` and one character; 100 classes against names of Latin, Greek, Cyrillic, CJK and the halves of
+// astral characters; 300 astral characters; and classes of `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign and `µ` with Greek
+// ranges, against names of Greek and Cyrillic letters of both cases. The children run one at a time.
+// Mutation: the code at fe4aaee8 (answers kept by code point): the first shape's first check takes 1.5 s and its heap
+// grows by gigabytes. Measured on Windows, idle and beside 12 busy loops: see the PR body.
+const CLASS_CHILD = 30_000
+
+describe("permissions-3a: 1,000 rules of character classes, each check from nothing kept (review round 7)", () => {
+  type Shape = {
+    readonly problems: number
+    readonly longest: number
+    readonly kept: number
+    readonly checks: ReadonlyArray<{
+      readonly ms: number
+      readonly legacy: number
+      readonly found: string | null
+      readonly length: number
+    }>
+    readonly heap: number
+  }
+  const shapes = [
+    "distinct ranges",
+    "shared ranges",
+    "split ranges",
+    "split runs",
+    "two-character classes",
+    "wide subjects",
+    "astral",
+    "case folds",
+  ]
+  const fixture = path.join(import.meta.dir, "..", "fixture", "class-deadline.ts")
+  const child = async (shape: string) => {
+    const proc = Bun.spawn([process.execPath, fixture, shape], { stdout: "pipe", stderr: "pipe" })
+    const timer = setTimeout(() => proc.kill(), CLASS_CHILD)
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    clearTimeout(timer)
+    if (code !== 0)
+      throw new Error(`${shape} ended with ${code} (over ${CLASS_CHILD} ms when killed): ${err.slice(0, 500)}`)
+    return { shape, ...(JSON.parse(out.trim().split("\n").at(-1)!) as Shape) }
+  }
+
+  test("each check stays within max(100 ms, 2x legacy) from nothing kept, and the heap grows by no more than 20 MB", async () => {
+    const results: Array<Shape & { readonly shape: string }> = []
+    for (const shape of shapes) results.push(await child(shape))
+    // For the PR: each shape's checks beside the legacy matcher's, and how far its heap grew.
+    console.log(
+      results
+        .map(
+          (result) =>
+            `${result.shape}: ${result.checks.map((check) => `${check.ms}/${check.legacy}`).join(" ")} ms, heap ${result.heap} MB`,
+        )
+        .join("\n"),
+    )
+    expect(
+      results.map((result) => ({
+        shape: result.shape,
+        problems: result.problems,
+        longest: result.longest <= 1_024,
+        kept: result.kept,
+        checks: result.checks.map((check) => ({
+          found: check.found,
+          length: check.length,
+          within: check.ms <= Math.max(100, 2 * check.legacy),
+        })),
+        heap: result.heap <= 20,
+      })),
+    ).toEqual(
+      shapes.map((shape) => ({
+        shape,
+        problems: 0,
+        longest: true,
+        kept: 0,
+        checks: Array.from({ length: 6 }, () => ({ found: "*", length: 200, within: true })),
+        heap: true,
+      })),
+    )
+  }, 300_000)
 })
 
 // Re-plan of review round 4 (class 7): what each of `Gitignore`'s reductions saves, counted rather than timed, so a row
@@ -385,8 +498,20 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
     readonly again: number
   }> = [
     { name: "a run of **/, a deep path", pattern: longest("**/"), subject: deep(200), first: 1, again: 0 },
-    { name: "**/a/ forty times, a deep path", pattern: `${"**/a/".repeat(40)}x`, subject: deep(200), first: 16, again: 16 },
-    { name: "one * then 90 a, a long name", pattern: `*${"a".repeat(90)}x`, subject: "a".repeat(200), first: 16, again: 16 },
+    {
+      name: "**/a/ forty times, a deep path",
+      pattern: `${"**/a/".repeat(40)}x`,
+      subject: deep(200),
+      first: 16,
+      again: 16,
+    },
+    {
+      name: "one * then 90 a, a long name",
+      pattern: `*${"a".repeat(90)}x`,
+      subject: "a".repeat(200),
+      first: 16,
+      again: 16,
+    },
     { name: "**/a/ repeated, a deep path", pattern: longest("**/a/"), subject: deep(4_096), first: 16, again: 16 },
     { name: "*. parts, a long name of dots", pattern: longest("*."), subject: ".".repeat(4_096), first: 8, again: 8 },
     { name: "*a parts, a long name", pattern: longest("*a", "*x"), subject: "a".repeat(4_096), first: 8, again: 8 },
@@ -431,113 +556,82 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
     })
   })
 
-  // Review round 6 (class 7): a character outside ASCII may be any of 65,536 codes, so a subject can hold 200 different
-  // ones, and a check once asked the engine about one again at each place. Now a tester keeps its answer for each such
-  // character and answers the character it was last asked about without a look-up; a run asks only the testers of its
-  // live bits, each tester once however many of the run's characters it is; and a run of more than 8 testers keeps its
-  // bits by code. `Gitignore.asked` counts the look-ups in a tester's answers and the questions put to the engine; each
-  // row bounds both per character of the subject, on the first check and on a second check of the same subject.
-  // Mutations, each failing the rows named: ask the engine for each character outside ASCII (`matches` with no table;
-  // the three rows of different characters); keep no last answer (`matches`; the rows of one character); keep no run's
-  // bits (`reads` always `answers`; the rows of 90 different CJK characters and of classes against different Latin
-  // characters); ask every tester of a run with a live bit (`answers` with `need` of -1; the row of 8 different CJK
-  // characters for a short run, and the two rows before it for a long one); ask a tester once for each of its characters
-  // in the run (no `groupsOf`; the `**/` row).
-  const distinct = (from: number, length: number, step: number) =>
-    Array.from({ length }, (_, k) => String.fromCharCode(from + k * step)).join("")
-  const classes = Array.from({ length: 90 }, (_, k) => `[é${"abcdefghijklmnopqrstuvwxyz0123456789"[k % 36]}]`).join("")
-  const outside: ReadonlyArray<{
-    readonly name: string
-    readonly pattern: string
-    readonly subject: string
-    readonly testers: readonly [number, number]
-    readonly engine: readonly [number, number]
-  }> = [
-    { name: "one * then 90 é, a long name of é", pattern: `*${"é".repeat(90)}x`, subject: "é".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
-    { name: "one * then 90 文, a long name of 文", pattern: `*${"文".repeat(90)}x`, subject: "文".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
-    { name: "one * then 90 [é], a long name of é", pattern: `*${"[é]".repeat(90)}x`, subject: "é".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
-    { name: "**/ then 90 é/, a path of é folders", pattern: `**/${"é/".repeat(90)}x`, subject: `${"é/".repeat(99)}é`, testers: [1.5, 1.5], engine: [0.05, 0] },
-    { name: "one * then 90 classes that read é, a long name of é", pattern: `*${classes}x`, subject: "é".repeat(200), testers: [0.2, 0], engine: [0.2, 0] },
-    { name: "one * then 90 ?, 200 different CJK characters", pattern: `*${"?".repeat(90)}x`, subject: distinct(0x4e00, 200, 7), testers: [3, 3], engine: [3, 0] },
-    { name: "one * then 90 different CJK characters, 200 others", pattern: `*${distinct(0x6000, 90, 3)}x`, subject: distinct(0x4e00, 200, 7), testers: [3, 2], engine: [1, 0] },
-    { name: "one * then 90 classes that read é, 200 different Latin characters", pattern: `*${classes}x`, subject: distinct(0x100, 200, 1), testers: [3, 2], engine: [3, 0] },
-    { name: "one * then 8 different CJK characters 11 times, 200 others", pattern: `*${"一二三四五六七八".repeat(11)}x`, subject: distinct(0x6000, 200, 3), testers: [3, 3], engine: [3, 0] },
+  // Review round 7 (class 7): a check reads a character by its class, and never asks the engine or learns an answer.
+  // The code units no set of a pattern tells apart are one class (`Alphabet`), so a pattern has as many classes as its
+  // sets tell apart, whatever its subjects hold: 200 codes no check met before cost what one code does. Mutations: give
+  // each span of the ends of the ranges a class of its own (no `signatures` in `classesOf`; the counts rise, 164 to 330
+  // for the shared row); give each fold group that its sets put apart no class of its own (the `[k]` and `[İı]i` rows then
+  // match a case they do not, in `rules-units.test.ts`).
+  const char = (code: number) => String.fromCharCode(code)
+  const classRows: ReadonlyArray<readonly [string, string, number]> = [
+    ["90 é", `*${"é".repeat(90)}x`, 4],
+    ["90 文", `*${"文".repeat(90)}x`, 4],
+    ["90 [é]", `*${"[é]".repeat(90)}x`, 4],
+    ["é/ parts", `**/${"é/".repeat(90)}x`, 5],
+    ["90 ?", `*${"?".repeat(90)}x`, 3],
+    [
+      "160 classes of a CJK range",
+      `*${Array.from({ length: 160 }, (_, k) => `[${char(0x3400 + k)}一-鿿]`).join("")}x`,
+      164,
+    ],
+    [
+      "190 ranges that end apart",
+      `*${Array.from({ length: 190 }, (_, k) => `[一-${char(0x4e00 + k * 100 + 99)}]`).join("")}x`,
+      193,
+    ],
+    ["[a-z] and a name", "*[a-z]*.txt", 6],
+    ["[k]", "[k]", 3],
   ]
-  for (const row of outside)
-    test(row.name, () => {
-      const pattern = Gitignore.compile(row.pattern)!
-      const counted = () => {
-        const before = Gitignore.asked()
-        Gitignore.hits(pattern, row.subject)
-        const after = Gitignore.asked()
-        return {
-          testers: (after.testers - before.testers) / row.subject.length,
-          engine: (after.engine - before.engine) / row.subject.length,
-        }
-      }
-      const first = counted()
-      const again = counted()
-      // Each check looks up some answer, so a count that stays at 0 counts nothing.
-      expect({ counts: first.testers > 0, first, again }).toEqual({
-        counts: true,
-        first: { testers: Math.min(first.testers, row.testers[0]), engine: Math.min(first.engine, row.engine[0]) },
-        again: { testers: Math.min(again.testers, row.testers[1]), engine: Math.min(again.engine, row.engine[1]) },
-      })
+  test("a pattern has as many classes as its sets tell apart", () => {
+    expect(classRows.map((row) => [row[0], Gitignore.compile(row[1])!.program.alphabet.count])).toEqual(
+      classRows.map((row) => [row[0], row[2]]),
+    )
+  })
+
+  // Six names of 197 characters no check met before, against the 160 classes: each character is read with one class
+  // look-up and one row look-up per live run, and the characters of each name are one class, so a later name goes
+  // through the states the first one kept, and works less than the first. The round-6 code asked the engine 18 million
+  // times for the first check of the reviewer's list of these rules (1.5 s). Mutation: keep a state's next state by code
+  // (`walk`); each later name then works as much as the first.
+  test("names of characters no check met go through the states the first kept", () => {
+    const pattern = Gitignore.compile(classRows[5]![1])!
+    const work = Array.from({ length: 6 }, (_, check) => {
+      const before = Gitignore.work()
+      Gitignore.hits(pattern, Array.from({ length: 197 }, (_, k) => char(0x4e00 + check * 197 + k)).join(""))
+      return Math.round(((Gitignore.work() - before) / 197) * 10) / 10
     })
-
-  // What a tester and a pattern keep for characters outside ASCII is bounded, however many different ones their subjects
-  // hold: a tester at most 1,024 answers, a pattern the bits of at most 1,024 runs and codes, and a run of at most 8
-  // testers none. The subjects hold 3,000 different characters, each read by the pattern's first run, so the pattern's
-  // table is let go twice, and a name of `é` that the pattern matches is then read in places used before. Mutations: never
-  // let a tester's answers go (`matches`), or a pattern's bits (`place`), or keep a place's bits from before the table
-  // was let go (`place`), each fails the first assertion; keep the bits of every run (`reads`) fails the second.
-  test("a tester keeps at most 1,024 answers for characters outside ASCII, and a pattern at most 1,024 runs' bits", () => {
-    const pattern = Gitignore.compile(`*${classes}x`)!
-    const before = Gitignore.asked().engine
-    Array.from({ length: 15 }, (_, index) => Gitignore.hits(pattern, distinct(0x100 + index * 200, 200, 1)))
-    // Each of the 3,000 characters is new to the tester of the pattern's first character, so the engine is asked of each.
-    const asked = Gitignore.asked().engine - before
-    const most = Math.max(...pattern.program.testers.map((tester) => tester.other.size))
-    const other = pattern.program.other
-    expect({
-      asked: asked >= 3_000,
-      testers: most > 0 && most <= 1_024,
-      slots: other.slots.size > 0 && other.slots.size <= 1_024,
-      table: other.known.length,
-      matched: Gitignore.hits(pattern, `${"é".repeat(90)}x`).at(-1),
-    }).toEqual({ asked: true, testers: true, slots: true, table: 1_024, matched: true })
-    const short = Gitignore.compile(`*${"é".repeat(90)}x`)!
-    Gitignore.hits(short, "é".repeat(200))
-    expect(short.program.other.slots.size).toBe(0)
-  })
-
-  // The tester of a class no other row reads starts with no answers, so 1,025 different characters each ask it once and
-  // the 1,025th lets the first 1,024 go. Mutation: let its answers go only once it holds more than 1,024 (`>` for `>=`
-  // in `learn`); it then keeps 1,025.
-  test("a tester asked about 1,025 different characters outside ASCII keeps at most 1,024 answers", () => {
-    const pattern = Gitignore.compile("*[☃☄]x")!
-    Gitignore.hits(pattern, distinct(0x3400, 1_025, 1))
-    const tester = pattern.program.testers.find((item) => item.regex.source.includes("☃"))!
-    expect(tester.other.size).toBeLessThanOrEqual(1_024)
-  })
-
-  // An ASCII character is looked up in a tester's answers too, and counted, while the engine is asked of it only once.
-  // Mutation: count no look-up for an ASCII character (`matches`); the first check then counts none.
-  test("one * then 90 a, a long name of a: each ASCII look-up counts, and the engine is not asked again", () => {
-    const pattern = Gitignore.compile(`*${"a".repeat(90)}x`)!
-    const counted = () => {
-      const before = Gitignore.asked()
-      Gitignore.hits(pattern, "a".repeat(200))
-      const after = Gitignore.asked()
-      return { testers: (after.testers - before.testers) / 200, engine: (after.engine - before.engine) / 200 }
-    }
-    const first = counted()
-    const again = counted()
-    expect({ counts: first.testers > 0, first: first.testers <= 3, again }).toEqual({
-      counts: true,
+    expect({ first: work[0]! <= 12, later: work.slice(1).every((each) => each < work[0]!) }).toEqual({
       first: true,
-      again: { testers: Math.min(again.testers, 3), engine: 0 },
+      later: true,
     })
+  })
+
+  // What every pattern keeps is capped: 1,000 patterns of the 160 classes, each led through new states by six names, keep
+  // more than `HELD` units in all, so the cap lets every pattern's states go, and what is kept stays at or under it.
+  // Mutation: never let them go (`hold` without its first branch); the units then pass `HELD`.
+  test("the states every pattern keeps stay under one cap", () => {
+    const patterns = Array.from({ length: 1_000 }, (_, n) => Gitignore.compile(`${classRows[5]![1]}${n}`)!)
+    const most = Array.from({ length: 6 }, (_, check) => {
+      const subject = Array.from({ length: 197 }, (_, k) => char(0x4e00 + check * 197 + k)).join("")
+      return Math.max(...patterns.map((pattern) => (Gitignore.hits(pattern, subject), Gitignore.cached())))
+    })
+    expect({ under: most.every((units) => units > 0 && units <= Gitignore.HELD) }).toEqual({ under: true })
+  })
+
+  // A table holds at most `ENTRIES` (4,096) entries: 170 ranges that end apart, each after a `*` of its own, list about
+  // 14,000, so the pattern is over the budget for its table (lint reports it, `rules-lint.test.ts`) and `PathRules` never
+  // runs it; `Gitignore.hits` still builds it when asked, and matches. 88 such ranges list 4,006 and are kept. Mutation:
+  // build every table whatever its size (`tableOf` with no `limit`); the first row is then bounded.
+  test("a pattern whose table would pass 4,096 entries is over the budget", () => {
+    const ranges = (count: number) =>
+      `*${Array.from({ length: count }, (_, k) => `*[一-${char(0x4e00 + k * 100 + 99)}]`).join("")}x`
+    const over = Gitignore.compile(ranges(170))!
+    const kept = Gitignore.compile(ranges(88))!
+    expect({
+      over: [over.bounded, over.over, over.program.table === undefined],
+      matched: Gitignore.hits(over, `${Array.from({ length: 170 }, (_, k) => char(0x4e00 + k * 100)).join("")}x`),
+      kept: [kept.bounded, kept.over, kept.program.table!.rowClass.length],
+    }).toEqual({ over: [false, "table", true], matched: [true], kept: [true, undefined, 4_006] })
   })
 
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`
@@ -546,7 +640,11 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
   // the deny of `*` alone reads; that deny still decides. Mutation: `bounded` always true in `Gitignore.compile`; the
   // check then reads about 39 million places more (and takes seconds).
   test("1,000 rules of top-level choices are read with no work of the automaton", () => {
-    const folders = { directory: path.resolve("/orbit-work/repo"), config: path.resolve("/orbit-work/cfg"), home: path.resolve("/orbit-work/home") }
+    const folders = {
+      directory: path.resolve("/orbit-work/repo"),
+      config: path.resolve("/orbit-work/cfg"),
+      home: path.resolve("/orbit-work/home"),
+    }
     const deny = (resource: string) => ({
       action: "Read",
       resource,

@@ -2830,14 +2830,16 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
   one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
   pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
-  it (at most 128, at most 16 new ones per check). A character of the path, outside ASCII as well as in it, is asked of
-  the engine once per tester of the expression (a tester keeps at most 1,024 answers for characters outside ASCII); a
-  run of characters asks only the testers of its live places, each once; and a run of more than 8 testers keeps its
-  answers for each character outside ASCII (at most 1,024 a pattern). Before that, a character outside ASCII was asked
-  again at each place, and 1,000 lint-clean rules of a `*` then a long name of `é` or `文` took about 500 ms a check
-  against a name of that character (legacy 13 to 39 ms); those lists, of `[é]` and `**/` with `é/` parts too, and of
-  `?` against a name of 200 different CJK characters, took at most 53 ms a check idle and 94 ms beside 12 busy loops
-  when measured (legacy 3 to 44 ms). Those reductions do not reach a choice or a loop that a person writes with an
+  it (at most 128 a pattern, at most 16 new ones per check, and at most `Gitignore.HELD` units for every pattern
+  together, past which every pattern lets its states go). What a character of the expression reads is worked out once,
+  when the pattern is compiled: each set (a character, an escape, a class, `.`) is read as the engine reads it without
+  its `u` flag, folded as its `i` flag folds case (from the engine's own tables), and the code units no set of the
+  pattern tells apart are one class. Each run then has, for each class, the bits that read it, in a table of at most
+  4,096 entries (`Gitignore.ENTRIES`), so a check never asks the engine and learns nothing: a character costs one look-up
+  of its class and one per live run, on the first check as on any later one, whatever code it is. Round 6 kept answers by
+  code point instead, so a subject of 197 codes no check had met asked the engine again: the reviewer's 1,000 rules of
+  160 classes of a CJK range took 1.5 to 2.1 s a check and grew the heap by gigabytes. A pattern whose sets need a larger
+  table is over the budget too. Those reductions do not reach a choice or a loop that a person writes with an
   escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it: each
   choice of the whole expression starts again at every character, and 1,000 rules of 100 such choices took 1.3 to 3.8 s
   a check. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
@@ -2852,13 +2854,18 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   rules of up to 1,024 characters of each long shape and of top-level choices, linted and then checked against 200- and
   4,096-character paths; the lists of characters outside ASCII against names and paths of `é`, `文` and different CJK
   characters; patterns of 128 KB written and compiled; the work of a check counted per character for each shape, and
-  none for the choices; the testers looked up and the engine asked, per character, for subjects outside ASCII, and the
-  tables that keep their answers bounded at 1,024; and 50 seeded lists of 1,000 rules that mix every syntax feature,
-  Latin-1 and CJK characters among their tokens and paths, each in a child process, every check within max(100 ms, 2x
-  the legacy matcher) and the heap growing by no more than 20 MB),
-  `packages/core/test/permission/rules-units.test.ts` and `rules.test.ts` (what a rule over the budget does, by effect
-  and `!`), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the
-  library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it
+  none for the choices; the classes of a pattern, a later name of new characters going through the states the first
+  kept, the units every pattern keeps staying under `HELD`, and a table over 4,096 entries putting a pattern over the
+  budget; eight lists of 1,000 rules of character classes, the reviewer's 160 classes of a CJK range among them, each in
+  a process of its own and checked from nothing kept against six names of characters no check met, every check within
+  max(100 ms, 2x the legacy matcher) and the heap growing by no more than 20 MB over the six; and 50 seeded lists of
+  1,000 rules that mix every syntax feature and characters from the whole range (Latin-1, CJK, astral pairs and lone
+  halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign) among their tokens and paths, each in a child
+  process that times each check once, from nothing kept, within max(100 ms, 2x the legacy matcher), the heap growing by
+  no more than 20 MB), `packages/core/test/permission/rules-units.test.ts` (each kind of set, and the folding, against
+  the engine over every code unit; what a rule over the budget does, by effect and `!`, with `rules.test.ts`),
+  `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the library's)
+  and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it
   replaced).
 
 **How to test:**

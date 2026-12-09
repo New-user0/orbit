@@ -9,12 +9,18 @@ export * as Gitignore from "./gitignore.js"
 // small for the loops the library writes: repeats of one loop side by side are one loop; a place is dropped while a later
 // loop that can wait for anything it reads is live; the places in a run of plain characters are the bits of one number;
 // and a pattern that needs more characters, or more `/`, than the path has is not run. They do not reach a choice or a
-// loop a person writes (`Pattern.bounded`), which `PathRules` never runs. Each set of places is kept with the pattern
-// once worked out (`State`), so a path that comes back to places it was at costs one look-up per character. A character
-// of the path is asked of the engine once per tester of the expression, outside ASCII as well as in it (`matches`), and
-// a run asks only the testers of its live places, each once (`reads`).
+// loop a person writes (`Pattern.bounded`), which `PathRules` never runs.
+// What a character of the expression reads is worked out once, when the pattern is compiled, and never asked of the
+// engine while a path is tested: each set of characters the expression holds is read as the engine reads it, folded as
+// its `i` flag folds case, and the code units that no set of the pattern tells apart are one class (`Alphabet`). Each run
+// of the expression then has, for each class, the bits that read it (`Table`), so a character costs one look-up of its
+// class and one per live run, on the first path as on any later one, whatever code it is. A table is capped at `ENTRIES`;
+// a pattern whose sets would need more is over the budget. Each set of places is kept with the pattern once worked out
+// (`State`), so a path that comes back to places it was at costs one look-up per character, and what every pattern keeps
+// together is capped at `HELD` (class 7).
 // `test/permission/rules-differential.test.ts` compares each expression with the library's and each result with the
-// library's own; `test/permission/rules-deadline.test.ts` times the shapes and generated lists.
+// library's own; `test/permission/rules-units.test.ts` compares each set and the folding with the engine over every code
+// unit; `test/permission/rules-deadline.test.ts` times the shapes and generated lists.
 
 /** One pattern, compiled: whether it takes a match back (a leading `!`), and the automaton of its expression. */
 export interface Pattern {
@@ -30,10 +36,15 @@ export interface Pattern {
    * not. Another comes from an escaped backslash before `|`, `(`, `)`, `*` or `+` (`a\\|b` is the name `a\` or the name
    * `b`), or from a `*` after a `[` that is not closed before it (the class then takes in the `[^\/` written for the `*`,
    * and loops), and its places are ones no later loop stands in for: each choice of the whole expression starts again at
-   * every character, so 1,000 rules of 100 choices took seconds a check (class 7). `PathRules` never runs a pattern that
-   * is not bounded (`PathRules.over`).
+   * every character, so 1,000 rules of 100 choices took seconds a check (class 7). And its sets fit a table of
+   * `ENTRIES` entries. `PathRules` never runs a pattern that is not bounded (`PathRules.over`).
    */
   readonly bounded: boolean
+  /**
+   * Why a pattern is not `bounded`: a choice, group or repeat that the person wrote (`choice`), or sets that need a table
+   * of more than `ENTRIES` entries (`table`). Nothing for a bounded pattern.
+   */
+  readonly over?: "choice" | "table"
 }
 
 // How the expression ends: with nothing, with `$`, or with the library's `(?=$|\/$)` (the end, or a `/` that ends it).
@@ -52,7 +63,7 @@ const JUMP = 2
 const START = 3
 const DONE = 4
 
-// The automaton: `code[pc]` is what the instruction does; for a character `x` is its tester, for a choice `x` and `y` are
+// The automaton: `code[pc]` is what the instruction does; for a character `x` is its set, for a choice `x` and `y` are
 // where it goes, for a jump `x`, and for the end of a choice of the whole expression `x` is 1 when the end belongs to it.
 // Characters that follow one another with no other way in are run together, up to `RUN` of them (`run`, `runStart`,
 // `runLength`): the places live in a run are the bits of one number, so a long name after a `*`, which a match may have
@@ -64,46 +75,65 @@ interface Program {
   readonly code: Uint8Array
   readonly x: Int16Array | Int32Array
   readonly y: Int16Array | Int32Array
-  readonly testers: ReadonlyArray<Tester>
   readonly run: Int16Array | Int32Array
   readonly runStart: Int32Array
   readonly runLength: Int32Array
-  // The testers of each run, each once, with the bits of the run's characters it is the tester of: those of run `r` are
-  // `[groupStart[r], groupStart[r + 1])`. A run of one character repeated (`?` or `é` many times) asks one tester.
-  readonly groupStart: Int32Array
-  readonly groupTester: Int32Array
-  readonly groupMask: Int32Array
-  // For each run, the bits of its characters that read an ASCII character, filled as each is first asked.
-  readonly reads: Array<Int32Array | undefined>
-  readonly other: Other
+  // The run a run goes on to from its last character when nothing else can follow it there (a run cut at `RUN`), or -1.
+  readonly next: Int16Array | Int32Array
   readonly key: Int32Array
   readonly loops: ReadonlyArray<Loop>
   // Whether a match can begin after the first character; when none can and nothing is live, the rest is not read.
   readonly restarts: boolean
+  readonly alphabet: Alphabet
+  // The bits each run reads of each class; nothing for a pattern whose table is over `ENTRIES`, which `later` builds when
+  // it is first run (`PathRules` never runs one).
+  table: Table | undefined
+  readonly later?: () => Table
+  // The places a match that starts again after the first character reaches before it reads one: the same at every
+  // character, so worked out once, when the pattern is first run.
+  restart: Restart | undefined
   readonly cache: Cache
 }
 
-// What the runs answered for characters outside ASCII, of which a subject can hold more than a table by code could:
-// `slots` gives the place of a run and a code (`run * 65_536 + code`) in `known` (the bits asked so far, only ever those
-// live when it was asked) and `bits` (those of them that read the character). It holds at most `OTHER`, and lets all go
-// when it is full, so the characters of the subjects a pattern meets cannot grow it without limit.
-interface Other {
-  readonly slots: Map<number, number>
-  known: Int32Array
-  bits: Int32Array
+interface Restart {
+  readonly runs: Int32Array
+  readonly bits: Int32Array
+  readonly free: boolean
+  readonly bound: boolean
 }
 
-// The places live at a character, as met so far, by a hash of what they are (`State`), how many there are, and the
-// places live at the first character of a subject. A pattern keeps at most `STATES`: when that many are kept, all go.
+// The classes of code units: those below 128 by `low`, the others by the span they are in (`starts`, each span to the
+// next start or to 65,536, of class `ids`).
+interface Alphabet {
+  readonly count: number
+  readonly low: Int32Array
+  readonly starts: Int32Array
+  readonly ids: Int32Array
+}
+
+// For each run, the bits of its characters that read each class: the classes of run `r` whose bits differ from the run's
+// `rest` are `rowClass[rowStart[r]]` up to `rowStart[r + 1]`, in order, with their bits in `rowBits`.
+interface Table {
+  readonly rest: Int32Array
+  readonly rowStart: Int32Array
+  readonly rowClass: Int32Array
+  readonly rowBits: Int32Array
+}
+
+// The places live at a character, as met so far, by a hash of what they are (`State`), how many there are and the units
+// they hold (`HELD`), and the places live at the first character of a subject. A pattern keeps at most `STATES`: when that
+// many are kept, all go.
 interface Cache {
   states: Map<number, State[]>
   kept: number
+  units: number
+  held: boolean
   first: State | undefined
 }
 
 // What is live at one character of a subject after the one before it is read: the runs and their bits, and whether a
 // choice of the expression without the end, or the one with it, ends there. `next` is the state after a character, by its
-// code, filled as each is first read. The same places always go on alike, so a subject that comes back to places it was
+// class, filled as each is first read. The same places always go on alike, so a subject that comes back to places it was
 // at (a path of many folders) reads each character with one look-up.
 interface State {
   readonly runs: ReadonlyArray<number>
@@ -124,18 +154,6 @@ interface Loop {
   readonly low: number
   readonly start: number
   readonly need: number
-}
-
-interface Tester {
-  readonly regex: RegExp
-  // 1 for a match, 2 for none, 0 for not asked yet.
-  readonly ascii: Uint8Array
-  // The answers for characters outside ASCII, by code, as asked: at most `OTHER`, all let go when that many are kept.
-  readonly other: Map<number, boolean>
-  // The last character outside ASCII it was asked about (-1 for none) and its answer: the runs of a pattern ask a tester
-  // about the same character in turn.
-  last: number
-  answer: boolean
 }
 
 const TAIL = "(?=$|\\/$)"
@@ -161,13 +179,21 @@ export function compile(text: string): Pattern | undefined {
   // The end belongs to the last choice of the whole expression only: for the name `a\|b` the library writes `a\\|b`, so
   // the `|` there is a choice, and `x|y$` is `x`, or `y` at the end.
   const options = (node.kind === "alt" ? node.options : [node]).map(simplify)
+  const made = program(options)
+  const over =
+    options.length !== 1 || !items(options[0]!).every(fromLibrary)
+      ? ("choice" as const)
+      : made.table === undefined
+        ? ("table" as const)
+        : undefined
   return {
     negative: written.negative,
     min: Math.min(...options.map((option) => least(option, () => 1))),
     slashes: Math.min(...options.map((option) => least(option, (source) => (source === "\\/" ? 1 : 0)))),
     end,
-    program: program(options),
-    bounded: options.length === 1 && items(options[0]!).every(fromLibrary),
+    program: made,
+    bounded: over === undefined,
+    ...(over === undefined ? {} : { over }),
   }
 }
 
@@ -176,7 +202,8 @@ export function compile(text: string): Pattern | undefined {
 // `/**`), the `(?:\/[^\/]+)*` of a `/**/` and the `(?:.*\/)?` of a leading `**/`. Any other choice or loop is one a
 // person wrote: a loop of a backslash (`\\*`, `\\+`) or of a class that took in the library's `[^\/`, or a choice.
 function fromLibrary(node: Node) {
-  if (node.kind === "alt") return node.options.length === 2 && node.options.every((option, at) => same(option, PART[at]!))
+  if (node.kind === "alt")
+    return node.options.length === 2 && node.options.every((option, at) => same(option, PART[at]!))
   if (node.kind !== "repeat") return true
   if (node.node.kind === "char") return NAME.has(node.node.source) || node.node.source === "."
   return same(node.node, PARTS) || same(node.node, FOLDERS)
@@ -436,7 +463,12 @@ function simplify(node: Node): Node {
         (last.min === 0 || item.min === 0) &&
         same(last.node, item.node)
       ) {
-        out[out.length - 1] = { kind: "repeat", node: last.node, min: last.min === 1 || item.min === 1 ? 1 : 0, many: true }
+        out[out.length - 1] = {
+          kind: "repeat",
+          node: last.node,
+          min: last.min === 1 || item.min === 1 ? 1 : 0,
+          many: true,
+        }
         return out
       }
       out.push(item)
@@ -477,14 +509,14 @@ interface Item {
 
 function program(options: ReadonlyArray<Node>): Program {
   const ops: Op[] = []
-  const testers: Tester[] = []
+  const readers: Reader[] = []
   const indexes = new Map<string, number>()
-  const tester = (source: string) => {
+  const setOf = (source: string) => {
     const known = indexes.get(source)
     if (known !== undefined) return known
-    indexes.set(source, testers.length)
-    testers.push(testerOf(source))
-    return testers.length - 1
+    indexes.set(source, readers.length)
+    readers.push(readerOf(source))
+    return readers.length - 1
   }
   const choices = options.map((option, index) => {
     const last = index === options.length - 1
@@ -492,7 +524,7 @@ function program(options: ReadonlyArray<Node>): Program {
     if (split !== undefined) ops.push(split)
     const items = (option.kind === "seq" ? option.items : [option]).map((node) => {
       const first = ops.length
-      emit(node, ops, tester)
+      emit(node, ops, setOf)
       return { node, first }
     })
     ops.push({ code: DONE, x: last ? 1 : 0, y: 0 })
@@ -519,23 +551,25 @@ function program(options: ReadonlyArray<Node>): Program {
       if (kind === "parts") key[runs.of[item.first + 2]!] = at * 2 + 1
     })
   })
+  const classes = classesOf(readers)
+  const table = tableOf(readers, classes, groups, runs.start.length, ENTRIES)
   return {
     code: new Uint8Array(ops.map((op) => op.code)),
     x: small(ops.map((op) => op.x)),
     y: small(ops.map((op) => op.y)),
-    testers,
     run: small(Array.from(runs.of)),
     runStart: new Int32Array(runs.start),
     runLength: new Int32Array(runs.length),
-    groupStart: new Int32Array(groups.start),
-    groupTester: new Int32Array(groups.tester),
-    groupMask: new Int32Array(groups.mask),
-    reads: runs.start.map(() => undefined),
-    other: { slots: new Map(), known: new Int32Array(0), bits: new Int32Array(0) },
+    next: small(runs.next),
     key,
     loops,
     restarts: restarts(ops),
-    cache: { states: new Map(), kept: 0, first: undefined },
+    alphabet: classes.alphabet,
+    table,
+    // A pattern whose table is over `ENTRIES` keeps what building it needs, for a run that `PathRules` never makes.
+    ...(table === undefined ? { later: later(readers, classes, groups, runs.start.length) } : {}),
+    restart: undefined,
+    cache: { states: new Map(), kept: 0, units: 0, held: false, first: undefined },
   }
 }
 
@@ -556,67 +590,71 @@ function runsOf(ops: ReadonlyArray<Op>) {
   const of = new Int32Array(ops.length).fill(-1)
   const start: number[] = []
   const length: number[] = []
+  const next: number[] = []
   ops.forEach((op, pc) => {
     if (op.code !== CHAR) return
     const last = start.length - 1
     if (entered[pc] === 1 || length[last] === RUN) {
+      // A run that starts only because the one before it is full goes on from that one's last character alone.
+      if (entered[pc] !== 1) next[last] = start.length
       of[pc] = start.length
       start.push(pc)
       length.push(1)
+      next.push(-1)
       return
     }
     length[last] = length[last]! + 1
   })
-  return { of, start, length }
+  return { of, start, length, next }
 }
 
-// For each run, its testers, each once, with the bits of the characters each is the tester of.
+// For each run, its sets, each once, with the bits of the characters each is the set of.
 function groupsOf(ops: ReadonlyArray<Op>, runs: ReturnType<typeof runsOf>) {
   const start: number[] = []
-  const tester: number[] = []
+  const set: number[] = []
   const mask: number[] = []
   runs.start.forEach((first, run) => {
-    start.push(tester.length)
+    start.push(set.length)
     const at = new Map<number, number>()
     Array.from({ length: runs.length[run]! }, (_, bit) => ops[first + bit]!.x).forEach((x, bit) => {
       const known = at.get(x)
       if (known !== undefined) return void (mask[known] = mask[known]! | (1 << bit))
-      at.set(x, tester.length)
-      tester.push(x)
+      at.set(x, set.length)
+      set.push(x)
       mask.push(1 << bit)
     })
   })
-  start.push(tester.length)
-  return { start, tester, mask }
+  start.push(set.length)
+  return { start, set, mask }
 }
 
 // The tree as instructions, each `char` reading one character and going on to the next instruction.
-function emit(node: Node, ops: Op[], tester: (source: string) => number) {
-  if (node.kind === "char") return void ops.push({ code: CHAR, x: tester(node.source), y: 0 })
+function emit(node: Node, ops: Op[], setOf: (source: string) => number) {
+  if (node.kind === "char") return void ops.push({ code: CHAR, x: setOf(node.source), y: 0 })
   if (node.kind === "start") return void ops.push({ code: START, x: 0, y: 0 })
-  if (node.kind === "seq") return node.items.forEach((item) => emit(item, ops, tester))
+  if (node.kind === "seq") return node.items.forEach((item) => emit(item, ops, setOf))
   if (node.kind === "alt") {
     const jumps = node.options.slice(0, -1).map((option) => {
       const split = { code: SPLIT, x: ops.length + 1, y: 0 }
       ops.push(split)
-      emit(option, ops, tester)
+      emit(option, ops, setOf)
       const jump = { code: JUMP, x: 0, y: 0 }
       ops.push(jump)
       split.y = ops.length
       return jump
     })
-    emit(node.options.at(-1)!, ops, tester)
+    emit(node.options.at(-1)!, ops, setOf)
     return jumps.forEach((jump) => (jump.x = ops.length))
   }
   if (node.min === 1) {
     const top = ops.length
-    emit(node.node, ops, tester)
+    emit(node.node, ops, setOf)
     return void ops.push({ code: SPLIT, x: top, y: ops.length + 1 })
   }
   const top = ops.length
   const split = { code: SPLIT, x: top + 1, y: 0 }
   ops.push(split)
-  emit(node.node, ops, tester)
+  emit(node.node, ops, setOf)
   if (node.many) ops.push({ code: JUMP, x: top, y: 0 })
   split.y = ops.length
 }
@@ -638,52 +676,430 @@ function restarts(ops: ReadonlyArray<Op>) {
   return false
 }
 
-// What one character of the expression matches, asked of the engine itself with the library's flag (so case is folded
-// as the library folds it), once per source, and for each character once per character (class 7: a subject of one
-// character outside ASCII, asked again at each place, cost a list of 1,000 long rules half a second a check). Testers
-// are shared by every pattern; the table is emptied when it fills, which costs only a new tester for a source seen again.
-const shared = new Map<string, Tester>()
-const OTHER = 1_024
+// --- What the characters of the expression read ---
+//
+// A character of the expression is a set of code units: one code unit, an escape, a class or `.`. The engine reads the
+// expression without its `u` flag, so a subject is read a code unit at a time (an astral character is two), and with its
+// `i` flag, so a code unit `c` is in a set when some code unit of the set has the same fold as `c` (`fold`), the other
+// way round for a class that starts with `^`. Each set is read here as the engine reads it; the rows in
+// `test/permission/rules-units.test.ts` compare each kind of set and the folding with the engine over every code unit.
 
-function testerOf(source: string) {
-  const known = shared.get(source)
-  if (known !== undefined) return known
-  if (shared.size >= 4_096) shared.clear()
-  const made = {
-    regex: new RegExp(`^(?:${source})$`, "i"),
-    ascii: new Uint8Array(128),
-    other: new Map(),
-    last: -1,
-    answer: false,
+/**
+ * A set as written: the code units it names, as sorted ranges `[from, to)` with no two touching, and whether a `^` takes
+ * it the other way round.
+ */
+export interface Reader {
+  readonly ranges: ReadonlyArray<number>
+  readonly invert: boolean
+}
+
+const UNITS = 65_536
+const DIGITS = [48, 58]
+const WORD = [48, 58, 65, 91, 95, 96, 97, 123]
+// What `\s` reads: white space and line ends.
+const SPACE = [
+  9, 14, 32, 33, 160, 161, 5_760, 5_761, 8_192, 8_203, 8_232, 8_234, 8_239, 8_240, 8_287, 8_288, 12_288, 12_289, 65_279,
+  65_280,
+]
+// What `.` does not read: the line feed, the carriage return, and the line and paragraph separators.
+const BREAKS = [10, 11, 13, 14, 8_232, 8_234]
+const SETS: Readonly<Record<string, ReadonlyArray<number>>> = {
+  d: DIGITS,
+  D: complement(DIGITS),
+  w: WORD,
+  W: complement(WORD),
+  s: SPACE,
+  S: complement(SPACE),
+}
+const CONTROLS: Readonly<Record<string, number>> = { f: 12, n: 10, r: 13, t: 9, v: 11 }
+
+/** The set one character of an expression reads, as the engine reads it. */
+export function readerOf(source: string): Reader {
+  if (source === ".") return { ranges: BREAKS, invert: true }
+  if (source[0] === "[") return classReader(source)
+  // A backslash outside a class before one of `bBcxuk` or a digit never reaches here (`REFUSED`).
+  if (source[0] === "\\")
+    return { ranges: SETS[source[1]!] ?? one(CONTROLS[source[1]!] ?? source.charCodeAt(1)), invert: false }
+  return { ranges: one(source.charCodeAt(0)), invert: false }
+}
+
+/** Whether the set `reader` reads the code unit `code`, folded as the engine folds it. */
+export function reads(reader: Reader, code: number) {
+  const group = folds().group[code]!
+  if (group === -1) return inside(reader.ranges, code) !== reader.invert
+  const members = folds().members
+  for (let at = folds().start[group]!; at < folds().start[group + 1]!; at++)
+    if (inside(reader.ranges, members[at]!)) return !reader.invert
+  return reader.invert
+}
+
+/** The code units that fold as `code` does, itself among them, in order. */
+export function folded(code: number) {
+  const group = folds().group[code]!
+  if (group === -1) return [code]
+  return Array.from(folds().members.subarray(folds().start[group]!, folds().start[group + 1]!))
+}
+
+function one(code: number) {
+  return [code, code + 1]
+}
+
+function inside(ranges: ReadonlyArray<number>, code: number) {
+  let low = 0
+  let high = ranges.length >> 1
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (ranges[middle * 2 + 1]! <= code) low = middle + 1
+    else high = middle
   }
-  shared.set(source, made)
-  return made
+  return low < ranges.length >> 1 && ranges[low * 2]! <= code
 }
 
-function matches(tester: Tester, code: number, char: string) {
-  if (code < 128) {
-    room.testers++
-    if (tester.ascii[code] === 0) tester.ascii[code] = ask(tester, char) ? 1 : 2
-    return tester.ascii[code] === 1
+function complement(ranges: ReadonlyArray<number>) {
+  const out: number[] = []
+  const end = ranges.reduce((from, value, index) => {
+    if (index % 2 === 1) return value
+    if (value > from) out.push(from, value)
+    return from
+  }, 0)
+  if (end < UNITS) out.push(end, UNITS)
+  return out
+}
+
+// The ranges in order, those that touch or overlap made one.
+function normalize(ranges: ReadonlyArray<number>) {
+  const pairs = Array.from(
+    { length: ranges.length >> 1 },
+    (_, index) => [ranges[index * 2]!, ranges[index * 2 + 1]!] as const,
+  )
+  return pairs
+    .toSorted((a, b) => a[0] - b[0])
+    .reduce<number[]>((out, [from, to]) => {
+      if (out.length > 0 && from <= out[out.length - 1]!) {
+        out[out.length - 1] = Math.max(out[out.length - 1]!, to)
+        return out
+      }
+      out.push(from, to)
+      return out
+    }, [])
+}
+
+// A class, read as the engine reads it without its `u` flag: its atoms and ranges, where a range with a class escape at
+// either end (`[\d-z]`) is both ends and the `-`.
+function classReader(source: string): Reader {
+  const invert = source[1] === "^"
+  const end = source.length - 1
+  const ranges: number[] = []
+  let at = invert ? 2 : 1
+  while (at < end) {
+    const left = classAtom(source, at)
+    if (source[left.next] === "-" && left.next + 1 < end) {
+      const right = classAtom(source, left.next + 1)
+      if (left.code !== undefined && right.code !== undefined) ranges.push(left.code, right.code + 1)
+      else ranges.push(...left.ranges, 45, 46, ...right.ranges)
+      at = right.next
+      continue
+    }
+    ranges.push(...left.ranges)
+    at = left.next
   }
-  if (tester.last === code) return tester.answer
-  room.testers++
-  const answer = tester.other.get(code) ?? learn(tester, code, char)
-  tester.last = code
-  tester.answer = answer
-  return answer
+  return { ranges: normalize(ranges), invert }
 }
 
-function learn(tester: Tester, code: number, char: string) {
-  if (tester.other.size >= OTHER) tester.other.clear()
-  const answer = ask(tester, char)
-  tester.other.set(code, answer)
-  return answer
+// One atom of a class from `at`: the code unit it is (`code`) or the set of a class escape, and where the next starts.
+function classAtom(source: string, at: number) {
+  const unit = (code: number, next: number) => ({ code, ranges: one(code), next })
+  if (source[at] !== "\\") return unit(source.charCodeAt(at), at + 1)
+  const escaped = source[at + 1]!
+  const set = SETS[escaped]
+  if (set !== undefined) return { code: undefined, ranges: set, next: at + 2 }
+  const control = escaped === "b" ? 8 : CONTROLS[escaped]
+  if (control !== undefined) return unit(control, at + 2)
+  if (escaped === "c") {
+    // `\c` before a letter, a digit or `_` is that character's code modulo 32; before anything else the backslash is
+    // itself, and the `c` the next atom.
+    const letter = source.charCodeAt(at + 2)
+    return /[A-Za-z0-9_]/.test(source[at + 2] ?? "") ? unit(letter % 32, at + 3) : unit(92, at + 1)
+  }
+  const digits = (count: number) =>
+    /^[0-9A-Fa-f]+$/.test(source.slice(at + 2, at + 2 + count)) && at + 2 + count <= source.length - 1
+  if (escaped === "x" && digits(2)) return unit(Number.parseInt(source.slice(at + 2, at + 4), 16), at + 4)
+  if (escaped === "u" && digits(4)) return unit(Number.parseInt(source.slice(at + 2, at + 6), 16), at + 6)
+  // An octal escape: up to three digits from `0` to `7` while the value stays below 256.
+  const octal = /^[0-3][0-7]{0,2}|^[4-7][0-7]?/.exec(source.slice(at + 1, Math.min(at + 4, source.length - 1)))
+  if (octal !== null) return unit(Number.parseInt(octal[0], 8), at + 1 + octal[0].length)
+  return unit(source.charCodeAt(at + 1), at + 2)
 }
 
-function ask(tester: Tester, char: string) {
-  room.engine++
-  return tester.regex.test(char)
+// The engine's case folding without its `u` flag, which reads case from tables of its own, not always those of
+// `toUpperCase`. Code units of one fold are a group; `group[c]` is the group of `c`, -1 for a code unit alone in its fold,
+// and the members of group `g` are `members[start[g]]` up to `start[g + 1]`. A code unit can fold with another only when
+// the runtime gives it a case, so each one with a case is asked of the engine once, against the others with a case.
+// Worked out once, when a pattern is first compiled.
+const foldTable: { table?: { readonly group: Int32Array; readonly start: Int32Array; readonly members: Int32Array } } =
+  {}
+
+function folds() {
+  if (foldTable.table !== undefined) return foldTable.table
+  const cased = new Set<number>()
+  for (let code = 0; code < UNITS; code++) {
+    const char = String.fromCharCode(code)
+    const upper = char.toUpperCase()
+    const lower = char.toLowerCase()
+    if (upper === char && lower === char) continue
+    cased.add(code)
+    if (upper.length === 1) cased.add(upper.charCodeAt(0))
+    if (lower.length === 1) cased.add(lower.charCodeAt(0))
+  }
+  const text = String.fromCharCode(...[...cased].toSorted((a, b) => a - b))
+  const group = new Int32Array(UNITS).fill(-1)
+  const start = [0]
+  const members: number[] = []
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at)
+    if (group[code] !== -1) continue
+    const found = Array.from(text.matchAll(new RegExp(`[\\u${code.toString(16).padStart(4, "0")}]`, "gi")), (match) =>
+      text.charCodeAt(match.index),
+    )
+    if (found.length < 2) continue
+    found.forEach((member) => (group[member] = start.length - 1))
+    members.push(...found)
+    start.push(members.length)
+  }
+  foldTable.table = { group, start: Int32Array.from(start), members: Int32Array.from(members) }
+  return foldTable.table
+}
+
+// --- The classes of a pattern ---
+//
+// The ends of every range of every set of the pattern cut the code units into spans, and a span's sets are those whose
+// ranges hold it (a bit per set: its signature). A code unit alone in its fold reads as its span does. A fold group whose
+// members are in different spans reads each set any of them is in, so its members take the union of their spans'
+// signatures. Code units of one signature are one class, so a pattern has no more classes than its sets tell apart,
+// whatever code units its subjects hold (class 7).
+
+interface Classes {
+  readonly alphabet: Alphabet
+  // The signature of each class: `words` numbers each.
+  readonly signatures: Int32Array
+  readonly words: number
+}
+
+// The span of each code unit, written afresh by each pattern compiled.
+const spanOf = new Int32Array(UNITS)
+
+function classesOf(readers: ReadonlyArray<Reader>): Classes {
+  const words = (readers.length + 31) >>> 5
+  const cuts = Int32Array.from(new Set([0, UNITS, ...readers.flatMap((reader) => reader.ranges)])).sort()
+  const spans = cuts.length - 1
+  const index = (value: number) => {
+    let low = 0
+    let high = spans
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (cuts[middle]! < value) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+  // Each range sets its set's bit at its first span and clears it after its last; the signatures are then the running
+  // sums (as exclusive or) from the first span on.
+  const raw = new Int32Array((spans + 1) * words)
+  readers.forEach((reader, set) => {
+    for (let at = 0; at < reader.ranges.length; at += 2) {
+      raw[index(reader.ranges[at]!) * words + (set >>> 5)]! ^= 1 << (set & 31)
+      raw[index(reader.ranges[at + 1]!) * words + (set >>> 5)]! ^= 1 << (set & 31)
+    }
+  })
+  for (let span = 1; span < spans; span++)
+    for (let word = 0; word < words; word++) raw[span * words + word]! ^= raw[(span - 1) * words + word]!
+  for (let span = 0; span < spans; span++) spanOf.fill(span, cuts[span]!, cuts[span + 1]!)
+  const found = signatures(words)
+  const spanClass = Int32Array.from({ length: spans }, (_, span) => found.id(raw, span * words))
+  // The fold groups whose members are in different spans.
+  const table = folds()
+  const union = new Int32Array(words)
+  const apart: number[] = []
+  for (let group = 0; group + 1 < table.start.length; group++) {
+    const first = spanOf[table.members[table.start[group]!]!]!
+    let mixed = false
+    for (let at = table.start[group]! + 1; at < table.start[group + 1]!; at++)
+      if (spanOf[table.members[at]!] !== first) mixed = true
+    if (!mixed) continue
+    union.fill(0)
+    for (let at = table.start[group]!; at < table.start[group + 1]!; at++)
+      for (let word = 0; word < words; word++) union[word]! |= raw[spanOf[table.members[at]!]! * words + word]!
+    const id = found.id(union, 0)
+    for (let at = table.start[group]!; at < table.start[group + 1]!; at++) apart.push(table.members[at]!, id)
+  }
+  // The spans of the alphabet: each span of the cuts, with the members of a mixed group cut out of it as code units of
+  // their own; spans of one class side by side are one.
+  const order = Array.from({ length: apart.length >> 1 }, (_, at) => at).toSorted(
+    (a, b) => apart[a * 2]! - apart[b * 2]!,
+  )
+  const starts: number[] = []
+  const ids: number[] = []
+  const put = (from: number, id: number) => {
+    if (ids.length > 0 && ids[ids.length - 1] === id) return
+    starts.push(from)
+    ids.push(id)
+  }
+  const next = { at: 0 }
+  for (let span = 0; span < spans; span++) {
+    let from = cuts[span]!
+    while (next.at < order.length && apart[order[next.at]! * 2]! < cuts[span + 1]!) {
+      const code = apart[order[next.at]! * 2]!
+      if (code > from) put(from, spanClass[span]!)
+      put(code, apart[order[next.at]! * 2 + 1]!)
+      from = code + 1
+      next.at++
+    }
+    if (from < cuts[span + 1]!) put(from, spanClass[span]!)
+  }
+  const alphabet = {
+    count: found.count(),
+    low: new Int32Array(128),
+    starts: Int32Array.from(starts),
+    ids: Int32Array.from(ids),
+  }
+  for (let code = 0; code < 128; code++) alphabet.low[code] = search(alphabet, code)
+  return { alphabet, signatures: found.all(), words }
+}
+
+// The class of each signature met, by a hash of its words.
+function signatures(words: number) {
+  const buckets = new Map<number, number[]>()
+  const all: number[] = []
+  return {
+    id: (source: Int32Array, from: number) => {
+      let hash = 0
+      for (let word = 0; word < words; word++) hash = Math.imul(hash ^ source[from + word]!, 0x9e3779b1) | 0
+      const bucket = buckets.get(hash)
+      const known = bucket?.find((id) => {
+        for (let word = 0; word < words; word++) if (all[id * words + word] !== source[from + word]) return false
+        return true
+      })
+      if (known !== undefined) return known
+      const id = all.length / words
+      for (let word = 0; word < words; word++) all.push(source[from + word]!)
+      if (bucket === undefined) buckets.set(hash, [id])
+      else bucket.push(id)
+      return id
+    },
+    count: () => all.length / words,
+    all: () => Int32Array.from(all),
+  }
+}
+
+/** The class of a code unit in a pattern's alphabet. */
+function classOf(alphabet: Alphabet, code: number) {
+  return code < 128 ? alphabet.low[code]! : search(alphabet, code)
+}
+
+function search(alphabet: Alphabet, code: number) {
+  let low = 0
+  let high = alphabet.starts.length - 1
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (alphabet.starts[middle]! <= code) low = middle
+    else high = middle - 1
+  }
+  return alphabet.ids[low]!
+}
+
+// --- The table of a pattern ---
+//
+// For each run and class, the bits of the run's characters that read the class. A set that reads more than half the code
+// units (`.`, `[^/]`, `\S`) is listed by the classes it does not read, any other by those it reads, and each run keeps
+// the bits of its sets of the first kind as its `rest`: so a row holds only the classes some set of the run sets apart,
+// and a path pattern's table holds about one entry per character. A table of more than `limit` entries is not built.
+
+/** The most entries a pattern's table may hold; a pattern that needs more is over the budget (`Pattern.over`). */
+export const ENTRIES = 4_096
+
+function tableOf(
+  readers: ReadonlyArray<Reader>,
+  classes: Classes,
+  groups: ReturnType<typeof groupsOf>,
+  runs: number,
+  limit: number,
+): Table | undefined {
+  const words = classes.words
+  const wide = readers.map((reader) => {
+    const count = reader.ranges.reduce((sum, value, index) => sum + (index % 2 === 0 ? -value : value), 0)
+    return (reader.invert ? UNITS - count : count) > UNITS / 2
+  })
+  // A set's bit in a signature says that one of the set's code units folds like the class; the set reads the class when
+  // that differs from `invert`, and lists it when that differs from `wide`.
+  const flip = new Int32Array(words)
+  readers.forEach((reader, set) => {
+    if (reader.invert !== wide[set]) flip[set >>> 5]! |= 1 << (set & 31)
+  })
+  const runOf = new Int32Array(groups.set.length)
+  for (let run = 0; run < runs; run++) runOf.fill(run, groups.start[run]!, groups.start[run + 1]!)
+  const bySet = Map.groupBy(
+    groups.set.map((set, group) => ({ set, group })),
+    (item) => item.set,
+  )
+  const rest = new Int32Array(runs)
+  groups.set.forEach((set, group) => {
+    if (wide[set]) rest[runOf[group]!]! |= groups.mask[group]!
+  })
+  const entries = { run: [] as number[], id: [] as number[], read: [] as number[], unread: [] as number[] }
+  const last = new Int32Array(runs).fill(-1)
+  const slot = new Int32Array(runs)
+  for (let id = 0; id < classes.alphabet.count; id++)
+    for (let word = 0; word < words; word++) {
+      let listed = classes.signatures[id * words + word]! ^ flip[word]!
+      while (listed !== 0) {
+        const set = word * 32 + 31 - Math.clz32(listed & -listed)
+        listed &= listed - 1
+        for (const item of bySet.get(set) ?? []) {
+          const run = runOf[item.group]!
+          if (last[run] !== id) {
+            if (entries.run.length >= limit) return undefined
+            last[run] = id
+            slot[run] = entries.run.length
+            entries.run.push(run)
+            entries.id.push(id)
+            entries.read.push(0)
+            entries.unread.push(0)
+          }
+          if (wide[set]) entries.unread[slot[run]!]! |= groups.mask[item.group]!
+          else entries.read[slot[run]!]! |= groups.mask[item.group]!
+        }
+      }
+    }
+  // The entries by run, each run's in the order of their classes.
+  const rowStart = new Int32Array(runs + 1)
+  entries.run.forEach((run) => rowStart[run + 1]!++)
+  for (let run = 0; run < runs; run++) rowStart[run + 1] = rowStart[run + 1]! + rowStart[run]!
+  const at = rowStart.slice(0, runs)
+  const rowClass = new Int32Array(entries.run.length)
+  const rowBits = new Int32Array(entries.run.length)
+  entries.run.forEach((run, entry) => {
+    rowClass[at[run]!] = entries.id[entry]!
+    rowBits[at[run]!++] = entries.read[entry]! | (rest[run]! & ~entries.unread[entry]!)
+  })
+  return { rest, rowStart, rowClass, rowBits }
+}
+
+function later(readers: ReadonlyArray<Reader>, classes: Classes, groups: ReturnType<typeof groupsOf>, runs: number) {
+  return () => tableOf(readers, classes, groups, runs, Number.POSITIVE_INFINITY)!
+}
+
+// The bits of `run` that read class `id`.
+function bitsOf(table: Table, run: number, id: number) {
+  let low = table.rowStart[run]!
+  let high = table.rowStart[run + 1]!
+  while (low < high) {
+    const middle = (low + high) >> 1
+    const known = table.rowClass[middle]!
+    if (known === id) return table.rowBits[middle]!
+    if (known < id) low = middle + 1
+    else high = middle
+  }
+  return table.rest[run]!
 }
 
 // --- Which places a later loop can stand in for ---
@@ -785,8 +1201,8 @@ function restsOf(node: Node, kind: Kind): Transfer[] | undefined {
 function transfer(node: Node, kind: Kind): Transfer {
   if (node.kind === "start") return SAME
   if (node.kind === "char") {
-    // A class reads `/` when the engine says so, and anything else unless it is the `/` itself.
-    const slash = matches(testerOf(node.source), 47, "/")
+    // A class reads `/` when its set holds it, and anything else unless it is the `/` itself.
+    const slash = reads(readerOf(node.source), 47)
     const other = node.source !== "\\/" && node.source !== "/"
     return other ? (slash ? symbols[kind].any : symbols[kind].other) : slash ? symbols[kind].slash : NONE
   }
@@ -809,12 +1225,37 @@ function transfer(node: Node, kind: Kind): Transfer {
 export const work = () => room.work
 
 /**
- * How many times since it started the machine has looked up in a tester's answers whether a character of an expression
- * reads a character of a subject (`testers`; a tester asked again about the character it was last asked about outside
- * ASCII answers without a look-up), and how many of those it asked the engine (`engine`).
- * `test/permission/rules-deadline.test.ts` bounds both per character of subjects outside ASCII (class 7).
+ * The units every pattern's kept states hold together: a state counts two and two per run live in it, a way from one
+ * state to the next by a class two. Past `HELD` every pattern lets its states go, so what checks keep stays bounded
+ * however many patterns and subjects they meet (class 7). `test/permission/rules-deadline.test.ts` bounds it.
  */
-export const asked = () => ({ testers: room.testers, engine: room.engine })
+export const cached = () => held.units
+
+/** The most units the kept states of every pattern hold together (`cached`). */
+export const HELD = 65_536
+
+// The units kept, and the caches that keep them.
+const held = { units: 0, caches: [] as Cache[] }
+
+function hold(cache: Cache, units: number) {
+  if (held.units + units > HELD) {
+    held.caches.forEach((each) => {
+      each.states = new Map()
+      each.kept = 0
+      each.units = 0
+      each.held = false
+      each.first = undefined
+    })
+    held.caches = []
+    held.units = 0
+  }
+  if (!cache.held) {
+    cache.held = true
+    held.caches.push(cache)
+  }
+  cache.units += units
+  held.units += units
+}
 
 /**
  * For each folder above `subject` (`a/`, `a/b/`, …) and then for `subject` itself, whether `pattern` matches it, as the
@@ -829,7 +1270,10 @@ export function hits(pattern: Pattern, subject: string) {
   for (let at = subject.indexOf("/"); at !== -1; at = subject.indexOf("/", at + 1)) ends.push(at + 1)
   ends.push(subject.length)
   // A pattern that needs more characters, or more `/`, than the subject has matches none of it.
-  if (subject.length >= pattern.min && ends.length > pattern.slashes) walk(pattern.program, subject, free, bound)
+  if (subject.length >= pattern.min && ends.length > pattern.slashes) {
+    pattern.program.table ??= pattern.program.later!()
+    walk(pattern.program, subject, free, bound)
+  }
   // With no end, a match anywhere in the text tested is one.
   const firstFree = free.indexOf(1)
   const firstBound = bound.indexOf(1)
@@ -851,42 +1295,53 @@ function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8A
     if (state.free) free[at] = 1
     if (state.bound) bound[at] = 1
     if (at === subject.length || (state.runs.length === 0 && !program.restarts)) return
-    const code = subject.charCodeAt(at)
-    const known = state.next?.get(code)
+    const id = classOf(program.alphabet, subject.charCodeAt(at))
+    const known = state.next?.get(id)
     if (known !== undefined) {
       state = known
       continue
     }
     if (fresh++ === FRESH) return loose(program, subject, at, state, free, bound)
-    const next = keep(program, step(program, state.runs, state.bits, state.runs.length, subject[at]!, code))
+    const next = keep(program, step(program, state.runs, state.bits, state.runs.length, id))
     state.next ??= new Map()
-    state.next.set(code, next)
+    state.next.set(id, next)
+    hold(program.cache, 2)
     state = next
   }
 }
 
 // Reads the subject on from character `from` with the places of `state`, keeping no state.
 function loose(program: Program, subject: string, from: number, state: State, free: Uint8Array, bound: Uint8Array) {
-  // Two lists, each with room for every run, read from and written to in turn.
-  const size = program.runStart.length
-  let runs = new Int32Array(size)
-  let bits = new Int32Array(size)
+  // The list read from, with room for every run; `step` writes the next one in `room`, which is copied back.
+  const runs = new Int32Array(program.runStart.length)
+  const bits = new Int32Array(program.runStart.length)
   runs.set(state.runs)
   bits.set(state.bits)
-  let spare = { runs: new Int32Array(size), bits: new Int32Array(size) }
   let length = state.runs.length
+  // A class whose character left the list as it was, and whether a choice ended there: another character of that class
+  // leaves it so again (a long name of one class after places that all read it, such as a run of classes after a `*`).
+  const steady = { id: -1, free: false, bound: false }
   for (let at = from; at < subject.length && (length > 0 || program.restarts); at++) {
-    length = step(program, runs, bits, length, subject[at]!, subject.charCodeAt(at))
+    const id = classOf(program.alphabet, subject.charCodeAt(at))
+    if (id === steady.id) {
+      if (steady.free) free[at + 1] = 1
+      if (steady.bound) bound[at + 1] = 1
+      continue
+    }
+    const before = length
+    length = step(program, runs, bits, length, id)
     if (room.free) free[at + 1] = 1
     if (room.bound) bound[at + 1] = 1
+    let same = length === before
     for (let index = 0; index < length; index++) {
-      spare.runs[index] = room.list[index]!
-      spare.bits[index] = room.bits[room.list[index]!]!
+      const run = room.list[index]!
+      if (runs[index] !== run || bits[index] !== room.bits[run]) same = false
+      runs[index] = run
+      bits[index] = room.bits[run]!
     }
-    const used = { runs, bits }
-    runs = spare.runs
-    bits = spare.bits
-    spare = used
+    steady.id = same ? id : -1
+    steady.free = room.free
+    steady.bound = room.bound
   }
 }
 
@@ -905,8 +1360,6 @@ const room = {
   live: new Int32Array(0),
   stamp: 0,
   work: 0,
-  testers: 0,
-  engine: 0,
   free: false,
   bound: false,
 }
@@ -942,24 +1395,34 @@ function start(program: Program) {
   return state
 }
 
-// The places after the live `runs` (with their `bits`, the first `length` of them) read `char`, in `room.list`: each
-// place that reads it goes on, and a match may start again, as `RegExp.test` tries each character. Gives the list's
-// length.
-function step(program: Program, runs: ArrayLike<number>, bits: ArrayLike<number>, length: number, char: string, code: number) {
+// The places after the live `runs` (with their `bits`, the first `length` of them) read a character of class `id`, in
+// `room.list`: each place that reads it goes on, and a match may start again, as `RegExp.test` tries each character.
+// Gives the list's length.
+function step(program: Program, runs: ArrayLike<number>, bits: ArrayLike<number>, length: number, id: number) {
+  const table = program.table!
   const stamp = fit(program)
   let count = 0
   for (let index = 0; index < length; index++) {
     const run = runs[index]!
     const live = bits[index]!
-    const read = live & reads(program, run, live, code, char)
+    const read = live & bitsOf(table, run, id)
     if (read === 0) continue
     const size = program.runLength[run]!
     // A place at the end of its run goes on past it; the others go on to the next character of the run.
-    if ((read & (1 << (size - 1))) !== 0) count = add(program, count, program.runStart[run]! + size, false, stamp)
+    if ((read & (1 << (size - 1))) !== 0)
+      count =
+        program.next[run]! === -1
+          ? add(program, count, program.runStart[run]! + size, false, stamp)
+          : join(count, program.next[run]!, 1, stamp)
     const on = (read << 1) & ((1 << size) - 1)
     if (on !== 0) count = join(count, run, on, stamp)
   }
-  const reached = drop(program, add(program, count, 0, false, stamp), stamp)
+  const restart = (program.restart ??= restartOf(program))
+  for (let index = 0; index < restart.runs.length; index++)
+    count = join(count, restart.runs[index]!, restart.bits[index]!, stamp)
+  if (restart.free) room.free = true
+  if (restart.bound) room.bound = true
+  const reached = drop(program, count, stamp)
   room.work += length + reached
   return reached
 }
@@ -991,6 +1454,26 @@ function add(program: Program, length: number, first: number, atStart: boolean, 
     else room.free = true
   }
   return count
+}
+
+// What `add` adds from the expression's start at a character after the first, where a `^` lets nothing through.
+function restartOf(program: Program): Restart {
+  const seen = new Uint8Array(program.code.length)
+  const stack = [0]
+  const runs: number[] = []
+  const flags = { free: false, bound: false }
+  while (stack.length > 0) {
+    const pc = stack.pop()!
+    if (seen[pc] === 1) continue
+    seen[pc] = 1
+    const op = program.code[pc]
+    if (op === CHAR) runs.push(program.run[pc]!)
+    if (op === SPLIT) stack.push(program.y[pc]!, program.x[pc]!)
+    if (op === JUMP) stack.push(program.x[pc]!)
+    if (op === DONE && program.x[pc] === 1) flags.bound = true
+    if (op === DONE && program.x[pc] !== 1) flags.free = true
+  }
+  return { runs: Int32Array.from(runs), bits: Int32Array.from(runs, () => 1), ...flags }
 }
 
 // Adds the bits `on` of `run` to the list, the run itself if it is not in the list yet; gives the list's new length.
@@ -1034,6 +1517,8 @@ function keep(program: Program, count: number) {
     cache.states = new Map()
     cache.kept = 0
     cache.first = undefined
+    held.units -= cache.units
+    cache.units = 0
   }
   const runs: number[] = []
   const bits: number[] = []
@@ -1042,71 +1527,13 @@ function keep(program: Program, count: number) {
     bits.push(room.bits[room.list[index]!]!)
   }
   const state: State = { runs, bits, free, bound, next: undefined }
+  hold(cache, 2 + 2 * count)
   const bucket = cache.states.get(hash)
   if (bucket === undefined) cache.states.set(hash, [state])
   else bucket.push(state)
   cache.kept++
   return state
 }
-
-// Of the bits of `run`, at least those `live`, the ones whose character reads `char`. For an ASCII character a run asks
-// all its testers, and a run of more than `SHORT` characters keeps the answer by code. A character outside ASCII may be
-// one of 200 different ones in a subject, so a run asks only the testers of its live bits, and a run of more than
-// `SHORT` testers keeps what it was told by run and code (`Other`), asking again only for bits that were not live before.
-function reads(program: Program, run: number, live: number, charCode: number, char: string) {
-  if (charCode >= 128)
-    return program.groupStart[run + 1]! - program.groupStart[run]! > SHORT
-      ? outside(program, run, live, charCode, char)
-      : answers(program, run, live, charCode, char)
-  const size = program.runLength[run]!
-  const known = size > SHORT ? program.reads[run] : undefined
-  if (known !== undefined && known[charCode] !== -1) return known[charCode]!
-  const read = answers(program, run, -1, charCode, char)
-  if (size > SHORT) (program.reads[run] ??= new Int32Array(128).fill(-1))[charCode] = read
-  return read
-}
-
-function outside(program: Program, run: number, live: number, charCode: number, char: string) {
-  const other = program.other
-  const slot = other.slots.get(run * 65_536 + charCode) ?? place(other, run * 65_536 + charCode)
-  const need = live & ~other.known[slot]!
-  if (need === 0) return other.bits[slot]!
-  other.bits[slot] = other.bits[slot]! | answers(program, run, need, charCode, char)
-  other.known[slot] = other.known[slot]! | need
-  return other.bits[slot]!
-}
-
-// A new place in `other` for `key`, nothing asked yet; when it is full, all its places go first.
-function place(other: Other, key: number) {
-  if (other.slots.size >= OTHER) other.slots.clear()
-  const slot = other.slots.size
-  if (slot === other.known.length) {
-    // `OTHER` is 16 times a power of two, so the table grows to it and no further.
-    const size = Math.max(16, slot * 2)
-    const known = new Int32Array(size)
-    const bits = new Int32Array(size)
-    known.set(other.known)
-    bits.set(other.bits)
-    other.known = known
-    other.bits = bits
-  }
-  other.known[slot] = 0
-  other.bits[slot] = 0
-  other.slots.set(key, slot)
-  return slot
-}
-
-// The bits of `run` whose tester reads `char`, of the testers that are the tester of a bit in `need`.
-function answers(program: Program, run: number, need: number, charCode: number, char: string) {
-  let read = 0
-  for (let group = program.groupStart[run]!; group < program.groupStart[run + 1]!; group++) {
-    const mask = program.groupMask[group]!
-    if ((mask & need) !== 0 && matches(program.testers[program.groupTester[group]!]!, charCode, char)) read |= mask
-  }
-  return read
-}
-
-const SHORT = 8
 
 // Leaves out of the list each place that a live loop stands in for (`Loop`), and gives the list's new length.
 function drop(program: Program, count: number, stamp: number) {

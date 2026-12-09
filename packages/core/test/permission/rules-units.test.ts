@@ -53,7 +53,9 @@ describe("PathRules.matches", () => {
   // compiled again by its second check: every rule still has the compiled form it got in the first. Mutation: keep the
   // compiled forms in a table by pattern that empties when it holds 4,096 (round 3); the first rules then get new ones.
   test("a list of 5,000 distinct patterns is compiled by its first check and not again by its second", () => {
-    const rules = Array.from({ length: 5_000 }, (_, index) => native("Read", `once/d${index}/**/*.txt`, "deny", session))
+    const rules = Array.from({ length: 5_000 }, (_, index) =>
+      native("Read", `once/d${index}/**/*.txt`, "deny", session),
+    )
     const subject = path.join(folders.directory, "once", "x.md")
     expect(PermissionMatch.last("Read", [subject], rules, folders)).toBeUndefined()
     const first = rules.map((rule) => PathRules.compile(rule))
@@ -105,7 +107,11 @@ describe("PathRules.matches", () => {
   // key that work by the rule's source and scope alone; the second document's rule then reads the first one's folder.
   test("two documents of one scope in a list each anchor their own /x rules", () => {
     const rule = (holder: string) =>
-      native("Read", "/a.txt", "deny", { source: "config", scope: "project", document: at(holder, ".orbit", "orbit.json") })
+      native("Read", "/a.txt", "deny", {
+        source: "config",
+        scope: "project",
+        document: at(holder, ".orbit", "orbit.json"),
+      })
     const check = PathRules.list([rule("one"), rule("two")], folders)
     expect([check(0, at("two", "a.txt")), check(1, at("two", "a.txt"))]).toEqual([false, true])
   })
@@ -387,7 +393,10 @@ describe("Gitignore: a choice of the whole expression", () => {
     const pattern = Gitignore.compile("x\\\\|y")!
     expect(
       Object.fromEntries(
-        ["x\\b", "x\\", "zx\\", "z/x\\b", "y", "ay", "yb"].map((subject) => [subject, Gitignore.hits(pattern, subject)]),
+        ["x\\b", "x\\", "zx\\", "z/x\\b", "y", "ay", "yb"].map((subject) => [
+          subject,
+          Gitignore.hits(pattern, subject),
+        ]),
       ),
     ).toEqual({
       "x\\b": [true],
@@ -400,13 +409,30 @@ describe("Gitignore: a choice of the whole expression", () => {
     })
   })
 
+  // For `x\|` the library writes `(?:^|\/)x\\|(?=$|\/$)`: its last choice is empty, so it ends at every end of a part and
+  // the pattern matches every path and each folder above it. A match that starts again after the first character reaches
+  // that end without reading one (`restartOf`). Mutation: let such a start reach no end with the end (`restartOf`
+  // without its `bound`); `b` and `ab/c` then miss.
+  test("an empty last choice ends at every end of a part", () => {
+    const pattern = Gitignore.compile("x\\\\|")!
+    expect(
+      Object.fromEntries(["b", "ab/c", "a/b/"].map((subject) => [subject, Gitignore.hits(pattern, subject)])),
+    ).toEqual({
+      b: [true],
+      "ab/c": [true, true],
+      "a/b/": [true, true, true],
+    })
+  })
+
   // For `\\(xy\\)` the library writes `(?:^|\/)\\(xy\\)(?=$|\/$)`: the name `\` and a group of `xy\`, which the engine
   // runs as `\xy\`. Mutations: read a group only after `(?:` (the pattern then matches nothing); skip three characters
   // for any `(` (the group then loses `xy`).
   test("a group after an escaped backslash groups as the library's own", () => {
     const pattern = Gitignore.compile("\\\\(xy\\\\)")!
     expect(
-      Object.fromEntries(["\\xy\\", "a/\\xy\\", "\\\\", "xy"].map((subject) => [subject, Gitignore.hits(pattern, subject)])),
+      Object.fromEntries(
+        ["\\xy\\", "a/\\xy\\", "\\\\", "xy"].map((subject) => [subject, Gitignore.hits(pattern, subject)]),
+      ),
     ).toEqual({ "\\xy\\": [true], "a/\\xy\\": [false, true], "\\\\": [false], xy: [false] })
   })
 })
@@ -487,6 +513,134 @@ describe("Gitignore: ranges, refused escapes, loops of a name, and reading on wi
   })
 })
 
+// Review round 7 (class 7): what each set of an expression reads is worked out once, when the pattern is compiled, and a
+// check never asks the engine. So each kind of set is compared here with the engine itself (the library's flag, `i`,
+// without `u`), over every code unit: each escape outside a class and inside one, the forms of `\c`, `\x`, `\u` and
+// octal escapes, ranges with a class escape at an end, negation, `.`, and single characters whose case folds apart from
+// their look. The engine folds case from tables of its own, which are not always those of `toUpperCase` (on this
+// runtime U+019B and U+A7DC fold together for `toUpperCase` only), so each group of code units that fold together is
+// compared with what the engine reads for each member, and 32 sets of all code units with one bit set or clear show that
+// no two code units outside a group fold together. Mutations: read `\c` before a digit as a backslash (`classAtom`); read
+// octal escapes of up to three digits whatever the first (`[\400]`); fold by `toUpperCase` as the specification writes
+// it (the groups row then finds U+019B); each fails a row here.
+describe("Gitignore: each set reads what the engine reads (review round 7)", () => {
+  const all = Array.from({ length: 65_536 }, (_, code) => String.fromCharCode(code)).join("")
+  const engine = (source: string) => {
+    const read = new Uint8Array(65_536)
+    for (const match of all.matchAll(new RegExp(`(?:${source})`, "gi"))) read[match.index] = 1
+    return read
+  }
+  const differs = (source: string) => {
+    const read = engine(source)
+    const reader = Gitignore.readerOf(source)
+    return Array.from({ length: 65_536 }, (_, code) => code).some(
+      (code) => Gitignore.reads(reader, code) !== (read[code] === 1),
+    )
+  }
+  const hex = (code: number) => `\\u${code.toString(16).padStart(4, "0")}`
+
+  test("each escape, class, range and character reads what the engine reads", () => {
+    const printable = Array.from({ length: 94 }, (_, k) => String.fromCharCode(0x21 + k))
+    const sources = [
+      ...printable.filter((char) => !"bBcxuk0123456789".includes(char)).map((char) => `\\${char}`),
+      ...printable.map((char) => `[\\${char}]`),
+      ...[
+        "[\\c_]",
+        "[\\c1]",
+        "[\\cA]",
+        "[\\cz]",
+        "[\\c]",
+        "[\\c-]",
+        "[\\c-z]",
+        "[\\x4]",
+        "[\\x41]",
+        "[\\xg1]",
+        "[\\u004]",
+      ],
+      ...[
+        "[\\u0041]",
+        "[\\uD83D]",
+        "[\\01]",
+        "[\\1]",
+        "[\\12]",
+        "[\\123]",
+        "[\\400]",
+        "[\\08]",
+        "[\\8]",
+        "[\\0]",
+        "[\\777]",
+      ],
+      ...[
+        "[\\d-z]",
+        "[a-\\d]",
+        "[\\w-\\s]",
+        "[\\k]",
+        "[\\-]",
+        "[\\B]",
+        "[^]",
+        "[]",
+        "[^a-z]",
+        "[a-z]",
+        "[--a]",
+        "[a-]",
+      ],
+      ...["[a-c-e]", "[^\\/]", "[^/]", ".", "a", "K", "é", "İ", "ı", "ß", "ſ", "ǅ", "K", "µ", "Σ", "ς", "σ", "\ud83d"],
+      ...[
+        "[İ-ı]",
+        "[À-ÿ]",
+        "[一-鿿]",
+        "[\\u0100-\\u017f]",
+        "[\\s\\S]",
+        "[\\W]",
+        "[^\\W]",
+        "[^\\D]",
+        "\\S",
+        "\\W",
+        "\\D",
+      ],
+      ...["[ǅ]", "[ǆ]", "[\\u1e9e]", "[\\u0345]", "[^\\u0130-\\u0131k]", "́", "[\\u0300-\\u036f]", "[\\ud800-\\udbff]"],
+    ]
+    expect({ sources: sources.length, differ: sources.filter(differs) }).toEqual({ sources: 243, differ: [] })
+  })
+
+  test("each group of code units that fold together is what the engine reads for each of its members", () => {
+    const seen = new Uint8Array(65_536)
+    const groups = Array.from({ length: 65_536 }, (_, code) => code).flatMap((code) => {
+      if (seen[code] === 1) return []
+      const group = Gitignore.folded(code)
+      group.forEach((member) => (seen[member] = 1))
+      return group.length > 1 ? [group] : []
+    })
+    const wrong = groups.filter((group) => {
+      const read = engine(`[${group.map(hex).join("")}]`)
+      if (read.reduce((sum, value) => sum + value, 0) !== group.length || group.some((member) => read[member] !== 1))
+        return true
+      return group.some((member) =>
+        group.some((other) => !new RegExp(`^${hex(member)}$`, "i").test(String.fromCharCode(other))),
+      )
+    })
+    expect({ many: groups.length > 1_000, wrong }).toEqual({ many: true, wrong: [] })
+  })
+
+  test("no two code units outside a group fold together", () => {
+    const sets = Array.from({ length: 32 }, (_, k) => {
+      const bit = k >> 1
+      const ranges: string[] = []
+      for (let code = 0; code < 65_536; ) {
+        if (((code >> bit) & 1) !== (k & 1)) {
+          code++
+          continue
+        }
+        const from = code
+        while (code < 65_536 && ((code >> bit) & 1) === (k & 1)) code++
+        ranges.push(`${hex(from)}-${hex(code - 1)}`)
+      }
+      return `[${ranges.join("")}]`
+    })
+    expect(sets.filter(differs).map((source) => source.slice(0, 40))).toEqual([])
+  })
+})
+
 describe("PathRules.lint", () => {
   // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks; read a
   // drive without the separator after its colon (`c:x` is a name, not a drive path).
@@ -515,10 +669,22 @@ describe("PathRules.lint", () => {
   // its `**`, and `a\*b` and `a/\*b` are dropped. Mutations: test each `*` on its own (the rule of round 1; every kept row
   // with a second `*` then reports); drop one of the six places (the row kept only by it reports); read `\*` as a name
   // (round 3: `a\**b` is then dropped and `a\*b`, `a/\*b` kept).
-  const kept = ["docs/*draft*v2", "**/a*b", "src/*foo*", "*a*b", "a*b*", "a*b**c", "a*b/*c", "a*b*.md", "a\\**b", "x(*)y"]
+  const kept = [
+    "docs/*draft*v2",
+    "**/a*b",
+    "src/*foo*",
+    "*a*b",
+    "a*b*",
+    "a*b**c",
+    "a*b/*c",
+    "a*b*.md",
+    "a\\**b",
+    "x(*)y",
+  ]
   const dropped = ["a*b", "x*y/z", "a*b*c", "a/b*c*d", "a\\*b", "a/\\*b", "a\\*b\\*c"]
   test("keeps a pattern with one * in a place a path pattern takes, and drops one with none", () => {
-    const kinds = (pattern: string) => PathRules.lint(native("Read", pattern, "deny", session)).map((problem) => problem.kind)
+    const kinds = (pattern: string) =>
+      PathRules.lint(native("Read", pattern, "deny", session)).map((problem) => problem.kind)
     expect({
       kept: Object.fromEntries(kept.map((pattern) => [pattern, kinds(pattern)])),
       dropped: Object.fromEntries(dropped.map((pattern) => [pattern, kinds(pattern)])),
@@ -618,24 +784,28 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
     })
   const rows: ReadonlyArray<readonly [string, Permission.Ruleset, ReadonlyArray<string>, string?]> = [
     ["allow: not applied", [over("allow")], ["none", "none"]],
-    ["allow: an ask before it still asks", [native("Read", "src/**", "ask", session), over("allow")], [
-      "ask src/**",
-      "none",
-    ]],
+    [
+      "allow: an ask before it still asks",
+      [native("Read", "src/**", "ask", session), over("allow")],
+      ["ask src/**", "none"],
+    ],
     ["deny: asks for every path of its tool", [over("deny")], [`ask ${choice}`, `ask ${choice}`]],
     ["an ask: asks for every path of its tool", [over("ask")], [`ask ${choice}`, `ask ${choice}`]],
-    ["deny: a deny before it still denies", [native("Read", "src/**", "deny", session), over("deny")], [
-      "deny src/**",
-      `ask ${choice}`,
-    ]],
-    ["deny: an allow before it asks", [native("Read", "src/**", "allow", session), over("deny")], [
-      `ask ${choice}`,
-      `ask ${choice}`,
-    ]],
-    ["deny: a rule after it decides", [over("deny"), native("Read", "src/**", "allow", session)], [
-      "allow src/**",
-      `ask ${choice}`,
-    ]],
+    [
+      "deny: a deny before it still denies",
+      [native("Read", "src/**", "deny", session), over("deny")],
+      ["deny src/**", `ask ${choice}`],
+    ],
+    [
+      "deny: an allow before it asks",
+      [native("Read", "src/**", "allow", session), over("deny")],
+      [`ask ${choice}`, `ask ${choice}`],
+    ],
+    [
+      "deny: a rule after it decides",
+      [over("deny"), native("Read", "src/**", "allow", session)],
+      ["allow src/**", `ask ${choice}`],
+    ],
     [
       "deny: two over the budget ask as the later one",
       [over("deny"), native("Read", "x\\\\(a\\\\|b\\\\)", "deny", session)],
@@ -646,14 +816,16 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
       [native("Read", "src/**", "deny", session), over("deny"), over("ask")],
       ["deny src/**", `ask ${choice}`],
     ],
-    ["! allow: takes back every path of the allows before it", [
-      native("Read", "src/**", "allow", session),
-      native("Read", `!${choice}`, "allow", session),
-    ], ["none", "none"]],
-    ["! deny: takes nothing back", [native("Read", "src/**", "deny", session), native("Read", `!${choice}`, "deny", session)], [
-      "deny src/**",
-      "none",
-    ]],
+    [
+      "! allow: takes back every path of the allows before it",
+      [native("Read", "src/**", "allow", session), native("Read", `!${choice}`, "allow", session)],
+      ["none", "none"],
+    ],
+    [
+      "! deny: takes nothing back",
+      [native("Read", "src/**", "deny", session), native("Read", `!${choice}`, "deny", session)],
+      ["deny src/**", "none"],
+    ],
     ["Edit: not a Read's rule", [over("deny", "Edit")], ["none", "none"]],
     ["Edit: asks for every path of an Edit", [over("deny", "Edit")], [`ask ${choice}`, `ask ${choice}`], "Edit"],
     ["legacy: the same text is a wildcard", [{ action: "Read", resource: choice, effect: "deny" }], ["none", "none"]],
@@ -672,7 +844,9 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
     expect({
       verdict: PermissionMatch.verdict("Read", [other], [], [[deny], [native("Read", "**", "allow", session)]], folders)
         ?.effect,
-      same: PermissionMatch.last("Read", [subject], [deny], folders) === PermissionMatch.last("Read", [other], [deny], folders),
+      same:
+        PermissionMatch.last("Read", [subject], [deny], folders) ===
+        PermissionMatch.last("Read", [other], [deny], folders),
       itself: PermissionMatch.last("Read", [subject], [ask], folders) === ask,
     }).toEqual({ verdict: "ask", same: true, itself: true })
   })

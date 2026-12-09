@@ -227,8 +227,10 @@ describe("Gitignore means what the library means", () => {
     const tokens = ["*", "**/", "/**/", "a", "b", "?", ".", "/", "a*", "*a", "[ab]", "a/", "*.", "**"]
     const segments = ["a", "b", "ab", "ba", "a.b", ".a", "aa", "aba", "b.a"]
     const lists = Array.from({ length: 400 }, () =>
-      Array.from({ length: 1 + random(3) }, () =>
-        `${random(5) === 0 ? "!" : ""}${Array.from({ length: 1 + random(14) }, () => tokens[random(tokens.length)]).join("")}`,
+      Array.from(
+        { length: 1 + random(3) },
+        () =>
+          `${random(5) === 0 ? "!" : ""}${Array.from({ length: 1 + random(14) }, () => tokens[random(tokens.length)]).join("")}`,
       ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
     ).filter((patterns) => patterns.length > 0)
     const found = lists.flatMap((patterns) => {
@@ -261,8 +263,10 @@ describe("Gitignore means what the library means", () => {
     const tokens = ["*", "**/", "/**/", "a", "b", "?", "a*", "*a", "[ab]", "a/", "**/a/", "*/", "b/"]
     const segments = ["a", "b", "ab", "ba", "aa", "aba", "bab", "aab"]
     const lists = Array.from({ length: 300 }, () =>
-      Array.from({ length: 1 + random(2) }, () =>
-        `${random(6) === 0 ? "!" : ""}${Array.from({ length: 2 + random(12) }, () => tokens[random(tokens.length)]).join("")}`,
+      Array.from(
+        { length: 1 + random(2) },
+        () =>
+          `${random(6) === 0 ? "!" : ""}${Array.from({ length: 2 + random(12) }, () => tokens[random(tokens.length)]).join("")}`,
       ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
     ).filter((patterns) => patterns.length > 0)
     const found = lists.flatMap((patterns) => {
@@ -280,14 +284,15 @@ describe("Gitignore means what the library means", () => {
     expect(found.slice(0, 3)).toEqual([])
   })
 
-  // Review round 6 (class 7): for a character outside ASCII a run asks only the testers of its live bits, each tester
-  // once, and a run of more than 8 testers keeps what it was told by run and code, asking again only for bits that were
-  // not live before. Long patterns of Latin-1, Latin Extended and CJK characters, of classes and ranges of them and of
-  // `?`, mostly after a `*`, each against subjects written from the pattern itself (in either case, so that many match)
-  // and against names of characters drawn from 1,200 codes. Mutations: take every bit as asked once one is (`known` of
-  // -1); keep only the last answer's bits (`bits` set, not added to); never ask again once a place is known (`need`
-  // unread); each fails rows here. A place used again after the table is let go is the bounded-tables row's
-  // (rules-deadline.test.ts).
+  // Review rounds 6 and 7 (class 7): a character is read by its class, and a class reads what the engine reads for each
+  // of its code units, folded as the engine folds case. Long patterns of Latin-1, Latin Extended, Greek and CJK
+  // characters, astral characters (a pair, and a class of its halves), lone halves, a combining mark, and the characters
+  // whose case folds apart from their look (`İ`, `ı`, `ß`, `ſ`, `ǅ`, `µ`, `Σ`, the Kelvin sign), of classes and ranges of
+  // them and of `?`, mostly after a `*`, each against subjects written from the pattern itself (in either case, so that
+  // many match) and against names of characters drawn from about 2,000 codes of wide ranges. Mutations: give a fold group
+  // whose members a pattern's sets put apart no class of its own (no `apart` in `classesOf`; `[é]` then misses `É`); read
+  // a set's listed classes the wrong way round (`wide` always false in `tableOf`; `[^é]` then misses `a`); give each
+  // class the bits of the class before it (`bitsOf` off by one); each fails rows here.
   test("long patterns of characters outside ASCII, against subjects written from them and names of many characters", () => {
     const random = (() => {
       const state = { seed: 0x6e6e }
@@ -296,10 +301,15 @@ describe("Gitignore means what the library means", () => {
         return state.seed % bound
       }
     })()
-    const pick = <T,>(items: ReadonlyArray<T>) => items[random(items.length)]!
+    const pick = <T>(items: ReadonlyArray<T>) => items[random(items.length)]!
     const pool = [
       ...Array.from({ length: 400 }, (_, k) => String.fromCharCode(0x100 + k)),
       ...Array.from({ length: 800 }, (_, k) => String.fromCharCode(0x4e00 + k * 3)),
+      ...Array.from({ length: 300 }, (_, k) => String.fromCharCode(0x300 + k)),
+      ...Array.from({ length: 200 }, (_, k) => String.fromCharCode(0xd800 + k * 5)),
+      ...Array.from({ length: 200 }, (_, k) => String.fromCharCode(0xdc00 + k * 5)),
+      ...Array.from({ length: 100 }, (_, k) => String.fromCodePoint(0x1f300 + k)),
+      ...["İ", "ı", "ſ", "ß", "\u212a", "µ", "Σ", "ς", "σ", "ǅ"],
     ]
     // Each token with characters it reads, or nothing for `*`, which reads up to three of any.
     const tokens: ReadonlyArray<readonly [string, ReadonlyArray<string> | undefined]> = [
@@ -320,34 +330,59 @@ describe("Gitignore means what the library means", () => {
       ["[^à-ï]", ["^", "à", "Ï"]],
       ["[字-文]", ["文", "字", "孝"]],
       ["[^文]", ["^", "文"]],
+      ["İ", ["İ"]],
+      ["ı", ["ı"]],
+      ["\u212a", ["\u212a"]],
+      ["k", ["k", "K"]],
+      ["µ", ["µ", "μ", "Μ"]],
+      ["Σ", ["Σ", "σ", "ς"]],
+      ["\u0301", ["\u0301"]],
+      ["e\u0301", ["e\u0301", "E\u0301"]],
+      ["😀", ["😀"]],
+      ["[😀]", ["\ud83d", "\ude00"]],
+      ["[\ud800-\udbff]", ["\ud800", "\ud83d"]],
+      ["[İı]", ["İ", "ı"]],
+      ["[ǅ]", ["ǅ", "Ǆ", "ǆ"]],
+      ["[Α-Ω]", ["α", "Ω", "ς"]],
+      ["[\\S]", ["s", "ß", "文", "\u0301"]],
+      ["\\W", ["文", "ß", "^"]],
       ["*", undefined],
     ]
     const cases = Array.from({ length: 160 }, () => {
-      const drawn = Array.from({ length: 20 + random(60) }, () => (random(12) === 0 ? tokens.at(-1)! : pick(tokens.slice(0, -1))))
+      const drawn = Array.from({ length: 20 + random(60) }, () =>
+        random(12) === 0 ? tokens.at(-1)! : pick(tokens.slice(0, -1)),
+      )
       const pattern = `${random(4) === 0 ? "" : "*"}${drawn.map((token) => token[0]).join("")}`
       const written = () =>
         drawn
           .map((token) => (token[1] ? pick(token[1]) : Array.from({ length: random(4) }, () => pick(pool)).join("")))
           .join("")
       const subjects = [
-        ...Array.from({ length: 3 }, () => `${Array.from({ length: random(4) }, () => pick(pool)).join("")}${written()}`),
+        ...Array.from(
+          { length: 3 },
+          () => `${Array.from({ length: random(4) }, () => pick(pool)).join("")}${written()}`,
+        ),
         ...Array.from({ length: 6 }, () => Array.from({ length: 40 + random(80) }, () => pick(pool)).join("")),
       ]
       return { pattern, subjects }
     }).filter((item) => !throws(item.pattern))
+    // Through the automaton itself: a path holds no lone half of an astral character once the runtime's path functions
+    // have read it (they write U+FFFD for one, as for the path a tool then opens), so `PathRules` never meets one.
     const found = cases.flatMap((item) =>
-      differences(item.subjects.map((subject) => ({ patterns: [item.pattern], subject }))),
+      item.subjects.flatMap((subject) =>
+        automaton(item.pattern, subject) === library([item.pattern], subject)
+          ? []
+          : [{ pattern: item.pattern, subject }],
+      ),
     )
     const matched = cases.flatMap((item) => item.subjects.filter((subject) => library([item.pattern], subject))).length
     expect({ cases: cases.length, matched: matched > 300 }).toEqual({ cases: 160, matched: true })
     expect(found.slice(0, 3)).toEqual([])
   })
 
-  // U+0080 is the first character outside ASCII: a tester's table of ASCII answers and a run's bits by ASCII code hold
-  // 128 codes, so it must take the path of the characters outside ASCII. U+007F and U+0081 stand beside it, a run of 12
-  // `?` or of U+0080 is longer than the 8 characters a run reads without keeping its bits. Mutations: read U+0080 as
-  // ASCII in a tester (`code <= 128` in `matches`); read it as ASCII in a run (`charCode > 128` in `reads`); each fails
-  // rows here.
+  // U+0080 is the first character outside ASCII: a pattern's table of the classes of ASCII codes holds 128, so U+0080
+  // must take the search of the spans. U+007F and U+0081 stand beside it, in short runs and in runs of 12. Mutation: read
+  // U+0080 from the ASCII table (`code <= 128` in `classOf`); rows here then fail.
   test("U+007F, U+0080 and U+0081, the edge of ASCII, in short and long runs", () => {
     const patterns = [
       "*\u0080",
@@ -428,8 +463,25 @@ describe("Gitignore writes the expression the library writes", () => {
     const drawn = Array.from({ length: 30_000 }, () =>
       Array.from({ length: random(16) }, () => alphabet[random(alphabet.length)]).join(""),
     )
-    const runs = ["a", "\\", "*", "\\*", "[", "[a", "\\ ", " ", "**/", "*.", "?", "/", "a/", "\\\\", "[a-", "\\["].flatMap(
-      (unit) => ["", "a", " ", "\\", "]", "*", "/"].map((tail) => unit.repeat(Math.floor(120 / unit.length)) + tail),
+    const runs = [
+      "a",
+      "\\",
+      "*",
+      "\\*",
+      "[",
+      "[a",
+      "\\ ",
+      " ",
+      "**/",
+      "*.",
+      "?",
+      "/",
+      "a/",
+      "\\\\",
+      "[a-",
+      "\\[",
+    ].flatMap((unit) =>
+      ["", "a", " ", "\\", "]", "*", "/"].map((tail) => unit.repeat(Math.floor(120 / unit.length)) + tail),
     )
     expect(differences([...drawn, ...runs]).slice(0, 5)).toEqual([])
   })
