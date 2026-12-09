@@ -2634,6 +2634,17 @@ text, and programs that print the error message of `orb run` or `orb eval` in a 
 
 **What to do:** Nothing.
 
+### ACP replay names the folder a shell call ran in before the session moved
+
+When an editor loads a session over ACP, a replayed shell call that named no folder of its own used to show the
+session's current folder, even when it ran before the session moved. It now shows the folder the session was in when
+the call ran, and the folder it moved to for the calls after the move (`packages/cli/test/acp/replay.test.ts`, "replay
+gives each call the folder it ran in").
+
+**Affects:** editors that show where a replayed command ran.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -3759,6 +3770,37 @@ of an untrusted project"). Glob's question names the folder it searches as resol
 
 **What to do:** Nothing.
 
+### A session keeps its own working directories
+
+Besides `additional_directories` in the config, a top-level session now keeps a list of its own working directories:
+`directories` on the session, written by `WorkingDirectories.set` in `@orbit/core` and recorded as the
+`session.directories.updated` event. A folder in it is reached without the folder question, as one in the config is.
+Its subagents use their top-level session's list, a folder added while one runs included, and a folder question a
+subagent waits on is settled once, as allowed, when a folder added to the list covers it. The list stays after a restart
+and after the session moves; a fork and an imported session start with none. A set refuses the whole list, and keeps
+the one before, when one entry is not a folder that is there, names a network share or device path, holds `*` or `?`
+(outside Windows also `\`) as written or where it leads, or holds a null byte or is relative to another drive. Setting
+the list the session already has, in any spelling of its folders, records nothing. The model is told the folders in an
+update to its history, so the start of the prompt does not change. No client sets the list in this release.
+
+**Affects:** code built on `@orbit/core`, and clients that read sessions or their events: a session has a new optional
+`directories` field and a new event. The database gains a `directories` column when this build first opens it.
+
+**What to do:** Nothing.
+
+### The model's session move asks about a folder outside the working directories
+
+The model's `orbit_session_move` (`tools.orbit.session_move` in Code Mode) used to move a session to any trusted folder
+without a question. It now reads the destination once, refuses a folder that is not trusted before it asks anything,
+and asks the folder (`external_directory`) question about a destination outside the session folder, the project and
+the working directories, naming the folder it then moves to. Turning the question down leaves the session where it is
+and fails the call. A move through the API (`POST /api/session/:sessionID/move`) or a plugin's `session.move` asks
+nothing, as before, and still refuses a folder that is not trusted.
+
+**Affects:** people whose model moves sessions to folders outside the project.
+
+**What to do:** Nothing. To let the model move to a folder without the question, add it to `additional_directories`.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
@@ -4053,6 +4095,18 @@ for it" and "a folder below a part this user may not search is untrusted and cov
 **Affects:** code built on `@orbit/core` that asks the trust store about such a name.
 
 **What to do:** Nothing.
+
+### The embedded SDK's `sessions.move` fails with the API's errors
+
+`sessions.move` of an embedded `Orbit` used to fail with core's own errors (`Session.NotFoundError`,
+`Session.DestinationNotFoundError`, `Session.DestinationNotDirectoryError`, `Session.DestinationUnavailableError` and
+`WorkspaceTrust.UntrustedError`). It now fails as `session.move` over HTTP does, with the same messages:
+`SessionNotFoundError`, `InvalidRequestError` and `UntrustedFolderError` (`packages/sdk/test/embedded.test.ts`,
+"sessions.move fails with the HTTP endpoint's errors").
+
+**Affects:** SDK code that catches the errors of `sessions.move` by their tags.
+
+**What to do:** Catch `SessionNotFoundError`, `InvalidRequestError` and `UntrustedFolderError` instead.
 
 ## Agent loop
 
