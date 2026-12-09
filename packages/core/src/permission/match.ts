@@ -4,18 +4,28 @@ import { Permission } from "@orbit/schema/permission"
 import { Agent } from "../agent.js"
 import { ToolNames } from "../tool/names.js"
 import { Wildcard } from "../util/wildcard.js"
+import { PathRules } from "./rules.js"
 
-type Matcher = (subject: string, pattern: string) => boolean
+/** The folders of the Location a request is decided in, which a native path rule's anchors stand for. */
+export type Folders = PathRules.Folders
+
+type Matcher = (rule: Permission.Rule, subject: string, folders: Folders | undefined) => boolean
 
 /**
  * How a rule written in the native syntax matches a resource, by the family of its action (keyed by the canonical name
  * of the family's tool). A rule in the legacy syntax, and a native rule of a family not listed, is matched as a wildcard.
- * No loader writes a native rule yet, so no family is listed.
  */
-const families = new Map<string, Matcher>()
+const families = new Map<string, Matcher>([
+  ["Read", PathRules.matches],
+  ["Edit", PathRules.matches],
+])
 
-const matcher = (rule: Permission.Rule) =>
-  (rule.origin?.syntax === "native" ? families.get(ToolNames.canonical(rule.action)) : undefined) ?? Wildcard.match
+// The actions whose resource is a path. A legacy rule for one ignores case on every platform, as a native path rule does.
+const paths = new Set(["Read", "Edit", "external_directory"])
+
+const matcher = (action: string, rule: Permission.Rule): Matcher =>
+  (rule.origin?.syntax === "native" ? families.get(ToolNames.canonical(rule.action)) : undefined) ??
+  ((rule, subject) => Wildcard.match(subject, rule.resource, paths.has(ToolNames.canonical(action)) || undefined))
 
 // A rule names an action the way it was written: `edit` and `Edit` are one action, as `shell` and `Bash` are, so a rule
 // written before the tools took their current names still decides. Only the spellings of one tool are equal, never two tools.
@@ -24,9 +34,10 @@ export function actionMatches(action: string, pattern: string) {
 }
 
 /** The last rule of `rules` for `action` that matches any of `subjects`, which are the spellings of one resource. */
-export function last(action: string, subjects: ReadonlyArray<string>, rules: Permission.Ruleset) {
+export function last(action: string, subjects: ReadonlyArray<string>, rules: Permission.Ruleset, folders?: Folders) {
   return rules.findLast(
-    (rule) => actionMatches(action, rule.action) && subjects.some((subject) => matcher(rule)(subject, rule.resource)),
+    (rule) =>
+      actionMatches(action, rule.action) && subjects.some((subject) => matcher(action, rule)(rule, subject, folders)),
   )
 }
 
@@ -39,8 +50,9 @@ export function evaluate(
   resource: string,
   rules: Permission.Ruleset,
   aliases: ReadonlyArray<string> = [],
+  folders?: Folders,
 ): Permission.Rule {
-  return last(action, [resource, ...aliases], rules) ?? fallthrough(action)
+  return last(action, [resource, ...aliases], rules, folders) ?? fallthrough(action)
 }
 
 // The ask that stands for "no rule said anything", told apart from a rule that asks by identity, since a rule can be
@@ -98,10 +110,17 @@ export function verdict(
   subjects: ReadonlyArray<string>,
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
+  folders: Folders | undefined,
 ) {
-  const decided = pick(lists.map((rules) => last(action, subjects, rules)))
+  const decided = implied(
+    action,
+    subjects,
+    lists,
+    folders,
+    pick(lists.map((rules) => last(action, subjects, rules, folders))),
+  )
   if (decided?.effect === "deny") return decided
-  const led = strictest(action, leads, lists)
+  const led = strictest(action, leads, lists, folders)
   if (led === undefined || decided === undefined) return led ?? decided
   if (led.effect === "deny" || decided.effect !== "ask") return led
   // Both ask: an ask that someone wrote for the place holds over the question nobody wrote for the spelling.
@@ -114,8 +133,27 @@ export function managedVerdict(
   subjects: ReadonlyArray<string>,
   leads: ReadonlyArray<ReadonlyArray<string>>,
   rules: Permission.Ruleset,
+  folders: Folders | undefined,
 ) {
-  return verdict(action, subjects, leads, [rules])
+  return verdict(action, subjects, leads, [rules], folders)
+}
+
+// An Edit allow also allows a Read (D5): a Read that no list denies and no written ask holds is allowed when the lists
+// together allow an edit of the same place and one of them does so by a native Edit rule. It comes after every Read deny
+// and ask, so it lifts neither, and it is for the place only: what the place leads to is still decided by the Read rules
+// for it (`strictest`). A legacy `edit` allow keeps meaning edits alone.
+function implied(
+  action: string,
+  subjects: ReadonlyArray<string>,
+  lists: ReadonlyArray<Permission.Ruleset>,
+  folders: Folders | undefined,
+  decided: Permission.Rule | undefined,
+) {
+  if (ToolNames.canonical(action) !== "Read") return decided
+  if (decided !== undefined && (decided.effect !== "ask" || !liftable(decided))) return decided
+  const edits = lists.map((rules) => last("Edit", subjects, rules, folders))
+  if (pick(edits)?.effect !== "allow") return decided
+  return edits.find((rule) => rule?.effect === "allow" && rule.origin?.syntax === "native") ?? decided
 }
 
 // The strictest decision about one of the places a resource leads to, each place decided by every list together: a
@@ -127,9 +165,10 @@ function strictest(
   action: string,
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
+  folders: Folders | undefined,
 ) {
   const found = leads.flatMap((subjects) => {
-    const rule = pick(lists.map((rules) => last(action, subjects, rules)))
+    const rule = pick(lists.map((rules) => last(action, subjects, rules, folders)))
     return rule?.effect === "deny" || rule?.effect === "ask" ? [rule] : []
   })
   return found.find((rule) => rule.effect === "deny") ?? found.find((rule) => !Agent.isDefaultAsk(rule)) ?? found[0]
@@ -165,8 +204,9 @@ export function decide(
   subjects: ReadonlyArray<string>,
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
+  folders?: Folders,
 ) {
-  return verdict(action, subjects, leads, lists) ?? fallthrough(action)
+  return verdict(action, subjects, leads, lists, folders) ?? fallthrough(action)
 }
 
 // What each list's rule gives together, so that nothing one list says lifts a deny or an ask that another list wrote: a

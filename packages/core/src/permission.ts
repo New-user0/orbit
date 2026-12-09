@@ -337,6 +337,8 @@ const layer = Layer.effect(
     // does not make the place it leads to a place in it, for the person's rules either (class 4).
     const orbitSpelled = [global.data, global.config].map((folder) => path.resolve(folder))
     const orbitReal = yield* Effect.forEach(orbitSpelled, realOf)
+    // What the anchors of a native path rule stand for in this Location (`PathRules`).
+    const anchors = { directory: location.directory, config: global.config, home: global.home }
     const respelled = (action: string, resource: string) => {
       const canonical = ToolNames.canonical(action)
       if (canonical !== "external_directory" && canonical !== "Read" && canonical !== "Edit") return []
@@ -439,6 +441,7 @@ const layer = Layer.effect(
           spellings,
           leads,
           used.map((rules) => rules.filter((rule) => rule.effect !== "ask" && !Agent.isModeRule(rule))),
+          anchors,
         )
         return ruled?.effect === "deny"
           ? ruled
@@ -474,6 +477,7 @@ const layer = Layer.effect(
         subjects,
         leads,
         used.map((rules) => rules.filter(usable)),
+        anchors,
       )
     }
     let closed = false
@@ -562,6 +566,7 @@ const layer = Layer.effect(
         ],
         (input.leads?.[resource] ?? []).map(leadSpellings),
         memoryFolder === undefined ? written : written.filter((rule) => rule.effect !== "ask"),
+        anchors,
       )
     }
 

@@ -1163,7 +1163,9 @@ export function rulePatterns(frontmatter: string | undefined): {
       for (const spelling of expandBraces(part, work)) {
         const pattern = spelling.replace(/\/\*\*$/, "").trim()
         if (pattern === "") continue
-        if (pattern.length > RULE_PATTERN_LENGTH || compileRulePattern(pattern) === undefined) dropped++
+        // A part that starts with `#` is a comment, as in a `.gitignore`: it matches nothing, so it is left out and counted.
+        if (pattern.startsWith("#") || pattern.length > RULE_PATTERN_LENGTH || compileRulePattern(pattern) === undefined)
+          dropped++
         else patterns.push(pattern)
         if (patterns.length >= RULE_PATTERNS) break
       }
@@ -1287,7 +1289,9 @@ const compiledPatterns = new Map<string, CompiledRulePattern | undefined>()
 function compile(pattern: string): CompiledRulePattern | undefined {
   const negated = pattern.startsWith("!")
   const body = (negated ? pattern.slice(1) : pattern).toLowerCase()
-  const name = trimEnd(body, "/")
+  // In a `.gitignore` a class that opens with `!` or `^` holds that character, where Bun's glob would read either as "any
+  // character but": it is escaped, so `[!x]` takes `!` and `x`. A `[` after an odd run of backslashes is a name.
+  const name = trimEnd(body, "/").replace(/(?<=(?:^|[^\\])(?:\\\\)*)\[([!^])/g, "[\\$1")
   const rest = name.startsWith("/") ? name.slice(1) : name
   if (rest === "") return undefined
   try {
