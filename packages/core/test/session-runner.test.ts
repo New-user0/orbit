@@ -16190,23 +16190,42 @@ describe("clients-ux-26 part 2", () => {
   ] as const
   // A fallback that stopped resolving before the call (its provider dropped it while the fallback's tool ran) has
   // returned the parent's turn to the Session's model (D9), so the child takes the Session's model too, with one warning
-  // that names no model. The live fallback is the control.
+  // that names no model. The live fallback is the control. A child whose agent names its own model runs on it whether
+  // the fallback resolves or not, so it is never warned about the Session's model (mutation: admission resolving the
+  // fallback before it knows the child's model fails that cell for both tools).
   const turns = [
-    { name: "a switched turn", switched: true, lost: false, own: undefined, expected: replacementModel },
+    { name: "a switched turn", switched: true, lost: false, own: undefined, expected: replacementModel, warned: false },
     {
       name: "a switched turn whose fallback stopped resolving before the call",
       switched: true,
       lost: true,
       own: undefined,
       expected: model,
+      warned: true,
     },
-    { name: "an unswitched turn (control)", switched: false, lost: false, own: undefined, expected: model },
+    {
+      name: "an unswitched turn (control)",
+      switched: false,
+      lost: false,
+      own: undefined,
+      expected: model,
+      warned: false,
+    },
     {
       name: "a switched turn whose agent names its own model (control)",
       switched: true,
       lost: false,
       own: ownRef,
       expected: unreasonedModel,
+      warned: false,
+    },
+    {
+      name: "a switched turn whose fallback stopped resolving, and whose agent names its own model",
+      switched: true,
+      lost: true,
+      own: ownRef,
+      expected: unreasonedModel,
+      warned: false,
     },
   ] as const
   const subagentWarnings = () => part2Warnings.filter((warning) => warning.includes("so a subagent runs"))
@@ -16249,8 +16268,8 @@ describe("clients-ux-26 part 2", () => {
           expect(childRequests(s).map((request) => request.model)).toEqual([turn.expected])
           // The parent's own requests stay on the model its turn is on.
           expect(s.requests.at(-1)?.model).toBe(turn.switched && !turn.lost ? replacementModel : model)
-          expect(subagentWarnings()).toHaveLength(turn.lost ? 1 : 0)
-          if (!turn.lost) return
+          expect(subagentWarnings()).toHaveLength(turn.warned ? 1 : 0)
+          if (!turn.warned) return
           expect(subagentWarnings()[0]).toContain(sessionID)
           expect(subagentWarnings()[0]).not.toContain("replacement")
           // The child Session is stored on the parent's own model (none here: the default), not on the lost fallback.
@@ -16393,6 +16412,81 @@ describe("clients-ux-26 part 2", () => {
       expect(stored.map((row) => row.id)).toEqual([child!.id])
       expect(stored[0]?.model?.id).toBe(cell.stored)
     })
+
+  // A child continued by its sessionID while it still runs only takes the prompt into the turn it is in, as the
+  // reference's follow-up to a running agent does, so it keeps the model it runs on: here the fallback of the switched
+  // turn that started it, although the later turn that continues it did not switch. The cell above that starts a child in
+  // a switched turn and continues it once idle in an unswitched one is the control, where the child moves to the
+  // Session's model. Mutation: dropping the running check moves this child to the Session's model mid-run.
+  scenario(
+    "a child continued by its sessionID while it runs keeps its model (started in a switched turn, continued in a later turn that did not switch)",
+    function* (s) {
+      yield* registerSubagentTools
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.ID.make("general"), (agent) => {
+          agent.mode = "subagent"
+        }),
+      )
+      const execution = yield* SessionExecution.Service
+      const children = s.db
+        .select({ id: SessionTable.id, model: SessionTable.model })
+        .from(SessionTable)
+        .where(eq(SessionTable.parent_id, sessionID))
+        .all()
+        .pipe(Effect.orDie)
+      const held = (id: string, text: string) => LLMEvent.toolCall({ id, name: "held", input: { text } })
+
+      // The parent starts the child detached and waits in a held call of its own until the child has parked in its
+      // held call, so each takes its own response in order.
+      yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        ...overloads(),
+        TestLLM.toolCalls(
+          LLMEvent.toolCall({
+            id: "call-agent-detached",
+            name: "Agent",
+            input: { agent: "general", description: "Child task", prompt: "Inspect the module", background: true },
+          }),
+          held("call-parent-held", "parent"),
+        ),
+        TestLLM.toolCalls(held("call-child-held", "child")),
+        TestLLM.text("Parent done", "running-parent-first"),
+      )
+      const first = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(s.hold("child").started)
+      yield* Deferred.succeed(s.hold("parent").release, undefined)
+      expect(limitOf(yield* Fiber.join(first))).toBeUndefined()
+      const store = yield* SessionStore.Service
+      yield* s.bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit: () => store.release(sessionID) })
+      const [child] = yield* children
+      expect(yield* execution.isActive(child!.id)).toBe(true)
+
+      yield* s.session.prompt({ sessionID, text: "Delegate again", turn: { fallbackModel: fallbackRef }, resume: false })
+      yield* s.llm.push(
+        TestLLM.tool("call-agent-running", "Agent", {
+          agent: "general",
+          description: "Child task",
+          prompt: "Inspect the module again",
+          sessionID: child!.id,
+          background: true,
+        }),
+        TestLLM.text("Parent done again", "running-parent-second"),
+      )
+      expect(limitOf(yield* resumeThroughRetries(s))).toBeUndefined()
+      expect(s.requests.at(-1)?.model).toBe(model)
+      expect((yield* children)[0]?.model?.id).toBe("replacement")
+
+      // The child's next step answers the prompt the parent steered into it, on the model it ran on.
+      yield* s.llm.push(TestLLM.text("Child done", "running-child-done"), TestLLM.text("Noted", "running-parent-noted"))
+      yield* Deferred.succeed(s.hold("child").release, undefined)
+      yield* execution.awaitIdle(child!.id)
+      const requests = childRequests(s)
+      expect(requests.map((request) => request.model)).toEqual([replacementModel, replacementModel])
+      expect(userTexts(requests.at(-1)!).some((text) => text.includes("Inspect the module again"))).toBe(true)
+      expect((yield* children).map((row) => [row.id, row.model?.id])).toEqual([[child!.id, "replacement"]])
+    },
+  )
 
   // §2a "What part 2 inherits", through the restart start: the fallback notice is durable, so a switched turn that a
   // stopped process left mid-work (its fallback's response called a tool of Orbit's and its stream ended there) continues

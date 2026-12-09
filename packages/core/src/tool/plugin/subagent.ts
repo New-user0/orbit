@@ -171,23 +171,26 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
     // A child that names no model of its own runs on the model the parent's turn is on: the turn's fallback once it has
     // switched, unless that fallback no longer resolves. The runner then returns the parent's turn to the Session's
     // model, so the child takes that one too. The check is the runner's own resolution, and the warning names no model,
-    // since a model ID comes from config.
-    const fallback = yield* sessions
-      .turnFallback(parent.id)
-      .pipe(Effect.mapError((error) => new ToolFailure({ message: `Could not read the turn of ${parent.id}`, error })))
-    const inherited =
-      fallback !== undefined &&
-      (yield* runnerModels.resolve({ ...parent, model: fallback }, models.available).pipe(
-        Effect.as(true),
-        Effect.catch(() =>
-          Effect.logWarning("the turn's fallback model no longer resolves, so a subagent runs on the session's").pipe(
-            Effect.annotateLogs({ sessionID: parent.id, messageID: context.messageID }),
-            Effect.as(false),
-          ),
-        ),
-      ))
-        ? fallback
-        : parent.model
+    // since a model ID comes from config. It is an effect the caller runs only for a child that inherits, so a call that
+    // names a model, or whose agent does, neither reads the turn nor warns about a model it does not run on.
+    const inherited = sessions.turnFallback(parent.id).pipe(
+      Effect.mapError((error) => new ToolFailure({ message: `Could not read the turn of ${parent.id}`, error })),
+      Effect.flatMap((fallback) =>
+        fallback === undefined
+          ? Effect.succeed(parent.model)
+          : runnerModels.resolve({ ...parent, model: fallback }, models.available).pipe(
+              Effect.as(fallback),
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "the turn's fallback model no longer resolves, so a subagent runs on the session's",
+                ).pipe(
+                  Effect.annotateLogs({ sessionID: parent.id, messageID: context.messageID }),
+                  Effect.as(parent.model),
+                ),
+              ),
+            ),
+      ),
+    )
     return { parent, agent, inherited }
   })
 
@@ -253,17 +256,21 @@ export const Plugin = {
               const override = input.model === undefined ? undefined : yield* spawn.resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
-              // A child whose agent names no model inherits again at each continuation, as a new child would: it runs
-              // on the model the parent's turn is on now, so a fallback it was started on lasts only for the turn that
-              // switched. A child that moves to such an agent keeps the model its previous agent gave it.
+              // A child whose agent names no model inherits again when a continuation starts a new run of it, as a new
+              // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
+              // only for the turn that switched. A child still running, by its job or its execution, keeps its model:
+              // the prompt joins the turn it is in. A child that moves to such an agent keeps the model its previous
+              // agent gave it.
               if (existing !== undefined) {
                 const switched = existing.agent !== agent.id
                 const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
+                const running =
+                  (yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running"
                 const model =
                   override ??
                   (switched ? agent.model : undefined) ??
-                  (agent.model === undefined && given === undefined
-                    ? yield* spawn.inheritedBy(parent, existing, inherited)
+                  (agent.model === undefined && given === undefined && !running
+                    ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
                     : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
@@ -275,7 +282,6 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? inherited
               const child =
                 existing ??
                 (yield* sessions
@@ -283,7 +289,7 @@ export const Plugin = {
                     parentID: context.sessionID,
                     title: input.description,
                     agent: Agent.ID.make(input.agent),
-                    model,
+                    model: override ?? agent.model ?? (yield* inherited),
                   })
                   .pipe(
                     Effect.mapError(

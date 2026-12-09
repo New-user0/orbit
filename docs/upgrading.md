@@ -5238,12 +5238,16 @@ run at its step boundaries now use the fallback too. Before, they went back to t
 was overloaded. This covers the `Agent` tool and the agents of a `Workflow` script whose agent names no model of its
 own; an explicit `model` on the call or the agent's configured model still wins.
 
-A subagent that the `Agent` tool continues by its `sessionID` takes its model again the same way, from the turn that
-continues it: a child started on the fallback goes back to the session's model in a later turn that did not switch,
-including when the fallback has since been removed from your config, and a child started earlier on the session's model
-runs on the fallback when a switched turn continues it. A child whose agent names a model keeps that model, and an
-explicit `model` on the continuing call still wins (`session-runner.test.ts`, "a child continued by its sessionID
-inherits the parent's turn model again (...)"). A child that moves to an agent with no model of its own keeps the model
+A subagent that the `Agent` tool continues by its `sessionID` while it is idle takes its model again the same way, from
+the turn that continues it: a child started on the fallback goes back to the session's model in a later turn that did
+not switch, including when the fallback has since been removed from your config, and a child started earlier on the
+session's model runs on the fallback when a switched turn continues it. A child whose agent names a model keeps that
+model, and an explicit `model` on the continuing call still wins (`session-runner.test.ts`, "a child continued by its
+sessionID inherits the parent's turn model again (...)"). A child that is still running when the call continues it keeps
+the model it runs on, and the new prompt joins the turn it is in: a child that started on the fallback is not moved back
+to the overloaded model in the middle of its work, and a running child is not moved onto the fallback either
+(`session-runner.test.ts`, "a child continued by its sessionID while it runs keeps its model (...)";
+`tool-subagent.test.ts`, "keeps the model of a child it continues while the child runs (...)"). A child that moves to an agent with no model of its own keeps the model
 its previous agent gave it (`tool-subagent.test.ts`, "rejects unrelated children and switches agents on continuation"). A
 child gets no fallback of its own: a subagent that hits three overloads in a row keeps
 retrying its own model, even when config sets `fallback_model` (`session-runner.test.ts`, "a subagent gets no fallback
@@ -5274,7 +5278,11 @@ resolves returns to the session's model (...)" and "a fallback that no longer re
 follow"). A subagent that the `Agent` tool or a `Workflow` script starts after that, and that names no model of its own,
 runs on the session's model as well instead of failing on the lost fallback; each such start logs one warning naming the
 session and the calling message but no model (`session-runner.test.ts`, "a child started in a switched turn inherits the
-fallback (..., a switched turn whose fallback stopped resolving before the call)"). A subagent started on a fallback
+fallback (..., a switched turn whose fallback stopped resolving before the call)"). A subagent whose agent names its own
+model, or whose call names one, runs on that model and logs no warning (`session-runner.test.ts`, "a child started in a
+switched turn inherits the fallback (..., a switched turn whose fallback stopped resolving, and whose agent names its own
+model)"); such a call does not read the parent's turn at all, so it also starts its child when that turn cannot be read
+(`tool-subagent.test.ts`, "fails a call whose parent's turn cannot be read, and starts no child"). A subagent started on a fallback
 that has since been removed goes back to the session's model when a later turn continues it, instead of failing
 (`session-runner.test.ts`, "a child continued by its sessionID inherits the parent's turn model again (started in a
 switched turn, continued in a later turn that did not switch after its fallback was removed)").
