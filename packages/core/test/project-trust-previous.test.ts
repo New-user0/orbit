@@ -2190,14 +2190,14 @@ describe("a resolve asks the disk nothing about the rows of other repositories",
           expect(alone.filter((call) => call.startsWith("real ")).length).toBeGreaterThan(0)
           expect(recorded.touched.filter((file) => file.startsWith(others))).toEqual([])
           if (drive === undefined) return expect(lookups()).toEqual(alone)
-          // Every lookup beyond those of the resolve alone names the drive's root, and one asks for its real path.
+          // Beyond the lookups of the resolve alone, the drive's root is asked about once: its link read by the share
+          // guard, then its real path.
           expect(recorded.touched.filter((file) => file.startsWith(drive) && file !== drive)).toEqual([])
           const extra = alone.reduce((left, call) => {
             const index = left.indexOf(call)
             return index === -1 ? left : left.toSpliced(index, 1)
           }, lookups())
-          expect(extra).toContain(`real ${drive}`)
-          expect(extra.filter((call) => !call.endsWith(` ${drive}`))).toEqual([])
+          expect(extra.toSorted()).toEqual([`readLink ${drive}`, `real ${drive}`].toSorted())
         }),
       SLOW,
     )
