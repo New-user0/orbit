@@ -2823,13 +2823,21 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   `ParsedSize.within` and `ConfigMarkdown` rows), the rule rows named in "Where each surface is gated", and the alias rows of
   `packages/flow/test/load.test.ts`.
 - Match a pattern a repository writes in time linear in the path it is tested against, never with a backtracking
-  regular expression, since a check runs on the event loop. A native Read or Edit rule (`PathRules`): the `ignore`
-  library writes the expression and `Gitignore` runs it as an automaton, with the pattern capped at 1,024 characters. A
-  legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules are read
-  only once one of its rules matches, and each is tested once per subject, so they add to the cost of a check instead
-  of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses).
-  Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the three backtracking shapes
-  of a native rule, 1,000 rules with 1,000 `!` rules, and a legacy deny of six `*` parts against a 400-character path),
+  regular expression, since a check runs on the event loop. A native Read or Edit rule (`PathRules`), capped at 1,024
+  characters: `Gitignore` writes the expression the `ignore` library writes, each of its replacers in one pass (the
+  library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
+  one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
+  pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
+  it (at most 128, at most 64 new ones per check), so the work of a check is a small number of places per character.
+  The compiled form is kept with each rule, so a list is compiled once, when lint reads it. A legacy rule
+  (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules are read only once one
+  of its rules matches, and each is tested once per subject, so they add to the cost of a check instead of multiplying
+  it (`PathRules.list`, which `PermissionMatch.last` uses).
+  Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the backtracking shapes of a
+  native rule; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path; 1,000
+  rules of up to 1,024 characters of each long shape, linted and then checked against 200- and 4,096-character paths;
+  patterns of 128 KB written and compiled; and the work of a check counted per character for each shape),
+  `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the library's)
   and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it replaced).
 
 **How to test:**
