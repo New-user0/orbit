@@ -149,6 +149,12 @@ const layer = Layer.effect(
       let continuing = input.continuation !== undefined
       let step = input.continuation?.step ?? 1
       let entering = true
+      // Whether a manual compaction delivered now joins the turn, and so runs on the model the turn is on (its fallback
+      // included): one at a boundary of a turn that goes on, and a steered one delivered after the turn's last response,
+      // before the idle marker, where a steer behind it joins that turn too. A queued one delivered after the turn's last
+      // response begins the next turn, so it runs on the Session's model, as that turn will; after an idle marker the
+      // turn holds no fallback. Its Started event records the answer, so a restart that cuts it off prices it the same.
+      const joinsTurn = (item: { readonly delivery: "steer" | "queue" }) => continuing || item.delivery === "steer"
       // Failed automatic compactions in the running turn. In memory only: a restart tries again, which fails safe.
       const breaker = { failures: 0 }
       const promotable = input.promotable ?? "input"
@@ -208,7 +214,10 @@ const layer = Layer.effect(
                   if (next?.type === "compaction")
                     yield* bus.publishAll([
                       [SessionEvent.InboxDelivered, { sessionID, inboxID: next.id }],
-                      [SessionEvent.Compaction.Started, { sessionID, reason: "manual", recent: "", inputID: next.id }],
+                      [
+                        SessionEvent.Compaction.Started,
+                        { sessionID, reason: "manual", recent: "", inputID: next.id, joinsTurn: joinsTurn(next) },
+                      ],
                     ])
                   if (next?.type === "move")
                     yield* restore(
@@ -235,14 +244,9 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     const selected = yield* context.select(sessionID)
-                    // A compaction that joins the turn as a steer would runs on the model the turn is on, its fallback
-                    // included: one at a boundary of a turn that goes on, and a steered one delivered after the turn's
-                    // last response, before the idle marker, where a steer behind it joins that turn too. A queued one
-                    // delivered after the turn's last response begins the next turn, so it runs on the Session's model,
-                    // as that turn will; after an idle marker the turn holds no fallback.
                     const model = yield* onTurnModel(
                       selected.session,
-                      continuing || pending.delivery === "steer" ? yield* SessionTurn.current(db, sessionID) : undefined,
+                      joinsTurn(pending) ? yield* SessionTurn.current(db, sessionID) : undefined,
                       context.resolveModel,
                     )
                     // Preview updates without admitting them after the already-delivered compaction marker.
@@ -853,14 +857,15 @@ const layer = Layer.effect(
       // completed checkpoint, and settle newest first to match event projection.
       // A compaction's spend is recorded when its call reports usage, so a call the death cut off recorded nothing,
       // though it was probably billed, and it carried the whole context. A running row after the latest idle marker
-      // records the estimate of its request: the size of the stored history it covered, priced at the model it ran on.
-      // That is the turn's fallback when a fallback notice in front of the row switched the turn (as automatic
-      // compaction and a manual one that joins the turn run there) and the fallback still resolves; otherwise the
-      // Session's model, at the fixed tier when that no longer resolves. A manual compaction's delivery is not recorded,
-      // so a queued one delivered after a switched turn's last response, which ran on the Session's model, is priced at
-      // the fallback too. It is sized on that model, or on the latest response's when the Session names none; with no
-      // model at all nothing can be sized or sent, so it fails with no spend and a log line. A row before the marker or
-      // behind a completed checkpoint belongs to an ended busy period, so it fails with no spend.
+      // records the estimate of its request: the size of the stored history it covered, priced at the model it ran on,
+      // found as its drain found it (onTurnModel). One that joined its turn (an automatic one, and a manual one whose
+      // Started event says so) ran on the turn's fallback when a fallback notice switched the turn and the fallback
+      // still resolves. One that did not (a queued one delivered after the turn's last response), and one whose
+      // fallback no longer resolves, ran on the Session's model as it stood when the row started: a person's switch
+      // after the row names that one as its previous model. A model that no longer resolves is priced at the fixed
+      // tier. The row is sized on its model, or on the latest response's when the Session names none; with no model at
+      // all nothing can be sized or sent, so it fails with no spend and a log line. A row before the marker or behind
+      // a completed checkpoint belongs to an ended busy period, so it fails with no spend.
       const rows = yield* db
         .select()
         .from(SessionMessageTable)
@@ -881,19 +886,27 @@ const layer = Layer.effect(
       const messages = yield* store.context(sessionID)
       const busy = messages.findLastIndex((message) => message.type === "idle") + 1
       // Only a row after the latest idle marker records spend, and only the turn since that marker can hold a fallback.
-      const fallback = (yield* SessionTurn.current(db, sessionID)).fallback
-      const resolved =
-        (fallback
-          ? yield* context.resolveModel({ ...session, model: fallback }).pipe(Effect.orElseSucceed(() => undefined))
-          : undefined) ?? (yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined)))
-      const model =
-        resolved?.ref ??
-        session.model ??
-        messages.findLast((message): message is SessionMessage.Assistant => message.type === "assistant")?.model
+      const current = yield* SessionTurn.current(db, sessionID)
+      const responded = messages.findLast(
+        (message): message is SessionMessage.Assistant => message.type === "assistant",
+      )?.model
       for (const row of rows) {
         const message = yield* SessionHistory.decodeMessageRow(row)
         if (message.type !== "compaction") continue
         const index = messages.findIndex((item) => item.id === message.id)
+        const switched = messages
+          .slice(index + 1)
+          .find((item): item is SessionMessage.ModelSelected => item.type === "model-switched")
+        const owner = switched ? { ...session, model: switched.previous } : session
+        const resolved =
+          index >= busy
+            ? yield* onTurnModel(
+                owner,
+                message.status === "running" && message.joinsTurn === false ? undefined : current,
+                context.resolveModel,
+              ).pipe(Effect.orElseSucceed(() => undefined))
+            : undefined
+        const model = resolved?.ref ?? owner.model ?? responded
         const spent =
           index >= busy && model
             ? SessionUsage.estimate(resolved?.cost ?? SessionUsage.FIXED_TIER, {

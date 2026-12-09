@@ -279,6 +279,7 @@ export type SessionMessageCompactionRunning = {
   reason: "auto" | "manual"
   summary: string
   recent: string
+  joinsTurn?: boolean
 }
 
 export type SessionProviderContextProvenance = {
@@ -1165,7 +1166,7 @@ export type SessionCompactionStarted = {
   type: "session.compaction.started"
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
-  data: { sessionID: string; reason: "auto" | "manual"; recent: string; inputID?: string }
+  data: { sessionID: string; reason: "auto" | "manual"; recent: string; inputID?: string; joinsTurn?: boolean }
 }
 
 export type SessionCompactionFailed = {
@@ -4459,6 +4460,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
+              readonly joinsTurn?: boolean
             }
           | {
               readonly type: "compaction"
@@ -4852,6 +4854,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
+              readonly joinsTurn?: boolean
             }
           | {
               readonly type: "compaction"
@@ -5245,6 +5248,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
+              readonly joinsTurn?: boolean
             }
           | {
               readonly type: "compaction"

@@ -1665,6 +1665,7 @@ export type SessionLogOutput =
             readonly reason: "auto" | "manual"
             readonly recent: string
             readonly inputID?: SessionMessage.ID | undefined
+            readonly joinsTurn?: boolean | undefined
           }
         }
       | {

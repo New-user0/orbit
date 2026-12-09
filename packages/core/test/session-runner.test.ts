@@ -16827,6 +16827,121 @@ describe("clients-ux-26 part 2", () => {
     expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, model])
   })
 
+  // FU-M2-033 and §2a step 2's pricing rule (class 7), through the live drain and the restart start: a manual compaction
+  // that a process death cut off while its summary request ran is priced at the model its drain ran it on. The drain
+  // records on its Started event whether the compaction joins the turn, with the same decision it runs the compaction
+  // by, and the settle prices the row from that record. A steered one at a boundary of the switched turn, and a steered
+  // one delivered after the turn's last response, ran on the fallback; a queued one delivered after the turn's last
+  // response ran on the Session's model, so it is priced there and not at the fallback the turn still names.
+  // Mutations: ignoring the recorded answer in the settle prices the queued cell at the fallback; recording `true`
+  // for every manual compaction fails the queued cell's record and price.
+  const sessionRef = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
+  const cheapRate = {
+    input: Money.USDPerMillionTokens.make(1),
+    output: Money.USDPerMillionTokens.make(1),
+    cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+  }
+  const cutCompactions = [
+    { name: "steered into the turn at a boundary", delivery: "steer", admitted: "tool", joins: true, on: fallbackRef },
+    { name: "steered, delivered after the turn's last response", delivery: "steer", admitted: "last", joins: true, on: fallbackRef },
+    { name: "queued, delivered after the turn's last response", delivery: "queue", admitted: "tool", joins: false, on: sessionRef },
+  ] as const
+  for (const cell of cutCompactions)
+    scenario(`a manual compaction a restart cut off in a switched turn is priced at the model it ran on (${cell.name})`, function* (s) {
+      s.modelCost = [cheapRate]
+      s.modelCosts.set("replacement", [price])
+      const runner = yield* SessionRunner.Service
+      const scheduled = yield* subscribeRetries(s)
+      yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: fallbackRef }, resume: false })
+      const summarizing = yield* Deferred.make<void>()
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      // The summary request never ends: the process dies while it runs.
+      const heldSummary = Stream.fromEffect(Deferred.succeed(summarizing, undefined).pipe(Effect.andThen(Effect.never))).pipe(
+        Stream.drain,
+      )
+      const lastResponse = Stream.concat(
+        Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+          Stream.drain,
+        ),
+        Stream.fromIterable(TestLLM.text("Done", `before-cut-${cell.delivery}-${cell.admitted}`)),
+      )
+      yield* s.llm.push(
+        ...overloads(),
+        ...(cell.admitted === "tool"
+          ? [TestLLM.tool("call-held", "held", { text: "cut" }), ...(cell.joins ? [] : [TestLLM.text("Done", "before-cut")])]
+          : [lastResponse]),
+        heldSummary,
+      )
+      const hold = s.hold("cut")
+      // The process that dies: its drain is never joined, so nothing it would publish after the restart counts.
+      const dead = yield* runner.drain({ sessionID, force: true }).pipe(Effect.forkChild)
+      const admitted = cell.admitted === "tool" ? hold.started : streaming
+      while (
+        yield* Effect.raceFirst(Queue.take(scheduled).pipe(Effect.as(true)), Deferred.await(admitted).pipe(Effect.as(false)))
+      )
+        yield* TestClock.adjust("1 minute")
+      yield* s.sessionInbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID, delivery: cell.delivery })
+      yield* Deferred.succeed(cell.admitted === "tool" ? hold.release : release, undefined)
+      yield* Deferred.await(summarizing)
+      const running = (yield* compactions(s))[0]
+      expect(running?.type === "compaction" && running.status === "running" ? running.joinsTurn : "missing").toBe(cell.joins)
+      expect(s.requests.at(-1)?.model).toEqual(cell.joins ? replacementModel : model)
+
+      yield* s.llm.push(TestLLM.text("Answered", `after-cut-${cell.delivery}-${cell.admitted}`))
+      yield* restartedExit(s)
+      yield* Fiber.interrupt(dead)
+
+      const usage = yield* s.db
+        .select()
+        .from(SessionUsageTable)
+        .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+        .all()
+        .pipe(Effect.orDie)
+      expect(usage).toHaveLength(1)
+      expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(cell.on)
+      expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+      expect(usage[0]?.cost).toBe(
+        SessionUsage.estimate(cell.joins ? [price] : [cheapRate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+      )
+    })
+
+  // A person's model switch after a compaction started does not move the model it ran on: a restart that cut it off
+  // prices it at the Session's model as it stood when the row started, the switch's previous model. Control: with no
+  // switch after the row, the Session's model prices it. Mutation: reading the Session's model as it is now prices the
+  // switched cell at the model switched to.
+  for (const switched of [true, false])
+    scenario(
+      `a compaction a restart cut off is priced at the Session's model when it started (${switched ? "switched after it" : "not switched, control"})`,
+      function* (s) {
+        s.modelCost = [cheapRate]
+        s.modelCosts.set("replacement", [price])
+        yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), resume: false })
+        yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+        yield* s.bus.publish(SessionEvent.Compaction.Started, {
+          sessionID,
+          reason: "auto",
+          inputID: SessionMessage.ID.create(),
+          recent: "",
+        })
+        if (switched) yield* s.session.switchModel({ sessionID, model: fallbackRef })
+        yield* s.llm.push(TestLLM.text("Answered", `after-switched-model-${switched}`))
+        yield* restartedExit(s)
+
+        const usage = yield* s.db
+          .select()
+          .from(SessionUsageTable)
+          .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+          .all()
+          .pipe(Effect.orDie)
+        expect(usage).toHaveLength(1)
+        expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(sessionRef)
+        expect(usage[0]?.cost).toBe(
+          SessionUsage.estimate([cheapRate], { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost,
+        )
+      },
+    )
+
   // FU-M2-034 (D9): a turn whose fallback stops resolving (here its provider drops it while the fallback's tool runs) goes
   // on with the Session's model instead of failing. The one warning names the Session and the fallback notice and no
   // model text, since a model ID comes from config. Control: a fallback that still resolves keeps the turn on it.
