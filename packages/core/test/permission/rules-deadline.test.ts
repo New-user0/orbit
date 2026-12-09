@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
+import { Gitignore } from "@orbit/core/permission/gitignore"
 
 // permissions-3a-p1 (§4.0 P11, §5 test 10, forced timing, class 7): a pathological native path rule stays bounded.
 // `compile` and `matches` run synchronously, so the test runner's own timeout cannot fire on a loop in them: they run in a
@@ -17,8 +18,9 @@ const DEADLINE = 2_000
 // Loading a module in a new Worker is not what is timed; this only bounds a Worker that never says it is ready.
 const LOAD = 60_000
 
-// Starts the Worker `fixture`, waits for it to load, then posts "go" and returns what it posts within the deadline.
-const run = async (fixture: string) => {
+// Starts the Worker `fixture` and waits for it to load; `ask` posts a message and returns what the Worker posts back
+// within `limit` ms.
+const open = async (fixture: string) => {
   const worker = new Worker(path.join(import.meta.dir, "..", "fixture", fixture))
   const next = (limit: number, what: string) =>
     new Promise<unknown>((resolve, reject) => {
@@ -34,11 +36,27 @@ const run = async (fixture: string) => {
     })
   try {
     expect(await next(LOAD, "loading the module")).toEqual({ type: "ready" })
-    const result = next(DEADLINE, "the rows")
-    worker.postMessage("go")
-    return await result
-  } finally {
+  } catch (error) {
     worker.terminate()
+    throw error
+  }
+  return {
+    ask: <T = unknown>(message: unknown, limit: number, what: string) => {
+      const result = next(limit, what)
+      worker.postMessage(message)
+      return result as Promise<T>
+    },
+    close: () => worker.terminate(),
+  }
+}
+
+// Starts the Worker `fixture`, posts "go" and returns what it posts within the deadline.
+const run = async (fixture: string) => {
+  const worker = await open(fixture)
+  try {
+    return await worker.ask("go", DEADLINE, "the rows")
+  } finally {
+    worker.close()
   }
 }
 
@@ -86,10 +104,184 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
   }, 90_000)
 
   // A list's `!` rules are read once per list, not once for each rule that matches. With 2,500 denies and 2,500 `!` denies
-  // that each take one back, the list holds more patterns than the table of compiled patterns keeps. The row took 150 to
-  // 190 ms on Windows. Mutation: read the `!` rules again for each rule that matches (`??=` as `=` in `PathRules.list`);
-  // each read then compiles the patterns the table let go, and the row took over 4 minutes at 3,000 and 3,000.
+  // that each take one back, a read for each match walks the whole list 2,500 times. Mutation: read the `!` rules again
+  // for each rule that matches (`??=` as `=` in `PathRules.list`); the deadline fires.
   test("a list of 2,500 rules and 2,500 ! rules, each match taken back, finishes inside the Worker deadline", async () => {
     expect(await run("list-deadline.ts")).toEqual({ type: "done", rules: 5_000, found: null })
   }, 90_000)
+})
+
+// Re-plan of review round 4 (class 7; coordinator decision of 9 Dec, after review round 4): `PermissionMatch.last` over
+// 1,000 lint-clean native denies of up to the 1,024 characters lint keeps finishes within max(100 ms, 2x the legacy
+// matcher on the same input) against a 200-character path, for runs of `**/`, `*` parts and mixed long shapes. Each list
+// is linted first, as the loader does, which compiles each pattern once and keeps it with its rule; the checks then
+// compile nothing. Each list starts with a deny of `*`, which every subject meets, so each check reads all 1,000 long
+// rules before it finds `*`. The Worker posts each check's time, which the PR body reports beside the legacy matcher's.
+// The deadlines are measured limits (each at least twice the worst time under load, rounded up to 5 s). Round 3's code
+// fires them: one check of its `**/` list took 4.7 s at 200 characters, 100 of its rules took 9 s at 4,000, and the
+// `ignore` library took 2.5 to 3.5 ms to compile each 1 KB pattern. Of this round's lines, letting no later loop stand
+// in for a place (`drop` returning the list as it is) or not carrying an earlier loop's reach (`reach`) fires the 4,096
+// deadline; the other reductions are pinned by the counted rows below, which do not depend on the machine's load.
+const COMPILE = 30_000
+const CHECK = 10_000
+const LONG = 20_000
+const WRITE = 5_000
+
+// Re-plan of review round 4 (class 7): `Gitignore.expression` writes the library's expression in one pass per replacer,
+// and `Gitignore.compile` is linear in the pattern too, so patterns of 128 KB of each shape on which a library replacer
+// backtracks are written and compiled in well under a second (about 0.4 s on Windows). A replacer that tried each start
+// of a run again would take 128 squared times what it takes for 1 KB. Mutations, each firing the deadline: the library's
+// own star replacer (`(^|[^\\]+)(\\\*)+(?=.+)`, about 33 s), its trailing-space replacer (about 20 s), its escaped-space
+// replacer (`(\\+?)\s`, about 7.5 s), and its class replacer (about 25 s), each in place of the one pass.
+describe("Gitignore: writing and compiling are linear in the pattern", () => {
+  test("patterns of 128 KB of each backtracking shape are written and compiled inside the deadline", async () => {
+    const worker = await open("expression-deadline.ts")
+    try {
+      const done = await worker.ask<{ readonly rows: ReadonlyArray<{ readonly name: string; readonly written: boolean }> }>(
+        "go",
+        WRITE,
+        "writing the patterns",
+      )
+      expect(done.rows.map((row) => [row.name, row.written])).toEqual([
+        ["a run of names", true],
+        ["a run of folders", true],
+        ["a run of backslashes", true],
+        ["a run of backslashes before a space", true],
+        ["a run of [ before a /", true],
+        ["stars between names", true],
+        ["a run of **/", true],
+        ["128 runs of backslashes of 8 KB", true],
+      ])
+    } finally {
+      worker.close()
+    }
+  }, 120_000)
+})
+
+describe("permissions-3a: 1,000 long rules of each shape (coordinator decision of 9 Dec, after review round 4)", () => {
+  const families = [
+    "a run of **/",
+    "**/a/ repeated",
+    "**/a/ forty times",
+    "*. parts",
+    "*a parts",
+    "one * then a long name",
+    "a literal name",
+    "? parts",
+    "mixed **/a*/*. parts",
+  ]
+  type Row = { readonly family: string; readonly subject: string; readonly pass: number; readonly length: number; readonly found: string | null }
+
+  test("linting compiles 9 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
+    const worker = await open("shape-deadline.ts")
+    try {
+      expect(await worker.ask({ type: "compile" }, COMPILE, "linting the lists")).toMatchObject({
+        type: "compiled",
+        rules: 9_009,
+        problems: 0,
+      })
+      const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
+        { type: "check", length: 200, passes: 2 },
+        CHECK,
+        "checking the lists",
+      )
+      expect(checked.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
+        families.flatMap((family) =>
+          ["deep", "name", "dots"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 200, "*"])),
+        ),
+      )
+    } finally {
+      worker.close()
+    }
+  }, 120_000)
+
+  // The shapes of review round 4 against 4,096-character paths.
+  test("checks of the **/ run, **/a/ repeated and *. lists against 4,096-character paths read every rule", async () => {
+    const worker = await open("shape-deadline.ts")
+    try {
+      await worker.ask({ type: "compile" }, COMPILE, "linting the lists")
+      const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
+        { type: "check", length: 4_096, passes: 2, families: families.slice(0, 2).concat("*. parts") },
+        LONG,
+        "checking the lists",
+      )
+      expect(checked.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
+        ["a run of **/", "**/a/ repeated", "*. parts"].flatMap((family) =>
+          ["deep", "name", "dots"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 4_096, "*"])),
+        ),
+      )
+    } finally {
+      worker.close()
+    }
+  }, 120_000)
+})
+
+// Re-plan of review round 4 (class 7): what each of `Gitignore`'s reductions saves, counted rather than timed, so a row
+// fails on the line it pins whatever the machine's load. `Gitignore.work` counts the live runs read and reached for each
+// character the machine works out a state for; a character it has a state for costs one look-up and counts nothing. Each
+// row bounds that count per character of the subject, on the first check and on a second check of the same subject.
+// Mutations: leave runs of one loop apart (`simplify`; the `**/` row reads 5.4 per character); let no later loop stand
+// in for a place (`drop` returning the list as it is; the `**/a/` forty times row reads 142, and the `*.` and `*a` rows
+// 266); read each place of a run on its own (`RUN` of 1; the long-name rows read about 1,000); run a pattern the subject
+// is too short for or has too few `/` for (`min`, `slashes`; those rows read more than 0); keep no state (`FRESH` of 0;
+// the second check of the `**/` row reads again).
+describe("Gitignore: the work of a check, per character of the subject", () => {
+  const longest = (unit: string, tail = "x") => `${unit.repeat(Math.floor((1_024 - tail.length) / unit.length))}${tail}`
+  const deep = (length: number) => {
+    const folders = "a/".repeat(Math.floor((length - 2) / 2))
+    return `${"c".repeat(length - folders.length - 2)}${folders}zz`
+  }
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly pattern: string
+    readonly subject: string
+    readonly first: number
+    readonly again: number
+  }> = [
+    { name: "a run of **/, a deep path", pattern: longest("**/"), subject: deep(200), first: 1, again: 0 },
+    { name: "**/a/ forty times, a deep path", pattern: `${"**/a/".repeat(40)}x`, subject: deep(200), first: 16, again: 16 },
+    { name: "one * then 90 a, a long name", pattern: `*${"a".repeat(90)}x`, subject: "a".repeat(200), first: 16, again: 16 },
+    { name: "**/a/ repeated, a deep path", pattern: longest("**/a/"), subject: deep(4_096), first: 16, again: 16 },
+    { name: "*. parts, a long name of dots", pattern: longest("*."), subject: ".".repeat(4_096), first: 8, again: 8 },
+    { name: "*a parts, a long name", pattern: longest("*a", "*x"), subject: "a".repeat(4_096), first: 8, again: 8 },
+    {
+      name: "one * then 1,018 a, a long name",
+      pattern: `*${"a".repeat(1_018)}x`,
+      subject: "a".repeat(4_096),
+      first: 24,
+      again: 24,
+    },
+    { name: "a literal name, a long name", pattern: longest("a"), subject: "a".repeat(4_096), first: 4, again: 4 },
+    { name: "? parts, a long name of dots", pattern: longest("?"), subject: ".".repeat(4_096), first: 4, again: 4 },
+    // Not run: the first pattern needs 1,024 characters, and the second 204 `/`.
+    { name: "a literal name, a path too short for it", pattern: longest("a"), subject: deep(400), first: 0, again: 0 },
+    { name: "**/a/ repeated, a long name", pattern: longest("**/a/"), subject: "a".repeat(4_096), first: 0, again: 0 },
+  ]
+  for (const row of rows)
+    test(row.name, () => {
+      const pattern = Gitignore.compile(row.pattern)!
+      const counted = () => {
+        const before = Gitignore.work()
+        Gitignore.hits(pattern, row.subject)
+        return (Gitignore.work() - before) / row.subject.length
+      }
+      const first = counted()
+      const again = counted()
+      expect({ first, again }).toEqual({ first: Math.min(first, row.first), again: Math.min(again, row.again) })
+    })
+
+  // A check keeps at most `FRESH` (64) new states, and a pattern at most `STATES` (128), however many states its
+  // subjects pass through. Mutations: keep every new state of a check (the deep row then keeps 128); keep every state
+  // (the pattern then keeps 300 or more).
+  test("a check keeps at most 64 new states, and a pattern at most 128", () => {
+    // A path of 60 folders leads `**/a/` forty times through about 120 states.
+    const forty = Gitignore.compile(`${"**/a/".repeat(40)}x`)!
+    Gitignore.hits(forty, `${"a/".repeat(60)}zz`)
+    const pattern = Gitignore.compile(longest("**/a/"))!
+    Array.from({ length: 300 }, (_, index) => Gitignore.hits(pattern, `${"a/".repeat(index + 210)}zz`))
+    expect({ one: forty.program.cache.kept, all: pattern.program.cache.kept <= 128 }).toEqual({
+      one: Math.min(forty.program.cache.kept, 65),
+      all: true,
+    })
+  })
 })

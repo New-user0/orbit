@@ -47,15 +47,19 @@ describe("PathRules.matches", () => {
     expect(PathRules.matches(rule, [at("repo", "x"), "..", "secret.txt"].join(path.sep), folders)).toBe(true)
   })
 
-  // Class 7: the table of compiled patterns is emptied when it fills, so many distinct patterns cannot grow it without
-  // bound, and a pattern compiled before is then compiled again. Mutation: never empty the table; the first pattern then
-  // keeps its compiled value.
-  test("the table of compiled patterns is emptied when it fills", () => {
-    const first = native("Read", "table-first", "deny", session)
-    const compiled = PathRules.compile(first)
-    expect(PathRules.compile(first)).toBe(compiled)
-    Array.from({ length: 4_096 }, (_, index) => PathRules.compile(native("Read", `table-${index}`, "deny", session)))
-    expect(PathRules.compile(first)).not.toBe(compiled)
+  // Class 7, coordinator decision of 9 Dec (after review round 4): a list is compiled once. The compiled form is kept with
+  // each rule, so a list of 5,000 distinct patterns, more than the 4,096 the global table of round 3 held, is not
+  // compiled again by its second check: every rule still has the compiled form it got in the first. Mutation: keep the
+  // compiled forms in a table by pattern that empties when it holds 4,096 (round 3); the first rules then get new ones.
+  test("a list of 5,000 distinct patterns is compiled by its first check and not again by its second", () => {
+    const rules = Array.from({ length: 5_000 }, (_, index) => native("Read", `once/d${index}/**/*.txt`, "deny", session))
+    const subject = path.join(folders.directory, "once", "x.md")
+    expect(PermissionMatch.last("Read", [subject], rules, folders)).toBeUndefined()
+    const first = rules.map((rule) => PathRules.compile(rule))
+    expect(PermissionMatch.last("Read", [subject], rules, folders)).toBeUndefined()
+    const second = rules.map((rule) => PathRules.compile(rule))
+    expect(second.filter((compiled, index) => compiled !== first[index])).toHaveLength(0)
+    expect(first.every((compiled) => compiled !== undefined)).toBe(true)
   })
 
   // Class 7: a pattern of `LENGTH` characters is matched, and one character more matches nothing and is linted. Mutations:
@@ -134,6 +138,70 @@ describe("PathRules.exact", () => {
     expect(PathRules.exact(process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id")).toBe(
       process.platform === "win32" ? "//c/Keys/id" : "//Keys/id",
     )
+  })
+
+  // Coordinator decision of 9 Dec (after review round 4): on Windows one part after `//c/` is a name at any depth of the
+  // drive, as the reference reads it, so a place at the top of a drive is written from the drive's root, `//c//id`, and
+  // it and its folder save match that place and nothing below it. Mutation: write it as `//c/id`; the save then also
+  // matches `C:\Keys\id`. Elsewhere `//id` is `/id`, and only that.
+  test("a place at the top of a drive or of the root matches itself and no deeper place of its name", () => {
+    const top = process.platform === "win32" ? "C:\\id" : "/id"
+    const deeper = process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id"
+    const rule = (pattern: string) => native("Read", pattern, "deny", session)
+    expect({
+      exact: PathRules.exact(top),
+      top: PathRules.matches(rule(PathRules.exact(top)), top, folders),
+      deeper: PathRules.matches(rule(PathRules.exact(top)), deeper, folders),
+      folder: PathRules.matches(rule(`${PathRules.exact(top)}/**`), path.join(top, "x"), folders),
+      folderDeeper: PathRules.matches(rule(`${PathRules.exact(top)}/**`), path.join(deeper, "x"), folders),
+    }).toEqual({
+      exact: process.platform === "win32" ? "//c//id" : "//id",
+      top: true,
+      deeper: false,
+      folder: true,
+      folderDeeper: false,
+    })
+  })
+})
+
+describe("PathRules.matches: a // rule of a drive on Windows (coordinator decision of 9 Dec, after review round 4)", () => {
+  // As the reference reads `//c/<rest>`: `C:\` is the root and `<rest>` a `.gitignore` pattern from it, so one part
+  // floats below the drive, a pattern with a `/` inside is anchored at the drive's root, a leading `/` anchors one part,
+  // the letter's case does not matter, and another drive is outside. Two letters are no drive: `//cc/x` is `/cc/x`.
+  // Elsewhere `//c/x` is the place `/c/x`. Mutation: read `//c/` as the root's folder `c` (round 3); the floating rows
+  // then miss.
+  const rule = (pattern: string, effect: "deny" | "allow" = "deny") => native("Read", pattern, effect, session)
+  const windows = process.platform === "win32"
+  const rows: ReadonlyArray<readonly [string, string, boolean]> = windows
+    ? [
+        ["//c/.env", "C:\\Users\\me\\proj\\.env", true],
+        ["//c/*.pem", "C:\\Users\\me\\keys\\a.pem", true],
+        ["//C/.env", "c:\\Users\\me\\proj\\.env", true],
+        ["//c/Users/me/.env", "C:\\Users\\me\\.env", true],
+        ["//c/Users/me/.env", "C:\\x\\Users\\me\\.env", false],
+        ["//c//x", "C:\\x", true],
+        ["//c//x", "C:\\a\\x", false],
+        ["//c/.env", "D:\\proj\\.env", false],
+        ["//cc/x", "C:\\cc\\x", false],
+      ]
+    : [
+        ["//c/.env", "/c/.env", true],
+        ["//c/.env", "/c/proj/.env", false],
+      ]
+  for (const [pattern, subject, expected] of rows)
+    test(`${pattern} ${expected ? "matches" : "does not match"} ${subject}`, () => {
+      expect(PathRules.matches(rule(pattern), subject, folders)).toBe(expected)
+    })
+
+  // A `!` rule takes back what the earlier rules of its drive matched, as a later line of one `.gitignore` file does,
+  // and not what a rule of another anchor matched. Mutation: group a drive's rules with the root's (`//`).
+  test.skipIf(!windows)("a ! rule of a drive takes back its drive's match and not the root's", () => {
+    const subject = "C:\\Users\\me\\proj\\.env"
+    expect({
+      drive: PathRules.matches(rule("//c/*.env"), subject, folders, [rule("!//c/.env")]),
+      // `//c` with nothing after it is the root's folder `c`, the whole drive.
+      root: PathRules.matches(rule("//c"), subject, folders, [rule("!//c/.env")]),
+    }).toEqual({ drive: false, root: true })
   })
 })
 
@@ -319,8 +387,8 @@ describe("Gitignore: a choice of the whole expression", () => {
 })
 
 describe("PathRules.lint", () => {
-  // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks or the
-  // escape; read a drive without the separator after its colon (`c:x` is a name, not a drive path).
+  // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks; read a
+  // drive without the separator after its colon (`c:x` is a name, not a drive path).
   const valid: ReadonlyArray<readonly [string, string]> = [
     ["Write", "*"],
     ["Write", ""],
@@ -328,7 +396,6 @@ describe("PathRules.lint", () => {
     ["Bash", "#x"],
     ["Read", "a/**/b"],
     ["Read", "a**b"],
-    ["Read", "a\\*b"],
     ["Read", "*x"],
     ["Read", "src/*x"],
     ["Read", "a*.md"],
@@ -338,13 +405,14 @@ describe("PathRules.lint", () => {
       expect(PathRules.lint(native(action, pattern, "deny", session))).toEqual([])
     })
 
-  // Coordinator decision of 9 Dec (after review round 2): the test is over the whole pattern, as the reference's. A
-  // pattern is kept when any one of its `*`s starts or ends it, sits in `**`, after `/` or before `.`, and dropped when it
-  // holds a `*` and none does; an escaped `*` is a name and keeps nothing. Mutations: test each `*` on its own (the
-  // earlier rule; every kept row with a second `*` then reports); drop one of the five places (the row kept only by it
-  // reports); drop the escape (`a\**b` is then kept by `**`).
-  const kept = ["docs/*draft*v2", "**/a*b", "src/*foo*", "*a*b", "a*b*", "a*b**c", "a*b/*c", "a*b*.md"]
-  const dropped = ["a*b", "x*y/z", "a*b*c", "a\\**b", "a/b*c*d"]
+  // Coordinator decisions of 9 Dec (after review rounds 2 and 4): the test is the reference's, over the whole pattern as
+  // written, with no notion of an escape. A pattern is kept when its text starts or ends with `*` or holds `**`, `/*`,
+  // `*.` or `*)`, and dropped when it holds a `*` and none of those. So an escaped `*` counts as a `*`: `a\**b` is kept by
+  // its `**`, and `a\*b` and `a/\*b` are dropped. Mutations: test each `*` on its own (the rule of round 1; every kept row
+  // with a second `*` then reports); drop one of the six places (the row kept only by it reports); read `\*` as a name
+  // (round 3: `a\**b` is then dropped and `a\*b`, `a/\*b` kept).
+  const kept = ["docs/*draft*v2", "**/a*b", "src/*foo*", "*a*b", "a*b*", "a*b**c", "a*b/*c", "a*b*.md", "a\\**b", "x(*)y"]
+  const dropped = ["a*b", "x*y/z", "a*b*c", "a/b*c*d", "a\\*b", "a/\\*b", "a\\*b\\*c"]
   test("keeps a pattern with one * in a place a path pattern takes, and drops one with none", () => {
     const kinds = (pattern: string) => PathRules.lint(native("Read", pattern, "deny", session)).map((problem) => problem.kind)
     expect({

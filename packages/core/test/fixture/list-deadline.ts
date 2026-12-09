@@ -1,8 +1,7 @@
 // A Worker for `test/permission/rules-deadline.test.ts`: one list of 2,500 native denies and 2,500 `!` denies, each of
-// which matches the subject and is taken back, through `PermissionMatch.last`. The list holds more patterns than the table
-// of compiled patterns keeps (`PathRules.compile`), so a matcher that read the list's `!` rules again for each rule that
-// matches would compile them again each time. It loads the module, says it is ready, and on "go" runs the row and posts
-// what it found. Loading is left out of the deadline: only the work is timed.
+// which matches the subject and is taken back, through `PermissionMatch.last`. A matcher that read the list's `!` rules
+// again for each rule that matches would walk the whole list once per match. It loads the module, says it is ready, and
+// on "go" runs the row and posts what it found. Loading is left out of the deadline: only the work is timed.
 import path from "path"
 import { PermissionMatch } from "@orbit/core/permission/match"
 

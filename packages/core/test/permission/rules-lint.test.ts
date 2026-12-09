@@ -32,6 +32,9 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   // Coordinator decision of 9 Dec (after review round 2): a pattern is skipped only when none of its `*`s starts or
   // ends it or sits in `**`, after `/` or before `.`, as the reference decides it for the whole pattern.
   { problem: "a * inside a name, before a folder", action: "Read", pattern: "x*y/z" },
+  // Coordinator decision of 9 Dec (after review round 4): the reference reads the text as written, so an escaped `*`
+  // inside a name is misplaced too.
+  { problem: "an escaped * inside a name", action: "Read", pattern: "a\\*b" },
   // Mutation: drop the `#` check; this row then has no problem.
   { problem: "a leading #", action: "Read", pattern: "#secret", says: "\\#" },
   // Mutation: keep the backslashes after the drive in the suggestion.
@@ -39,6 +42,15 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a drive path with a slash", action: "Edit", pattern: "C:/secret", says: "//c/" },
   // Mutation: read only an upper-case drive letter; this row then has no problem.
   { problem: "a drive path with a lower-case letter", action: "Read", pattern: "c:/secret", says: "//c/secret" },
+  // Coordinator decision of 9 Dec (after review round 4): a drive after an anchor or a `!` matches nothing on Windows
+  // either, so it is reported with the `//c/` spelling, keeping the `!`. Mutation: look for the drive at the start of the
+  // pattern only (round 3); these rows then have no problem.
+  { problem: "a drive path after //", action: "Read", pattern: "//C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
+  { problem: "a drive path after /", action: "Read", pattern: "/C:/Users/me/secret/**", says: "//c/Users/me/secret/**" },
+  { problem: "a lower-case drive path after //", action: "Edit", pattern: "//c:/x", says: "//c/x" },
+  { problem: "a drive path after !", action: "Read", pattern: "!C:/Users/me/secret", says: "!//c/Users/me/secret" },
+  { problem: "a drive path after !//", action: "Read", pattern: "!//C:\\x", says: "!//c/x" },
+  { problem: "a drive path after ./", action: "Read", pattern: "./C:/x", says: "//c/x" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
   // The library writes `[\.-\+]` for it, which the engine refuses; before `Gitignore` caught that, the check of every
   // Read in the runner row below threw. Mutation: drop the `unreadable` check; these two rows then have no problem.
@@ -65,6 +77,11 @@ const good: ReadonlyArray<readonly [string, string]> = [
   ["Read", "docs/*draft*v2"],
   ["Read", "**/a*b"],
   ["Read", "src/*foo*"],
+  // Kept by the reference's `**` and `*)` (coordinator decision of 9 Dec, after review round 4).
+  ["Read", "a\\**b"],
+  ["Read", "x(*)y"],
+  // A drive spelled as the report says, after a `!` too.
+  ["Read", "!//c/Users/me/secret"],
 ]
 
 describe("permissions-3a test 9: each bad path rule is reported once and costs only itself (P10)", () => {

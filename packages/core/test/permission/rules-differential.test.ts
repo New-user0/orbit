@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import path from "path"
 import ignore from "ignore"
 import type { Permission } from "@orbit/schema/permission"
+import { Gitignore } from "@orbit/core/permission/gitignore"
 import { PathRules } from "@orbit/core/permission/rules"
 import { native } from "../lib/path-rules"
 
@@ -194,4 +195,113 @@ describe("Gitignore means what the library means", () => {
     expect(cases.length).toBeGreaterThan(2_000)
     expect(differences(cases).slice(0, 5)).toEqual([])
   })
+
+  // Re-plan of round 4 (class 7): `Gitignore` drops a place while a later `[^/]*` or `(?:\/[^\/]+)*` loop that can wait
+  // for whatever it reads is live, runs plain characters as the bits of one number, skips a pattern that needs more
+  // characters or `/` than the subject has, and keeps each set of places with the pattern, so a later subject reads it
+  // instead of working it out. Long glob patterns of loops, names and classes, each list checked against many deep
+  // subjects with the same rules, so later subjects meet the states earlier ones left. Mutations: let a `[^/]*` loop
+  // stand in for a place before a `/` (the transfer of `/` for a name loop), or a `(?:\/[^\/]+)*` loop stand in while
+  // only one of its characters is live (`need`); take a run's last bit as a place that goes on inside the run; keep a
+  // state by its runs without its bits; skip a pattern on `min` plus one. Each fails rows here.
+  test("long glob lists checked against many deep subjects, with the states earlier subjects left", () => {
+    const random = (() => {
+      const state = { seed: 0x5eed }
+      return (bound: number) => {
+        state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+        return state.seed % bound
+      }
+    })()
+    const tokens = ["*", "**/", "/**/", "a", "b", "?", ".", "/", "a*", "*a", "[ab]", "a/", "*.", "**"]
+    const segments = ["a", "b", "ab", "ba", "a.b", ".a", "aa", "aba", "b.a"]
+    const lists = Array.from({ length: 400 }, () =>
+      Array.from({ length: 1 + random(3) }, () =>
+        `${random(5) === 0 ? "!" : ""}${Array.from({ length: 1 + random(14) }, () => tokens[random(tokens.length)]).join("")}`,
+      ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
+    ).filter((patterns) => patterns.length > 0)
+    const found = lists.flatMap((patterns) => {
+      const rules = patterns.map((pattern) => native("Read", pattern, "deny", session))
+      return Array.from({ length: 12 }, () =>
+        Array.from({ length: 1 + random(9) }, () => segments[random(segments.length)]).join("/"),
+      ).flatMap((subject) => {
+        const ours = rules.some((rule, index) =>
+          PathRules.matches(rule, path.join(folders.directory, ...subject.split("/")), folders, rules.slice(index + 1)),
+        )
+        return ours === library(patterns, subject) ? [] : [{ patterns, subject, orbit: ours }]
+      })
+    })
+    expect(lists.length).toBeGreaterThan(300)
+    expect(found.slice(0, 5)).toEqual([])
+  })
 })
+
+describe("Gitignore writes the expression the library writes", () => {
+  // Re-plan of round 4 (class 7): the library's replacers backtrack on a long pattern (a 1 KB pattern took 2.5 to 3.5 ms
+  // to compile, a list of 1,000 seconds), so `Gitignore.expression` writes the same expression in one pass per replacer.
+  // These rows compare it, and whether the pattern takes a match back or is no rule, with the library's own on every
+  // pattern of up to four characters from the characters its replacers read, on 30,000 longer ones drawn from them, and
+  // on runs of each. Mutations: replace each `\*` of a run of them instead of the run (`stars`); keep a run's last `\*`
+  // before a line break; keep the backslashes of a trailing space unpaired (`trailingSpaces`); turn a backslash before
+  // a space into a space without keeping its pairs; start a class after a `/` (`ranges`); keep a class's backslashes
+  // odd; each fails rows here.
+  const ours = (text: string) => {
+    const written = Gitignore.expression(text)
+    if (written === undefined) return "none"
+    const regex = engine(written.source)
+    return `${written.negative} ${regex === undefined ? "refused" : regex.source}`
+  }
+  const theirs = (text: string) => {
+    const rule = (ignore().add({ pattern: text }) as unknown as Parsed)._rules._rules[0]
+    if (rule === undefined) return "none"
+    const regex = engine(() => rule.regex)
+    return `${rule.negative} ${regex === undefined ? "refused" : regex.source}`
+  }
+  const alphabet = [
+    ...["\\", "*", "?", "[", "]", "/", "!", "#", " ", "\t", "a", "Z", "-", ".", "(", ")", "|", "^", "$", "{", "}", "+"],
+    ...[0x00a0, 0xfeff, 0x2028, 0x0d, 0x0a, 0x30, 0x7a].map((code) => String.fromCharCode(code)),
+  ]
+  const short = ["\\", "*", "?", "[", "]", "/", "!", "#", " ", "a", "-", "."]
+  const differences = (texts: ReadonlyArray<string>) =>
+    texts.flatMap((text) => (ours(text) === theirs(text) ? [] : [{ text, ours: ours(text), theirs: theirs(text) }]))
+
+  test("every pattern of up to four characters the replacers read", () => {
+    // Each length's patterns are the last length's with one more character.
+    const lengths = [1, 2, 3, 4].reduce<string[][]>(
+      (all) => [...all, all.at(-1)!.flatMap((text) => short.map((char) => text + char))],
+      [[""]],
+    )
+    const texts = lengths.flat()
+    expect(texts.length).toBe(1 + 12 + 144 + 1_728 + 20_736)
+    expect(differences(texts).slice(0, 5)).toEqual([])
+  })
+
+  test("30,000 longer patterns drawn from them, and runs of each", () => {
+    const random = (() => {
+      const state = { seed: 0x1d1d }
+      return (bound: number) => {
+        state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+        return state.seed % bound
+      }
+    })()
+    const drawn = Array.from({ length: 30_000 }, () =>
+      Array.from({ length: random(16) }, () => alphabet[random(alphabet.length)]).join(""),
+    )
+    const runs = ["a", "\\", "*", "\\*", "[", "[a", "\\ ", " ", "**/", "*.", "?", "/", "a/", "\\\\", "[a-", "\\["].flatMap(
+      (unit) => ["", "a", " ", "\\", "]", "*", "/"].map((tail) => unit.repeat(Math.floor(120 / unit.length)) + tail),
+    )
+    expect(differences([...drawn, ...runs]).slice(0, 5)).toEqual([])
+  })
+})
+
+// The library keeps its reading of a pattern on the manager it returns; the version is pinned.
+interface Parsed {
+  readonly _rules: { readonly _rules: ReadonlyArray<{ readonly negative: boolean; readonly regex: RegExp }> }
+}
+
+function engine(source: string | (() => RegExp)) {
+  try {
+    return typeof source === "string" ? new RegExp(source, "i") : source()
+  } catch {
+    return undefined
+  }
+}

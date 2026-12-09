@@ -1,0 +1,115 @@
+// A Worker for `test/permission/rules-deadline.test.ts`: 1,000 lint-clean native denies of each long shape, checked
+// through `PermissionMatch.last`, the matcher every list of rules is decided with. Each list starts with a deny of `*`,
+// which every subject meets, so a check reads all 1,000 rules after it (the last match decides) before it finds `*`.
+// On `compile` it lints every rule, as the loader does (lint compiles the pattern and keeps it with the rule), and posts
+// how long that took; on `check` it checks each list against subjects of the given length twice, and posts what each
+// check found and how long it took. Loading the module is left out of what the test times.
+import path from "path"
+import type { Permission } from "@orbit/schema/permission"
+import { PermissionMatch } from "@orbit/core/permission/match"
+import { PathRules } from "@orbit/core/permission/rules"
+
+declare const self: Worker
+
+const root = path.parse(process.cwd()).root
+const folders = { directory: path.join(root, "w"), config: path.join(root, "cfg"), home: path.join(root, "home") }
+
+const native = (resource: string): Permission.Rule => ({
+  action: "Read",
+  resource,
+  effect: "deny",
+  origin: { source: "session", syntax: "native" },
+})
+
+// A shape repeated to the length lint keeps, then a name of the rule's own, so the 1,000 patterns differ.
+const longest = (unit: string, tail: (n: number) => string) => (n: number) =>
+  `${unit.repeat(Math.floor((PathRules.LENGTH - tail(n).length) / unit.length))}${tail(n)}`
+
+// The shape families of the coordinator decision of 9 Dec (after review round 4) and of review round 4.
+const families: ReadonlyArray<readonly [string, (n: number) => string]> = [
+  ["a run of **/", longest("**/", (n) => `x${n}`)],
+  ["**/a/ repeated", longest("**/a/", (n) => `x${n}`)],
+  ["**/a/ forty times", (n) => `${"**/a/".repeat(40)}x${n}`],
+  ["*. parts", longest("*.", (n) => `x${n}`)],
+  ["*a parts", longest("*a", (n) => `*x${n}`)],
+  ["one * then a long name", (n) => `*${"a".repeat(90)}x${n}`],
+  ["a literal name", longest("a", (n) => `x${n}`)],
+  ["? parts", longest("?", (n) => `x${n}`)],
+  ["mixed **/a*/*. parts", longest("**/a*/*.", (n) => `x${n}`)],
+]
+
+const lists = families.map(([name, make]) => ({
+  name,
+  rules: [native("*"), ...Array.from({ length: 1_000 }, (_, n) => native(make(n)))],
+}))
+
+// Subjects of `length` characters below the session folder: a deep path of `a` folders, one long name of `a`, and one
+// long name of `.`.
+const subjects = (length: number) => {
+  const size = length - folders.directory.length - 1
+  const folders2000 = "a/".repeat(Math.floor((size - 2) / 2))
+  return {
+    deep: path.join(folders.directory, `${"c".repeat(size - folders2000.length - 2)}${folders2000}zz`),
+    name: path.join(folders.directory, "a".repeat(size)),
+    dots: path.join(folders.directory, ".".repeat(size)),
+  }
+}
+
+type Message =
+  | { readonly type: "compile" }
+  // `families` and `subjects` name the lists and subjects to check (all when left out); `passes` is how often each is
+  // checked; with `legacy`, each check is also timed with the rules in the legacy syntax, for comparison.
+  | {
+      readonly type: "check"
+      readonly length: number
+      readonly families?: ReadonlyArray<string>
+      readonly subjects?: ReadonlyArray<string>
+      readonly passes: number
+      readonly legacy?: true
+    }
+
+const time = <T>(work: () => T) => {
+  const at = performance.now()
+  const result = work()
+  return { result, ms: performance.now() - at }
+}
+
+self.onmessage = (event: MessageEvent<Message>) => {
+  const message = event.data
+  if (message.type === "compile") {
+    const linted = time(() => lists.flatMap((list) => list.rules.flatMap((rule) => PathRules.lint(rule))))
+    postMessage({ type: "compiled", rules: lists.length * 1_001, problems: linted.result.length, ms: linted.ms })
+    return
+  }
+  const places = Object.entries(subjects(message.length)).filter(([name]) => message.subjects?.includes(name) ?? true)
+  const rows = lists
+    .filter((list) => message.families?.includes(list.name) ?? true)
+    .flatMap((list) =>
+      places.flatMap(([subject, place]) =>
+        Array.from({ length: message.passes }, (_, pass) => {
+          const checked = time(() => PermissionMatch.last("Read", [place], list.rules, folders))
+          const legacy = message.legacy
+            ? time(() =>
+                PermissionMatch.last(
+                  "Read",
+                  [place],
+                  list.rules.map((rule) => ({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+                  folders,
+                ),
+              ).ms
+            : undefined
+          return {
+            family: list.name,
+            subject,
+            pass,
+            length: place.length,
+            found: checked.result?.resource ?? null,
+            ms: checked.ms,
+            legacy,
+          }
+        }),
+      ),
+    )
+  postMessage({ type: "checked", rows })
+}
+postMessage({ type: "ready" })

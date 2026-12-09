@@ -265,6 +265,37 @@ describe("permissions-3a test 2: anchors (P3)", () => {
   )
 })
 
+describe("permissions-3a: a // rule of a drive on Windows (coordinator decision of 9 Dec, after review round 4)", () => {
+  // As the reference reads `//c/<rest>`, `C:\` is the root and `<rest>` a `.gitignore` pattern from it: one name floats
+  // at any depth of the drive, a leading `/` after the drive anchors it at the drive's root, and a pattern with a `/`
+  // inside is anchored there. Each row's deny names the drive the test folder is on. Mutation: read `//c/` as the
+  // root's folder `c` (round 3); the floating row then runs.
+  const windows = process.platform === "win32" ? it.live : it.live.skip
+  windows(
+    "a name after //<drive>/ floats below the drive; //<drive>//name is the top of the drive",
+    () =>
+      Effect.gen(function* () {
+        const names = ["repo/pkg/deep/t-drive.txt", "repo/pkg/deep/t-top.txt", "repo/pkg/t-anchored.txt", "repo/t-anchored.txt"]
+        const s = yield* runner({ directory: "repo/pkg", permissions: outside, files: tokenFiles(names) })
+        const drive = s.root.slice(0, 1).toLowerCase()
+        // `repo/pkg/t-anchored.txt` from the drive's root, written with `/` inside, as the reference anchors it.
+        const anchored = rooted(path.join(s.root, "repo", "pkg", "t-anchored.txt"))
+        yield* inject(
+          s,
+          [`//${drive}/t-drive.txt`, `//${drive}//t-top.txt`, anchored].map((pattern) =>
+            native("Read", pattern, "deny", { source: "session" }),
+          ),
+        )
+        expect(yield* step(s, names.map((name, index) => readAt(`r${index}`, s.root, name)))).toEqual({
+          r0: "refused",
+          r1: "ran",
+          r2: "refused",
+          r3: "ran",
+        })
+      }),
+  )
+})
+
 describe("permissions-3a test 3: a trailing /** and a leading ./ (P4)", () => {
   // §2.2, D3: `dir/**` is `dir` once its `/**` is trimmed, so it covers the folder itself, what is below it, and, having
   // no slash inside, a folder of that name at any depth. `./x.txt` is `x.txt`. On the base the wildcard `dir/**` takes
