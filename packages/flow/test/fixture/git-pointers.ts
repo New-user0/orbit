@@ -416,13 +416,11 @@ export const walks: readonly Walk[] = [
     },
   },
   {
-    // Git takes a `commondir` that it cannot `stat` for none, and the `.git` for its own git directory; git for Windows
-    // stops at it with an error. Orbit cannot tell where a link that leads nowhere would lead once it is made, so it stops
-    // and refuses, the stricter answer.
+    // Git sees the link (`lstat`), cannot read it, and stops with an error, so it neither takes the `.git` nor passes over
+    // it, and there is no answer of git's to compare. Orbit stops at it and refuses it.
     name: "a .git directory whose commondir is a link that leads nowhere",
     stops: true,
     leads: "none",
-    git: process.platform === "win32" ? undefined : "takes",
     fill: async (entry, _other, root) => {
       await Promise.all(["objects", "refs"].map((name) => fs.mkdir(path.join(entry, name), { recursive: true })))
       await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
