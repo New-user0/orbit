@@ -8,6 +8,7 @@ import { ChildProcessSpawner, type ChildProcessHandle } from "effect/unstable/pr
 import fs from "node:fs"
 import os from "node:os"
 import { which } from "@orbit/util/which"
+import { ShellSelect } from "./select.js"
 
 // Orbit never tokenizes PowerShell itself to learn what a command does. It asks PowerShell's own parser, reads back a
 // summary of the syntax tree and decides everything in TypeScript from that summary. The parser resolves comments,
@@ -241,9 +242,8 @@ const CACHE_SIZE = 256
 const IDLE = Duration.seconds(30)
 // How much of what a host wrote to stderr the log of its end keeps.
 const STDERR_TAIL = 2_000
-// PowerShell 7 sends usage data to Microsoft and checks for new releases unless told not to, and Orbit makes no network
-// calls of its own. Windows PowerShell 5.1 does neither and ignores both.
-const QUIET = { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" }
+// How many hosts one parser runs at most, so a slow text holds up only the host it is on.
+const POOL = 4
 const FLAGS = ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", Buffer.from(SCRIPT, "utf16le").toString("base64")]
 
 function timeoutFromEnv() {
@@ -320,6 +320,10 @@ type Host = {
   drained: Deferred.Deferred<void>
   // Its stdout ended: it answers nothing more.
   gone: boolean
+  // A text is being parsed by it.
+  busy: boolean
+  // How many texts it was given, so an idle timer knows whether it was used since.
+  uses: number
 }
 
 export function layerWith(options: Options = {}) {
@@ -333,11 +337,12 @@ export function layerWith(options: Options = {}) {
       const idle = options.idle ?? IDLE
       // Pending and finished results by exact text, oldest first, so concurrent callers share one answer.
       const cache = new Map<string, Deferred.Deferred<Result>>()
-      // One host answers every text, one at a time. A start of PowerShell takes most of a second and about twenty
-      // threads, and a start that cannot create them aborts: CI run 48262027336 lost three texts to pwsh dying with
-      // SIGABRT while it started a host per text. The host reads its texts from stdin, so it also ends when Orbit does.
-      const lock = Semaphore.makeUnsafe(1)
-      let current: Host | undefined
+      // A few hosts answer every text, each one text at a time. A start of PowerShell takes most of a second and about
+      // twenty threads, and a start that cannot create them aborts: CI run 48262027336 lost three texts to pwsh dying
+      // with SIGABRT while it started a host per text. More than one host, so that a slow text holds up only its own.
+      // A host reads its texts from stdin, so it also ends when Orbit does.
+      const lock = Semaphore.makeUnsafe(POOL)
+      const hosts = new Set<Host>()
       let asked = 0
 
       const start = (program: string) =>
@@ -350,7 +355,8 @@ export function layerWith(options: Options = {}) {
               ChildProcess.make(program, FLAGS, {
                 // A neutral folder: the project is never the working folder of the parser.
                 cwd: os.tmpdir(),
-                env: QUIET,
+                // Orbit's own parser, not the person's shell, so these hold whatever the environment says.
+                env: ShellSelect.QUIET_PWSH,
                 extendEnv: true,
                 stdin: { stream: Stream.encodeText(Stream.fromQueue(input)), endOnDone: true },
               }),
@@ -359,7 +365,18 @@ export function layerWith(options: Options = {}) {
               Scope.provide(own),
               Effect.onError(() => Scope.close(own, Exit.void)),
             )
-          const started: Host = { scope: own, input, answers, handle, stderr: "", drained: Deferred.makeUnsafe(), gone: false }
+          const started: Host = {
+            scope: own,
+            input,
+            answers,
+            handle,
+            stderr: "",
+            drained: Deferred.makeUnsafe(),
+            gone: false,
+            busy: true,
+            uses: 0,
+          }
+          hosts.add(started)
           yield* handle.stderr.pipe(
             Stream.decodeText(),
             Stream.runForEach((chunk) =>
@@ -389,7 +406,7 @@ export function layerWith(options: Options = {}) {
 
       const close = (closing: Host) =>
         Effect.suspend(() => {
-          if (current === closing) current = undefined
+          hosts.delete(closing)
           return Scope.close(closing.scope, Exit.void)
         })
 
@@ -415,13 +432,26 @@ export function layerWith(options: Options = {}) {
           return { valid: false, reason: "spawn" } satisfies Result
         })
 
-      const exchange = (program: string, text: string): Effect.Effect<Result, PlatformError.PlatformError> =>
+      // A free host for one text: one that waits, or a new one. The caller holds a permit, so with every host busy there
+      // are fewer than POOL of them. Hosts that ended while they waited are logged and dropped first.
+      const acquire = (program: string, attempt: { host?: Host; cold: boolean }) =>
         Effect.gen(function* () {
-          // A host that ended while it waited is logged and replaced.
-          if (current?.gone) yield* ended(current)
-          const reused = current !== undefined
-          if (!current) current = yield* start(program)
-          const using = current
+          for (const gone of [...hosts].filter((item) => !item.busy && item.gone)) yield* ended(gone)
+          const free = [...hosts].find((item) => !item.busy)
+          if (free) free.busy = true
+          attempt.cold = free === undefined
+          attempt.host = free ?? (yield* start(program))
+          attempt.host.uses++
+          return attempt.host
+        })
+
+      const exchange = (
+        program: string,
+        text: string,
+        attempt: { host?: Host; cold: boolean },
+      ): Effect.Effect<Result, PlatformError.PlatformError> =>
+        Effect.gen(function* () {
+          const using = yield* acquire(program, attempt)
           const id = String(++asked)
           yield* Queue.offer(using.input, `${id} ${Buffer.from(text, "utf8").toString("base64")}\n`)
           const line = yield* Effect.option(Queue.take(using.answers))
@@ -429,7 +459,7 @@ export function layerWith(options: Options = {}) {
             const result = yield* ended(using)
             // A host that answered before may have ended before it read this text, as a kept connection can close
             // before a request reaches it, so the text is asked of a new host once. A new host that ends is the answer.
-            if (reused) return yield* exchange(program, text)
+            if (!attempt.cold) return yield* exchange(program, text, attempt)
             return result
           }
           const space = line.value.indexOf(" ")
@@ -444,31 +474,42 @@ export function layerWith(options: Options = {}) {
           return interpret(0, answer)
         })
 
-      // Closes the host once nothing has asked it anything for `idle`.
-      const release = (mine: number) =>
-        Effect.sleep(idle).pipe(
+      // Closes a host once nothing has asked it anything for `idle`.
+      const release = (used: Host) => {
+        const mine = used.uses
+        return Effect.sleep(idle).pipe(
           Effect.andThen(
-            lock.withPermits(1)(Effect.suspend(() => (mine === asked && current ? close(current) : Effect.void))),
+            Effect.suspend(() => (hosts.has(used) && !used.busy && used.uses === mine ? close(used) : Effect.void)),
           ),
           Effect.forkIn(scope),
         )
+      }
 
+      // One text on one host, under the timeout. `cold` says whether the host had to be started for it.
       const attempt = (program: string, text: string) =>
-        lock
-          .withPermits(1)(
-            exchange(program, text).pipe(
+        Effect.gen(function* () {
+          const state: { host?: Host; cold: boolean } = { cold: false }
+          const result = yield* lock.withPermits(1)(
+            exchange(program, text, state).pipe(
               Effect.timeout(timeout),
               // A host that did not answer in time may still be parsing, so it is closed and the next text starts another.
               Effect.catchTag("TimeoutError", () =>
-                Effect.as(current ? close(current) : Effect.void, { valid: false, reason: "timeout" } satisfies Result),
+                Effect.as(state.host ? close(state.host) : Effect.void, { valid: false, reason: "timeout" } satisfies Result),
               ),
               // Any failure, a defect such as a synchronous throw while starting the process included, is a failed run.
               Effect.catchCause(() =>
-                Effect.as(current ? close(current) : Effect.void, { valid: false, reason: "spawn" } satisfies Result),
+                Effect.as(state.host ? close(state.host) : Effect.void, { valid: false, reason: "spawn" } satisfies Result),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (state.host) state.host.busy = false
+                }),
               ),
             ),
           )
-          .pipe(Effect.tap(() => release(asked)))
+          if (state.host && hosts.has(state.host)) yield* release(state.host)
+          return { result, cold: state.cold }
+        })
 
       const run = (text: string): Effect.Effect<Result> =>
         Effect.gen(function* () {
@@ -476,9 +517,11 @@ export function layerWith(options: Options = {}) {
           const program = host()
           if (!program) return { valid: false, reason: "no-host" } satisfies Result
           const first = yield* attempt(program, text)
-          // Only a timeout is retried; a host that answered with a failure would answer the same way again.
-          if (first.valid || first.reason !== "timeout") return first
-          return yield* attempt(program, text)
+          // Only a timeout is retried, and only one whose host had to be started for it, which a cold start can explain.
+          // A running host that did not answer in time spent the time on this text, and a host that answered with a
+          // failure would answer the same way again.
+          if (first.result.valid || first.result.reason !== "timeout" || !first.cold) return first.result
+          return (yield* attempt(program, text)).result
         })
 
       const parse = (text: string) =>

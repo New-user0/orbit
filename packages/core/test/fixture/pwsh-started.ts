@@ -11,7 +11,11 @@ const started = new Map<string, Promise<void>>()
 export function pwshStarted(program: string) {
   const known = started.get(program)
   if (known) return known
-  const start = runProgram([program, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "1"], { deadline: 120_000 }).then(
+  // PowerShell 7's usage data and update check are off, as for every pwsh Orbit starts.
+  const start = runProgram([program, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "1"], {
+    deadline: 120_000,
+    env: { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off", ...process.env },
+  }).then(
     (result) => {
       if (!result.success)
         throw new Error(`${program} did not start: exit ${result.exitCode}\n${Buffer.from(result.stderr).toString()}`)

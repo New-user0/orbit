@@ -243,8 +243,9 @@ export const Plugin = define({
               ChildProcess.make(shell, ShellSelect.args(shell, item.hook.command), {
                 cwd: location.directory,
                 extendEnv: true,
-                // The settings' `env` sits under Orbit's own variables.
-                env: ConfigEnv.applyTo(ConfigEnv.applyTo({}, settingsEnv), {
+                // The settings' `env` sits under Orbit's own variables, and pwsh's quiet defaults under both and under
+                // the process environment.
+                env: ConfigEnv.applyTo(ConfigEnv.applyTo(ShellSelect.quiet(shell, process.env, settingsEnv), settingsEnv), {
                   ORBIT_PROJECT_DIR: location.directory,
                   ...(compat ? CompatAliases.hookEnv(item.directory) : {}),
                 }),

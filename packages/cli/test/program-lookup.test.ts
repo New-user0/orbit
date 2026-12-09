@@ -80,3 +80,51 @@ windows(
   },
   60_000,
 )
+
+// The launcher's PowerShell check runs before Orbit does, so it sets PowerShell 7's usage-data and update-check
+// variables itself, under the person's own values. A PowerShell on PATH that writes what it was given stands in.
+const recorder = [
+  'import { appendFileSync } from "node:fs"',
+  'import path from "node:path"',
+  'const seen = [process.env.POWERSHELL_TELEMETRY_OPTOUT, process.env.POWERSHELL_UPDATECHECK].join(" ")',
+  'appendFileSync(path.join(path.dirname(process.execPath), "env.txt"), seen + "\\n")',
+  'console.log("True")',
+].join("\n")
+
+windows(
+  "the launcher's PowerShell check runs with PowerShell's usage data off, and a value the person set wins",
+  async () => {
+    const node = Bun.which("node")
+    if (!node) return
+
+    await using root = await tmpdir()
+    const bin = path.join(root.path, "bin")
+    const built = await Bun.build({
+      entrypoints: ["/recorder.ts"],
+      files: { "/recorder.ts": recorder },
+      compile: { outfile: path.join(bin, "powershell.exe"), autoloadBunfig: false, autoloadDotenv: false },
+    })
+    expect(built.success).toBe(true)
+    const launch = async (own: Record<string, string>) => {
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        PATH: `${bin};${process.env.PATH ?? ""}`,
+        ORBIT_BIN_PATH: path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"),
+      }
+      // Only the row's own values, not whatever the machine running the test has.
+      for (const name of Object.keys(env)) if (/^POWERSHELL_(TELEMETRY_OPTOUT|UPDATECHECK)$/i.test(name)) delete env[name]
+      const child = Bun.spawn([node, path.join(import.meta.dir, "../bin/orb.cjs")], {
+        cwd: root.path,
+        env: { ...env, ...own },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+      expect(await child.exited).toBe(0)
+    }
+    await launch({})
+    await launch({ POWERSHELL_TELEMETRY_OPTOUT: "0" })
+    expect((await Bun.file(path.join(bin, "env.txt")).text()).split(/\r?\n/).filter(Boolean)).toEqual(["1 Off", "0 Off"])
+  },
+  120_000,
+)

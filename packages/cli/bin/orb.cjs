@@ -73,6 +73,8 @@ function supportsAvx2() {
           encoding: "utf8",
           timeout: 3000,
           windowsHide: true,
+          // PowerShell 7 sends usage data and checks for a release unless told not to; a value the person set wins.
+          env: { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off", ...process.env },
         })
         if (result.status !== 0) continue
         const output = (result.stdout || "").trim().toLowerCase()

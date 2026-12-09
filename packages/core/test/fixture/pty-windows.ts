@@ -13,7 +13,13 @@ const pty = spawn(
       ? "[Console]::TreatControlCAsInput = $true; Write-Output 'PTY_RAW_READY'; $key = [Console]::ReadKey($true); Write-Output ('PTY_KEY:' + [int]$key.KeyChar)"
       : "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { 'PTY_PROMPT> ' }",
   ],
-  { name: "xterm-256color", cols: 160, rows: 24, env: { ...process.env, TERM: "xterm-256color" } },
+  // PowerShell 7's usage data and update check are off, as for every pwsh Orbit starts.
+  {
+    name: "xterm-256color",
+    cols: 160,
+    rows: 24,
+    env: { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off", ...process.env, TERM: "xterm-256color" },
+  },
 )
 // Every wait ends by one deadline for the whole run, inside the 30 s that the test gives this process. A wait of its own
 // 5 s ended before a loaded runner's PowerShell had drawn its first prompt (run 46041471233, Windows core 2/3).

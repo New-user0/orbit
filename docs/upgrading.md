@@ -3871,24 +3871,40 @@ of an untrusted project"). Glob's question names the folder it searches as resol
 
 **What to do:** Nothing.
 
-### One PowerShell process reads every PowerShell command, with its usage data turned off
+### Up to four PowerShell processes read PowerShell commands, with their usage data turned off
 
 To judge a PowerShell command, Orbit asks PowerShell's own parser about it. It used to start `pwsh` (or Windows
-PowerShell) once for every command, with the command inside the start's arguments. Now one PowerShell process reads the
-commands one at a time from its input and stays while Orbit uses it; after 30 seconds without a command it is closed,
-and the next command starts another. It ends with Orbit as well. Each command is answered as before, without the cost of
-a start, and no command waits for a start that cannot be made while the machine is short of threads.
+PowerShell) once for every command, with the command inside the start's arguments. Now a few PowerShell processes, at
+most four, read the commands from their input, each one command at a time, and stay while Orbit uses them. A process
+with no command for 30 seconds is closed, and so is one that does not answer in time. Only the first command after a
+process ends needs a start of its own; the others go to a process that is already running. A command waits for a free
+process, up to its timeout, only while all four are busy. The processes end with Orbit as well.
 
-That process runs with `POWERSHELL_TELEMETRY_OPTOUT=1` and `POWERSHELL_UPDATECHECK=Off`, so it neither sends PowerShell 7's
-usage data to Microsoft nor checks for a new release. When the process stops without answering, Orbit logs a warning
-with its exit code or signal and the last 2,000 characters it wrote to its error output, never the command. A command
-over 4,500 bytes of UTF-8 is asked about as a whole on every system; on Windows the limit used to follow from the
-length of a command line and came to nearly the same size.
+A command that a running process does not answer in time is asked about as a whole, as before, and is no longer tried
+again; one whose process had to be started for it is still tried once more. When a process stops without answering,
+Orbit logs a warning with its exit code or signal and the last 2,000 characters it wrote to its error output, never the
+command. A command over 4,500 bytes of UTF-8 is asked about as a whole on every system; on Windows the limit used to
+follow from the length of a command line and came to nearly the same size.
 
-**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: a `pwsh` or
-`powershell` child can now stay for 30 seconds after the last command it read.
+**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: up to four
+`pwsh` or `powershell` children can now stay for 30 seconds after the last command they read.
 
 **What to do:** Nothing.
+
+### Every pwsh that Orbit starts has PowerShell's usage data and update check turned off
+
+PowerShell 7 sends usage data to Microsoft and checks for a new release unless `POWERSHELL_TELEMETRY_OPTOUT` and
+`POWERSHELL_UPDATECHECK` say not to, and a long command gives it time to do both. Orbit now sets
+`POWERSHELL_TELEMETRY_OPTOUT=1` and `POWERSHELL_UPDATECHECK=Off` for every `pwsh` it starts: the shell tool's commands,
+hooks, the shell spans of a command template, terminals (persistent ones included), the PowerShell parser and the
+processor check of the `orb` launcher on Windows. A value you set yourself, in your environment or in the settings'
+`env`, is kept, so `POWERSHELL_TELEMETRY_OPTOUT=0` still turns usage data on in your shells; only the parser, which is
+Orbit's own and never runs your commands, keeps both off whatever you set. Other shells get neither variable from Orbit.
+
+**Affects:** people whose shell is `pwsh` (Orbit's default on Windows when it is installed) and who relied on its usage
+data or release notice.
+
+**What to do:** Nothing, or set either variable yourself to keep PowerShell's own behaviour.
 
 ## Plugins and SDK
 

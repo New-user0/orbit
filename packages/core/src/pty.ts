@@ -37,17 +37,20 @@ type Active = {
 }
 
 /**
- * The environment of a terminal: the process environment, then the settings' `env` (host-local locations only), then the
- * caller's, then Orbit's own variables. Each step replaces every spelling of a name Windows would treat as the same.
+ * The environment of a terminal that runs `program`: pwsh's quiet defaults where nothing below sets them, then the process
+ * environment, then the settings' `env` (host-local locations only), then the caller's, then Orbit's own variables. Each
+ * step replaces every spelling of a name Windows would treat as the same.
  */
 export function environment(
+  program: string,
   base: Readonly<Record<string, string | undefined>>,
   settings: Readonly<Record<string, string>>,
   caller: Readonly<Record<string, string>>,
   platform: NodeJS.Platform = process.platform,
 ) {
+  const quiet = ShellSelect.quiet(program, base, settings, caller)
   return ConfigEnv.applyTo(
-    ConfigEnv.applyTo(ConfigEnv.applyTo({ ...base }, settings, platform), caller, platform),
+    ConfigEnv.applyTo(ConfigEnv.applyTo({ ...quiet, ...base }, settings, platform), caller, platform),
     {
       TERM: "xterm-256color",
       ORBIT_TERMINAL: "1",
@@ -192,11 +195,8 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
-      const env = environment(
-        process.env,
-        location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {},
-        input.env ?? {},
-      )
+      const settings = location.workspaceID === undefined ? ConfigEnv.resolve(yield* config.entries()) : {}
+      const env = environment(command, process.env, settings, input.env ?? {})
       // Class 8: the arguments can carry command text, so they are logged only at Debug, as the spawner does.
       yield* Effect.logInfo("creating session", { id, cmd: command, argc: args.length, cwd })
       yield* Effect.logDebug("creating session arguments", { id, cmd: command, args })
