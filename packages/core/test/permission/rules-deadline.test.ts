@@ -511,6 +511,35 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
     expect(short.program.other.slots.size).toBe(0)
   })
 
+  // The tester of a class no other row reads starts with no answers, so 1,025 different characters each ask it once and
+  // the 1,025th lets the first 1,024 go. Mutation: let its answers go only once it holds more than 1,024 (`>` for `>=`
+  // in `learn`); it then keeps 1,025.
+  test("a tester asked about 1,025 different characters outside ASCII keeps at most 1,024 answers", () => {
+    const pattern = Gitignore.compile("*[☃☄]x")!
+    Gitignore.hits(pattern, distinct(0x3400, 1_025, 1))
+    const tester = pattern.program.testers.find((item) => item.regex.source.includes("☃"))!
+    expect(tester.other.size).toBeLessThanOrEqual(1_024)
+  })
+
+  // An ASCII character is looked up in a tester's answers too, and counted, while the engine is asked of it only once.
+  // Mutation: count no look-up for an ASCII character (`matches`); the first check then counts none.
+  test("one * then 90 a, a long name of a: each ASCII look-up counts, and the engine is not asked again", () => {
+    const pattern = Gitignore.compile(`*${"a".repeat(90)}x`)!
+    const counted = () => {
+      const before = Gitignore.asked()
+      Gitignore.hits(pattern, "a".repeat(200))
+      const after = Gitignore.asked()
+      return { testers: (after.testers - before.testers) / 200, engine: (after.engine - before.engine) / 200 }
+    }
+    const first = counted()
+    const again = counted()
+    expect({ counts: first.testers > 0, first: first.testers <= 3, again }).toEqual({
+      counts: true,
+      first: true,
+      again: { testers: Math.min(again.testers, 3), engine: 0 },
+    })
+  })
+
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`
   // after a deny of `*`, checked against the session folder and 190 characters of `a` and `b`, through
   // `PermissionMatch.last`. Each pattern is over the budget, so no automaton runs for them and the check reads only what

@@ -342,6 +342,39 @@ describe("Gitignore means what the library means", () => {
     expect({ cases: cases.length, matched: matched > 300 }).toEqual({ cases: 160, matched: true })
     expect(found.slice(0, 3)).toEqual([])
   })
+
+  // U+0080 is the first character outside ASCII: a tester's table of ASCII answers and a run's bits by ASCII code hold
+  // 128 codes, so it must take the path of the characters outside ASCII. U+007F and U+0081 stand beside it, a run of 12
+  // `?` or of U+0080 is longer than the 8 characters a run reads without keeping its bits. Mutations: read U+0080 as
+  // ASCII in a tester (`code <= 128` in `matches`); read it as ASCII in a run (`charCode > 128` in `reads`); each fails
+  // rows here.
+  test("U+007F, U+0080 and U+0081, the edge of ASCII, in short and long runs", () => {
+    const patterns = [
+      "*\u0080",
+      "\u0080",
+      "?",
+      "?".repeat(12),
+      `*${"\u0080".repeat(12)}x`,
+      "[\u0080]",
+      "[\u007f-\u0081]*",
+      `*${"\u007f\u0080\u0081".repeat(4)}`,
+      "[^\u0080]",
+      `a${"?".repeat(11)}`,
+    ]
+    const subjects = [
+      "\u0080",
+      "\u0080".repeat(12),
+      "\u007f\u0080\u0081".repeat(4),
+      `${"a\u0080".repeat(10)}x`,
+      `${"\u0080".repeat(12)}x`,
+      "\u007f".repeat(12),
+      "\u0081".repeat(12),
+      `a${"\u0080".repeat(11)}`,
+    ]
+    const cases = patterns.flatMap((pattern) => subjects.map((subject) => ({ patterns: [pattern], subject })))
+    const matched = cases.filter((item) => library(item.patterns, item.subject)).length
+    expect({ matched: matched > 20, found: differences(cases).slice(0, 3) }).toEqual({ matched: true, found: [] })
+  })
 })
 
 describe("Gitignore writes the expression the library writes", () => {
