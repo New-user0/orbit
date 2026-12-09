@@ -13663,6 +13663,50 @@ describe("clients-ux-26 part 1 restart settle", () => {
     expect(usage[0]?.tokens_input).toBeLessThan(2_000)
   })
 
+  // clients-ux-26 part 2 (FU-M2-033, class 7): a compaction that a switched turn ran on its fallback and a restart cut
+  // off is recorded and priced at the fallback, as the compaction itself ran there. Controls: an unswitched turn and a
+  // fallback that no longer resolves, where the turn goes on on the Session's model, price it at the Session's model.
+  for (const [name, switched, removed, recorded, rate] of [
+    ["switched", true, false, expensive, [price]],
+    ["unswitched, control", false, false, sessionModel, [cheap]],
+    ["switched to a fallback that no longer resolves, control", true, true, sessionModel, [cheap]],
+  ] as const)
+    scenario(`a compaction cut off by a restart is priced at the model the turn ran it on (${name})`, function* (s) {
+      s.modelCost = [cheap]
+      s.modelCosts.set("replacement", [price])
+      if (removed)
+        s.modelHooks.set(
+          "replacement",
+          Effect.fail(new SessionRunnerModel.ModelUnavailableError({ providerID: expensive.providerID, modelID: expensive.id })),
+        )
+      yield* s.session.prompt({ sessionID, text: "x".repeat(4_000), turn: { fallbackModel: expensive }, resume: false })
+      yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
+      if (switched)
+        yield* s.bus.publish(SessionEvent.Synthetic, {
+          sessionID,
+          text: "The previous model was overloaded, so this turn continues on a different model.",
+          description: "Switched after repeated overloads",
+          metadata: { notice: "fallback", model: expensive, previous: sessionModel },
+        })
+      const inputID = SessionMessage.ID.create()
+      yield* s.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto", inputID, recent: "" })
+      yield* s.llm.push(TestLLM.text("Answered", "after-switched-compaction-restart"))
+      yield* restartedExit(s)
+
+      const usage = yield* s.db
+        .select()
+        .from(SessionUsageTable)
+        .where(and(eq(SessionUsageTable.session_id, sessionID), eq(SessionUsageTable.source, "compaction")))
+        .all()
+        .pipe(Effect.orDie)
+      const settled = (yield* s.session.context(sessionID)).find((message) => message.id === inputID)
+      expect(settled?.type === "compaction" ? settled.status : "missing").toBe("failed")
+      expect(usage).toHaveLength(1)
+      expect({ providerID: usage[0]?.provider_id, id: usage[0]?.model_id }).toEqual(recorded)
+      expect(usage[0]?.tokens_input).toBeGreaterThan(900)
+      expect(usage[0]?.cost).toBe(SessionUsage.estimate(rate, { input: usage[0]?.tokens_input ?? 0, output: 0 }).cost)
+    })
+
   // A death while the response's tools ran, after it had streamed to its end: the row is complete, so it ends with an
   // estimate and no error, and the next request still carries its reasoning's provider state. Control: a row cut off
   // mid-stream fails, and its reasoning goes as plain text.

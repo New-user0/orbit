@@ -853,11 +853,14 @@ const layer = Layer.effect(
       // completed checkpoint, and settle newest first to match event projection.
       // A compaction's spend is recorded when its call reports usage, so a call the death cut off recorded nothing,
       // though it was probably billed, and it carried the whole context. A running row after the latest idle marker
-      // records the estimate of its request: the size of the stored history it covered, priced at the Session's model,
-      // at the fixed tier when that no longer resolves. It is sized on the Session's model, or on its latest response's
-      // when the Session names none; with no model at all nothing can be sized or sent, so it fails with no spend and a
-      // log line. A row before the marker or behind a completed checkpoint belongs to an ended busy period, so it fails
-      // with no spend.
+      // records the estimate of its request: the size of the stored history it covered, priced at the model it ran on.
+      // That is the turn's fallback when a fallback notice in front of the row switched the turn (as automatic
+      // compaction and a manual one that joins the turn run there) and the fallback still resolves; otherwise the
+      // Session's model, at the fixed tier when that no longer resolves. A manual compaction's delivery is not recorded,
+      // so a queued one delivered after a switched turn's last response, which ran on the Session's model, is priced at
+      // the fallback too. It is sized on that model, or on the latest response's when the Session names none; with no
+      // model at all nothing can be sized or sent, so it fails with no spend and a log line. A row before the marker or
+      // behind a completed checkpoint belongs to an ended busy period, so it fails with no spend.
       const rows = yield* db
         .select()
         .from(SessionMessageTable)
@@ -877,7 +880,12 @@ const layer = Layer.effect(
       if (!session) return
       const messages = yield* store.context(sessionID)
       const busy = messages.findLastIndex((message) => message.type === "idle") + 1
-      const resolved = yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined))
+      // Only a row after the latest idle marker records spend, and only the turn since that marker can hold a fallback.
+      const fallback = (yield* SessionTurn.current(db, sessionID)).fallback
+      const resolved =
+        (fallback
+          ? yield* context.resolveModel({ ...session, model: fallback }).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined) ?? (yield* context.resolveModel(session).pipe(Effect.orElseSucceed(() => undefined)))
       const model =
         resolved?.ref ??
         session.model ??
