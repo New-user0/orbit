@@ -828,6 +828,85 @@ describe("SubagentTool", () => {
       ),
     )
 
+  // A running child keeps its agent and its model even when the continuing call names a model or an agent that names
+  // one: the prompt only joins its running turn, as the reference's follow-up carries neither. Controls: the same calls
+  // on an idle child switch it. Mutation: dropping the running check moves both running cells.
+  const runningNamedCells = [
+    {
+      name: "an explicit model, running",
+      running: true,
+      input: { agent: "fallback", model: "test/override" },
+      expected: { agent: "fallback", model: parentModel },
+    },
+    {
+      name: "an explicit model, idle (control)",
+      running: false,
+      input: { agent: "fallback", model: "test/override" },
+      expected: { agent: "fallback", model: overrideModel },
+    },
+    {
+      name: "an agent that names a model, running",
+      running: true,
+      input: { agent: "reviewer" },
+      expected: { agent: "fallback", model: parentModel },
+    },
+    {
+      name: "an agent that names a model, idle (control)",
+      running: false,
+      input: { agent: "reviewer" },
+      expected: { agent: "reviewer", model: childModel },
+    },
+  ] as const
+  for (const cell of runningNamedCells)
+    it.live(`keeps the agent and model of a running child the call names others for (${cell.name})`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      ).pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+            const sessions = yield* Session.Service
+            const parent = yield* sessions.create({ location, model: parentModel })
+            const child = yield* sessions.create({
+              parentID: parent.id,
+              title: "running",
+              agent: Agent.ID.make("fallback"),
+              model: parentModel,
+            })
+            yield* withSubagent(parent.location)
+            const locations = yield* LocationServiceMap.Service
+            const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+            const jobs = yield* Job.Service
+            if (cell.running) yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+
+            const result = yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-continue-named",
+                name: SubagentTool.name,
+                input: {
+                  ...cell.input,
+                  description: "follow up",
+                  prompt: "continue with a model",
+                  sessionID: child.id,
+                  background: true,
+                },
+              },
+            })
+
+            expect(result).toMatchObject({ status: "completed", metadata: { sessionID: child.id } })
+            const continued = yield* sessions.get(child.id)
+            expect(continued.agent).toBe(Agent.ID.make(cell.expected.agent))
+            expect(continued.model?.id).toBe(cell.expected.model.id)
+            yield* jobs.cancel(child.id)
+          }),
+        ),
+      ),
+    )
+
   it.live("rejects unrelated children and switches agents on continuation", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

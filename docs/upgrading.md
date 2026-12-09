@@ -5247,7 +5247,10 @@ sessionID inherits the parent's turn model again (...)"). A child that is still 
 the model it runs on, and the new prompt joins the turn it is in: a child that started on the fallback is not moved back
 to the overloaded model in the middle of its work, and a running child is not moved onto the fallback either
 (`session-runner.test.ts`, "a child continued by its sessionID while it runs keeps its model (...)";
-`tool-subagent.test.ts`, "keeps the model of a child it continues while the child runs (...)"). A child that moves to an agent with no model of its own keeps the model
+`tool-subagent.test.ts`, "keeps the model of a child it continues while the child runs (...)"). This holds even when the
+continuing call names a `model` or an `agent` that names one: a running child keeps its agent and its model, and only a
+call that continues it once it is idle switches them (`tool-subagent.test.ts`, "keeps the agent and model of a running
+child the call names others for (...)"). A child that moves to an agent with no model of its own keeps the model
 its previous agent gave it (`tool-subagent.test.ts`, "rejects unrelated children and switches agents on continuation"). A
 child gets no fallback of its own: a subagent that hits three overloads in a row keeps
 retrying its own model, even when config sets `fallback_model` (`session-runner.test.ts`, "a subagent gets no fallback

@@ -258,18 +258,19 @@ export const Plugin = {
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               // A child whose agent names no model inherits again when a continuation starts a new run of it, as a new
               // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
-              // only for the turn that switched. A child still running, by its job or its execution, keeps its model:
-              // the prompt joins the turn it is in. A child that moves to such an agent keeps the model its previous
-              // agent gave it.
-              if (existing !== undefined) {
+              // only for the turn that switched. A child that moves to such an agent keeps the model its previous agent
+              // gave it. A child still running, by its job or its execution, keeps its agent and its model whatever the
+              // call names: the prompt only joins the turn it is in, and a later call that finds it idle switches it.
+              const running =
+                existing !== undefined &&
+                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+              if (existing !== undefined && !running) {
                 const switched = existing.agent !== agent.id
                 const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
-                const running =
-                  (yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running"
                 const model =
                   override ??
                   (switched ? agent.model : undefined) ??
-                  (agent.model === undefined && given === undefined && !running
+                  (agent.model === undefined && given === undefined
                     ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
                     : undefined)
                 yield* Effect.all([
