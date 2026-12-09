@@ -344,7 +344,12 @@ export const layer = Layer.effect(
       // The runner opened the manual compaction's message when it delivered the `/compact` item. A summary that
       // replaces one just made (see `crowded`) belongs to the same message.
       if (announce && trigger.reason !== "manual") {
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto", recent: "" })
+        yield* bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: context.session.id,
+          reason: "auto",
+          recent: "",
+          model: context.model.ref,
+        })
       }
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result)
 
@@ -532,7 +537,12 @@ export const layer = Layer.effect(
       const context = trigger.context
       // The runner opened the manual compaction's message when it delivered the `/compact` item.
       if (trigger.reason !== "manual") {
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto", recent: "" })
+        yield* bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: context.session.id,
+          reason: "auto",
+          recent: "",
+          model: context.model.ref,
+        })
       }
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result)
 

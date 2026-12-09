@@ -302,10 +302,9 @@ export const CompactionRunning = Schema.Struct({
   reason: Schema.Literals(["auto", "manual"]),
   summary: Schema.String,
   recent: Schema.String,
-  joinsTurn: Schema.Boolean.annotate({
-    description:
-      "Whether a manual compaction joins its turn and runs on the model the turn is on, its fallback included. False for one delivered after its turn's last response as queued input, which runs on the Session's model. Unset for an automatic compaction, which always joins its turn, and for compactions recorded before this field.",
-  }).pipe(optional),
+  // The model the compaction runs on, as it started: the turn's fallback when the compaction joined a turn that switched
+  // to one, otherwise the Session's model. Unset for a compaction recorded before this field.
+  model: Model.Ref.pipe(optional),
 }).annotate({ identifier: "Session.Message.Compaction.Running" })
 
 export interface CompactionCompleted extends Schema.Schema.Type<typeof CompactionCompleted> {}

@@ -22475,9 +22475,8 @@
           "recent": {
             "type": "string"
           },
-          "joinsTurn": {
-            "type": "boolean",
-            "description": "Whether a manual compaction joins its turn and runs on the model the turn is on, its fallback included. False for one delivered after its turn's last response as queued input, which runs on the Session's model. Unset for an automatic compaction, which always joins its turn, and for compactions recorded before this field."
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
           }
         },
         "required": ["type", "id", "time", "status", "reason", "summary", "recent"],

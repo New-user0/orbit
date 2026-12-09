@@ -270,18 +270,6 @@ export type SessionStructuredError = { type: string; message: string; status?: n
 
 export type SessionMessageAssistantStreamFinish = "stop" | "length" | "tool-calls" | "content-filter"
 
-export type SessionMessageCompactionRunning = {
-  type: "compaction"
-  id: string
-  metadata?: { [x: string]: JsonValue }
-  time: { created: number }
-  status: "running"
-  reason: "auto" | "manual"
-  summary: string
-  recent: string
-  joinsTurn?: boolean
-}
-
 export type SessionProviderContextProvenance = {
   providerID: string
   provider: string
@@ -703,6 +691,18 @@ export type V2EventServerConnected = {
   location?: LocationPublicRef | undefined
   type: "server.connected"
   data: {}
+}
+
+export type SessionMessageCompactionRunning = {
+  type: "compaction"
+  id: string
+  metadata?: { [x: string]: JsonValue }
+  time: { created: number }
+  status: "running"
+  reason: "auto" | "manual"
+  summary: string
+  recent: string
+  model?: ModelRef
 }
 
 export type ModelSettings = { compaction?: ProviderCompaction } & { [x: string]: any }
@@ -1166,7 +1166,7 @@ export type SessionCompactionStarted = {
   type: "session.compaction.started"
   durable: { aggregateID: string; seq: number; version: 1 }
   location?: LocationRef
-  data: { sessionID: string; reason: "auto" | "manual"; recent: string; inputID?: string; joinsTurn?: boolean }
+  data: { sessionID: string; reason: "auto" | "manual"; recent: string; inputID?: string; model?: ModelRef }
 }
 
 export type SessionCompactionFailed = {
@@ -4460,7 +4460,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
-              readonly joinsTurn?: boolean
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
             }
           | {
               readonly type: "compaction"
@@ -4854,7 +4854,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
-              readonly joinsTurn?: boolean
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
             }
           | {
               readonly type: "compaction"
@@ -5248,7 +5248,7 @@ export type SessionImportInput = {
               readonly reason: "auto" | "manual"
               readonly summary: string
               readonly recent: string
-              readonly joinsTurn?: boolean
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
             }
           | {
               readonly type: "compaction"
