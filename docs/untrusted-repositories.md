@@ -4504,6 +4504,13 @@ The program-wide register of every follow-up, these gaps included, with each one
   plugin-supplied system part, host-supplied instruction entries, a hosted tool's provider-format result, and the opaque
   window of a native compaction; instruction text the person chose to run (an activated skill's body, command templates, MCP prompt commands); image and PDF bytes, which cannot be escaped; Unicode spellings of the tag are FU-M4-38. A new sink that puts text from a file or a
   tool into a request needs the same call and a row in that table.
+- **A path rule's pattern can make one check slow.** Both matchers of a path rule run a backtracking regular
+  expression: the legacy wildcard turns each `*` into `.*`, and a native Read or Edit rule (`PathRules`) is compiled by
+  the `ignore` library, which turns each `**` into a group and also tests every parent folder of the path. A deny rule,
+  which an untrusted folder may still write, with several wildcard parts, met by a path hundreds of folders deep that it
+  does not match, holds the server for seconds on each check. `PathRules` caps a pattern at 1,024 characters and makes a
+  run of `**` one group (`permission/rules-deadline.test.ts`), which bounds only repeated `**/`. Carried by
+  `permissions-17` as FU-M6-011.
 
 ## Review checklist
 
