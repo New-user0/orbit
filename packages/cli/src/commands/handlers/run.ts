@@ -86,7 +86,7 @@ export function headlessInput(input: HeadlessInput) {
     return Effect.fail(new Error("--file needs a message when --input-format is stream-json"))
   const envelope = input.envelope || stream
   return Effect.gen(function* () {
-    const { reportRunError, runNonInteractive } = yield* Effect.promise(() => import("../../run/run"))
+    const { reportRunError, runNonInteractive, settleModes } = yield* Effect.promise(() => import("../../run/run"))
     const schemaValue = Option.getOrUndefined(input.jsonSchema)
     // Without the envelope a schema always prints the result object; with it the format picks what is printed.
     const format = schemaValue === undefined || envelope ? input.format : "result"
@@ -214,7 +214,7 @@ export function headlessInput(input: HeadlessInput) {
         // The server decides which of these it accepts, after the folder's trust was settled above.
         mode: requested(input),
       }),
-    )
+    ).pipe(Effect.onInterrupt(() => Effect.promise(settleModes)))
   })
 }
 

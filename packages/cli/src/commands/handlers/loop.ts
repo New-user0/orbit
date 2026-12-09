@@ -27,7 +27,7 @@ export default Runtime.handler(Commands.commands.loop, (input) =>
       return yield* Effect.fail(
         new Error(`Invalid interval "${input.interval}": use a number with s, m or h, at least 10s`),
       )
-    const { runNonInteractive } = yield* Effect.promise(() => import("../../run/run"))
+    const { runNonInteractive, settleModes } = yield* Effect.promise(() => import("../../run/run"))
     // A --settings file or JSON reaches a private server, so it is read here, before anything starts.
     const overlay = yield* ConfigOverlay.apply({
       settings: input.settings,
@@ -69,7 +69,7 @@ export default Runtime.handler(Commands.commands.loop, (input) =>
           mode,
           quiet: run > 1,
         }),
-      )
+      ).pipe(Effect.onInterrupt(() => Effect.promise(settleModes)))
       if (times !== undefined && run >= times) break
       process.stderr.write(`Next run at ${new Date(Date.now() + interval).toLocaleTimeString()}\n`)
       yield* Effect.sleep(interval)

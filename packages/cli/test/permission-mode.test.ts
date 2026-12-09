@@ -997,8 +997,9 @@ test("a restore that fails says so in one line", async () => {
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "plan" })
 })
 
-// SIGTERM ends the process without the run's own end, so the run puts X back before it exits. Bun cannot send a signal
-// to a child on Windows, so this row runs on Linux. Mutation: drop the SIGTERM listener (X stays in plan).
+// SIGTERM interrupts the command, which ends the process without the run's own end, so the command puts X back before it
+// ends. The input is still open and no busy period follows, so only the run's restore can do it. Bun cannot send a
+// signal to a child on Windows, so this row runs on Linux. Mutation: drop the wait in the handler (X stays in plan).
 test.skipIf(process.platform === "win32")("SIGTERM puts X back before the run exits", async () => {
   await using t = await launch()
   const sessionID = await finished(t, "accept-edits")
@@ -1020,7 +1021,7 @@ test.skipIf(process.platform === "win32")("SIGTERM puts X back before the run ex
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "plan" })
   ;(await run.child).kill("SIGTERM")
   const done = await run.finish()
-  expect(done.code).toBe(143)
+  expect(done.code).not.toBe(0)
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "accept-edits" })
 })
 

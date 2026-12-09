@@ -93,6 +93,13 @@ class RunTargetError extends Error {
 const ATTACH_FILE_MAX_BYTES = 10 * 1024 * 1024
 const REPORT_TIMEOUT = 60_000
 
+// The restores of the runs still going. SIGINT and SIGTERM interrupt the command, whose process exits as soon as it
+// ends, so a command waits for these before it ends (`settleModes`).
+const restores = new Set<() => Promise<void>>()
+
+/** Puts back the mode of every run still going, for a command that is ending before its run did. */
+export const settleModes = () => Promise.all(Array.from(restores, (restore) => restore())).then(() => undefined)
+
 export function runNonInteractive(input: RunCommandInput) {
   return runNonInteractiveWithOptions(input, {})
 }
@@ -202,9 +209,7 @@ async function execute(
   if (!input.stream && contextCommand(prepared.message)) return printContext(input, client, target.session.id)
   if (!input.stream && costCommand(prepared.message)) return printCost(input, client, { id: target.session.id, location: target.location })
   const launch = await launchMode(input, client, target, notice)
-  // SIGTERM would end the process before the `finally` below, so the mode is put back first.
-  const terminated = () => void launch.restore().finally(() => process.exit(143))
-  if (launch.restores) process.on("SIGTERM", terminated)
+  if (launch.restores) restores.add(launch.restore)
   try {
     const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
     const variant = target.model?.variant
@@ -290,7 +295,7 @@ async function execute(
       renderToolError: (part) => renderToolError(part, target.location.directory),
     }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
   } finally {
-    process.off("SIGTERM", terminated)
+    restores.delete(launch.restore)
     await launch.restore()
   }
 }
