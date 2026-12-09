@@ -94,6 +94,26 @@ describe("readOutputSchema with a file", () => {
     })
   })
 
+  // A relative schema name is read from the folder this process works in, never from the one PWD names (class 3).
+  // Mutation: resolving it against PWD reads the other folder's schema.
+  test("a relative schema name is read from this process's folder, not the one PWD names", async () => {
+    const other = path.join(home, "pwd-other")
+    await fs.mkdir(other)
+    await Bun.write(path.join(home, "relative.json"), JSON.stringify({ type: "object", title: "here" }))
+    await Bun.write(path.join(other, "relative.json"), JSON.stringify({ type: "object", title: "pwd" }))
+    const cwd = process.cwd()
+    const pwd = process.env.PWD
+    process.chdir(home)
+    process.env.PWD = other
+    try {
+      expect(await readOutputSchema("relative.json")).toEqual({ schema: { type: "object", title: "here" } })
+    } finally {
+      process.chdir(cwd)
+      if (pwd === undefined) delete process.env.PWD
+      else process.env.PWD = pwd
+    }
+  })
+
   test("a schema file that is missing or too large is refused under --json-schema", async () => {
     const large = path.join(home, "large.json")
     await Bun.write(large, `{"type":"object","description":"${"x".repeat(1024 * 1024)}"}`)
