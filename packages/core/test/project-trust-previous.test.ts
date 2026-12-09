@@ -1926,6 +1926,21 @@ describe("a session follows the working tree that resolve names its folder by", 
     )
 })
 
+// A drive letter that names `target` (`subst`) for the rest of the test, taken away when it ends. subst.exe is started
+// by its full path (class 10) and awaited under a deadline (test-sync-spawn.test.ts).
+const subst = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
+const substed = (target: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const letter = [..."QRSTUVWXYZ"].find((candidate) => !existsSync(`${candidate}:\\`))
+      if (letter === undefined) throw new Error("no drive letter is free")
+      const made = await runProgram([subst, `${letter}:`, target], { deadline: 30_000 })
+      if (!made.success) throw new Error("subst failed: " + made.stderr.toString())
+      return `${letter}:\\`
+    }),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
+  )
+
 // Class 4 and 6 (side fix round 2 after review round 10 of foundations-14 part 1): a project without version control is
 // adopted by the repository around its folder whatever case its folder was recorded in, because the two are compared as
 // real paths; and a session recorded on a share is never read when a resolve decides which working tree it belongs to,
@@ -1967,20 +1982,6 @@ describe("a folder recorded under another spelling, and one on a share", () => {
         .get())?.project_id
     })
 
-  // A drive letter that names `target` (`subst`) for the rest of the test, taken away when it ends. subst.exe is started
-  // by its full path (class 10) and awaited under a deadline (test-sync-spawn.test.ts).
-  const subst = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
-  const substed = (target: string) =>
-    Effect.acquireRelease(
-      Effect.promise(async () => {
-        const letter = [..."QRSTUVWXYZ"].find((candidate) => !existsSync(`${candidate}:\\`))
-        if (letter === undefined) throw new Error("no drive letter is free")
-        const made = await runProgram([subst, `${letter}:`, target], { deadline: 30_000 })
-        if (!made.success) throw new Error("subst failed: " + made.stderr.toString())
-        return `${letter}:\\`
-      }),
-      (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
-    )
   // Each row names the repository's folder (`main`), whether the folder without version control is that folder or a
   // subfolder of it, and how it is spelled when it is opened, from the real paths of the temporary folder and of it.
   const spellings: ReadonlyArray<{
@@ -2094,6 +2095,17 @@ describe("a folder recorded under another spelling, and one on a share", () => {
             version: "test",
           })
           .run()
+        // A project and a working tree recorded on the share: the root of every stored folder is placed by its real path
+        // behind the same guard, so the share is not read for them either.
+        const share = process.platform === "win32" ? "\\\\orbit.invalid\\share\\other" : "//orbit.invalid/share/other"
+        yield* database.db
+          .insert(ProjectTable)
+          .values({ id: Project.ID.make("share-project"), worktree: abs(share), vcs: "git", sandboxes: [] })
+          .run()
+        yield* database.db
+          .insert(WorktreeTable)
+          .values({ project_id: Project.ID.make("share-project"), directory: abs(path.join(share, "linked")) })
+          .run()
         yield* granted(main)
         recorded.touched.length = 0
 
@@ -2109,8 +2121,8 @@ describe("a folder recorded under another spelling, and one on a share", () => {
 
 // Performance (side fix round 3 of foundations-14 part 1): a resolve asks the disk for the real paths of the rows that
 // could belong to its repository, and nothing about the rows of other repositories, whether their folders are there or
-// gone. It runs on every open of a folder. The file system records every lookup. Mutation: asking the disk about every
-// stored row, as before, fails both rows.
+// gone, except once for the real path of the root of each drive they are on. It runs on every open of a folder. The
+// file system records every lookup. Mutation: asking the disk about every stored row, as before, fails every row.
 describe("a resolve asks the disk nothing about the rows of other repositories", () => {
   const recorded = recordedFileSystem()
   const watched = testEffect(
@@ -2132,9 +2144,15 @@ describe("a resolve asks the disk nothing about the rows of other repositories",
   const lookups = () =>
     recorded.calls.filter((call) => call.startsWith("real ") || call.startsWith("readLink ")).toSorted()
 
-  for (const present of [true, false])
+  // A drive that holds folders of other repositories is asked about once, for the real path of its root.
+  const rows = [
+    { name: "whose folders are there", present: true, drive: false },
+    { name: "whose folders are gone", present: false, drive: false },
+    ...(process.platform === "win32" ? [{ name: "on another drive", present: true, drive: true }] : []),
+  ]
+  for (const row of rows)
     watched.live(
-      `with 100 rows of other repositories whose folders are ${present ? "there" : "gone"}`,
+      `with 100 rows of other repositories ${row.name}`,
       () =>
         Effect.gen(function* () {
           const root = (yield* tmpdirScoped()).path
@@ -2148,8 +2166,10 @@ describe("a resolve asks the disk nothing about the rows of other repositories",
           const alone = lookups()
 
           const others = path.join(root, "others")
-          const folders = Array.from({ length: 100 }, (_, index) => path.join(others, `clone-${index}`))
-          if (present)
+          yield* Effect.promise(() => fs.mkdir(others))
+          const drive = row.drive ? yield* substed(realpathSync.native(others)) : undefined
+          const folders = Array.from({ length: 100 }, (_, index) => path.join(drive ?? others, `clone-${index}`))
+          if (row.present)
             yield* Effect.promise(() => Promise.all(folders.map((folder) => fs.mkdir(folder, { recursive: true }))))
           const database = yield* Database.Service
           for (const [index, folder] of folders.entries()) {
@@ -2169,7 +2189,15 @@ describe("a resolve asks the disk nothing about the rows of other repositories",
 
           expect(alone.filter((call) => call.startsWith("real ")).length).toBeGreaterThan(0)
           expect(recorded.touched.filter((file) => file.startsWith(others))).toEqual([])
-          expect(lookups()).toEqual(alone)
+          if (drive === undefined) return expect(lookups()).toEqual(alone)
+          // Every lookup beyond those of the resolve alone names the drive's root, and one asks for its real path.
+          expect(recorded.touched.filter((file) => file.startsWith(drive) && file !== drive)).toEqual([])
+          const extra = alone.reduce((left, call) => {
+            const index = left.indexOf(call)
+            return index === -1 ? left : left.toSpliced(index, 1)
+          }, lookups())
+          expect(extra).toContain(`real ${drive}`)
+          expect(extra.filter((call) => !call.endsWith(` ${drive}`))).toEqual([])
         }),
       SLOW,
     )

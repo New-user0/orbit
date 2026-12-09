@@ -113,13 +113,14 @@ const same = (left: string, right: string) => path.relative(left, right) === ""
 // The parts of a path as it is spelled, to compare two spellings without asking the disk.
 const spelled = (file: string) => file.split(/[\\/]+/).filter((part) => part !== "")
 
-// Whether a folder spelled `parts` could be the folder `tree` (`exact`) or lie inside it. Case is ignored, and a part
-// that may be an 8.3 short name (`RUNNER~1`) matches any part; the real paths settle every yes afterwards.
+// Whether a stored folder spelled `parts` could be the folder `tree` (`exact`) or lie inside it. Case is ignored, and
+// only a stored part that may be an 8.3 short name (`RUNNER~1`) matches any part: every tree is also compared by its
+// real path, which uses long names. The real paths settle every yes afterwards.
 const near = (tree: readonly string[], parts: readonly string[], exact = false) =>
   (exact ? parts.length === tree.length : parts.length >= tree.length) &&
   tree.every((part, index) => {
     const other = parts[index]!
-    return part.toLowerCase() === other.toLowerCase() || SHORT.test(part) || SHORT.test(other)
+    return part.toLowerCase() === other.toLowerCase() || SHORT.test(other)
   })
 
 const SHORT = /~\d/
@@ -230,13 +231,14 @@ const layer = Layer.effect(
       }
       // Every folder Orbit holds a row for, as stored. A row is asked of the disk only when it could belong to this
       // repository: under an ID that has a row at the canonical or resolved folder, under `previous` or `earlier`, or
-      // spelled at or inside one of the repository's working trees. The disk is asked nothing about the rows of other
-      // repositories, however many there are. A stored folder is spelled as the resolve that recorded it was given it,
-      // with its links followed part by part: that keeps the drive it was opened on (a `subst` drive, whose folders are
-      // all on another drive), the case it was typed in and 8.3 short names. So the root of every spelling is replaced
-      // by the real path of that root, asked once per root, and the parts are then compared with case ignored and a part
-      // that may be a short name matching any part (`near`). What this misses is a folder whose stored spelling leads
-      // into the repository only through a link made after it was recorded; its row is passed over.
+      // spelled at or inside one of the repository's working trees. Of the rows of other repositories, however many
+      // there are, the disk is asked only for the real path of the root of each drive they are on. A stored folder is
+      // spelled as the resolve that recorded it was given it, with its links followed part by part: that keeps the
+      // drive it was opened on (a `subst` drive, whose folders are all on another drive), the case it was typed in and
+      // 8.3 short names. So the root of every spelling is replaced by the real path of that root, asked once per root
+      // behind the share guard (`realOf`), and the parts are then compared with case ignored and a stored part that may
+      // be a short name matching any part (`near`). What this misses is a folder whose stored spelling leads into the
+      // repository only through a link made after it was recorded; its row is passed over.
       const recorded = [
         ...(yield* db
           .select({ projectID: ProjectTable.id, directory: ProjectTable.worktree, time: ProjectTable.time_created })

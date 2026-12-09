@@ -986,17 +986,18 @@ Three changes to the project ID of a folder and the sessions that follow it:
   under the names the folder had before, under any project that Orbit recorded a folder of for a working tree of the
   repository (the project of its first commit, of an old remote, of its path), and under no project. Orbit finds those
   recorded folders by the path it recorded, with its drive taken as the folder that drive really is (a `subst` drive),
-  case ignored and an 8.3 short name taken for any name, and asks the disk nothing about the folders of other
-  repositories ("a resolve asks the disk nothing about the rows of other repositories"). A recorded folder that leads
-  into the repository only through a link made after it was recorded is not found. That covers the
-  first grant, trust taken back and given again, a remote added, removed, added back or replaced, and another repository
-  cloned at the same path, whether the folder is trusted or not, and every later time the same change comes round
-  again. Sessions used to stay under the earlier project in most of these cases, among them a trusted folder whose
-  remote was added, added back after a removal or replaced, which used to keep its sessions under the project of its
-  first commit or of the old remote (`project-trust-previous.test.ts`: "sessions under a reused stored row follow the
-  grant", "sessions under every earlier row follow the grant" and "sessions follow a folder from its earlier names on
-  every resolve"). A session under a project that Orbit recorded no folder of in this repository, such as one imported
-  from another machine's database under that machine's project, stays (register FU-M6-011). The sessions of the
+  case ignored and an 8.3 short name taken for any name. Of the folders of other repositories it asks the disk only for
+  the real path of the root of each drive they are on, once, and never reads a share ("a resolve asks the disk nothing
+  about the rows of other repositories"). A recorded folder that leads into the repository only through a link made
+  after it was recorded is not found. That covers the first grant, trust taken back and given again, a remote added,
+  removed, added back or replaced, and another repository cloned at the same path, whether the folder is trusted or not,
+  and every later time the same change comes round again. Sessions used to stay under the earlier project in most of
+  these cases, among them a trusted folder whose remote was added, added back after a removal or replaced, which used to
+  keep its sessions under the project of its first commit or of the old remote (`project-trust-previous.test.ts`:
+  "sessions under a reused stored row follow the grant", "sessions under every earlier row follow the grant" and
+  "sessions follow a folder from its earlier names on every resolve"). A session under a project that Orbit recorded no
+  folder of in this repository, such as one imported from another machine's database under that machine's project, stays
+  (register FU-M6-011). The sessions of the
   repository's other working trees move too: a linked worktree beside the main checkout or inside it follows when only
   the main checkout is opened, and one removed before Orbit opens the repository again is no longer one of its working
   trees and keeps its sessions ("a session follows the working tree that resolve names its folder by"). Another
