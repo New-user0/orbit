@@ -134,6 +134,9 @@ const WRITE = 5_000
 // The 16 checks of the two lists over the budget (round 5). Measured on Windows, idle and beside 12 busy loops: 51 ms
 // and 102 ms; with `bounded` always true they take 10.1 s.
 const CHOICES = 5_000
+// The 50 checks of the lists of characters outside ASCII against the subjects of their own characters (review round 6).
+// Measured on Windows, idle and beside 12 busy loops: 2.1 s and 3.3 s (on the code before the round, 19.2 s idle).
+const OUTSIDE = 10_000
 
 // Re-plan of review round 4 (class 7): `Gitignore.expression` writes the library's expression in one pass per replacer,
 // and `Gitignore.compile` is linear in the pattern too, so patterns of 128 KB of each shape on which a library replacer
@@ -185,14 +188,35 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
   // reports nothing, and with that assertion left out the `CHOICES` deadline fires (the two checks of the name of `a`
   // and `b` take about 5 s each).
   const choices = ["top-level choices", "groups of choices repeated"]
+  // Review round 6 (class 7): a character outside ASCII was asked of the engine again at each place of each check, so the
+  // reviewer's lists of 1,000 lint-clean rules took about 500 ms a check against a long name of `é` or `文` (legacy 13 to
+  // 39 ms). Each list is checked against each of the four subjects outside ASCII (1.0 s idle and 1.7 s loaded for the 40
+  // checks), and then, ten times each, against the subject of its own characters (`pairs`), where `OUTSIDE` is the
+  // deadline. Mutation: the code before this round, on which those 50 checks take 19.2 s idle; the counted rows further
+  // down pin each line of the fix on its own.
+  const outside = [
+    "one * then a long name of é",
+    "one * then a long name of 文",
+    "one * then a long name of [é]",
+    "**/ then é/ parts",
+    "one * then a long name of ?",
+  ]
+  const letters = ["é name", "文 name", "é/ parts", "CJK name"]
+  const OWN: ReadonlyArray<readonly [string, string]> = [
+    ["one * then a long name of é", "é name"],
+    ["one * then a long name of 文", "文 name"],
+    ["one * then a long name of [é]", "é name"],
+    ["**/ then é/ parts", "é/ parts"],
+    ["one * then a long name of ?", "CJK name"],
+  ]
   type Row = { readonly family: string; readonly subject: string; readonly pass: number; readonly length: number; readonly found: string | null }
 
-  test("linting compiles 11 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
+  test("linting compiles 16 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
     const worker = await open("shape-deadline.ts")
     try {
       expect(await worker.ask({ type: "compile" }, COMPILE, "linting the lists")).toMatchObject({
         type: "compiled",
-        rules: 11_011,
+        rules: 16_016,
         problems: 2_000,
       })
       const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
@@ -206,7 +230,7 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
         ),
       )
       const over = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
-        { type: "check", length: 1_000, passes: 2, families: choices },
+        { type: "check", length: 1_000, passes: 2, families: choices, subjects: ["deep", "name", "dots", "ab"] },
         CHOICES,
         "checking the lists of choices",
       )
@@ -214,6 +238,22 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
         choices.flatMap((family) =>
           ["deep", "name", "dots", "ab"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 1_000, "*"])),
         ),
+      )
+      const letter = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
+        { type: "check", length: 200, passes: 2, families: outside, subjects: letters },
+        CHECK,
+        "checking the lists of characters outside ASCII",
+      )
+      expect(letter.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
+        outside.flatMap((family) => letters.flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 200, "*"]))),
+      )
+      const own = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
+        { type: "check", length: 200, passes: 10, families: outside, subjects: letters, pairs: OWN },
+        OUTSIDE,
+        "checking the lists of characters outside ASCII against their own characters",
+      )
+      expect(own.rows.map((row) => [row.family, row.subject, row.length, row.found])).toEqual(
+        OWN.flatMap((pair) => Array.from({ length: 10 }, () => [...pair, 200, "*"])),
       )
     } finally {
       worker.close()
@@ -258,6 +298,10 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
 // max(100 ms, 2x legacy) and the heap grows by no more than 20 MB from before the list is made to after its checks.
 // Measured on Windows, idle and beside 12 busy loops: the slowest check of any seed 6.4 ms and 39.7 ms (100 ms is more
 // than twice that), the most a heap grew 12.2 MB both times, the longest process 2.8 s and 7.8 s (so `SEED` is 20 s).
+// Review round 6 adds Latin-1 and CJK characters to the tokens and the paths, alone, repeated and in classes and ranges;
+// measured again the same way: the slowest check 4.8 ms and 8.7 ms, the most a heap grew 15.5 MB both times, the
+// longest process 2.3 s and 5.9 s. Random lists rarely keep a run of one character outside ASCII live for long, so the
+// shapes that cost the most on such characters are the fixed rows above and the counted rows below.
 // The lists' rules over the budget hold a few choices each and would be cheap to run; the reviewer's costly shape is the
 // fixed rows above. Mutation: run patterns over the budget (`bounded` always true); no list then holds a rule over the
 // budget (`mixed`).
@@ -385,6 +429,86 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       one: Math.min(forty.program.cache.kept, 17),
       all: true,
     })
+  })
+
+  // Review round 6 (class 7): a character outside ASCII may be any of 65,536 codes, so a subject can hold 200 different
+  // ones, and a check once asked the engine about one again at each place. Now a tester keeps its answer for each such
+  // character and answers the character it was last asked about without a look-up; a run asks only the testers of its
+  // live bits, each tester once however many of the run's characters it is; and a run of more than 8 testers keeps its
+  // bits by code. `Gitignore.asked` counts the look-ups in a tester's answers and the questions put to the engine; each
+  // row bounds both per character of the subject, on the first check and on a second check of the same subject.
+  // Mutations, each failing the rows named: ask the engine for each character outside ASCII (`matches` with no table;
+  // the three rows of different characters); keep no last answer (`matches`; the rows of one character); keep no run's
+  // bits (`reads` always `answers`; the rows of 90 different CJK characters and of classes against different Latin
+  // characters); ask every tester of a run with a live bit (`answers` with `need` of -1; the row of 8 different CJK
+  // characters for a short run, and the two rows before it for a long one); ask a tester once for each of its characters
+  // in the run (no `groupsOf`; the `**/` row).
+  const distinct = (from: number, length: number, step: number) =>
+    Array.from({ length }, (_, k) => String.fromCharCode(from + k * step)).join("")
+  const classes = Array.from({ length: 90 }, (_, k) => `[é${"abcdefghijklmnopqrstuvwxyz0123456789"[k % 36]}]`).join("")
+  const outside: ReadonlyArray<{
+    readonly name: string
+    readonly pattern: string
+    readonly subject: string
+    readonly testers: readonly [number, number]
+    readonly engine: readonly [number, number]
+  }> = [
+    { name: "one * then 90 é, a long name of é", pattern: `*${"é".repeat(90)}x`, subject: "é".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
+    { name: "one * then 90 文, a long name of 文", pattern: `*${"文".repeat(90)}x`, subject: "文".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
+    { name: "one * then 90 [é], a long name of é", pattern: `*${"[é]".repeat(90)}x`, subject: "é".repeat(200), testers: [0.05, 0], engine: [0.05, 0] },
+    { name: "**/ then 90 é/, a path of é folders", pattern: `**/${"é/".repeat(90)}x`, subject: `${"é/".repeat(99)}é`, testers: [1.5, 1.5], engine: [0.05, 0] },
+    { name: "one * then 90 classes that read é, a long name of é", pattern: `*${classes}x`, subject: "é".repeat(200), testers: [0.2, 0], engine: [0.2, 0] },
+    { name: "one * then 90 ?, 200 different CJK characters", pattern: `*${"?".repeat(90)}x`, subject: distinct(0x4e00, 200, 7), testers: [3, 3], engine: [3, 0] },
+    { name: "one * then 90 different CJK characters, 200 others", pattern: `*${distinct(0x6000, 90, 3)}x`, subject: distinct(0x4e00, 200, 7), testers: [3, 2], engine: [1, 0] },
+    { name: "one * then 90 classes that read é, 200 different Latin characters", pattern: `*${classes}x`, subject: distinct(0x100, 200, 1), testers: [3, 2], engine: [3, 0] },
+    { name: "one * then 8 different CJK characters 11 times, 200 others", pattern: `*${"一二三四五六七八".repeat(11)}x`, subject: distinct(0x6000, 200, 3), testers: [3, 3], engine: [3, 0] },
+  ]
+  for (const row of outside)
+    test(row.name, () => {
+      const pattern = Gitignore.compile(row.pattern)!
+      const counted = () => {
+        const before = Gitignore.asked()
+        Gitignore.hits(pattern, row.subject)
+        const after = Gitignore.asked()
+        return {
+          testers: (after.testers - before.testers) / row.subject.length,
+          engine: (after.engine - before.engine) / row.subject.length,
+        }
+      }
+      const first = counted()
+      const again = counted()
+      // Each check looks up some answer, so a count that stays at 0 counts nothing.
+      expect({ counts: first.testers > 0, first, again }).toEqual({
+        counts: true,
+        first: { testers: Math.min(first.testers, row.testers[0]), engine: Math.min(first.engine, row.engine[0]) },
+        again: { testers: Math.min(again.testers, row.testers[1]), engine: Math.min(again.engine, row.engine[1]) },
+      })
+    })
+
+  // What a tester and a pattern keep for characters outside ASCII is bounded, however many different ones their subjects
+  // hold: a tester at most 1,024 answers, a pattern the bits of at most 1,024 runs and codes, and a run of at most 8
+  // testers none. The subjects hold 3,000 different characters, each read by the pattern's first run, so the pattern's
+  // table is let go twice, and a name of `é` that the pattern matches is then read in places used before. Mutations: never
+  // let a tester's answers go (`matches`), or a pattern's bits (`place`), or keep a place's bits from before the table
+  // was let go (`place`), each fails the first assertion; keep the bits of every run (`reads`) fails the second.
+  test("a tester keeps at most 1,024 answers for characters outside ASCII, and a pattern at most 1,024 runs' bits", () => {
+    const pattern = Gitignore.compile(`*${classes}x`)!
+    const before = Gitignore.asked().engine
+    Array.from({ length: 15 }, (_, index) => Gitignore.hits(pattern, distinct(0x100 + index * 200, 200, 1)))
+    // Each of the 3,000 characters is new to the tester of the pattern's first character, so the engine is asked of each.
+    const asked = Gitignore.asked().engine - before
+    const most = Math.max(...pattern.program.testers.map((tester) => tester.other.size))
+    const other = pattern.program.other
+    expect({
+      asked: asked >= 3_000,
+      testers: most > 0 && most <= 1_024,
+      slots: other.slots.size > 0 && other.slots.size <= 1_024,
+      table: other.known.length,
+      matched: Gitignore.hits(pattern, `${"é".repeat(90)}x`).at(-1),
+    }).toEqual({ asked: true, testers: true, slots: true, table: 1_024, matched: true })
+    const short = Gitignore.compile(`*${"é".repeat(90)}x`)!
+    Gitignore.hits(short, "é".repeat(200))
+    expect(short.program.other.slots.size).toBe(0)
   })
 
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`

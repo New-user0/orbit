@@ -279,6 +279,69 @@ describe("Gitignore means what the library means", () => {
     expect(lists.length).toBeGreaterThan(250)
     expect(found.slice(0, 3)).toEqual([])
   })
+
+  // Review round 6 (class 7): for a character outside ASCII a run asks only the testers of its live bits, each tester
+  // once, and a run of more than 8 testers keeps what it was told by run and code, asking again only for bits that were
+  // not live before. Long patterns of Latin-1, Latin Extended and CJK characters, of classes and ranges of them and of
+  // `?`, mostly after a `*`, each against subjects written from the pattern itself (in either case, so that many match)
+  // and against names of characters drawn from 1,200 codes. Mutations: take every bit as asked once one is (`known` of
+  // -1); keep only the last answer's bits (`bits` set, not added to); never ask again once a place is known (`need`
+  // unread); each fails rows here. A place used again after the table is let go is the bounded-tables row's
+  // (rules-deadline.test.ts).
+  test("long patterns of characters outside ASCII, against subjects written from them and names of many characters", () => {
+    const random = (() => {
+      const state = { seed: 0x6e6e }
+      return (bound: number) => {
+        state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+        return state.seed % bound
+      }
+    })()
+    const pick = <T,>(items: ReadonlyArray<T>) => items[random(items.length)]!
+    const pool = [
+      ...Array.from({ length: 400 }, (_, k) => String.fromCharCode(0x100 + k)),
+      ...Array.from({ length: 800 }, (_, k) => String.fromCharCode(0x4e00 + k * 3)),
+    ]
+    // Each token with characters it reads, or nothing for `*`, which reads up to three of any.
+    const tokens: ReadonlyArray<readonly [string, ReadonlyArray<string> | undefined]> = [
+      ["é", ["é", "É"]],
+      ["É", ["é", "É"]],
+      ["文", ["文"]],
+      ["字", ["字"]],
+      ["ǅ", ["ǅ", "Ǆ", "ǆ"]],
+      ["ß", ["ß"]],
+      ["ſ", ["ſ"]],
+      ["a", ["a", "A"]],
+      ["?", ["é", "文", "a", "ǆ"]],
+      ["[é]", ["é", "É"]],
+      ["[éa]", ["é", "A"]],
+      ["[éÉ文]", ["É", "文"]],
+      ["[à-ï]", ["à", "Ï", "ê"]],
+      ["[^é]", ["^", "é", "É"]],
+      ["[^à-ï]", ["^", "à", "Ï"]],
+      ["[字-文]", ["文", "字", "孝"]],
+      ["[^文]", ["^", "文"]],
+      ["*", undefined],
+    ]
+    const cases = Array.from({ length: 160 }, () => {
+      const drawn = Array.from({ length: 20 + random(60) }, () => (random(12) === 0 ? tokens.at(-1)! : pick(tokens.slice(0, -1))))
+      const pattern = `${random(4) === 0 ? "" : "*"}${drawn.map((token) => token[0]).join("")}`
+      const written = () =>
+        drawn
+          .map((token) => (token[1] ? pick(token[1]) : Array.from({ length: random(4) }, () => pick(pool)).join("")))
+          .join("")
+      const subjects = [
+        ...Array.from({ length: 3 }, () => `${Array.from({ length: random(4) }, () => pick(pool)).join("")}${written()}`),
+        ...Array.from({ length: 6 }, () => Array.from({ length: 40 + random(80) }, () => pick(pool)).join("")),
+      ]
+      return { pattern, subjects }
+    }).filter((item) => !throws(item.pattern))
+    const found = cases.flatMap((item) =>
+      differences(item.subjects.map((subject) => ({ patterns: [item.pattern], subject }))),
+    )
+    const matched = cases.flatMap((item) => item.subjects.filter((subject) => library([item.pattern], subject))).length
+    expect({ cases: cases.length, matched: matched > 300 }).toEqual({ cases: 160, matched: true })
+    expect(found.slice(0, 3)).toEqual([])
+  })
 })
 
 describe("Gitignore writes the expression the library writes", () => {

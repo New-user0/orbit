@@ -2830,10 +2830,17 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
   one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
   pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
-  it (at most 128, at most 16 new ones per check). Those reductions do not reach a choice or a loop that a person writes
-  with an escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it:
-  each choice of the whole expression starts again at every character, and 1,000 rules of 100 such choices took 1.3 to
-  3.8 s a check. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
+  it (at most 128, at most 16 new ones per check). A character of the path, outside ASCII as well as in it, is asked of
+  the engine once per tester of the expression (a tester keeps at most 1,024 answers for characters outside ASCII); a
+  run of characters asks only the testers of its live places, each once; and a run of more than 8 testers keeps its
+  answers for each character outside ASCII (at most 1,024 a pattern). Before that, a character outside ASCII was asked
+  again at each place, and 1,000 lint-clean rules of a `*` then a long name of `é` or `文` took about 500 ms a check
+  against a name of that character (legacy 13 to 39 ms); those lists, of `[é]` and `**/` with `é/` parts too, and of
+  `?` against a name of 200 different CJK characters, took at most 53 ms a check idle and 94 ms beside 12 busy loops
+  when measured (legacy 3 to 44 ms). Those reductions do not reach a choice or a loop that a person writes with an
+  escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it: each
+  choice of the whole expression starts again at every character, and 1,000 rules of 100 such choices took 1.3 to 3.8 s
+  a check. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
   source, and its rule takes an outcome that never widens what its list allows. An allow is not applied; a deny or an
   ask asks for every path of its tool, unless the rules before it deny; a `!` allow takes back every path the allows
   before it match; a `!` deny or ask takes back nothing. The compiled form is kept with each rule, so a list is compiled
@@ -2843,9 +2850,12 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the backtracking shapes of a
   native rule; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path; 1,000
   rules of up to 1,024 characters of each long shape and of top-level choices, linted and then checked against 200- and
-  4,096-character paths; patterns of 128 KB written and compiled; the work of a check counted per character for each
-  shape, and none for the choices; and 50 seeded lists of 1,000 rules that mix every syntax feature, each in a child
-  process, every check within max(100 ms, 2x the legacy matcher) and the heap growing by no more than 20 MB),
+  4,096-character paths; the lists of characters outside ASCII against names and paths of `é`, `文` and different CJK
+  characters; patterns of 128 KB written and compiled; the work of a check counted per character for each shape, and
+  none for the choices; the testers looked up and the engine asked, per character, for subjects outside ASCII, and the
+  tables that keep their answers bounded at 1,024; and 50 seeded lists of 1,000 rules that mix every syntax feature,
+  Latin-1 and CJK characters among their tokens and paths, each in a child process, every check within max(100 ms, 2x
+  the legacy matcher) and the heap growing by no more than 20 MB),
   `packages/core/test/permission/rules-units.test.ts` and `rules.test.ts` (what a rule over the budget does, by effect
   and `!`), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the
   library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it

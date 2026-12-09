@@ -16,10 +16,12 @@ const root = path.parse(process.cwd()).root
 const folders = { directory: path.join(root, "w", "repo"), config: path.join(root, "w", "cfg"), home: path.join(root, "w", "home") }
 const origin = { source: "config" as const, scope: "project", document: path.join(folders.directory, "orbit.json") }
 
+// Characters outside ASCII (review round 6), Latin-1 and CJK, alone, repeated and in classes, in names and in subjects.
 const tokens = [
   ...["a", "b", "ab", "x", "K", ".", "-", "é", "env", "a.b"],
-  ...["*", "**", "*.", "?", "/", "**/", "/**/", "a/", "b/"],
-  ...["[ab]", "[!a]", "[^b]", "[a-z]", "[.]", "[x]"],
+  ...["É", "éé", "ß", "文", "文字", "é文"],
+  ...["*", "**", "*.", "?", "/", "**/", "/**/", "a/", "b/", "é/", "文/"],
+  ...["[ab]", "[!a]", "[^b]", "[a-z]", "[.]", "[x]", "[é]", "[éa]", "[à-ï]", "[字-文]"],
   ...["\\*", "\\?", "\\[", "\\]", "\\#", "\\!", "\\ "],
 ]
 // An escaped backslash, and a choice, a group and a repeat after one, which put a pattern over the budget (as does an
@@ -27,7 +29,7 @@ const tokens = [
 const syntax = ["\\\\", "\\\\|", "\\\\(ab\\\\)", "\\\\(a\\\\|b\\\\)", "\\\\(a\\\\|b\\\\)\\\\+", "\\\\+", "\\\\*"]
 const anchors = ["", "", "/", "//", "~/", "./", "**/", ...(process.platform === "win32" ? ["//c/"] : [])]
 const effects = ["deny", "deny", "deny", "ask", "allow"] as const
-const characters = ["a", "b", "x", "K", ".", "-", "e", "/", "/"]
+const characters = ["a", "b", "x", "K", ".", "-", "e", "é", "É", "ß", "文", "字", "/", "/"]
 
 const generate = (seed: number) => {
   const state = { seed }

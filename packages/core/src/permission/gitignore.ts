@@ -10,7 +10,9 @@ export * as Gitignore from "./gitignore.js"
 // loop that can wait for anything it reads is live; the places in a run of plain characters are the bits of one number;
 // and a pattern that needs more characters, or more `/`, than the path has is not run. They do not reach a choice or a
 // loop a person writes (`Pattern.bounded`), which `PathRules` never runs. Each set of places is kept with the pattern
-// once worked out (`State`), so a path that comes back to places it was at costs one look-up per character.
+// once worked out (`State`), so a path that comes back to places it was at costs one look-up per character. A character
+// of the path is asked of the engine once per tester of the expression, outside ASCII as well as in it (`matches`), and
+// a run asks only the testers of its live places, each once (`reads`).
 // `test/permission/rules-differential.test.ts` compares each expression with the library's and each result with the
 // library's own; `test/permission/rules-deadline.test.ts` times the shapes and generated lists.
 
@@ -66,13 +68,29 @@ interface Program {
   readonly run: Int16Array | Int32Array
   readonly runStart: Int32Array
   readonly runLength: Int32Array
+  // The testers of each run, each once, with the bits of the run's characters it is the tester of: those of run `r` are
+  // `[groupStart[r], groupStart[r + 1])`. A run of one character repeated (`?` or `é` many times) asks one tester.
+  readonly groupStart: Int32Array
+  readonly groupTester: Int32Array
+  readonly groupMask: Int32Array
   // For each run, the bits of its characters that read an ASCII character, filled as each is first asked.
   readonly reads: Array<Int32Array | undefined>
+  readonly other: Other
   readonly key: Int32Array
   readonly loops: ReadonlyArray<Loop>
   // Whether a match can begin after the first character; when none can and nothing is live, the rest is not read.
   readonly restarts: boolean
   readonly cache: Cache
+}
+
+// What the runs answered for characters outside ASCII, of which a subject can hold more than a table by code could:
+// `slots` gives the place of a run and a code (`run * 65_536 + code`) in `known` (the bits asked so far, only ever those
+// live when it was asked) and `bits` (those of them that read the character). It holds at most `OTHER`, and lets all go
+// when it is full, so the characters of the subjects a pattern meets cannot grow it without limit.
+interface Other {
+  readonly slots: Map<number, number>
+  known: Int32Array
+  bits: Int32Array
 }
 
 // The places live at a character, as met so far, by a hash of what they are (`State`), how many there are, and the
@@ -112,6 +130,12 @@ interface Tester {
   readonly regex: RegExp
   // 1 for a match, 2 for none, 0 for not asked yet.
   readonly ascii: Uint8Array
+  // The answers for characters outside ASCII, by code, as asked: at most `OTHER`, all let go when that many are kept.
+  readonly other: Map<number, boolean>
+  // The last character outside ASCII it was asked about (-1 for none) and its answer: the runs of a pattern ask a tester
+  // about the same character in turn.
+  last: number
+  answer: boolean
 }
 
 const TAIL = "(?=$|\\/$)"
@@ -476,6 +500,7 @@ function program(options: ReadonlyArray<Node>): Program {
     return items
   })
   const runs = runsOf(ops)
+  const groups = groupsOf(ops, runs)
   const loops: Loop[] = []
   const key = new Int32Array(runs.start.length).fill(-1)
   choices.forEach((items) => {
@@ -502,7 +527,11 @@ function program(options: ReadonlyArray<Node>): Program {
     run: small(Array.from(runs.of)),
     runStart: new Int32Array(runs.start),
     runLength: new Int32Array(runs.length),
+    groupStart: new Int32Array(groups.start),
+    groupTester: new Int32Array(groups.tester),
+    groupMask: new Int32Array(groups.mask),
     reads: runs.start.map(() => undefined),
+    other: { slots: new Map(), known: new Int32Array(0), bits: new Int32Array(0) },
     key,
     loops,
     restarts: restarts(ops),
@@ -539,6 +568,26 @@ function runsOf(ops: ReadonlyArray<Op>) {
     length[last] = length[last]! + 1
   })
   return { of, start, length }
+}
+
+// For each run, its testers, each once, with the bits of the characters each is the tester of.
+function groupsOf(ops: ReadonlyArray<Op>, runs: ReturnType<typeof runsOf>) {
+  const start: number[] = []
+  const tester: number[] = []
+  const mask: number[] = []
+  runs.start.forEach((first, run) => {
+    start.push(tester.length)
+    const at = new Map<number, number>()
+    Array.from({ length: runs.length[run]! }, (_, bit) => ops[first + bit]!.x).forEach((x, bit) => {
+      const known = at.get(x)
+      if (known !== undefined) return void (mask[known] = mask[known]! | (1 << bit))
+      at.set(x, tester.length)
+      tester.push(x)
+      mask.push(1 << bit)
+    })
+  })
+  start.push(tester.length)
+  return { start, tester, mask }
 }
 
 // The tree as instructions, each `char` reading one character and going on to the next instruction.
@@ -590,23 +639,51 @@ function restarts(ops: ReadonlyArray<Op>) {
 }
 
 // What one character of the expression matches, asked of the engine itself with the library's flag (so case is folded
-// as the library folds it), once per source, and for an ASCII character once per character. Testers are shared by every
-// pattern; the table is emptied when it fills, which costs only a new tester for a source seen again.
+// as the library folds it), once per source, and for each character once per character (class 7: a subject of one
+// character outside ASCII, asked again at each place, cost a list of 1,000 long rules half a second a check). Testers
+// are shared by every pattern; the table is emptied when it fills, which costs only a new tester for a source seen again.
 const shared = new Map<string, Tester>()
+const OTHER = 1_024
 
 function testerOf(source: string) {
   const known = shared.get(source)
   if (known !== undefined) return known
   if (shared.size >= 4_096) shared.clear()
-  const made = { regex: new RegExp(`^(?:${source})$`, "i"), ascii: new Uint8Array(128) }
+  const made = {
+    regex: new RegExp(`^(?:${source})$`, "i"),
+    ascii: new Uint8Array(128),
+    other: new Map(),
+    last: -1,
+    answer: false,
+  }
   shared.set(source, made)
   return made
 }
 
 function matches(tester: Tester, code: number, char: string) {
-  if (code >= 128) return tester.regex.test(char)
-  if (tester.ascii[code] === 0) tester.ascii[code] = tester.regex.test(char) ? 1 : 2
-  return tester.ascii[code] === 1
+  if (code < 128) {
+    room.testers++
+    if (tester.ascii[code] === 0) tester.ascii[code] = ask(tester, char) ? 1 : 2
+    return tester.ascii[code] === 1
+  }
+  if (tester.last === code) return tester.answer
+  room.testers++
+  const answer = tester.other.get(code) ?? learn(tester, code, char)
+  tester.last = code
+  tester.answer = answer
+  return answer
+}
+
+function learn(tester: Tester, code: number, char: string) {
+  if (tester.other.size >= OTHER) tester.other.clear()
+  const answer = ask(tester, char)
+  tester.other.set(code, answer)
+  return answer
+}
+
+function ask(tester: Tester, char: string) {
+  room.engine++
+  return tester.regex.test(char)
 }
 
 // --- Which places a later loop can stand in for ---
@@ -732,6 +809,14 @@ function transfer(node: Node, kind: Kind): Transfer {
 export const work = () => room.work
 
 /**
+ * How many times since it started the machine has looked up in a tester's answers whether a character of an expression
+ * reads a character of a subject (`testers`; a tester asked again about the character it was last asked about outside
+ * ASCII answers without a look-up), and how many of those it asked the engine (`engine`).
+ * `test/permission/rules-deadline.test.ts` bounds both per character of subjects outside ASCII (class 7).
+ */
+export const asked = () => ({ testers: room.testers, engine: room.engine })
+
+/**
  * For each folder above `subject` (`a/`, `a/b/`, …) and then for `subject` itself, whether `pattern` matches it, as the
  * library tests each in turn. `subject` is relative, with `/` between its parts.
  */
@@ -820,6 +905,8 @@ const room = {
   live: new Int32Array(0),
   stamp: 0,
   work: 0,
+  testers: 0,
+  engine: 0,
   free: false,
   bound: false,
 }
@@ -863,7 +950,8 @@ function step(program: Program, runs: ArrayLike<number>, bits: ArrayLike<number>
   let count = 0
   for (let index = 0; index < length; index++) {
     const run = runs[index]!
-    const read = bits[index]! & reads(program, run, code, char)
+    const live = bits[index]!
+    const read = live & reads(program, run, live, code, char)
     if (read === 0) continue
     const size = program.runLength[run]!
     // A place at the end of its run goes on past it; the others go on to the next character of the run.
@@ -961,18 +1049,60 @@ function keep(program: Program, count: number) {
   return state
 }
 
-// The bits of `run` whose character reads `char`: for a run of one character its tester's answer, and for a longer run
-// the answers of its testers, kept per ASCII character once asked.
-function reads(program: Program, run: number, charCode: number, char: string) {
-  const start = program.runStart[run]!
+// Of the bits of `run`, at least those `live`, the ones whose character reads `char`. For an ASCII character a run asks
+// all its testers, and a run of more than `SHORT` characters keeps the answer by code. A character outside ASCII may be
+// one of 200 different ones in a subject, so a run asks only the testers of its live bits, and a run of more than
+// `SHORT` testers keeps what it was told by run and code (`Other`), asking again only for bits that were not live before.
+function reads(program: Program, run: number, live: number, charCode: number, char: string) {
+  if (charCode >= 128)
+    return program.groupStart[run + 1]! - program.groupStart[run]! > SHORT
+      ? outside(program, run, live, charCode, char)
+      : answers(program, run, live, charCode, char)
   const size = program.runLength[run]!
-  // A short run asks its testers each time; a long one keeps their answers.
-  const known = size > SHORT && charCode < 128 ? program.reads[run] : undefined
+  const known = size > SHORT ? program.reads[run] : undefined
   if (known !== undefined && known[charCode] !== -1) return known[charCode]!
+  const read = answers(program, run, -1, charCode, char)
+  if (size > SHORT) (program.reads[run] ??= new Int32Array(128).fill(-1))[charCode] = read
+  return read
+}
+
+function outside(program: Program, run: number, live: number, charCode: number, char: string) {
+  const other = program.other
+  const slot = other.slots.get(run * 65_536 + charCode) ?? place(other, run * 65_536 + charCode)
+  const need = live & ~other.known[slot]!
+  if (need === 0) return other.bits[slot]!
+  other.bits[slot] = other.bits[slot]! | answers(program, run, need, charCode, char)
+  other.known[slot] = other.known[slot]! | need
+  return other.bits[slot]!
+}
+
+// A new place in `other` for `key`, nothing asked yet; when it is full, all its places go first.
+function place(other: Other, key: number) {
+  if (other.slots.size >= OTHER) other.slots.clear()
+  const slot = other.slots.size
+  if (slot === other.known.length) {
+    // `OTHER` is 16 times a power of two, so the table grows to it and no further.
+    const size = Math.max(16, slot * 2)
+    const known = new Int32Array(size)
+    const bits = new Int32Array(size)
+    known.set(other.known)
+    bits.set(other.bits)
+    other.known = known
+    other.bits = bits
+  }
+  other.known[slot] = 0
+  other.bits[slot] = 0
+  other.slots.set(key, slot)
+  return slot
+}
+
+// The bits of `run` whose tester reads `char`, of the testers that are the tester of a bit in `need`.
+function answers(program: Program, run: number, need: number, charCode: number, char: string) {
   let read = 0
-  for (let at = 0; at < size; at++)
-    if (matches(program.testers[program.x[start + at]!]!, charCode, char)) read |= 1 << at
-  if (size > SHORT && charCode < 128) (program.reads[run] ??= new Int32Array(128).fill(-1))[charCode] = read
+  for (let group = program.groupStart[run]!; group < program.groupStart[run + 1]!; group++) {
+    const mask = program.groupMask[group]!
+    if ((mask & need) !== 0 && matches(program.testers[program.groupTester[group]!]!, charCode, char)) read |= mask
+  }
   return read
 }
 
