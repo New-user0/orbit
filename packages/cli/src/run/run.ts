@@ -44,7 +44,7 @@ export type RunCommandInput = {
   fallbackModel?: string
   /** The permission modes the launch's flags ask for (`requested` in permission-flags.ts). */
   mode?: Requested
-  /** An earlier run of the same launch printed its notices already (`orb loop`). */
+  /** An earlier run of the same launch printed the `--auto` notice already (`orb loop`). */
   quiet?: boolean
   /** `orb -p`: init and result lines, the enriched result, and the schema text mode. `orb run --format` has none. */
   envelope?: boolean
@@ -159,9 +159,7 @@ async function execute(
                 },
               }),
         }
-  const notice = (text: string) => {
-    if (!input.quiet) printModeNotice(text, input.format, input.envelope)
-  }
+  const notice = (text: string) => printModeNotice(text, input.format, input.envelope)
   const target = await resolveSessionTarget({
     client,
     location: prepared.directory ? { directory: prepared.directory } : undefined,
@@ -330,7 +328,7 @@ async function launchMode(
     ? await readMode(client, sessionID)
     : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
   // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
-  if (input.mode?.auto && state?.mode === "bypass") notice(AUTO_NOTICE)
+  if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
   if (!target.resume && state?.notice) notice(state.notice)
   const restoring = { done: undefined as Promise<void> | undefined }
   return {

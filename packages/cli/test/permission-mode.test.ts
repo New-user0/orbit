@@ -12,6 +12,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import path from "node:path"
 import type { FileSink } from "bun"
+import { Event } from "@orbit/schema/config"
+import { Location } from "@orbit/schema/location"
+import { AbsolutePath } from "@orbit/schema/schema"
 import { Effect, Stream } from "effect"
 import type { LLMEvent } from "../../ai/src"
 import { TestLLM } from "../../ai/src/testing"
@@ -929,6 +932,7 @@ test("orb -p -r X --permission-mode auto is refused with the server's reason, an
   const done = await t.run(["-p", "-r", sessionID, "--permission-mode", "auto", "say ok"])
   expect(done.code).toBe(1)
   expect(linesOf(done.stderr, /auto permission mode cannot be used yet/)).toHaveLength(1)
+  expect(linesOf(done.stderr, /cannot confirm/i)).toEqual([])
   expect(t.prompts()).toEqual([])
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
 })
@@ -1146,4 +1150,70 @@ test("a run whose selection the server undid first sends no restore", async () =
   expect(t.selections(sessionID).filter((selection) => selection.body?.expected !== undefined)).toEqual([])
   expect(linesOf(done.stderr, /permission mode/i)).toEqual([])
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
+
+// A launch that asked for a mode stops when the server cannot say which mode is in force, even where it could select one:
+// a session that exists is read before anything is selected, and a new one after it was created. Mutation: go on when
+// the read fails (the selection is sent, or the prompt runs).
+test("a server that cannot read the mode stops a resumed launch before it selects", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  t.stub((request) =>
+    request.method === "GET" && request.path.endsWith("/permission-mode")
+      ? new Response("Not Found", { status: 404 })
+      : undefined,
+  )
+  const done = await t.run(["-p", "-r", sessionID, "--permission-mode", "accept-edits", "say ok"])
+  expect(done.code).toBe(1)
+  expect(linesOf(done.stderr, /cannot confirm/i)).toHaveLength(1)
+  expect(t.selections(sessionID).filter((selection) => selection.method === "POST")).toEqual([])
+  expect(t.prompts()).toEqual([])
+})
+
+test("a server that cannot read the mode stops a new launch before its prompt", async () => {
+  await using t = await launch()
+  t.stub((request) =>
+    request.method === "GET" && request.path.endsWith("/permission-mode")
+      ? new Response("Not Found", { status: 404 })
+      : undefined,
+  )
+  const done = await t.run(["-p", "--permission-mode", "accept-edits", "say ok"])
+  expect(done.code).toBe(1)
+  expect(linesOf(done.stderr, /cannot confirm/i)).toHaveLength(1)
+  expect(t.creates()).toEqual([expect.objectContaining({ mode: "accept-edits", status: 200 })])
+  expect(t.prompts()).toEqual([])
+})
+
+// FU-M3-332: `orb loop --auto` follows the session's mode, so once managed settings turn bypass off the loop stops
+// approving. Run 1 runs in bypass and its edit needs no ask; policy then turns bypass off on the running server, which
+// moves the session to default; run 2 asks for bypass again, is refused with the notice, and its edit is asked about and
+// rejected. Mutation: answer asks with "once" again in noninteractive.ts (the second file is written).
+test("orb loop --auto stops approving when bypass is turned off (FU-M3-332)", async () => {
+  await using t = await launch()
+  const feed = await t.server.feed()
+  t.script.steps.push(t.write("first.txt"))
+  const run = t.start(["loop", "10s", "write the files", "--times", "2", "--auto"])
+  await run.during(t.script.stepped(2))
+  // The model has answered run 1's last step by now, so the next step it is asked for is run 2's.
+  t.script.steps.push(t.write("second.txt"))
+  const sessionID = t.created()
+  expect(await t.file("first.txt")).toBe(true)
+  await Effect.runPromise(
+    t.server.policy().set("file", { statements: [], restrictions: { disable_bypass_permissions: true } }),
+  )
+  await Effect.runPromise(
+    t.server
+      .bus()
+      .publish(Event.Updated, {}, { location: Location.Ref.make({ directory: AbsolutePath.make(t.repo) }) }),
+  )
+  await run.during(
+    feed.until(() => feed.modes(sessionID).some((event) => event.data.source === "policy"), "the policy move"),
+  )
+  const done = await run.finish()
+  expect(done.code).toBe(0)
+  expect(t.prompts()).toHaveLength(2)
+  expect(await t.file("second.txt")).toBe(false)
+  expect(replied(feed, sessionID)).toEqual(["reject"])
+  expect(linesOf(done.stderr, /policy/i)).toHaveLength(1)
+  await feed.close()
 })

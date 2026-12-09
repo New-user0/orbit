@@ -65,7 +65,7 @@ export default Runtime.handler(Commands.commands.loop, (input) =>
           format: "default",
           file: [],
           // Each run on the loop's session asks for the flags' mode and puts the session back when it ends. The
-          // notices of the launch are printed by its first run only.
+          // `--auto` notice is printed by the first run only; a refusal is said by the run it happens in.
           mode,
           quiet: run > 1,
         }),
