@@ -70,6 +70,9 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       yield* f.set(f.sessionID, [f.working])
       // The same folder, relative to the session folder.
       yield* f.set(f.sessionID, [path.join("..", "working")])
+      // The same folder twice is that folder once (§2a A step 5). Mutation: keep repeats (the list differs, so a second
+      // event is written).
+      yield* f.set(f.sessionID, [f.working, path.join("..", "working")])
       expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
 
       yield* f.restart
