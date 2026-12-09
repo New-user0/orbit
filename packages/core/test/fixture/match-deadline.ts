@@ -41,7 +41,7 @@ self.onmessage = () => {
       subject: deep("keep.txt"),
     },
     // `!` rules of about 900 characters each against a 4,000-character path that the one rule before them does not
-    // match: what they would take back is never asked, so they are neither compiled nor tested.
+    // match: what they would take back is never asked, so none of them is tested against the path.
     {
       name: "1,000 long ! rules after a rule that does not match",
       rules: [native("src/none.txt"), ...thousand((n) => `!${"**/".repeat(300)}x${n}`)],

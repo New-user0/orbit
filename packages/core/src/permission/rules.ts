@@ -102,8 +102,10 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const taken = new Map<string, Taken>()
   return (index: number, subject: string) => {
     const rule = rules[index]!
+    // A `!` rule matches nothing itself, so it is compiled only once a rule before it matches.
+    if (rule.resource.startsWith("!")) return false
     const own = compile(rule)
-    if (own === undefined || own.pattern.negative) return false
+    if (own === undefined) return false
     const below = relative(own.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
     if (below === undefined || !ignore.isPathValid(below)) return false
     const hits = Gitignore.hits(own.pattern, below)
