@@ -344,6 +344,26 @@ export const rows: readonly Row[] = [
       }),
   },
   {
+    // The same link, to a share that answers: this computer's own administrative share of a folder in `root`. A reader
+    // that followed the link would reach the folder through the share, find a place that is there, and start git, which
+    // then searches `objects` on the share (class 6).
+    id: "S6",
+    name: "a folder below its project whose .git directory's objects is a link to a share that answers",
+    expected: "refused",
+    platform: "win32",
+    build: (root) =>
+      nested(root, async (entry) => {
+        await fs.mkdir(path.join(entry, "refs"), { recursive: true })
+        await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+        const objects = path.join(root, "objects-on-share")
+        await fs.mkdir(objects)
+        const share = loopbackShare(real(objects))
+        // The row means nothing unless the share answers.
+        if (!(await fs.stat(share)).isDirectory()) throw new Error(`${share} does not answer`)
+        await fs.symlink(share, path.join(entry, "objects"), "dir")
+      }),
+  },
+  {
     id: "S7",
     name: "a folder below its project whose .git is a link to a share",
     expected: "refused",

@@ -21,7 +21,9 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 // Mutations: call `spawn` before `pointer` in `Git.root`; the refused rows then show the command's own `rev-parse` line.
 // Walk from the folder as `holder` walked before (`existsSync` and `statSync`, any `.git` directory with a `HEAD`); the
 // `orb flow run` and `orb flow clean` rows S4, S5 and S7 then go on to git. Drop the share check on a `commondir` link in
-// `Git.pointer`; the T8 row whose link leads to a share that answers then reads it and starts git.
+// `Git.pointer`; the T8 row whose link leads to a share that answers then reads it and starts git. Drop the check in
+// `follow` that no link on the way leads to a share; the S6 row whose `objects` link leads to a share that answers then
+// starts git.
 // Drop the check in `follow` that a rooted pointer with no drive names one place from the folder as spelled and from
 // its real path; D10 then starts git. Resolve such a pointer on the drive of the folder as spelled; D11 then starts
 // git.
