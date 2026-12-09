@@ -53,6 +53,11 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a drive path after !", action: "Read", pattern: "!C:/Users/me/secret", says: "!//c/Users/me/secret" },
   { problem: "a drive path after !//", action: "Read", pattern: "!//C:\\x", says: "!//c//x" },
   { problem: "a drive path after ./", action: "Read", pattern: "./C:/x", says: "//c//x" },
+  // A folder of one part keeps its `/` after `//c//`, and the drive alone is everything on it (`//c/` matches nothing).
+  // Mutations: count the trailing `/` as a second part (the folder row then says `//c/x/`); write `//c/` for the drive
+  // alone.
+  { problem: "a drive path of a folder", action: "Read", pattern: "C:/x/", says: "//c//x/" },
+  { problem: "a drive path of the drive alone", action: "Read", pattern: "C:\\", says: "write //c/**" },
   { problem: "a backslash used as a separator", action: "Read", pattern: "src\\secret" },
   // The library writes `[\.-\+]` for it, which the engine refuses; before `Gitignore` caught that, the check of every
   // Read in the runner row below threw. Mutation: drop the `unreadable` check; these two rows then have no problem.
@@ -168,7 +173,8 @@ describe("PathRules.lint: what a rule over the budget does instead", () => {
 // Coordinator decision of 9 Dec (after review round 5, class 8): what the report of a drive path says to write matches
 // the place the person wrote and what is below it, and not the same name deeper on the drive. On Windows `//c/<rest>`
 // names `<rest>` at any depth of the drive when it is one part, so one part is written after `//c//`, as `exact` writes a
-// place at the top of a drive; a longer rest is anchored already. Mutation: write `//c/<name>` for one part (round 4's
+// place at the top of a drive; a longer rest is anchored already. A folder (`C:/x/`) matches what is below it and not a
+// file of its name, and the drive alone matches everything on it (the root is no path below it). Mutation: write `//c/<name>` for one part (round 4's
 // advice); the one-part rows then match `C:\Users\x\<name>`.
 describe("PathRules.lint: the spelling a drive path's report gives covers only the place written", () => {
   const drives = bad.filter((row) => row.problem.startsWith("a drive path") || row.problem.includes("drive path after"))
@@ -185,6 +191,11 @@ describe("PathRules.lint: the spelling a drive path's report gives covers only t
         below: PathRules.matches(rule, path.join(place, "f.txt")),
         deeper: PathRules.matches(rule, path.join("C:\\Users\\x", rest)),
         deeperBelow: PathRules.matches(rule, path.join("C:\\Users\\x", rest, "f.txt")),
-      }).toEqual({ place: true, below: true, deeper: false, deeperBelow: false })
+      }).toEqual({
+        place: rest !== "" && !rest.endsWith("/"),
+        below: true,
+        deeper: rest === "",
+        deeperBelow: rest === "",
+      })
     })
 })

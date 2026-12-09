@@ -424,11 +424,13 @@ function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {
 }
 
 // The `//c/` spelling of a drive path: what follows the drive is a pattern from the drive's root, and one part alone there
-// is a name at any depth of the drive, so it is written after `//c//`, as `exact` writes a place at the top of a drive.
+// (a folder's trailing `/` aside) is a name at any depth of the drive, so it is written after `//c//`, as `exact` writes
+// a place at the top of a drive. The drive alone is everything on it, `//c/**` (`//c/` would match nothing).
 function driveSpelling(drive: RegExpExecArray, pattern: string) {
   const rest = pattern.slice(drive[0].length).replaceAll("\\", "/")
   const root = `${drive[1]}//${drive[2]!.toLowerCase()}/`
-  return rest !== "" && !rest.replace(/\/$/, "").includes("/") ? `${root}/${rest}` : `${root}${rest}`
+  if (rest === "") return `${root}**`
+  return rest.replace(/\/$/, "").includes("/") ? `${root}${rest}` : `${root}/${rest}`
 }
 
 // Whether the pattern's `*`s sit only where a path pattern does not take one, as the reference decides it on the text as
