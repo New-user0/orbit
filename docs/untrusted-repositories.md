@@ -2830,17 +2830,26 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
   one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
   pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
-  it (at most 128, at most 16 new ones per check), so the work of a check is a small number of places per character.
-  The compiled form is kept with each rule, so a list is compiled once, when lint reads it. A legacy rule
-  (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules are read only once one
-  of its rules matches, and each is tested once per subject, so they add to the cost of a check instead of multiplying
-  it (`PathRules.list`, which `PermissionMatch.last` uses).
+  it (at most 128, at most 16 new ones per check). Those reductions do not reach a choice or a loop that a person writes
+  with an escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it:
+  each choice of the whole expression starts again at every character, and 1,000 rules of 100 such choices took 1.3 to
+  3.8 s a check. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
+  source, and its rule takes an outcome that never widens what its list allows. An allow is not applied; a deny or an
+  ask asks for every path of its tool, unless the rules before it deny; a `!` allow takes back every path the allows
+  before it match; a `!` deny or ask takes back nothing. The compiled form is kept with each rule, so a list is compiled
+  once, when lint reads it. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A
+  list's `!` path rules are read only once one of its rules matches, and each is tested once per subject, so they add to
+  the cost of a check instead of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses).
   Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the backtracking shapes of a
   native rule; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path; 1,000
-  rules of up to 1,024 characters of each long shape, linted and then checked against 200- and 4,096-character paths;
-  patterns of 128 KB written and compiled; and the work of a check counted per character for each shape),
-  `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the library's)
-  and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it replaced).
+  rules of up to 1,024 characters of each long shape and of top-level choices, linted and then checked against 200- and
+  4,096-character paths; patterns of 128 KB written and compiled; the work of a check counted per character for each
+  shape, and none for the choices; and 50 seeded lists of 1,000 rules that mix every syntax feature, each in a child
+  process, every check within max(100 ms, 2x the legacy matcher) and the heap growing by no more than 20 MB),
+  `packages/core/test/permission/rules-units.test.ts` and `rules.test.ts` (what a rule over the budget does, by effect
+  and `!`), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the
+  library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it
+  replaced).
 
 **How to test:**
 
