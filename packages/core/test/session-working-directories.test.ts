@@ -7,6 +7,7 @@ import type { LLMRequest } from "@orbit/ai"
 import { Database } from "@orbit/core/database/database"
 import { Location } from "@orbit/core/location"
 import { Permission } from "@orbit/core/permission"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { AbsolutePath } from "@orbit/core/schema"
 import { SessionTable } from "@orbit/core/session/sql"
 import { WorkingDirectories } from "@orbit/core/working-directories"
@@ -221,6 +222,30 @@ describe("permissions-6-p2: a root session's own working directories", () => {
     }),
   )
 
+  // T19 (D10, D11). A list that becomes empty says so: after a set of [wd] and a run, a set of [] makes the next request
+  // carry one System update saying no other folder remains, after the one that named the folder, and system[0] is the
+  // one the first request carried. Mutation: render nothing on removal (no update says so, and the one that named the
+  // folder stays the latest).
+  it.live("a list that becomes empty adds an update saying so and leaves system[0] unchanged", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      yield* f.push(done("one"), done("two"), done("three"))
+      yield* f.run("First")
+      const first = (yield* f.requests).at(-1)
+      yield* f.set(f.sessionID, [f.working])
+      yield* f.run("Second")
+      yield* f.set(f.sessionID, [])
+      yield* f.run("Third")
+      const third = (yield* f.requests).at(-1)
+      const updates = systemMessages(third).filter((text) => text.includes("Other working folders"))
+      expect(updates).toHaveLength(2)
+      expect(names(updates[0]!, f.working)).toBe(true)
+      expect(updates[1]).toContain("no longer works in any folder besides its own")
+      expect(names(updates[1]!, f.working)).toBe(false)
+      expect(JSON.stringify(third?.system[0])).toBe(JSON.stringify(first?.system[0]))
+    }),
+  )
+
   // T19 (D10) for a running child: the root sets a folder while its subagent's first tool call is held; the subagent's
   // next request carries one System update naming the folder, and its first system part is the one its first request
   // carried. Mutation: read the instruction source from the child's own session (no update reaches the child).
@@ -298,6 +323,87 @@ describe("permissions-6-p2: a root session's own working directories", () => {
             message.content.some(
               (part) =>
                 part.type === "tool-result" && part.id === "child-read" && JSON.stringify(part).includes("a.txt in"),
+            ),
+          ),
+        ),
+      ).toBe(true)
+    }),
+  )
+
+  // §2a A step 9, D14, forced: a question decided with the old list, while a set commits and its re-check pass runs over
+  // the pending questions without it, is decided again once it is pending and settles once, as allowed. The root's read
+  // of `<wd>/a.txt` is held in its `permission.evaluate` hook, after the old list was read; the set's re-check pass is
+  // seen deciding a probe question again (the probe is pending, so the pass reaches the hook), and only then is the read
+  // released. Nobody answers a question here, so only Permission can settle it. Mutations: leave out the update count in
+  // `caught`, or do not count `session.directories.updated` (the read's question stays pending and the run never ends).
+  it.live("a set that commits while a question is decided settles it once it is pending", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const replied = yield* f.replies()
+      const asked = slashed(path.join(f.working, "*"))
+      const probed = slashed(path.join(f.outside, "*"))
+      const held = { entered: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
+      const rechecked = yield* Deferred.make<void>()
+      const seen = new Map<string, number>()
+      yield* f.inSession(
+        f.sessionID,
+        PluginHooks.Service.use((hooks) =>
+          hooks.register("permission", "evaluate", (event) =>
+            Effect.gen(function* () {
+              if (event.action !== "external_directory") return
+              for (const resource of event.resources) seen.set(resource, (seen.get(resource) ?? 0) + 1)
+              // The probe's second evaluation is the re-check pass, which listed the pending questions before it.
+              if (event.resources.includes(probed) && seen.get(probed) === 2)
+                yield* Deferred.succeed(rechecked, undefined)
+              if (!event.resources.includes(asked) || seen.get(asked) !== 1) return
+              yield* Deferred.succeed(held.entered, undefined)
+              yield* Deferred.await(held.release)
+            }),
+          ),
+        ),
+      )
+      // Until the Location has resolved the session's agent, every check is denied (no agent, no rules); the probe is
+      // asked once the folder question is what a check gives, which runs no hook.
+      const probeInput = { sessionID: f.sessionID, action: "external_directory", resources: [probed] }
+      yield* f
+        .inSession(
+          f.sessionID,
+          Permission.Service.use((permission) => permission.check(probeInput)),
+        )
+        .pipe(
+          Effect.repeat({ until: (result) => result.effect === "ask", schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("30 seconds"),
+        )
+      const probe = yield* f.inSession(
+        f.sessionID,
+        Permission.Service.use((permission) =>
+          permission.ask({ ...probeInput, id: Permission.ID.create() }),
+        ),
+      )
+      expect(probe.effect).toBe("ask")
+
+      yield* f.push(read("held-read", path.join(f.working, "a.txt")), done("held-done"))
+      yield* f.sessions().prompt({ sessionID: f.sessionID, text: "Read a.txt" })
+      yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))
+      yield* f.set(f.sessionID, [f.working])
+      yield* Deferred.await(rechecked).pipe(Effect.timeout("30 seconds"))
+      yield* Deferred.succeed(held.release, undefined)
+
+      yield* f.sessions().wait(f.sessionID).pipe(Effect.timeout("30 seconds"))
+      // The read was decided once with the old list and again once pending, and settled once, as allowed; the probe,
+      // which nobody answered, is still pending.
+      expect(seen.get(asked)).toBe(2)
+      expect(replied.filter((item) => item.requestID !== probe.id)).toEqual([
+        expect.objectContaining({ reply: "once" }),
+      ])
+      expect((yield* f.pending(f.sessionID)).map((request) => request.id)).toEqual([probe.id])
+      const requests = yield* f.requests
+      expect(
+        requests.some((request) =>
+          request.messages.some((message) =>
+            message.content.some(
+              (part) =>
+                part.type === "tool-result" && part.id === "held-read" && JSON.stringify(part).includes("a.txt in"),
             ),
           ),
         ),

@@ -236,8 +236,14 @@ const layer = Layer.effect(
         read: current(session.id).pipe(
           Effect.map((found) => (found.length === 0 ? Instructions.removed : found.map((item) => item.folder))),
         ),
-        // A list that becomes empty renders nothing, as an empty one does from the start.
-        render: { initial: section, changed: (_previous, folders) => section(folders) },
+        // An empty list from the start renders nothing. One that becomes empty says so, or the last update that named
+        // folders would stay the model's latest word on them.
+        render: {
+          initial: section,
+          changed: (_previous, folders) => section(folders),
+          removed: () =>
+            ["# Other working folders", "", "This session no longer works in any folder besides its own."].join("\n"),
+        },
       })
 
     return Service.of({ current, contains, set, source })
