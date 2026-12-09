@@ -246,6 +246,9 @@ describe("print takes no value", () => {
       "json",
     ],
     [["--print=x", "hi"], "--print takes no value", undefined],
+    // A line that ends in --output-format names no format. Mutation: reading the token after it without checking it is
+    // there throws instead of giving the usage error.
+    [["--print=x", "hi", "--output-format"], "--print takes no value", undefined],
   ])("the usage error of %j names the output format the line asks for", (argv, message, format) => {
     expect(classify(argv)).toStrictEqual({ mode: "usage", message, format })
   })

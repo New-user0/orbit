@@ -275,6 +275,24 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
   })
 })
 
+// What `-f` makes of a file the shared reader read: a text file joins the message as text under its own name, never the
+// path it was read from; an image keeps its image type even when its bytes are text, so the server attaches it by name
+// rather than as a text file; a binary file that is valid UTF-8 is not sent as text. Mutations in run.ts: naming the
+// attachment by its path puts the path in the heading; a type not taken from the name, or the image check dropped,
+// sends the SVG as a text file; dropping the binary check sends the binary file as text.
+test("control: -f sends a text file as text under its own name, an image as an image, and a binary file not as text", async () => {
+  await Bun.write(path.join(folder, "logo.svg"), `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>`)
+  await Bun.write(path.join(folder, "blob.bin"), new Uint8Array([0x41, 0x00, 0x42, 0x00]))
+  const before = model.steps.length
+  const result = await run(["-f", "regular.txt", "-f", "logo.svg", "-f", "blob.bin", "read it"])
+  expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+  const sent = JSON.stringify(model.steps.slice(before).map((step) => step.body))
+  expect(sent).toContain(JSON.stringify('<file name="regular.txt">\nREGULAR-CONTENT\n').slice(1, -1))
+  expect(sent).toContain("Attached file: logo.svg")
+  expect(sent).not.toContain('<file name=\\"logo.svg\\">')
+  expect(sent).not.toContain("blob.bin")
+}, 300_000)
+
 // C5. A clone that is not trusted ships `notes.md` and `schema.json` as links to files outside it. `orb -p` stops at the
 // trust answer: it exits 1, the model is never asked, and no part of the files it links to is printed. In a trusted
 // folder the same links are followed (spec D6) and the request carries what they lead to.

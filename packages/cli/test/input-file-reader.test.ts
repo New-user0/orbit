@@ -60,6 +60,16 @@ describe("readInputFile", () => {
   test("control: a file of exactly the limit is read", async () => {
     expect((await readInputFile("notes.txt", home, MARKER.length + 1)).bytes.length).toBe(MARKER.length + 1)
   })
+
+  // A file that holds less than the size its handle reports is read to its end and no further: a Linux sysfs attribute
+  // reports a page and holds a line, as a file cut short after its size was read does. Mutations: reading on past the
+  // end never returns; keeping the whole buffer returns the page.
+  test.skipIf(process.platform !== "linux")("a file shorter than its reported size is read to its end", async () => {
+    const file = "/sys/devices/system/cpu/online"
+    const text = await fs.readFile(file, "utf8")
+    expect((await fs.stat(file)).size).toBeGreaterThan(text.length)
+    expect((await readInputFile(file, home, 1024 * 1024)).bytes.toString("utf8")).toBe(text)
+  })
 })
 
 describe("inputText", () => {
