@@ -107,7 +107,7 @@ type CreateInput = CreateBaseInput &
         parentID?: never
         /** The mode the session starts in. Without one, the Location's configured `permission_mode`, else default. */
         permissionMode?: Permission.Mode
-        /** Whether bypass may be selected later. Starting in bypass implies it. */
+        /** True gives the session bypass and false withholds it, as `PermissionMode.Inputs.allowBypass` lists. */
         allowBypass?: boolean
       }
     // A subagent session follows its top-level session's mode.
@@ -153,7 +153,10 @@ export interface Interface {
   }>
   readonly create: (
     input: CreateInput,
-  ) => Effect.Effect<SessionSchema.Info, NotFoundError | PermissionMode.UnavailableError>
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    NotFoundError | PermissionMode.UnavailableError | PermissionMode.BypassInUseError
+  >
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
@@ -321,7 +324,10 @@ const layer = Layer.effect(
         const location = parent?.location ?? input.location
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        // Decided before anything is written, so a requested mode that policy turns off leaves no session behind.
+        // Decided before anything is written, so a requested mode that policy turns off leaves no session behind. Bypass
+        // with bypass taken away is refused as a selection refuses it, before availability, for every door (class 12).
+        if (input.permissionMode === "bypass" && input.allowBypass === false)
+          return yield* new PermissionMode.BypassInUseError({ sessionID })
         const start =
           input.parentID === undefined
             ? yield* PermissionMode.starting(locations, policy, host, location, {

@@ -83,7 +83,25 @@ export interface Inputs {
   readonly policy: ManagedPolicy.Current
   /** The config entries of the session's Location, for their `permission.mode` statements. */
   readonly entries: ReadonlyArray<Entry>
-  /** Whether the session may use bypass: it was created in bypass or with `allow_bypass`, or this is its creation. */
+  /**
+   * Whether bypass has been made available to the session, or, at its creation, whether the create leaves it available.
+   * This is the one list of how a top-level session gets bypass and loses it; other comments point here. Only while the
+   * server's environment and policy allow bypass, a create gives it when it says `allow_bypass: true` or when the
+   * session starts in bypass: the mode the create requests, or, when it requests none, the configured starting
+   * `permission_mode` (the person's own config or a trusted project's; an untrusted folder's is withheld). A configured
+   * bypass gives nothing to a create that requests another mode, and a create with `allow_bypass: false` gets nothing:
+   * its configured bypass starts the session in default, and its requested bypass is refused. A selection gives it with
+   * `allow_bypass: true` and takes it away with `allow_bypass: false`. The undo of a run's selection puts it back as it
+   * was before the run, again only while the environment and policy allow bypass: it takes away bypass the run's
+   * selection gave and gives back bypass the run's selection took away. An import starts as a create that requests no
+   * mode, so a configured starting bypass gives it, and the file's own `allowBypass` is never read. A fork starts without
+   * it. Nothing else gives it: no config key names it. Every create (no mode and each mode, with `allow_bypass` absent,
+   * true and false) and both selections are cells of "bypass availability comes from these ways and no other" in
+   * `packages/server/test/session-create-mode.test.ts`; the run's undo is T13 in
+   * `packages/server/test/session-permission-mode.test.ts`, the import "SessionTransfer.import: the mode it starts in"
+   * in `packages/core/test/session-transfer.test.ts`, and the fork "a fork starts in default" in
+   * `packages/core/test/permission/mode.test.ts`.
+   */
   readonly allowBypass: boolean
 }
 
@@ -118,7 +136,7 @@ export function availability(mode: Permission.Mode, inputs: Inputs): Unavailable
   const statement = PermissionPolicy.modeRefusal(PermissionPolicy.statements(inputs.entries, inputs.policy), mode)
   if (statement !== undefined) return refuse("managed", statement)
   if (mode === "bypass" && !inputs.allowBypass)
-    return refuse("not_allowed", "The bypass permission mode was not made available when this session was created")
+    return refuse("not_allowed", "The bypass permission mode has not been made available to this session")
   if (mode === "auto")
     return refuse("unsupported", "The auto permission mode cannot be used yet: nothing here can decide its requests")
   return undefined
@@ -131,6 +149,29 @@ export class ChildError extends Schema.TaggedError<ChildError>()("PermissionMode
     return `Session ${this.sessionID} is a subagent session, which follows the mode of its top-level session`
   }
 }
+
+/** A selection that named the mode it expected to replace, made while the session was in another one. */
+export class ConflictError extends Schema.TaggedError<ConflictError>()("PermissionMode.ConflictError", {
+  sessionID: SessionSchema.ID,
+  expected: Permission.Mode,
+  mode: Permission.Mode,
+}) {
+  override get message() {
+    return `Session ${this.sessionID} is in the ${this.mode} permission mode, not ${this.expected}`
+  }
+}
+
+/** A selection, or a create, that would leave the session in bypass while taking bypass away from it. */
+export class BypassInUseError extends Schema.TaggedError<BypassInUseError>()("PermissionMode.BypassInUseError", {
+  sessionID: SessionSchema.ID,
+}) {
+  override get message() {
+    return `Session ${this.sessionID} cannot be in the bypass permission mode with allow_bypass false`
+  }
+}
+
+/** Every mode, in the order a client cycles through them, as `state` lists them. */
+export const ring: ReadonlyArray<Permission.Mode> = ["default", "accept-edits", "plan", "bypass", "auto", "dont-ask"]
 
 /** The mode a new top-level session starts in, and who chose it. */
 export interface Start {
@@ -152,13 +193,18 @@ export interface Interface {
   /**
    * Selects the mode of a top-level session. Plan switches to the plan agent, and any other mode leaves it. With scope
    * "run" the selection lasts until the end of the session's busy period that follows it, when the server undoes it.
+   * `allowBypass` gives bypass to the session or takes it away with the selection, as `Inputs.allowBypass` lists.
+   * `expected` is the mode the selection replaces: when the session is in another one, nothing changes. Every check is
+   * made under the session's lock, before anything is written.
    */
   readonly select: (input: {
     readonly sessionID: SessionSchema.ID
     readonly mode: Permission.Mode
     readonly source: Permission.ModeSource
     readonly scope?: "run"
-  }) => Effect.Effect<void, NotFoundError | ChildError | UnavailableError>
+    readonly allowBypass?: boolean
+    readonly expected?: Permission.Mode
+  }) => Effect.Effect<void, NotFoundError | ChildError | ConflictError | BypassInUseError | UnavailableError>
   /** The mode in force for any session, read now: its top-level session's. */
   readonly resolve: (sessionID: SessionSchema.ID) => Effect.Effect<Resolved, NotFoundError>
   readonly state: (sessionID: SessionSchema.ID) => Effect.Effect<Permission.ModeState, NotFoundError>
@@ -386,12 +432,14 @@ export const parse = (value: string, origin: string): Effect.Effect<Permission.M
 }
 
 /**
- * The starting mode of a new top-level session in `location`: the requested one, else the configured
- * `permission_mode`, else default. A requested mode that is unavailable fails; a configured one starts the session in
- * default instead, with one log line and a notice in `state`. A request in bypass makes bypass available to the session,
- * as `allowBypass` does, so only the server's environment and policy refuse it. The Location's config is read for its
- * `permission.mode` statements only when a mode that they can turn off is asked for; a requested mode is kept when that
- * config cannot be read, with one log line, since the Location then runs nothing until it can be read.
+ * The starting mode of a new top-level session in `location`: the requested one, else the configured `permission_mode`,
+ * else default. A requested mode that is unavailable fails; a configured one starts the session in default instead,
+ * with one log line and a notice in `state`. Bypass is available to the session when it starts as `Inputs.allowBypass`
+ * lists: starting in bypass (that mode, requested or configured) or `allowBypass` gives it unless the server's
+ * environment or policy refuses it, and `allowBypass` false withholds it. The configured mode is read only when no mode
+ * is requested, so a configured bypass gives nothing to a create that requests another mode. The Location's config is
+ * read for its `permission.mode` statements only when a mode that they can turn off is asked for; a requested mode is
+ * kept when that config cannot be read, with one log line, since the Location then runs nothing until it can be read.
  */
 export const starting = Effect.fn("PermissionMode.starting")(function* (
   locations: Context.Service.Shape<typeof LocationServiceMap.Service>,
@@ -418,7 +466,10 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
     : []
   const found = input.requested === undefined ? yield* configured(entries) : undefined
   const mode = input.requested ?? found?.mode ?? "default"
-  const inputs = { process: host, policy: policy.current(), entries, allowBypass: true }
+  // Bypass is available at creation unless the request takes it away, as a set with `allow_bypass: false` does: bypass
+  // then fails as `not_allowed`, and a configured bypass starts the session in default. `mode` is the mode the session
+  // starts in, so a configured bypass counts only when no mode was requested.
+  const inputs = { process: host, policy: policy.current(), entries, allowBypass: input.allowBypass !== false }
   const bypass = availability("bypass", inputs) === undefined
   const allowBypass = (mode === "bypass" || input.allowBypass === true) && bypass
   const source = found === undefined ? "create" : "config"

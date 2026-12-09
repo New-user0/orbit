@@ -1681,11 +1681,21 @@
             }
           },
           "400": {
-            "description": "InvalidRequestError",
+            "description": "InvalidRequestError | PermissionModeUnavailableError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PermissionModeUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -1701,11 +1711,18 @@
             }
           },
           "403": {
-            "description": "UntrustedFolderError",
+            "description": "UntrustedFolderError | PermissionModeForbiddenError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UntrustedFolderErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/UntrustedFolderErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PermissionModeForbiddenErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -1721,7 +1738,7 @@
             }
           }
         },
-        "description": "Create a session at the requested location. A parentID creates a linked child session at its parent's location.",
+        "description": "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). Starting in bypass with allow_bypass false is refused before availability is decided (400, kind bypass_in_use). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
         "summary": "Create session",
         "requestBody": {
           "content": {
@@ -1810,6 +1827,28 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "permission_mode": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Permission.Mode"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The permission mode the session starts in. Without it, the configured permission_mode, else default."
+                  },
+                  "allow_bypass": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "true makes the bypass permission mode available to the session without starting in it; starting in bypass, or in a configured permission_mode of bypass, makes it available too. Each gives it only while the server's environment and policy allow bypass. false withholds it: a configured bypass starts the session in default, and starting in bypass is refused (400, kind bypass_in_use)."
                   }
                 },
                 "additionalProperties": false
@@ -1951,6 +1990,237 @@
         },
         "description": "Aggregate local session activity, usage, and tool reliability for a time range.",
         "summary": "Get session statistics"
+      }
+    },
+    "/api/session/{sessionID}/permission-mode": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.permissionMode.get",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Permission.ModeState"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Read the permission mode in force for a session, which is its top-level session's (root), with the modes a selection would accept now and why each other one would be refused.",
+        "summary": "Get permission mode"
+      },
+      "post": {
+        "tags": ["session"],
+        "operationId": "session.permissionMode.set",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Permission.ModeState"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError | PermissionModeUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PermissionModeUnavailableErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PermissionModeForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionModeForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Select the permission mode of a top-level session and answer with its state after the selection. Selecting the mode it is in publishes nothing unless the selection also changes allow_bypass, has scope run, or comes while a selection with scope run is armed; such a selection is recorded. A subagent session follows its top-level session and is refused (400, kind child_session). A mode that cannot be used changes nothing: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
+        "summary": "Set permission mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "$ref": "#/components/schemas/Permission.Mode"
+                  },
+                  "allow_bypass": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Make bypass available to the session (true), recorded only while the server's environment and policy allow bypass, or take it away (false) with this selection. Taking it away while selecting bypass is refused (400, kind bypass_in_use)."
+                  },
+                  "expected": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Permission.Mode"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The mode this selection replaces. When the session is in another one, nothing changes and the answer is 409."
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["run"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "run: the server undoes this selection when the session's busy period that follows it ends, or when the server next starts."
+                  }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/experimental/session/import": {
@@ -16959,6 +17229,16 @@
               }
             ]
           },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Permission.Mode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "memory": {
             "type": "object",
             "properties": {
@@ -19908,6 +20188,54 @@
         "enum": ["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"],
         "description": "How permission requests are decided: default asks, accept-edits allows file edits, plan is read-only, bypass allows everything, dont-ask refuses what would be asked, auto lets a classifier decide"
       },
+      "Permission.ModeRefusal": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/Permission.Mode"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["mode", "reason", "message"],
+        "additionalProperties": false
+      },
+      "Permission.ModeState": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/Permission.Mode"
+          },
+          "root": {
+            "type": "string",
+            "pattern": "^ses"
+          },
+          "allow_bypass": {
+            "type": "boolean"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission.Mode"
+            }
+          },
+          "unavailable": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission.ModeRefusal"
+            }
+          }
+        },
+        "required": ["mode", "root", "allow_bypass", "available", "unavailable"],
+        "additionalProperties": false
+      },
       "Permission.Origin": {
         "type": "object",
         "properties": {
@@ -20043,6 +20371,46 @@
             "additionalProperties": false
           }
         ]
+      },
+      "PermissionModeForbiddenErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["PermissionModeForbiddenError"]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Permission.Mode"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "mode", "reason", "message"],
+        "additionalProperties": false
+      },
+      "PermissionModeUnavailableErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["PermissionModeUnavailableError"]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Permission.Mode"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "mode", "reason", "message"],
+        "additionalProperties": false
       },
       "PermissionNotFoundErrorEncoded": {
         "type": "object",

@@ -443,12 +443,16 @@ describe("SessionTransfer.import: leaving plan", () => {
 
 describe("SessionTransfer.import: the mode it starts in", () => {
   // §2.9: an imported session starts as a new one does in its Location, in the configured `permission_mode` (§2.7 step
-  // 2), and the file's own mode is never read. Plan is the plan agent, so it replaces the file's agent. Mutations: skip
-  // the start on import (every row reads default); write the configured plan as a mode instead of the agent (the plan
-  // row keeps build).
+  // 2), and the file's own mode and `allowBypass` are never read: every file below is in bypass with bypass available.
+  // Plan is the plan agent, so it replaces the file's agent. A configured bypass gives the import bypass availability, as
+  // it does a create that requests no mode (`PermissionMode.Inputs.allowBypass`); the other rows are its control.
+  // Mutations: skip the start on import (every row reads default); write the configured plan as a mode instead of the
+  // agent (the plan row keeps build); write the import's start without its bypass availability (transfer.ts
+  // `startSelection`), and the bypass row reads false.
   const rows = [
-    { configured: "accept-edits", mode: "accept-edits", agent: "build" },
-    { configured: "plan", mode: "plan", agent: "plan" },
+    { configured: "accept-edits", mode: "accept-edits", agent: "build", allowBypass: false },
+    { configured: "plan", mode: "plan", agent: "plan", allowBypass: false },
+    { configured: "bypass", mode: "bypass", agent: "build", allowBypass: true },
   ] as const
   for (const row of rows)
     it.live(`an import starts in the configured mode, not the file's: ${row.configured}`, () =>
@@ -466,7 +470,7 @@ describe("SessionTransfer.import: the mode it starts in", () => {
           // Plan is kept as the plan agent beside the mode it leaves to.
           expect([imported.permissionMode, imported.allowBypass, imported.agent]).toEqual([
             row.mode === "plan" ? "default" : row.mode,
-            false,
+            row.allowBypass,
             Agent.ID.make(row.agent),
           ])
           const modes = yield* instances.provide(imported)(PermissionMode.Service.use(Effect.succeed))
