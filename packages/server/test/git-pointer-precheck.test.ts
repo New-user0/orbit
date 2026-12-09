@@ -1,10 +1,18 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
-import { Effect, Schedule } from "effect"
+import { Effect, Logger, Schedule } from "effect"
 import { TestLLM } from "../../ai/src/testing"
 import { traced } from "../../core/test/fixture/git-trace"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
-import { controlled, here, revParse, rows, type Built, type Row } from "../../flow/test/fixture/git-pointers"
+import {
+  configuredWorktree,
+  controlled,
+  here,
+  revParse,
+  rows,
+  type Built,
+  type Row,
+} from "../../flow/test/fixture/git-pointers"
 import { gitServer } from "./fixture/git-server"
 
 setDefaultTimeout(60_000)
@@ -26,9 +34,9 @@ const build = (row: Row) =>
   })
 
 /** What `GET /api/vcs/status` answers for the row's folder, with every git process started from the first request on. */
-const statusOf = (built: Built, trusted: readonly string[], wait: boolean) =>
+const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logger?: Logger.Logger<unknown, unknown>) =>
   Effect.gen(function* () {
-    const server = yield* gitServer()
+    const server = yield* gitServer({ logger })
     yield* server.grant(...trusted)
     return yield* traced(
       Effect.gen(function* () {
@@ -75,6 +83,51 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
       }),
     )
   }
+})
+
+// §2a, step 6: git's own answer is still judged once the files pass. A `.git` that stays in the trusted folder passes the
+// precheck, but the repository's config can name another work tree (`core.worktree`), which only git's answer shows: git
+// is asked (`rev-parse`), the refusal names the work tree git reported, and nothing more runs. The control trusts that
+// folder as well, and git lists the change there.
+// Mutation: return `{ repository }` in `GitAccess.check` without judging git's answer; no refusal is logged and
+// `Project.resolve` goes on to run `remote get-url` and `rev-list`.
+describe("judges git's own answer once the files pass", () => {
+  const configured = Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("orbit-git-pointer-")).path
+    return yield* Effect.promise(() => configuredWorktree(root))
+  })
+  const status = (lines: readonly string[]) => lines.filter((line) => /(^|\s)status(\s|$)/.test(line))
+
+  it.live("a core.worktree that names an untrusted folder: refused after git answers", () =>
+    Effect.gen(function* () {
+      const built = yield* configured
+      const refusals: string[] = []
+      const logger = Logger.make((entry) => {
+        const [message, details] = Array.isArray(entry.message) ? entry.message : [entry.message]
+        if (message === "git not used for this folder") refusals.push(String((details as { reason?: string })?.reason))
+      })
+      const answer = yield* statusOf(built, built.trusted, false, logger)
+
+      // Git was asked, and nothing else ran: not the project's `remote` and `rev-list`, nor the provider's `status`.
+      expect(revParse(answer.git).length).toBeGreaterThan(0)
+      expect(answer.git.filter((line) => revParse([line]).length === 0)).toEqual([])
+      expect(answer.value).toEqual([])
+      expect(refusals.length).toBeGreaterThan(0)
+      expect(
+        refusals.filter((reason) => reason !== `the repository git uses keeps ${built.outside} in a folder that is not trusted`),
+      ).toEqual([])
+    }),
+  )
+
+  it.live("control: with the folder core.worktree names trusted too, lists the change", () =>
+    Effect.gen(function* () {
+      const built = yield* configured
+      const answer = yield* statusOf(built, [...built.trusted, built.outside!], true)
+
+      expect(answer.value).toContain("a.txt")
+      expect(status(answer.git).length).toBeGreaterThan(0)
+    }),
+  )
 })
 
 // T14: the same shape (T2) at each other route that starts git for a Location, each with a server of its own. A Location

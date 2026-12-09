@@ -174,4 +174,46 @@ describe("asks git again after a start that failed, and keeps an answer git gave
         expect(s.refusals).toEqual(["git could not be started"])
       }),
   )
+
+  // §2a, step 3: a failed start takes out only its own entry. A trust event while the start is held clears the kept
+  // answers, and the next request starts git anew and keeps git's answer; when the held start then fails, that newer
+  // answer stays kept. A request sent before the event has cleared the map joins the held start instead, so requests are
+  // sent until one starts git.
+  // Mutation: delete the entry whatever it holds (drop `used.get(directory) === joined`); the request after the failure
+  // then starts git a third time.
+  it.live("forced: a start that fails after a trust event replaced it leaves the newer answer kept", () =>
+    Effect.gen(function* () {
+      const state = plan(true)
+      const s = yield* setup(state)
+      expect((yield* s.grant).status).toBe(200)
+      yield* Effect.promise(() => state.entered.promise)
+
+      const regrant = Effect.runPromise(s.grant)
+      const probes: Promise<readonly string[]>[] = []
+      yield* Effect.sync(() => {
+        probes.push(Effect.runPromise(s.server.status(s.src)))
+        return state.starts
+      }).pipe(
+        Effect.filterOrFail((starts) => starts >= 2),
+        Effect.retry(Schedule.spaced("20 millis")),
+        Effect.timeout("15 seconds"),
+      )
+      expect((yield* Effect.promise(() => regrant)).status).toBe(200)
+      // The newer start is git's own answer, kept for the requests after it.
+      expect(changed(yield* s.server.status(s.src))).toBe(true)
+      expect(state.starts).toBe(2)
+
+      state.release.resolve()
+      yield* Effect.promise(() => Promise.all(probes))
+      // The caller that started the held one logs its refusal once it has seen the failure.
+      yield* Effect.sync(() => s.refusals).pipe(
+        Effect.filterOrFail((refusals) => refusals.includes("git could not be started")),
+        Effect.retry(Schedule.spaced("20 millis")),
+        Effect.timeout("15 seconds"),
+      )
+
+      expect(changed(yield* s.server.status(s.src))).toBe(true)
+      expect(state.starts).toBe(2)
+    }),
+  )
 })

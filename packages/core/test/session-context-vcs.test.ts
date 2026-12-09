@@ -656,4 +656,41 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
       }),
     60_000,
   )
+
+  // §2a, step 5: a capture whose answer was dropped is not kept for the session either. Here no trust event clears it: the
+  // folder's `.git` is moved aside while the capture waits, so git may no longer run there (`ProjectTrust.git` reads the
+  // files at every call) and the step goes without the snapshot. Once the `.git` is back, the next step captures anew.
+  // Mutation: keep the memo after a refused join (drop `memo.delete`); the next step then serves the dropped capture's
+  // answer and starts no `status`.
+  runnerTest.live(
+    "forced: a capture dropped because git may no longer run in the folder is not served at the next step",
+    () =>
+      Effect.gen(function* () {
+        const gate = statusGate()
+        const s = yield* snapshotRunner(gate)
+        const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("first"))
+        gate.state.hold = true
+        const entry = path.join(s.repo, ".git")
+        const aside = path.join(s.repo, "git-aside")
+
+        const running = yield* Effect.forkChild(s.prompt("hello"))
+        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout("30 seconds"))
+        yield* Effect.promise(() => fs.rename(entry, aside))
+        gate.state.release.resolve()
+        yield* Fiber.join(running)
+
+        expect(requestText((yield* s.requests).at(-1))).not.toContain(facts)
+        expect(gate.state.starts).toBe(1)
+
+        yield* Effect.promise(() => fs.rename(aside, entry))
+        yield* s.push(done("again"))
+        yield* s.prompt("again")
+
+        expect(gate.state.starts).toBe(2)
+        expect(requestText((yield* s.requests).at(-1))).toContain(facts)
+      }),
+    60_000,
+  )
 })

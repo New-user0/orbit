@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { here, revParse, rows, started, type Row } from "./fixture/git-pointers"
+import { configuredWorktree, here, revParse, rows, started, type Row } from "./fixture/git-pointers"
 
 // sweep-m6-b-git-trust, FU-M4-344, rows T12 and T13 (classes 1, 3, 12): `orb flow run` and `orb flow clean` ask flow's
 // `Git.root` which repository git uses, and it must refuse the same pointers as core's `GitAccess.precheck` before git
@@ -100,6 +100,27 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
       expect(result.stderr).toContain("does not use git here")
       expect(revParse(result.git)).toEqual([])
       expect(await built.marked()).toBe(false)
+    },
+    SLOW,
+  )
+
+  // §2a, step 6: once the files pass, git's own answer is judged too. The repository's config names an untrusted work tree
+  // (`core.worktree`), which only git's answer shows, so git is asked and the run does not use it.
+  // Mutation: let `Git.root` return git's work tree without judging its answer; the run then uses git.
+  test(
+    "T12: orb flow run where the repository's config names an untrusted work tree judges git's answer and refuses it",
+    async () => {
+      const folder = path.join(root, `case-${++count}`)
+      await fs.mkdir(folder, { recursive: true })
+      const built = await configuredWorktree(folder)
+      const workflow = path.join(built.directory, "noop.ts")
+      await Bun.write(workflow, `export default { name: "noop", async run() { return "ok" } }\n`)
+
+      const result = await orb(built.directory, ["flow", "run", "--standalone", "--trust", workflow])
+
+      expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+      expect(revParse(result.git).length).toBeGreaterThan(0)
+      expect(result.stdout + result.stderr).toContain("git is not used")
     },
     SLOW,
   )

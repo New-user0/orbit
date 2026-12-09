@@ -392,6 +392,22 @@ describe("GitLayout.nearest", () => {
       })
     }),
   )
+
+  // A `top` that is the filesystem root has no folder above it to stop before, so the walk ends at the root itself. The
+  // temporary folder has no `.git` above it on the machines the tests run on.
+  // Mutation: dropping the stop at the root walks the root for good (each step reads the disk, so the event loop runs),
+  // and the test's own timeout ends it.
+  it.live("walks up to the filesystem root and stops there when top is the root", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const deeper = path.join((yield* tmpdirScoped()).path, "sub", "deeper")
+      yield* Effect.promise(() => fs.mkdir(deeper, { recursive: true }))
+
+      const found = yield* GitLayout.nearest(files, deeper, path.parse(deeper).root)
+
+      expect(found).toBeUndefined()
+    }),
+  )
 })
 
 describe("GitLayout.remote", () => {
