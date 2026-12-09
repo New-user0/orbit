@@ -39,6 +39,8 @@ type Entry = {
   readonly scope: Scope.Closeable
   /** Selection changes from other clients, applied by the session's fold. */
   readonly selected: Queue.Queue<Selection>
+  /** How many reads of the permission mode were started, so that only the latest one's answer is applied. */
+  readonly reads: Ref.Ref<number>
 }
 
 type SelectedEvent = Extract<
@@ -68,12 +70,17 @@ export const make = Effect.fnUntraced(function* (input: {
         () => undefined,
       ),
     )
-  const refreshPermission = (entry: Entry) =>
-    readPermission(entry.attached.id).pipe(
-      Effect.flatMap((permission) => (permission ? Queue.offer(entry.selected, { permission }) : Effect.void)),
-      Effect.forkIn(entry.scope),
-      Effect.asVoid,
-    )
+  // Reads run at once, so two quick changes can answer out of order. Each read is numbered as its event arrives and only
+  // the answer to the latest one is applied, which was read after every change so far: an earlier answer that lands last
+  // would put the editor back on a mode the session has left.
+  const refreshPermission = Effect.fnUntraced(function* (entry: Entry) {
+    const read = yield* Ref.updateAndGet(entry.reads, (count) => count + 1)
+    yield* Effect.gen(function* () {
+      const permission = yield* readPermission(entry.attached.id)
+      if (!permission || (yield* Ref.get(entry.reads)) !== read) return
+      yield* Queue.offer(entry.selected, { permission })
+    }).pipe(Effect.forkIn(entry.scope))
+  })
 
   // Subscribe before any attach so a switch right after `sessions.set` reaches the session.
   yield* Stream.fromAsyncIterable(input.client.event.subscribe(), (cause) => cause).pipe(
@@ -188,6 +195,7 @@ export const make = Effect.fnUntraced(function* (input: {
         },
         scope: Scope.forkUnsafe(scope),
         selected: yield* Queue.unbounded<Selection>(),
+        reads: yield* Ref.make(0),
       }
       // Swap synchronously so concurrent attaches of one ID cannot both keep a scope.
       const replaced = sessions.get(session.id)
