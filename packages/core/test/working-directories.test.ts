@@ -6,13 +6,16 @@ import { Event, type Entry } from "@orbit/schema/config"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { eq } from "drizzle-orm"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
+import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
 import { AbsolutePath } from "@orbit/core/schema"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { SessionTable } from "@orbit/core/session/sql"
 import { WorkingDirectories } from "@orbit/core/working-directories"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { shortName } from "./fixture/short-name"
@@ -677,6 +680,50 @@ describe("WorkingDirectories entries and contains", () => {
     }),
   )
 
+  // Added by the test gate of permissions-6-p2. The session's own part is made once for each list the session has, and
+  // again when that list changes, so an entry that is no longer a folder is logged once over two checks, and once more
+  // after the list changes. The list is written to the session's row, as the projection of `session.directories.updated`
+  // writes it. Mutation: make the session part at every check (the file is logged three times).
+  it.live("makes the session part once for each list the session has", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const file = path.join(l.root, "a-file")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      const lines: { readonly level: string; readonly text: string }[] = []
+      const list = (directories: readonly string[]) =>
+        Database.Service.use((database) =>
+          database.db
+            .update(SessionTable)
+            .set({ directories: directories.map((folder) => AbsolutePath.make(folder)) })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie),
+        )
+      const sets = yield* Effect.gen(function* () {
+        const service = yield* WorkingDirectories.Service
+        yield* insertSession({ id: sessionID, directory: l.project, agent })
+        yield* list([file, l.working])
+        const first = yield* service.current(sessionID)
+        const second = yield* service.current(sessionID)
+        yield* list([file, l.outside])
+        const changed = yield* service.current(sessionID)
+        return [first, second, changed].map((set) => set.map((item): string => item.folder))
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([...nodes, WorkingDirectories.node]), replacements(l, [])),
+        ),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => void lines.push({ level: entry.logLevel, text: JSON.stringify(entry.message) })),
+          ]),
+        ),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
+      )
+      expect(sets).toEqual([[l.working], [l.working], [l.outside]])
+      expect(naming(lines, file)).toEqual(["Warn", "Warn"])
+    }),
+  )
+
   // A folder whose path a link leads to a share is not a working directory, and the share is not touched: reading it
   // connects (class 4). The link to a share needs the privilege to make a symbolic link. Mutation: drop the share check
   // of where the entry leads (the share's real path is read, and the entry is refused only after, for its spelling).
@@ -690,10 +737,24 @@ describe("WorkingDirectories entries and contains", () => {
         const result = yield* using(
           l,
           { entries: [directoriesDocument("user", [linked, l.working])] },
-          (service) => service.current(sessionID),
+          (service) =>
+            Effect.gen(function* () {
+              return {
+                current: yield* service.current(sessionID),
+                // The same entry given to `set` is refused as a share, which a client shows. Mutation: refuse it with
+                // another reason (this row reads that reason).
+                refused: yield* service.set(sessionID, [linked]).pipe(
+                  Effect.catchTag("Session.NotFoundError", Effect.die),
+                  Effect.flip,
+                  Effect.orDie,
+                  Effect.map((error) => error.reason),
+                ),
+              }
+            }),
           [FSUtil.node.replace(recorded.layer)],
         )
-        expect(result.value.map((item): string => item.folder)).toEqual([l.working])
+        expect(result.value.current.map((item): string => item.folder)).toEqual([l.working])
+        expect(result.value.refused).toBe("share")
         expect(sharesTouched(recorded.touched)).toEqual([])
         expect(naming(result.lines, linked)).toEqual(["Warn"])
         // Refused for where its links lead, before the path is read whole: making the real path of a share opens it with
@@ -890,6 +951,30 @@ describe("WorkingDirectories.set", () => {
       yield* f.set(f.sessionID, [f.outside, f.working])
       yield* Deferred.succeed(held.release, undefined)
       expect(yield* Fiber.join(running)).toEqual([])
+    }),
+    limit,
+  )
+
+  // A `~` entry reads Orbit's home folder (`Global.Service`), as a session move does, not the process's: this server's
+  // home is a folder of its own, and the folder under it is set and lifts the folder question. The control: before the
+  // set, a read there is asked about. Mutation: read `~` from the process's home (`Global.Path.home`; the entry is not
+  // there, and the set is refused as missing).
+  it.live("set reads a ~ entry from Orbit's home folder", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const folder = path.join(f.home, "tilde-working")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(folder)
+        await fs.writeFile(path.join(folder, "a.txt"), "in the home folder")
+        await fs.writeFile(path.join(folder, "b.txt"), "in the home folder")
+      })
+      yield* f.push(read("before", path.join(folder, "a.txt")), done("before-done"))
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(folder, "*"))])
+
+      yield* f.set(f.sessionID, ["~/tilde-working"])
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([folder])
+      yield* f.push(read("after", path.join(folder, "b.txt")), done("after-done"))
+      expect(yield* f.run("Read b.txt")).toEqual([])
     }),
     limit,
   )
