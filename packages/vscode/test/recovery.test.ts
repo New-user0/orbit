@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent } from "@orbit/client"
 import { Controller } from "../src/controller"
-import type { Item } from "../src/protocol"
+import type { Item, ModeView } from "../src/protocol"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -133,7 +133,13 @@ test("opening a session replays the notices that have a description and skips th
       if (url.pathname === "/api/session/ses_old/message")
         return Response.json({
           data: [
-            { type: "synthetic", id: "msg_a", text: "x", description: "Switched model\u001b", metadata: { notice: "fallback" } },
+            {
+              type: "synthetic",
+              id: "msg_a",
+              text: "x",
+              description: "Switched model\u001b",
+              metadata: { notice: "fallback" },
+            },
             { type: "synthetic", id: "msg_b", text: "x", metadata: { notice: "fallback" } },
           ],
           cursor: {},
@@ -198,6 +204,63 @@ test.each([
     const deadline = Date.now() + 8000
     while (notes().length === 0 && Date.now() < deadline) await Bun.sleep(50)
     expect(notes()).toMatchObject([{ tone: "muted", text: "Stopped." }])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// clients-ux-21 T4, row 6 (class 7): a server older than the mode routes answers their read with 404, and one that fails
+// or answers with something that is not a mode state says nothing about the mode either. Each leaves the view `unknown`,
+// which the webview draws as a disabled button, and never a mode that reads as default. Control: a server with the route
+// gives the state it answers.
+test.each([
+  ["without the route", () => new Response("not found", { status: 404 }), "unknown"],
+  ["that fails the read", () => new Response("broken", { status: 500 }), "unknown"],
+  ["that answers no state", () => Response.json({ data: { mode: "default" } }), "unknown"],
+  [
+    "with the route",
+    () =>
+      Response.json({
+        data: {
+          mode: "plan",
+          root: "ses_old",
+          allow_bypass: false,
+          available: ["default", "accept-edits", "plan", "dont-ask"],
+          unavailable: [],
+        },
+      }),
+    { mode: "plan", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false },
+  ],
+] as const)("a server %s leaves the mode view as the server says", async (_name, answer, expected) => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ data: { directory: "/tmp/none", trusted: true, persistent: true, withheld: [] } })
+      if (url.pathname === "/api/session/ses_old")
+        return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/permission-mode") return answer()
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    await controller.open("ses_old")
+    const deadline = Date.now() + 5000
+    while (views.length === 0 && Date.now() < deadline) await Bun.sleep(20)
+    expect(views.at(-1)).toEqual(expected)
   } finally {
     await server.stop(true)
   }

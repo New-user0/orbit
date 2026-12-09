@@ -3,24 +3,40 @@ import { Orbit } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
-import { Controller } from "../src/controller"
-import type { Item } from "../src/protocol"
+import { Controller, limits, type Update } from "../src/controller"
+import type { Item, ModeView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { serve } from "./fixture/serve"
 
-// A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks for hello.txt gets a Write call, and
-// every other step a reply. It answers by what it is asked, not by the order of the steps, so a row whose prompt did not
-// go out (FU-M4-226) cannot hand its Write call to the next row.
+// A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks to "Create <name>.txt" gets a Write call
+// for that file in the session's folder, and "Create OUT:<name>.txt" one for that file in `outside`, a folder beside
+// every project of this file; every other step gets a reply. It answers by what it is asked, not by the order of the
+// steps, so a row whose prompt did not go out (FU-M4-226) cannot hand its Write call to the next row. A prompt that
+// carries a marker a test registered in `holds` waits at its first step until the test releases it (clients-ux-21 T9).
 const steps: unknown[] = []
+const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
 const llm = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
+  idleTimeout: 0,
   async fetch(request) {
     const body = await request.json()
     if (!body.tools) return sse([{ delta: { content: "Title" } }], "stop")
     steps.push(body)
     const messages: Array<{ role: string; content?: unknown }> = body.messages
-    if (messages.at(-1)?.role !== "tool" && JSON.stringify(messages.at(-1)?.content).includes("Create hello.txt"))
+    const asked = messages.at(-1)?.role === "tool" ? "" : JSON.stringify(messages.at(-1)?.content ?? "")
+    const marker = [...holds.keys()].find((key) => asked.includes(key))
+    const held = marker === undefined ? undefined : holds.get(marker)
+    if (marker !== undefined && held) {
+      holds.delete(marker)
+      held.reached.resolve()
+      await held.release.promise
+    }
+    const named = /Create (OUT:)?([\w-]+\.txt)/.exec(asked)
+    const file = named?.[1] ? path.join(outside, named[2] ?? "") : named?.[2]
+    if (file)
       return sse(
         [
           {
@@ -31,7 +47,7 @@ const llm = Bun.serve({
                   index: 0,
                   id: "call_1",
                   type: "function",
-                  function: { name: "Write", arguments: JSON.stringify({ file_path: "hello.txt", content: "hi\n" }) },
+                  function: { name: "Write", arguments: JSON.stringify({ file_path: file, content: "hi\n" }) },
                 },
               ],
             },
@@ -44,6 +60,7 @@ const llm = Bun.serve({
 })
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-vscode-"))
 const workspace = path.join(root, "workspace")
+const outside = path.join(root, "outside")
 const server: { process?: ReturnType<typeof Bun.spawn>; url?: string } = {}
 
 beforeAll(async () => {
@@ -104,9 +121,11 @@ beforeAll(async () => {
 afterAll(async () => {
   server.process?.kill()
   await server.process?.exited
+  // The servers of the mode rows (clients-ux-21), which keep files under `root` too.
+  for (const running of await Promise.all(servers.values())) await running.stop()
   await llm.stop(true)
   await removeTree(root)
-})
+}, 30_000)
 
 test("a chat shows the reply, surfaces the edit with its patch, and applies it once approved", async () => {
   const client = Orbit.make({
@@ -424,3 +443,383 @@ function sse(deltas: Array<{ delta: Record<string, unknown> }>, finish: string) 
     headers: { "content-type": "text/event-stream" },
   })
 }
+
+// clients-ux-21 part 1: the permission-mode dropdown. Its rows run on servers of their own, started on first use, because
+// the server above asks for every edit by a rule the person wrote, which no mode lifts, and one row needs the
+// organization's managed settings. Both use the scripted model above and trust their folders, and each is told it runs
+// in a sandbox, so a runner that tests as root still offers bypass to a session that was allowed it. Each folder is a git
+// repository, so its project is that folder and `outside` is beside it.
+//
+// In M6 Orbit's default posture allows every edit in the project without a question (program decision 8; it flips in M7
+// with permissions-8a), so the question a mode can change here is the folder question about `outside`: default and
+// accept-edits ask it, bypass lifts it (permissions-7-p1).
+type Logged = { readonly method: string; readonly path: string; readonly body: string }
+type Served = Awaited<ReturnType<typeof serve>> & { readonly workspace: string }
+const servers = new Map<string, Promise<Served>>()
+
+function started(name: "mode" | "managed") {
+  const existing = servers.get(name)
+  if (existing) return existing
+  const next = (async () => {
+    const home = path.join(root, name)
+    const folder = path.join(home, "workspace")
+    await fs.mkdir(path.join(home, "config"), { recursive: true })
+    await fs.mkdir(path.join(home, "managed"), { recursive: true })
+    await fs.mkdir(folder, { recursive: true })
+    await fs.mkdir(outside, { recursive: true })
+    const init = Bun.spawn(["git", "init", "--quiet", folder], { stdout: "ignore", stderr: "ignore" })
+    if ((await init.exited) !== 0) throw new Error("git init failed")
+    await Bun.write(
+      path.join(home, "config", "orbit.json"),
+      JSON.stringify({
+        model: "test/test-model",
+        providers: {
+          test: {
+            name: "Test",
+            package: "aisdk:@ai-sdk/openai-compatible",
+            settings: { apiKey: "test", baseURL: `http://127.0.0.1:${llm.port}/v1` },
+            models: {
+              "test-model": {
+                name: "Test Model",
+                capabilities: { tools: true, input: ["text"], output: ["text"] },
+                cost: { input: 0, output: 0 },
+                limit: { context: 100_000, output: 10_000 },
+              },
+            },
+          },
+        },
+      }),
+    )
+    if (name === "managed")
+      await Bun.write(
+        path.join(home, "managed", "managed-settings.json"),
+        JSON.stringify({ managed: { disable_bypass_permissions: true } }),
+      )
+    const running = await serve(home, {
+      ORBIT_TRUST_PROJECT: "1",
+      ORBIT_SANDBOXED: "1",
+      ORBIT_MANAGED_DIR: path.join(home, "managed"),
+    })
+    // As above: the rows start once the server answers the first trust read of the folder.
+    await running.client.location.trust.get({ location: { directory: folder } })
+    return { ...running, workspace: folder }
+  })()
+  servers.set(name, next)
+  return next
+}
+
+/**
+ * A chat on one of those servers whose client writes down every request it makes, so a row can see what was sent.
+ * `allow` is the person's `orbit.allowDangerouslySkipPermissions`; `rewrite` may change an answer before the client reads
+ * it.
+ */
+async function modeChat(
+  name: "mode" | "managed" = "mode",
+  allow = false,
+  rewrite?: (request: Logged, response: Response) => Promise<Response>,
+) {
+  const running = await started(name)
+  const requests: Logged[] = []
+  const client = Orbit.make({
+    baseUrl: running.url,
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const logged = {
+        method: request.method,
+        path: new URL(request.url).pathname,
+        body: request.body ? await request.clone().text() : "",
+      }
+      requests.push(logged)
+      const response = await fetch(request)
+      return rewrite ? rewrite(logged, response) : response
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const busy: boolean[] = []
+  const views: ModeView[] = []
+  const controller = new Controller(
+    client,
+    running.workspace,
+    (update: Update) => {
+      if (update.type === "busy") return void busy.push(update.busy)
+      if (update.type === "mode") return void views.push(update.view)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+    limits,
+    { allowBypass: () => allow },
+  )
+  // The event stream must be connected before the first prompt so no event is missed.
+  await Bun.sleep(500)
+  const session = async () => (await controller.sessions())[0]?.id ?? ""
+  return {
+    running,
+    client,
+    controller,
+    requests,
+    items,
+    views,
+    session,
+    mark: () => busy.length,
+    // The run that began after `from` has ended.
+    settled: (from: number) =>
+      until(() => (busy.slice(from).includes(true) && busy.at(-1) === false ? true : undefined)),
+    state: async () => running.client.session.permissionMode.get({ sessionID: await session() }),
+    permissions: () => [...items.values()].filter((item) => item.type === "permission"),
+    last: () => views.at(-1),
+  }
+}
+
+const modeOf = (view: ModeView | undefined) => (view === undefined || view === "unknown" ? view : view.mode)
+const exists = (file: string) => Bun.file(file).exists()
+const posted = (requests: ReadonlyArray<Logged>, ending: string) =>
+  requests.filter((request) => request.method === "POST" && request.path.endsWith(ending))
+
+function hold(marker: string) {
+  const held = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  holds.set(marker, held)
+  return held
+}
+
+// T9, rows 1 and 2 (control): prompt 1 finishes in default, then prompt 2 is admitted and its first step is held at the
+// model. Both chats were allowed bypass by the person's setting. In the `dropdown` row the person picks Skip all prompts
+// while it is held; the mode is read when the edit is decided, so prompt 2's Write beside the project runs without a
+// card. The `control` row has the same history and no change, and asks. Mutation: post the view without calling `set`,
+// and the dropdown row gets a card and no file. (The spec's row picks Accept edits, which in M6 changes no question a
+// real server asks: see above.)
+test.each([
+  ["dropdown", "bypass"],
+  ["control", undefined],
+] as const)(
+  "a queued prompt runs in the mode the dropdown just chose (%s)",
+  async (row, chosen) => {
+    const chat = await modeChat("mode", true)
+    const first = chat.mark()
+    await chat.controller.send("Say hello for T9")
+    await chat.settled(first)
+    expect(chat.permissions()).toEqual([])
+
+    const held = hold(`HOLD-T9-${row}`)
+    const second = chat.mark()
+    await chat.controller.send(`Create OUT:t9-${row}.txt HOLD-T9-${row}`)
+    await held.reached.promise
+    if (chosen) await chat.controller.setMode(chosen)
+    held.release.resolve()
+
+    const file = path.join(outside, `t9-${row}.txt`)
+    if (chosen) {
+      await chat.settled(second)
+      expect(await exists(file)).toBe(true)
+      expect(chat.permissions()).toEqual([])
+      expect((await chat.state()).mode).toBe("bypass")
+      expect(modeOf(chat.last())).toBe("bypass")
+      return chat.controller.dispose()
+    }
+    const card = await until(() => chat.permissions()[0])
+    expect(card).toMatchObject({ status: "pending" })
+    await chat.controller.reply(card?.id ?? "", "reject")
+    await chat.settled(second)
+    expect(await exists(file)).toBe(false)
+    expect((await chat.state()).mode).toBe("default")
+    chat.controller.dispose()
+  },
+  90_000,
+)
+
+// T10, row 14: a mode picked before the chat has a session goes with the create, and no separate `set` is made.
+test("a mode chosen before the first session is sent on create", async () => {
+  const chat = await modeChat()
+  await chat.controller.setMode("accept-edits")
+  const first = chat.mark()
+  await chat.controller.send("Say hello for T10")
+  await chat.settled(first)
+
+  const created = posted(chat.requests, "/api/session")
+  expect(created).toHaveLength(1)
+  expect(JSON.parse(created[0]?.body ?? "{}")).toMatchObject({ permission_mode: "accept-edits" })
+  expect(posted(chat.requests, "/permission-mode")).toEqual([])
+  expect((await chat.state()).mode).toBe("accept-edits")
+  expect(modeOf(await until(() => chat.last()))).toBe("accept-edits")
+  chat.controller.dispose()
+}, 60_000)
+
+// T1, row 3: Plan is a mode like the others. Choosing it puts the root in plan on the server, as the plan agent, and Ask
+// first leaves it for build. A change made elsewhere (here, straight through the API) reaches the view through
+// `session.permission.mode.selected`. Control: another chat's session is unchanged, and its view never follows.
+test("the dropdown sets the server's mode, and plan switches the agent", async () => {
+  const chat = await modeChat()
+  const other = await modeChat()
+  const first = chat.mark()
+  await chat.controller.send("Say hello for T1")
+  await chat.settled(first)
+  const sessionID = await chat.session()
+  const otherFirst = other.mark()
+  await other.controller.send("Say hello for T1 from the other chat")
+  await other.settled(otherFirst)
+  const otherID = (await other.controller.sessions()).find((session) => session.id !== sessionID)?.id ?? ""
+
+  await chat.controller.setMode("plan")
+  expect((await chat.running.client.session.permissionMode.get({ sessionID })).mode).toBe("plan")
+  expect((await chat.client.session.get({ sessionID })).agent).toBe("plan")
+  expect(modeOf(chat.last())).toBe("plan")
+
+  await chat.controller.setMode("default")
+  expect((await chat.running.client.session.permissionMode.get({ sessionID })).mode).toBe("default")
+  expect((await chat.client.session.get({ sessionID })).agent).toBe("build")
+  expect(modeOf(chat.last())).toBe("default")
+
+  await chat.running.client.session.permissionMode.set({ sessionID, mode: "accept-edits" })
+  expect(await until(() => (modeOf(chat.last()) === "accept-edits" ? true : undefined))).toBe(true)
+
+  expect((await chat.running.client.session.permissionMode.get({ sessionID: otherID })).mode).toBe("default")
+  expect((await chat.client.session.get({ sessionID: otherID })).agent).toBe("build")
+  expect(other.views.map(modeOf).filter((mode) => mode !== "default")).toEqual([])
+  chat.controller.dispose()
+  other.controller.dispose()
+}, 90_000)
+
+// T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
+// with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it), then the state
+// is read again and the view stays where the server says. The 400 row (auto, which nothing here can decide) is the same.
+test.each([
+  ["bypass", 403],
+  ["auto", 400],
+] as const)(
+  "a refused %s is a note and the view is read again",
+  async (mode, status) => {
+    const added = "‮"
+    const refused: number[] = []
+    const chat = await modeChat("managed", true, async (request, response) => {
+      if (request.method !== "POST" || !request.path.endsWith("/permission-mode") || response.ok) return response
+      refused.push(response.status)
+      const body = await response.json()
+      return Response.json({ ...body, message: `${body.message}${added}` }, { status: response.status })
+    })
+    const created = await chat.running.client.session.create({ location: { directory: chat.running.workspace } })
+    await chat.controller.open(created.id)
+    expect(modeOf(await until(() => chat.last()))).toBe("default")
+    const before = chat.requests.length
+
+    await chat.controller.setMode(mode)
+
+    expect(refused).toEqual([status])
+    const sent = chat.requests.slice(before)
+    const set = sent.findIndex((request) => request.method === "POST" && request.path.endsWith("/permission-mode"))
+    expect(JSON.parse(sent[set]?.body ?? "{}")).toMatchObject({
+      mode,
+      ...(mode === "bypass" ? { allow_bypass: true } : {}),
+    })
+    expect(
+      sent.slice(set + 1).some((request) => request.method === "GET" && request.path.endsWith("/permission-mode")),
+    ).toBe(true)
+    const notes = [...chat.items.values()].flatMap((item) =>
+      item.type === "note" && item.tone === "error" ? [item.text] : [],
+    )
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).not.toContain(added)
+    expect(notes[0]).toContain(plain(added))
+    expect(chat.views.map(modeOf).filter((value) => value !== "default")).toEqual([])
+    expect((await chat.running.client.session.permissionMode.get({ sessionID: created.id })).mode).toBe("default")
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// T5b, row 8: bypass is offered only to a session the person's own setting allowed it, and without the setting no request
+// carries `allow_bypass` at all. The chat reads the state once its session exists. Control: with the setting, the create
+// carries it and bypass is offered.
+test.each([
+  ["without the setting", false],
+  ["with the setting", true],
+] as const)(
+  "bypass is offered only with the setting (%s)",
+  async (_, allow) => {
+    const chat = await modeChat("mode", allow)
+    const first = chat.mark()
+    await chat.controller.send("Say hello for T5b")
+    await chat.settled(first)
+
+    const view = await until(() => chat.last())
+    if (view === undefined || view === "unknown") throw new Error("Expected the chat's view of the mode")
+    expect(view.mode).toBe("default")
+    expect(view.allowBypass).toBe(allow)
+    expect(view.available.includes("bypass")).toBe(allow)
+    const carrying = chat.requests.filter((request) => request.body.includes("allow_bypass"))
+    if (allow)
+      expect(JSON.parse(posted(chat.requests, "/api/session")[0]?.body ?? "{}")).toMatchObject({ allow_bypass: true })
+    if (!allow) expect(carrying).toEqual([])
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// T6, row 9: in Accept edits the model's edit in the project is written with no card. A question the mode does not lift
+// still reaches the person as a card, and the chat never answers it for them (no auto-accept): the folder question about
+// `outside` is asked in accept-edits as in Ask first, the control. The accept-edits semantics are built
+// (permissions-7-p1). (The spec's control is an edit in the project that Ask first asks about, which the M6 posture
+// allows: see above.)
+test.each([
+  ["accept-edits, in the project", "accept-edits", "t6-accept.txt", false],
+  ["accept-edits, beside the project", "accept-edits", "OUT:t6-accept-out.txt", true],
+  ["default, beside the project", undefined, "OUT:t6-default-out.txt", true],
+] as const)(
+  "no card in accept-edits (%s)",
+  async (_, chosen, name, asked) => {
+    const chat = await modeChat()
+    if (chosen) await chat.controller.setMode(chosen)
+    const first = chat.mark()
+    await chat.controller.send(`Create ${name}`)
+    const file = name.startsWith("OUT:") ? path.join(outside, name.slice(4)) : path.join(chat.running.workspace, name)
+    if (!asked) {
+      await chat.settled(first)
+      expect(await exists(file)).toBe(true)
+      expect(chat.permissions()).toEqual([])
+      expect((await chat.state()).mode).toBe("accept-edits")
+      return chat.controller.dispose()
+    }
+    const card = await until(() => chat.permissions()[0])
+    expect(card).toMatchObject({ status: "pending" })
+    await Bun.sleep(500)
+    expect(await exists(file)).toBe(false)
+    await chat.controller.reply(card?.id ?? "", "reject")
+    await chat.settled(first)
+    expect(await exists(file)).toBe(false)
+    expect((await chat.state()).mode).toBe(chosen ?? "default")
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// T6, row 11: with the person's setting on, choosing Plan sends `allow_bypass` with the create, and the server reads plan
+// with bypass allowed. What Plan then does with an edit is permissions-7-p2's to pin (ownership row 12): this row pins only
+// the door.
+test("no card in accept-edits: Plan with the setting on sends allow_bypass, and the server reads plan with it", async () => {
+  const chat = await modeChat("mode", true)
+  await chat.controller.setMode("plan")
+  const first = chat.mark()
+  await chat.controller.send("Say hello for T6 in plan")
+  await chat.settled(first)
+
+  expect(JSON.parse(posted(chat.requests, "/api/session")[0]?.body ?? "{}")).toMatchObject({
+    permission_mode: "plan",
+    allow_bypass: true,
+  })
+  expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
+  chat.controller.dispose()
+}, 60_000)
+
+// T6, row 10 (owner, 29 Nov, Q4: Plan follows the reference): in Plan the model's edit is asked about, not refused, and
+// "Allow" writes the file. Plan's stage is permissions-7-p2's (ownership row 12); this row drives it through the dropdown.
+test("no card in accept-edits: in Plan an edit posts a card, and Allow writes the file", async () => {
+  const chat = await modeChat()
+  await chat.controller.setMode("plan")
+  const first = chat.mark()
+  await chat.controller.send("Create t6-plan.txt")
+  const card = await until(() => chat.permissions()[0])
+  expect(card).toMatchObject({ action: "Edit", status: "pending" })
+  await chat.controller.reply(card?.id ?? "", "once")
+  await chat.settled(first)
+  expect(await exists(path.join(chat.running.workspace, "t6-plan.txt"))).toBe(true)
+  chat.controller.dispose()
+}, 60_000)

@@ -1,0 +1,211 @@
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import type { ModeView } from "../src/protocol"
+
+// clients-ux-21 T7 and T8: the mode dropdown and the card's mode line as the webview draws them. As in
+// `webview-trust.test.ts`, the webview gets the few document calls it makes, and the test reads what it draws. Each node
+// keeps its children, text, class, title and disabled state; everything else it is asked to do is a no-op.
+//
+// What the test reads, which the webview keeps: the mode button is a button whose text starts with the current mode's
+// label; each entry of its menu is a node with the class `mode-option`, its label in its text and its tooltip in its
+// title; the current entry has the class `checked`; the button has the class `danger` while the mode is one that runs or
+// refuses without asking (bypass, don't-ask).
+class Node {
+  children: Node[] = []
+  className = ""
+  hidden = false
+  disabled = false
+  title = ""
+  type = ""
+  own: string | undefined
+  constructor(readonly tag: string) {}
+  get textContent(): string {
+    return this.own ?? this.children.map((child) => child.textContent).join(" ")
+  }
+  set textContent(text: string) {
+    this.own = text
+    this.children = []
+  }
+  append(...nodes: Node[]) {
+    this.children.push(...nodes)
+  }
+  prepend(...nodes: Node[]) {
+    this.children.unshift(...nodes)
+  }
+  replaceChildren(...nodes: Node[]) {
+    this.own = undefined
+    this.children = nodes
+  }
+  remove() {}
+  replaceWith() {}
+  handlers = new Map<string, (event: unknown) => void>()
+  addEventListener(type: string, handler: (event: unknown) => void) {
+    this.handlers.set(type, handler)
+  }
+  setAttribute() {}
+  contains() {
+    return false
+  }
+  querySelector() {
+    return null
+  }
+  get classList() {
+    const node = this
+    const tokens = () => node.className.split(" ").filter(Boolean)
+    return {
+      add: (...names: string[]) => void (node.className = [...new Set([...tokens(), ...names])].join(" ")),
+      remove: (...names: string[]) =>
+        void (node.className = tokens()
+          .filter((name) => !names.includes(name))
+          .join(" ")),
+      toggle: (name: string, on?: boolean) => {
+        const next = on ?? !tokens().includes(name)
+        node.className = next
+          ? [...new Set([...tokens(), name])].join(" ")
+          : tokens()
+              .filter((t) => t !== name)
+              .join(" ")
+        return next
+      },
+      contains: (name: string) => tokens().includes(name),
+    }
+  }
+}
+
+const listeners: ((event: { data: unknown }) => void)[] = []
+const posted: unknown[] = []
+const body = new Node("body")
+const saved = { setInterval: globalThis.setInterval }
+const timers: ReturnType<typeof setInterval>[] = []
+
+beforeAll(async () => {
+  Object.assign(globalThis, {
+    acquireVsCodeApi: () => ({ postMessage: (message: unknown) => void posted.push(message) }),
+    document: {
+      body,
+      getElementById: () => null,
+      createElement: (tag: string) => new Node(tag),
+      createTextNode: (text: string) => Object.assign(new Node("#text"), { own: text }),
+      addEventListener() {},
+      querySelectorAll: () => [],
+    },
+    window: { addEventListener: (_: string, listener: (event: { data: unknown }) => void) => listeners.push(listener) },
+    setInterval: (handler: () => void, ms: number) => {
+      const timer = saved.setInterval(handler, ms)
+      timers.push(timer)
+      return timer
+    },
+  })
+  await import("../src/webview/main")
+  globalThis.setInterval = saved.setInterval
+})
+
+afterAll(() => {
+  for (const timer of timers) clearInterval(timer)
+  Object.assign(globalThis, { acquireVsCodeApi: undefined, document: undefined, window: undefined })
+})
+
+const all = (node: Node): Node[] => [node, ...node.children.flatMap(all)]
+const has = (node: Node, name: string) => node.className.split(" ").includes(name)
+const deliver = (data: unknown) => {
+  for (const listener of listeners) listener({ data })
+}
+const click = (node: Node) => node.handlers.get("click")?.({ target: node, stopPropagation() {}, preventDefault() {} })
+
+// Labels and tooltips are Orbit's own (clients-ux-21 §2.1).
+const labels = {
+  default: ["Ask first", "Asks before edits and commands"],
+  "accept-edits": ["Accept edits", "Edits files without asking; asks for commands"],
+  plan: ["Plan", "Plans first; asks before edits and commands"],
+  bypass: ["Skip all prompts", "Runs every tool without asking"],
+  "dont-ask": ["Don't ask", "Refuses whatever would ask"],
+} as const
+type Shown = keyof typeof labels
+const ring: Shown[] = ["default", "accept-edits", "plan", "bypass", "dont-ask"]
+
+const view = (mode: Shown, available: ReadonlyArray<Shown>): ModeView => ({
+  mode,
+  available: [...available],
+  allowBypass: available.includes("bypass"),
+})
+const button = () => {
+  const found = all(body).filter(
+    (node) =>
+      node.tag === "button" &&
+      !has(node, "mode-option") &&
+      Object.values(labels).some(([label]) => node.textContent.startsWith(label)),
+  )
+  expect(found).toHaveLength(1)
+  return found[0]!
+}
+const entries = () => all(body).filter((node) => has(node, "mode-option") && !node.hidden)
+const label = (node: Node) => ring.find((mode) => node.textContent.includes(labels[mode][0]))
+
+// T7, row 12: the menu lists the modes the server offers in ring order, checks the current one, and has no bypass entry
+// when the session may not use it. Choosing an entry asks the extension and changes nothing until the server answers.
+test.each([
+  ["with bypass offered", "default", ring],
+  ["without bypass", "accept-edits", ["default", "accept-edits", "plan", "dont-ask"]],
+  ["in bypass", "bypass", ring],
+  ["in don't-ask", "dont-ask", ["default", "accept-edits", "plan", "dont-ask"]],
+] as const)("the menu lists the available modes in order (%s)", (_, mode, available) => {
+  deliver({ type: "mode", view: view(mode, available) })
+  const shown = button()
+  expect(shown.textContent.startsWith(labels[mode][0])).toBe(true)
+  expect(shown.disabled).toBe(false)
+  expect(has(shown, "danger")).toBe(mode === "bypass" || mode === "dont-ask")
+
+  click(shown)
+  const listed = entries()
+  expect(listed.map(label)).toEqual([...available])
+  expect(listed.map((node) => node.title)).toEqual(available.map((entry) => labels[entry][1]))
+  expect(listed.filter((node) => has(node, "checked")).map(label)).toEqual([mode])
+  expect(listed.some((node) => node.textContent.includes(labels.bypass[0]))).toBe(available.includes("bypass"))
+
+  posted.length = 0
+  const target = available.find((entry) => entry !== mode)!
+  click(listed.find((node) => label(node) === target)!)
+  expect(posted).toEqual([{ type: "mode", mode: target }])
+  // The button keeps the mode the server last confirmed.
+  expect(button().textContent.startsWith(labels[mode][0])).toBe(true)
+})
+
+// T4's webview half, row 6: a server that cannot say the mode leaves the button disabled, with the reason as its tooltip.
+test("a server that cannot change modes disables the button", () => {
+  deliver({ type: "mode", view: view("default", ring) })
+  const shown = button()
+  deliver({ type: "mode", view: "unknown" })
+  expect(shown.disabled).toBe(true)
+  expect(shown.title).toBe("This server cannot change permission modes")
+  deliver({ type: "mode", view: view("default", ring) })
+  expect(shown.disabled).toBe(false)
+})
+
+// T8, row 13: a card asked in a mode other than default names it on one muted line; one asked in default, or by a
+// server that does not say, draws nothing.
+test.each([
+  ["plan", "Asked in Plan"],
+  ["accept-edits", "Asked in Accept edits"],
+  ["default", undefined],
+  [undefined, undefined],
+] as const)("the card names the mode it was asked in (%s)", async (mode, line) => {
+  const { permissionItem } = await import("../src/controller")
+  const id = `per_mode_${mode ?? "none"}`
+  deliver({
+    type: "item",
+    item: permissionItem({
+      id,
+      sessionID: "ses_view",
+      action: "Edit",
+      resources: ["a.txt"],
+      metadata: { files: [{ file: "a.txt", place: "/p/a.txt", patch: "@@ -1 +1 @@\n-a\n+b\n" }] },
+      ...(mode ? { mode } : {}),
+    }),
+  })
+  const card = all(body)
+    .filter((node) => has(node, "permission"))
+    .at(-1)!
+  const lines = all(card).filter((node) => node.textContent.startsWith("Asked in"))
+  if (line === undefined) return expect(lines).toEqual([])
+  expect(lines.map((node) => node.textContent)).toContain(line)
+  expect(lines.some((node) => has(node, "muted"))).toBe(true)
+})

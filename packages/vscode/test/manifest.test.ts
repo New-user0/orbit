@@ -19,18 +19,38 @@ test("every setting the extension contributes has a decision on who may set it",
   const decisions: Record<string, string> = {
     "orbit.executable": "machine: the program the extension runs and the terminal starts",
     "orbit.placement": "window: where the chat opens, which runs and chooses nothing",
-    "orbit.notifications": "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
+    "orbit.notifications":
+      "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
     "orbit.context.includeOpenFile":
       "application: user settings only, because it decides how much of the editor goes to the model",
     "orbit.ideBridge.enabled": "machine: opens a loopback listener, so only the person's own settings decide",
+    "orbit.allowDangerouslySkipPermissions":
+      "application: user settings only, because it is the one VS Code door that lets a session skip every permission prompt",
   }
   const properties = manifest.contributes.configuration.properties
 
   expect(Object.keys(properties).sort()).toEqual(Object.keys(decisions).sort())
   // Only a setting that chooses nothing to run keeps the scope that a workspace may set.
   for (const [key, setting] of Object.entries<{ scope?: string; default: string }>(properties))
-    if (key !== "orbit.placement" && key !== "orbit.notifications" && key !== "orbit.context.includeOpenFile")
+    if (
+      key !== "orbit.placement" &&
+      key !== "orbit.notifications" &&
+      key !== "orbit.context.includeOpenFile" &&
+      key !== "orbit.allowDangerouslySkipPermissions"
+    )
       expect({ key, scope: setting.scope }).toEqual({ key, scope: "machine" })
+})
+
+// clients-ux-21 T5, row 7 (class 8): bypass is offered to a session only when the person allowed it, and a repository's
+// workspace settings must not be able to allow it for them (the lesson of FU-M3-087). Application scope is user settings
+// only, never a workspace or a folder.
+test("orbit.allowDangerouslySkipPermissions has application scope", () => {
+  const setting = manifest.contributes.configuration.properties["orbit.allowDangerouslySkipPermissions"]
+
+  expect(setting.type).toBe("boolean")
+  expect(setting.default).toBe(false)
+  expect(setting.scope).toBe("application")
+  expect(setting.markdownDescription).toContain("a workspace cannot set this")
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {
