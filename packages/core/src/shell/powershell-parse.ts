@@ -2,9 +2,9 @@ export * as PowerShellParse from "./powershell-parse.js"
 
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
-import { Context, Deferred, Duration, Effect, Layer, Schema, Stream } from "effect"
+import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, Option, PlatformError, Queue, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
-import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
+import { ChildProcessSpawner, type ChildProcessHandle } from "effect/unstable/process/ChildProcessSpawner"
 import fs from "node:fs"
 import os from "node:os"
 import { which } from "@orbit/util/which"
@@ -104,17 +104,15 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/PowerShellParse") {}
 
-// The tree walk. __TEXT__ is replaced by the command text as UTF-8 base64, whose alphabet cannot close a quote. The
-// script parses and reads; it never runs, imports or evaluates anything from the text. PowerShell 5.1 collapses a
-// one-element array to a plain object and an empty one to nothing, which `normalize` below undoes.
-const PLACEHOLDER = "__TEXT__"
+// The host's script. It reads one request per line from stdin, "<id> <text as UTF-8 base64>", and answers each on one
+// line of stdout, "<id> <summary as JSON>", or "<id> !" when the walk stopped with an error. The text arrives as data
+// and is only handed to the parser: the script never runs, imports or evaluates anything from it, and each walk runs in a
+// function scope of its own, so nothing of one text reaches the next. Every character of an answer is printable ASCII
+// (the last line escapes the rest), so an answer is never split across lines. PowerShell 5.1 collapses a one-element
+// array to a plain object and an empty one to nothing, which `normalize` below undoes.
 export const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$source = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__TEXT__'))
-$tokens = $null
-$errors = $null
-$root = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
 function K($n) { $n.GetType().Name }
 function Under($n) { @($n.FindAll({ param($x) $true }, $true)) }
 function Value($n) { if ($n -is [System.Management.Automation.Language.ConstantExpressionAst]) { return [string]$n.Value }; return $null }
@@ -127,6 +125,10 @@ function Redirect($n) {
     [ordered]@{ kind = 'merge'; operator = [string]$n.FromStream + '>&' + [string]$n.ToStream; text = $n.Extent.Text }
   }
 }
+function Summary($source) {
+$tokens = $null
+$errors = $null
+$root = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
 $all = Under $root
 $cmds = @($all | Where-Object { $_ -is [System.Management.Automation.Language.CommandAst] })
 $statements = @()
@@ -210,35 +212,39 @@ $summary = [ordered]@{
   usings = @($all | Where-Object { $_ -is [System.Management.Automation.Language.UsingStatementAst] } | ForEach-Object { [ordered]@{ kind = [string]$_.UsingStatementKind; name = $_.Name.Extent.Text } })
   requires = [bool]$root.ScriptRequirements
 }
-$json = ConvertTo-Json -InputObject $summary -Compress -Depth 10
-[Console]::Out.Write([regex]::Replace($json, '[^\u0020-\u007E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+$json = ConvertTo-Json -InputObject $summary -Compress -Depth 10 -WarningAction SilentlyContinue
+[regex]::Replace($json, '[^\u0020-\u007E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+$space = $line.IndexOf(' ')
+try { $answer = Summary ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($line.Substring($space + 1)))) } catch { $answer = '!' }
+[Console]::Out.Write($line.Substring(0, $space) + ' ' + $answer + [char]10)
+[Console]::Out.Flush()
+}
 `
   .split("\n")
   .map((line) => line.trim())
   .filter(Boolean)
   .join("\n")
 
-// On Windows the host takes the whole script on its command line, which the system caps at 32,767 characters. The text
-// goes through two base64 layers (UTF-8 inside the script, then UTF-16LE for -EncodedCommand), so ask whether the
-// encoded command still fits instead of guessing a text length. Elsewhere a fixed byte cap is plenty.
-const WINDOWS_COMMAND_LINE = 32_767
-// Room for the host path (up to 260 characters), the flags and their quoting.
-const WINDOWS_RESERVE = 400
-const OTHER_CAP_BYTES = 4_500
+// The host reads a text from stdin, so no command line limits its size; the cap bounds what one text can ask of the host.
+// It is the size the command line allowed on Windows when each text went on it.
+const CAP_BYTES = 4_500
 
-export function encodedLength(bytes: number) {
-  const script = SCRIPT.length - PLACEHOLDER.length + Math.ceil(bytes / 3) * 4
-  return Math.ceil((script * 2) / 3) * 4
-}
-
-export function fits(text: string, platform: NodeJS.Platform = process.platform) {
-  const bytes = Buffer.byteLength(text)
-  if (platform !== "win32") return bytes <= OTHER_CAP_BYTES
-  return encodedLength(bytes) <= WINDOWS_COMMAND_LINE - WINDOWS_RESERVE
+export function fits(text: string) {
+  return Buffer.byteLength(text) <= CAP_BYTES
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000
 const CACHE_SIZE = 256
+// A host with nothing to parse for this long is closed, so an idle Orbit keeps no PowerShell running.
+const IDLE = Duration.seconds(30)
+// How much of what a host wrote to stderr the log of its end keeps.
+const STDERR_TAIL = 2_000
+// PowerShell 7 sends usage data to Microsoft and checks for new releases unless told not to, and Orbit makes no network
+// calls of its own. Windows PowerShell 5.1 does neither and ignores both.
+const QUIET = { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" }
+const FLAGS = ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", Buffer.from(SCRIPT, "utf16le").toString("base64")]
 
 function timeoutFromEnv() {
   const value = Number(process.env.ORBIT_PWSH_PARSE_TIMEOUT_MS)
@@ -300,7 +306,20 @@ export type Options = {
   // The host program; absent means none. Defaults to a PATH lookup of pwsh, then powershell on Windows.
   host?: () => string | undefined
   timeout?: Duration.Duration
-  platform?: NodeJS.Platform
+  // How long a host with nothing to parse is kept; tests shorten it.
+  idle?: Duration.Duration
+}
+
+type Host = {
+  scope: Scope.Closeable
+  input: Queue.Queue<string, Cause.Done>
+  answers: Queue.Queue<string, Cause.Done>
+  handle: ChildProcessHandle
+  stderr: string
+  // Its stderr has been read to the end.
+  drained: Deferred.Deferred<void>
+  // Its stdout ended: it answers nothing more.
+  gone: boolean
 }
 
 export function layerWith(options: Options = {}) {
@@ -308,44 +327,152 @@ export function layerWith(options: Options = {}) {
     Service,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner
+      const scope = yield* Effect.scope
       const host = options.host ?? findHost
-      const platform = options.platform ?? process.platform
       const timeout = options.timeout ?? Duration.millis(timeoutFromEnv())
-      // Pending and finished results by exact text, oldest first, so concurrent callers share one process.
+      const idle = options.idle ?? IDLE
+      // Pending and finished results by exact text, oldest first, so concurrent callers share one answer.
       const cache = new Map<string, Deferred.Deferred<Result>>()
+      // One host answers every text, one at a time. A start of PowerShell takes most of a second and about twenty
+      // threads, and a start that cannot create them aborts: CI run 48262027336 lost three texts to pwsh dying with
+      // SIGABRT while it started a host per text. The host reads its texts from stdin, so it also ends when Orbit does.
+      const lock = Semaphore.makeUnsafe(1)
+      let current: Host | undefined
+      let asked = 0
+
+      const start = (program: string) =>
+        Effect.gen(function* () {
+          const own = yield* Scope.fork(scope)
+          const input = yield* Queue.unbounded<string, Cause.Done>()
+          const answers = yield* Queue.unbounded<string, Cause.Done>()
+          const handle = yield* spawner
+            .spawn(
+              ChildProcess.make(program, FLAGS, {
+                // A neutral folder: the project is never the working folder of the parser.
+                cwd: os.tmpdir(),
+                env: QUIET,
+                extendEnv: true,
+                stdin: { stream: Stream.encodeText(Stream.fromQueue(input)), endOnDone: true },
+              }),
+            )
+            .pipe(
+              Scope.provide(own),
+              Effect.onError(() => Scope.close(own, Exit.void)),
+            )
+          const started: Host = { scope: own, input, answers, handle, stderr: "", drained: Deferred.makeUnsafe(), gone: false }
+          yield* handle.stderr.pipe(
+            Stream.decodeText(),
+            Stream.runForEach((chunk) =>
+              Effect.sync(() => {
+                started.stderr = (started.stderr + chunk).slice(-STDERR_TAIL)
+              }),
+            ),
+            Effect.ignore,
+            Effect.ensuring(Deferred.succeed(started.drained, undefined)),
+            Effect.forkIn(own),
+          )
+          yield* handle.stdout.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Queue.offer(answers, line)),
+            Effect.ignore,
+            Effect.ensuring(
+              Effect.suspend(() => {
+                started.gone = true
+                return Queue.end(answers)
+              }),
+            ),
+            Effect.forkIn(own),
+          )
+          return started
+        })
+
+      const close = (closing: Host) =>
+        Effect.suspend(() => {
+          if (current === closing) current = undefined
+          return Scope.close(closing.scope, Exit.void)
+        })
+
+      // A host that stopped answering is logged with its exit code or signal and the end of its stderr, so the failure
+      // names its cause. The script never writes the text it parses, so neither does this log. The reason is the one a
+      // host run per text gave the same end: a signal was spawn, another exit code exit, and a clean exit empty.
+      const ended = (gone: Host) =>
+        Effect.gen(function* () {
+          const exit = yield* gone.handle.exitCode.pipe(
+            Effect.map((code) => ({ code: Number(code) })),
+            Effect.catch((error) =>
+              Effect.succeed({
+                signal: error.cause instanceof CrossSpawnSpawner.KilledBySignal ? error.cause.signal : error.message,
+              }),
+            ),
+            Effect.timeoutOption(Duration.seconds(1)),
+          )
+          yield* Deferred.await(gone.drained).pipe(Effect.timeoutOption(Duration.seconds(1)))
+          yield* close(gone)
+          const end = Option.getOrElse(exit, () => ({ signal: "unknown" }))
+          yield* Effect.logWarning("PowerShellParse: the parser host ended", { ...end, stderr: gone.stderr })
+          if ("code" in end) return { valid: false, reason: end.code === 0 ? "empty" : "exit" } satisfies Result
+          return { valid: false, reason: "spawn" } satisfies Result
+        })
+
+      const exchange = (program: string, text: string): Effect.Effect<Result, PlatformError.PlatformError> =>
+        Effect.gen(function* () {
+          // A host that ended while it waited is logged and replaced.
+          if (current?.gone) yield* ended(current)
+          const reused = current !== undefined
+          if (!current) current = yield* start(program)
+          const using = current
+          const id = String(++asked)
+          yield* Queue.offer(using.input, `${id} ${Buffer.from(text, "utf8").toString("base64")}\n`)
+          const line = yield* Effect.option(Queue.take(using.answers))
+          if (Option.isNone(line)) {
+            const result = yield* ended(using)
+            // A host that answered before may have ended before it read this text, as a kept connection can close
+            // before a request reaches it, so the text is asked of a new host once. A new host that ends is the answer.
+            if (reused) return yield* exchange(program, text)
+            return result
+          }
+          const space = line.value.indexOf(" ")
+          // An answer to another request means that Orbit and the host no longer agree on which line answers what.
+          if (line.value.slice(0, space) !== id) {
+            yield* close(using)
+            return { valid: false, reason: "json" } satisfies Result
+          }
+          const answer = line.value.slice(space + 1)
+          // The walk stopped with an error, which a host run per text reported as a failed exit.
+          if (answer === "!") return { valid: false, reason: "exit" } satisfies Result
+          return interpret(0, answer)
+        })
+
+      // Closes the host once nothing has asked it anything for `idle`.
+      const release = (mine: number) =>
+        Effect.sleep(idle).pipe(
+          Effect.andThen(
+            lock.withPermits(1)(Effect.suspend(() => (mine === asked && current ? close(current) : Effect.void))),
+          ),
+          Effect.forkIn(scope),
+        )
 
       const attempt = (program: string, text: string) =>
-        Effect.gen(function* () {
-          const script = SCRIPT.replace(PLACEHOLDER, Buffer.from(text, "utf8").toString("base64"))
-          const encoded = Buffer.from(script, "utf16le").toString("base64")
-          const handle = yield* spawner.spawn(
-            ChildProcess.make(program, ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", encoded], {
-              // A neutral folder: the project is never the working folder of the parser.
-              cwd: os.tmpdir(),
-              stdin: "ignore",
-            }),
+        lock
+          .withPermits(1)(
+            exchange(program, text).pipe(
+              Effect.timeout(timeout),
+              // A host that did not answer in time may still be parsing, so it is closed and the next text starts another.
+              Effect.catchTag("TimeoutError", () =>
+                Effect.as(current ? close(current) : Effect.void, { valid: false, reason: "timeout" } satisfies Result),
+              ),
+              // Any failure, a defect such as a synchronous throw while starting the process included, is a failed run.
+              Effect.catchCause(() =>
+                Effect.as(current ? close(current) : Effect.void, { valid: false, reason: "spawn" } satisfies Result),
+              ),
+            ),
           )
-          const [output, , code] = yield* Effect.all(
-            [
-              handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
-              handle.stderr.pipe(Stream.runDrain),
-              handle.exitCode,
-            ],
-            { concurrency: "unbounded" },
-          )
-          return { output, code: Number(code) }
-        }).pipe(
-          Effect.scoped,
-          Effect.timeout(timeout),
-          Effect.map((done): Result => interpret(done.code, done.output)),
-          Effect.catchTag("TimeoutError", () => Effect.succeed<Result>({ valid: false, reason: "timeout" })),
-          // Any failure, a defect such as a synchronous throw while starting the process included, is a failed run.
-          Effect.catchCause(() => Effect.succeed<Result>({ valid: false, reason: "spawn" })),
-        )
+          .pipe(Effect.tap(() => release(asked)))
 
       const run = (text: string): Effect.Effect<Result> =>
         Effect.gen(function* () {
-          if (!fits(text, platform)) return { valid: false, reason: "too-long" } satisfies Result
+          if (!fits(text)) return { valid: false, reason: "too-long" } satisfies Result
           const program = host()
           if (!program) return { valid: false, reason: "no-host" } satisfies Result
           const first = yield* attempt(program, text)
@@ -365,7 +492,7 @@ export function layerWith(options: Options = {}) {
           const pending = Deferred.makeUnsafe<Result>()
           cache.set(text, pending)
           if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!)
-          // Detached, so a caller that stops waiting does not strand the others that share this process.
+          // Detached, so a caller that stops waiting does not strand the others that share this answer.
           yield* run(text).pipe(
             Effect.catchCause(() => Effect.succeed<Result>({ valid: false, reason: "spawn" })),
             Effect.tap((result) =>

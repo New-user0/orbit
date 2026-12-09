@@ -3871,6 +3871,25 @@ of an untrusted project"). Glob's question names the folder it searches as resol
 
 **What to do:** Nothing.
 
+### One PowerShell process reads every PowerShell command, with its usage data turned off
+
+To judge a PowerShell command, Orbit asks PowerShell's own parser about it. It used to start `pwsh` (or Windows
+PowerShell) once for every command, with the command inside the start's arguments. Now one PowerShell process reads the
+commands one at a time from its input and stays while Orbit uses it; after 30 seconds without a command it is closed,
+and the next command starts another. It ends with Orbit as well. Each command is answered as before, without the cost of
+a start, and no command waits for a start that cannot be made while the machine is short of threads.
+
+That process runs with `POWERSHELL_TELEMETRY_OPTOUT=1` and `POWERSHELL_UPDATECHECK=Off`, so it neither sends PowerShell 7's
+usage data to Microsoft nor checks for a new release. When the process stops without answering, Orbit logs a warning
+with its exit code or signal and the last 2,000 characters it wrote to its error output, never the command. A command
+over 4,500 bytes of UTF-8 is asked about as a whole on every system; on Windows the limit used to follow from the
+length of a command line and came to nearly the same size.
+
+**Affects:** people whose commands run under PowerShell, and anyone who watches Orbit's child processes: a `pwsh` or
+`powershell` child can now stay for 30 seconds after the last command it read.
+
+**What to do:** Nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
