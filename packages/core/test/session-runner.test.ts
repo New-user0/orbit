@@ -16835,6 +16835,124 @@ describe("clients-ux-26 part 2", () => {
     expect(s.requests.map((request) => request.model)).toEqual([model, model, model, replacementModel, model])
   })
 
+  // Fix round 7 (TIMING, interrupt mid-wait): a manual compaction's model resolves before its Started event records it,
+  // and resolving can wait on a credential refresh, a provider package install or the model catalog. Each cell holds
+  // that resolution at the boundary after a switched turn's last response and acts on the Session while it waits. An
+  // interrupt ends the drain and settles the compaction as cancelled. A cancel, a /compact that replaces or joins it and
+  // a move between queue and steer are not held behind the resolution, and the boundary then delivers what the inbox
+  // holds, on the model that item runs on: a steered one joins the turn and runs on its fallback, a queued one begins
+  // the next turn on the Session's model.
+  // Mutations: resolving outside `restore` hangs the interrupt cell; resolving under the inbox lock (round 6) hangs every
+  // cell; delivering without taking the item again from the inbox fails the cancel, replace and both move cells;
+  // dropping the delivery check runs a moved one on the model decided before the move; dropping the type check fails
+  // the cancel cell; publishing Started for an interrupted resolution, or going on after it, fails the interrupt cell.
+  const heldResolutions = [
+    { name: "an interrupt", delivery: "steer", act: "interrupt" },
+    { name: "a cancel", delivery: "steer", act: "cancel" },
+    { name: "a /compact with other instructions", delivery: "steer", act: "replace" },
+    { name: "a bare /compact", delivery: "steer", act: "join" },
+    { name: "a queued one moved to steer", delivery: "queue", act: "steer" },
+    { name: "a steered one moved to queue", delivery: "steer", act: "queue" },
+  ] as const
+  for (const cell of heldResolutions)
+    scenario(`a manual compaction's model resolution waits outside the inbox lock (${cell.name})`, function* (s) {
+      yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+      const streaming = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      yield* s.llm.push(
+        ...overloads(),
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(streaming, undefined).pipe(Effect.andThen(Deferred.await(release)))).pipe(
+            Stream.drain,
+          ),
+          Stream.fromIterable(TestLLM.text("Done", "before-held-compaction")),
+        ),
+        summary("held"),
+      )
+      const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+      yield* Deferred.await(streaming)
+      const first = yield* s.session.compact({ sessionID, delivery: cell.delivery })
+      // The turn's last response has resolved its model, so the next resolution is the compaction's.
+      const resolving = yield* Deferred.make<void>()
+      const resolved = yield* Deferred.make<void>()
+      s.modelResolveHook = Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Deferred.await(resolved)))
+      yield* Deferred.succeed(release, undefined)
+      yield* Deferred.await(resolving)
+
+      if (cell.act === "interrupt") {
+        yield* s.session.interrupt(sessionID)
+        // The drain ends while the resolution still waits.
+        const exit = yield* Fiber.join(run)
+        yield* Deferred.succeed(resolved, undefined)
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        expect(yield* s.inbox).toEqual([])
+        expect(yield* compactions(s)).toMatchObject([
+          { id: first.id, status: "failed", reason: "manual", error: { type: "aborted", message: "Compaction cancelled" } },
+        ])
+        const types = yield* recordedEventTypes(sessionID)
+        expect(types).not.toContain(Bus.versionedType(SessionEvent.Compaction.Started.type, 1))
+        expect(types.filter((type) => type === Bus.versionedType(SessionEvent.Compaction.Failed.type, 1))).toHaveLength(1)
+        expect(s.requests).toHaveLength(4)
+        return
+      }
+      if (cell.act === "cancel") yield* s.session.cancelInbox({ sessionID, inboxID: first.id })
+      const second =
+        cell.act === "replace"
+          ? yield* s.session.compact({ sessionID, instructions: "Keep the held notes", delivery: cell.delivery })
+          : cell.act === "join"
+            ? yield* s.session.compact({ sessionID, delivery: cell.delivery })
+            : undefined
+      if (cell.act === "steer") yield* s.session.steerInbox({ sessionID, inboxID: first.id })
+      if (cell.act === "queue") yield* s.session.queueInbox({ sessionID, inboxID: first.id })
+      yield* Deferred.succeed(resolved, undefined)
+      const exit = yield* Fiber.join(run)
+
+      expect(limitOf(exit)).toBeUndefined()
+      expect(yield* s.inbox).toEqual([])
+      if (cell.act === "cancel") {
+        expect(yield* compactions(s)).toEqual([])
+        expect(s.requests).toHaveLength(4)
+        return
+      }
+      const delivered = second?.id ?? first.id
+      if (cell.act === "replace") expect(delivered).not.toBe(first.id)
+      if (cell.act === "join") expect(delivered).toBe(first.id)
+      expect(yield* compactions(s)).toMatchObject([{ id: delivered, status: "completed", reason: "manual" }])
+      if (cell.act === "replace") expect(JSON.stringify(s.requests[4]?.messages)).toContain("Keep the held notes")
+      // Three overloads, the turn's last response on the fallback, and the summary request.
+      expect(s.requests.map((request) => request.model)).toEqual([
+        model,
+        model,
+        model,
+        replacementModel,
+        cell.act === "queue" ? model : replacementModel,
+      ])
+    })
+
+  // The boundary decides again in the same drain: a compaction a person moves to queue while its model resolves, with no
+  // wake behind it (its admission started this drain and a move to queue rings nothing), is delivered by this drain at
+  // its idle boundary, on the Session's model. Mutation: ending the boundary when the item moved (dropping its
+  // `continue`) leaves the compaction pending after the drain.
+  scenario("a manual compaction moved to queue while its model resolves is delivered by the same drain", function* (s) {
+    yield* s.llm.push(TestLLM.text("Earlier answer", "text-moved-while-resolving-history"))
+    yield* s.runPrompt("Earlier question")
+    yield* s.llm.push(summary("moved while resolving"))
+    s.requests.length = 0
+    const resolving = yield* Deferred.make<void>()
+    const resolved = yield* Deferred.make<void>()
+    s.modelResolveHook = Deferred.succeed(resolving, undefined).pipe(Effect.andThen(Deferred.await(resolved)))
+    // The admission's wake starts the drain; waiting for it to settle starts no other.
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* Deferred.await(resolving)
+    yield* s.session.queueInbox({ sessionID, inboxID: compaction.id })
+    yield* Deferred.succeed(resolved, undefined)
+    yield* s.session.wait(sessionID)
+
+    expect(yield* s.inbox).toEqual([])
+    expect(yield* compactions(s)).toMatchObject([{ id: compaction.id, status: "completed", reason: "manual" }])
+    expect(s.requests.map((request) => request.model)).toEqual([model])
+  })
+
   // FU-M2-033 and §2a step 2's pricing rule (class 7), through the live drain and the restart start: a compaction that a
   // process death cut off while its summary request ran is priced at the model its drain ran it on. Its Started event
   // records that model, as the drain resolved it to run the compaction, and the settle prices the row from that record

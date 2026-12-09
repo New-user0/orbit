@@ -210,48 +210,75 @@ const layer = Layer.effect(
                 return DrainResult.Reloaded({ force, continuation: continuing ? { step } : undefined })
               }
               // Location entry and idle boundaries allow queued controls, not necessarily queued prompts.
-              const pending = yield* SessionInbox.serialized(
+              const takes = entering || !continuing ? "input" : "steer"
+              const next = yield* SessionInbox.serialized(
                 sessionID,
                 Effect.gen(function* () {
-                  const next = yield* SessionInbox.nextPromotable(
-                    db,
-                    sessionID,
-                    entering || !continuing ? "input" : "steer",
-                  )
+                  const item = yield* SessionInbox.nextPromotable(db, sessionID, takes)
+                  if (item?.type !== "move") return item
                   // A compaction or move is a person's request, so it settles a staged revert before it is delivered.
-                  if (next?.type === "compaction" || next?.type === "move")
-                    yield* SessionInbox.settleRevert(db, bus, sessionID)
-                  if (next?.type === "compaction") {
-                    // A model that does not resolve records none, and the compaction fails with its error as it runs.
-                    const model = yield* Effect.exit(compactionModel(next))
-                    yield* bus.publishAll([
-                      [SessionEvent.InboxDelivered, { sessionID, inboxID: next.id }],
-                      [
-                        SessionEvent.Compaction.Started,
-                        {
-                          sessionID,
-                          reason: "manual",
-                          recent: "",
-                          inputID: next.id,
-                          model: Exit.isSuccess(model) ? model.value.ref : undefined,
-                        },
-                      ],
-                    ])
-                    return { ...next, model }
-                  }
-                  if (next?.type === "move")
-                    yield* restore(
-                      Effect.gen(function* () {
-                        yield* modelTransport.close(sessionID)
-                        yield* bus.publishAll([
-                          [SessionEvent.InboxDelivered, { sessionID, inboxID: next.id }],
-                          [SessionEvent.Moved, { sessionID, ...next.payload }],
-                        ])
-                      }),
-                    )
-                  return next
+                  yield* SessionInbox.settleRevert(db, bus, sessionID)
+                  yield* restore(
+                    Effect.gen(function* () {
+                      yield* modelTransport.close(sessionID)
+                      yield* bus.publishAll([
+                        [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
+                        [SessionEvent.Moved, { sessionID, ...item.payload }],
+                      ])
+                    }),
+                  )
+                  return item
                 }),
               )
+              // A compaction's model is resolved before its Started event, which records it. Resolving can wait on a
+              // credential refresh, a provider package install or the model catalog, so it runs interruptibly and
+              // outside the inbox lock. The boundary then takes the item again: the model depends only on its delivery,
+              // so a compaction that replaced it with other instructions takes that model, while a cancel or a move
+              // between steer and queue meanwhile leaves the boundary to decide again. An interrupt while it resolves
+              // cancels the compaction, as it would once the compaction runs.
+              const pending =
+                next?.type === "compaction"
+                  ? yield* Effect.gen(function* () {
+                      const model = yield* restore(compactionModel(next)).pipe(Effect.exit)
+                      const cancelled = Exit.isFailure(model) && Cause.hasInterruptsOnly(model.cause)
+                      const delivered = yield* SessionInbox.serialized(
+                        sessionID,
+                        Effect.gen(function* () {
+                          const item = yield* SessionInbox.nextPromotable(db, sessionID, takes)
+                          if (item?.type !== "compaction" || item.delivery !== next.delivery) return undefined
+                          yield* SessionInbox.settleRevert(db, bus, sessionID)
+                          // A model that does not resolve records none, and the compaction fails with its error as it runs.
+                          yield* bus.publishAll([
+                            [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
+                            cancelled
+                              ? [
+                                  SessionEvent.Compaction.Failed,
+                                  {
+                                    sessionID,
+                                    reason: "manual",
+                                    inputID: item.id,
+                                    error: { type: "aborted", message: "Compaction cancelled" },
+                                  },
+                                ]
+                              : [
+                                  SessionEvent.Compaction.Started,
+                                  {
+                                    sessionID,
+                                    reason: "manual",
+                                    recent: "",
+                                    inputID: item.id,
+                                    model: Exit.isSuccess(model) ? model.value.ref : undefined,
+                                  },
+                                ],
+                          ])
+                          return { ...item, model }
+                        }),
+                      )
+                      if (cancelled) return yield* Effect.failCause(model.cause)
+                      return delivered
+                    })
+                  : next
+              if (next && !pending) continue
               if (!continuing && pending?.delivery !== "steer") {
                 entering = true
                 step = 1
