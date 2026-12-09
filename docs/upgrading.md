@@ -5286,6 +5286,13 @@ restart cut off with no recorded model is priced as before, with a log line", "a
 priced at the model the turn ran it on (...)" and "a compaction a restart cut off is priced at the Session's model
 when it started (...)").
 
+The session works out the model for a compaction you asked for before it starts it, which can wait on a credential
+refresh or a provider package install. You can stop it during that wait: an interrupt ends the session's work and
+records the compaction as cancelled. Cancelling it, sending another `/compact`, or moving it between steer and queue
+takes effect at once during the wait, and the session then runs what the queue holds, on the model that item runs on
+(`session-runner.test.ts`, "a manual compaction's model resolution waits outside the inbox lock (...)" and "a manual
+compaction moved to queue while its model resolves is delivered by the same drain").
+
 **Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start or continue subagents or
 compact, and anyone with `fallback_model` in config whose subagents get overloaded.
 
