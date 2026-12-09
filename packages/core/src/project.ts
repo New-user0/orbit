@@ -697,14 +697,21 @@ const layer = Layer.effect(
       // starts only for a folder that is trusted. The decision is the main checkout's for a linked worktree, as
       // `ProjectTrust` takes it, and the layout says which that is without asking git. Any other folder is read from its
       // files, and is its own project when they name no remote, as an untrusted Mercurial folder is. Git follows what the
-      // folder's `.git` names, so once the folder is trusted git is first asked which repository it uses, and is used no
-      // further unless that repository's folders are trusted too (`GitAccess`).
+      // folder's `.git` names, so once the folder is trusted Orbit reads where that `.git` leads from the files, then asks
+      // git which repository it uses, and uses git no further unless that repository's folders are trusted too
+      // (`GitAccess`).
       const decision = layout?.canonical ?? holder
       const access: GitAccess.Answer =
         holder && decision
           ? yield* GitAccess.check(
               { fs, trust },
-              { decision, folders: [holder, decision], used: git.repo.used(holder, holder) },
+              {
+                decision,
+                folders: [holder, decision],
+                directory: holder,
+                top: holder,
+                used: git.repo.used(holder, holder),
+              },
             )
           : {}
       if (holder && access.refused) yield* GitAccess.log(holder, access.refused)

@@ -157,7 +157,13 @@ describe("ProjectTrust.git", () => {
     "asks git again and logs a refusal again after a trust event, and keeps both until one",
     () =>
       Effect.gen(function* () {
-        const found = yield* outer(pointers[0]![1])
+        // `sub` holds a `.git` of its own that its files show as a repository, so the pointer precheck lets git start, but
+        // its config asks for a repository format that git does not know, so git names no repository there.
+        const found = yield* outer(async (entry) => {
+          await fs.rm(entry, { recursive: true, force: true })
+          await git(path.dirname(entry), "init", "-b", "main")
+          await git(path.dirname(entry), "config", "core.repositoryformatversion", "99")
+        })
         const logged: unknown[] = []
         const logger = Logger.make((entry) => {
           const [message] = Array.isArray(entry.message) ? entry.message : [entry.message]
@@ -169,7 +175,7 @@ describe("ProjectTrust.git", () => {
           yield* project.grant({ persist: false, via: "test" })
           const elsewhere = path.join(found.folder, "elsewhere")
 
-          // The `.git` of `sub` leads into the repository above, which nobody trusted: refused, and logged once.
+          // Git starts and names no repository: refused, and logged once.
           const first = yield* traced(project.git())
           expect([first.value, first.git.length > 0, logged.length]).toEqual([false, true, 1])
           const second = yield* traced(project.git())
@@ -190,10 +196,10 @@ describe("ProjectTrust.git", () => {
             2,
           ])
 
-          // `sub` becomes a repository of its own. The kept answer still names the repository above until the next event.
+          // `sub` becomes a repository git can use. The kept answer still says that there is none until the next event (T16).
           yield* Effect.promise(async () => {
-            await fs.rm(path.join(found.sub, ".git"), { force: true })
-            await git(found.sub, "init", "-b", "main")
+            const config = path.join(found.sub, ".git", "config")
+            await Bun.write(config, (await Bun.file(config).text()).replace(/repositoryformatversion = 99/, "repositoryformatversion = 0"))
           })
           const kept = yield* traced(project.git())
           expect([kept.value, kept.git, logged.length]).toEqual([false, [], 2])

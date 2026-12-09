@@ -61,6 +61,71 @@ export const locate = Effect.fn("GitLayout.locate")(function* (fs: FSUtil.Interf
 })
 
 /**
+ * The layout of the first `.git` that a git started in `directory` would take, looking in that folder and each one above
+ * it up to `top` and never above (as `GIT_CEILING_DIRECTORIES` keeps git), or none when there is no such `.git`. Like
+ * `locate` it starts no process. A `.git` link that `locate` cannot read (it is dangling, or leads to a share) is still
+ * the `.git` git would follow, so it is named as an unverified layout and not passed over.
+ */
+export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Interface, directory: string, top: string) {
+  const start = yield* fs.resolve(directory)
+  const bound = yield* fs.resolve(top)
+  const ceiling = path.dirname(bound)
+  for (let folder = start; ceiling === bound || !same(folder, ceiling); folder = path.dirname(folder)) {
+    const layout = yield* locate(fs, folder)
+    if (layout) return layout
+    const entry = path.join(folder, ".git")
+    if (yield* reader(fs).link(entry)) return unverified(AbsolutePath.make(FSUtil.normalizePath(folder)), entry)
+    if (path.dirname(folder) === folder) return undefined
+  }
+  return undefined
+})
+
+/**
+ * The places that git reads from when it uses `layout`, all of them real paths, read from files and never by running
+ * git. A verified layout names its own three directories. An unverified one is followed as git would follow it: a `.git`
+ * link to where it leads, a `.git` file to the directory its `gitdir:` names, a `.git` directory to the one its
+ * `commondir` names, and that directory on to the one its own `commondir` names, where git reads the shared config. None
+ * when a pointer names a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is never opened, or a
+ * place that is not there or cannot be read (class 4, class 6).
+ */
+export const leads = Effect.fn("GitLayout.leads")(function* (
+  fs: FSUtil.Interface,
+  layout: Layout,
+): Effect.fn.Return<readonly AbsolutePath[] | undefined> {
+  if (layout.verified) return [layout.worktree, layout.gitDirectory, layout.commonDirectory]
+  const files = reader(fs)
+  const entry = layout.gitDirectory
+  if (yield* files.link(entry)) return yield* onward(files, layout.worktree, yield* files.real(entry))
+  const info = yield* files.stat(entry)
+  if (info?.type === "Directory") {
+    const common = yield* follow(files, entry, line(yield* files.text(path.join(entry, "commondir"), POINTER_LIMIT)))
+    return common === undefined ? undefined : [layout.worktree, AbsolutePath.make(common)]
+  }
+  const named = POINTER.exec((yield* files.text(entry, POINTER_LIMIT)) ?? "")?.[1]
+  return yield* onward(files, layout.worktree, yield* follow(files, layout.worktree, named))
+})
+
+// The git directory a pointer reached, with the common directory that its `commondir` names when it has one. A
+// `commondir` that is a link is not one git writes, and is refused.
+const onward = Effect.fnUntraced(function* (files: Files, worktree: AbsolutePath, target: string | undefined) {
+  if (target === undefined) return undefined
+  const common = path.join(target, "commondir")
+  if (yield* files.link(common)) return undefined
+  if ((yield* files.stat(common)) === undefined) return [worktree, AbsolutePath.make(target)]
+  const shared = yield* follow(files, target, line(yield* files.text(common, POINTER_LIMIT)))
+  return shared === undefined ? undefined : [worktree, AbsolutePath.make(target), AbsolutePath.make(shared)]
+})
+
+// The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device
+// spelling is refused by its text before any part of it is looked at.
+const follow = Effect.fnUntraced(function* (files: Files, base: string, named: string | undefined) {
+  if (named === undefined) return undefined
+  const spelled = FSUtil.windowsPath(named)
+  if (LinkShare.isShare(named) || LinkShare.isShare(spelled)) return undefined
+  return yield* files.real(path.resolve(base, spelled))
+})
+
+/**
  * The URL that the shared config of a verified layout gives remote `name`, as written. It reads the text of one key and
  * does not apply `url.<base>.insteadOf`, follow an include or look at any other scope, which `git remote get-url` does.
  */

@@ -4,6 +4,7 @@ import { existsSync, realpathSync, statSync } from "node:fs"
 import { appendFile, lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { GitSubmodules } from "@orbit/util/git-submodules"
+import { LinkShare } from "@orbit/util/link-share"
 import { which } from "@orbit/util/which"
 
 // Worktrees give each agent its own checkout and branch, so agents running in parallel never touch the same files.
@@ -70,14 +71,24 @@ export interface Project {
  * The repository that git uses in `directory`, a folder that is trusted: `root` is its work tree, or `outside` names the
  * part of it (work tree, git directory or common directory) that lies outside `directory` and the project's folders, and
  * neither is set outside a repository. Git follows what a folder's `.git` names (a `gitdir:` pointer, a link, a
- * `commondir`) and applies the config and hooks of the directory it lands in, so it is first asked which directories it
- * would use (`rev-parse`, which starts no program that a config names), and the repository is used only when all of them
- * are inside the folders that the decision covers (class 1, class 3). Without `project`, git looks only in `directory`.
+ * `commondir`) and reads the config of the directory it lands in, includes and all, as soon as it starts, then applies
+ * its hooks. So where the `.git` leads is first read from the files (`pointer`), and git is not started unless every
+ * place is inside the folders that the decision covers. Then git is asked which directories it uses (`rev-parse`, which
+ * starts no program that a config names), and its answer is judged the same way (class 1, class 3). Without `project`,
+ * git looks only in `directory`.
  */
 export async function root(
   directory: string,
   project: Project = { directory, canonical: directory },
 ): Promise<{ readonly root?: string; readonly outside?: string }> {
+  const real = (file: string) => realpath(file).catch(() => undefined)
+  const folders = await Promise.all([directory, project.directory, project.canonical].map(real))
+  const inside = (place: string) => folders.some((folder) => folder !== undefined && within(folder, place))
+  const led = await pointer(directory, project.directory)
+  if (led === undefined) return {}
+  if ("outside" in led) return led
+  const away = led.places.find((place) => !inside(place))
+  if (away !== undefined) return { outside: away }
   const result = await spawn(
     directory,
     ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
@@ -87,15 +98,72 @@ export async function root(
   // taken apart, and a name that ends in a space keeps it.
   const lines = result.stdout.replace(/\n$/, "").split("\n")
   if (result.code !== 0 || lines.length !== 3) return {}
-  const real = (file: string) => realpath(file).catch(() => undefined)
   const places = await Promise.all(lines.map((line) => real(process.platform === "win32" ? line.replace(/\r$/, "") : line)))
-  const folders = await Promise.all([directory, project.directory, project.canonical].map(real))
   const outside = lines.find((line, index) => {
     const place = places[index]
-    return place === undefined || !folders.some((folder) => folder !== undefined && within(folder, place))
+    return place === undefined || !inside(place)
   })
   return outside === undefined ? { root: places[0] } : { outside }
 }
+
+/**
+ * Where the `.git` nearest to `directory` (`holder`, no higher than `top`) leads, read from files with no process, as
+ * core's `GitAccess.precheck` reads it: `places` are the real paths git would read from (the folder, the git directory
+ * that a link or a `gitdir:` line reaches or the `.git` directory itself, and the directory a `commondir` names), and
+ * `outside` names a pointer that leads to a share or a device (refused by its text, never opened), to a place that is not
+ * there, or that cannot be read. Undefined outside a repository.
+ */
+export async function pointer(
+  directory: string,
+  top: string,
+): Promise<{ readonly places: readonly string[] } | { readonly outside: string } | undefined> {
+  const folder = holder(directory, top)
+  if (folder === undefined) return undefined
+  const entry = path.join(folder, ".git")
+  const info = await lstat(entry).catch(() => undefined)
+  if (info === undefined) return { outside: entry }
+  if (info.isSymbolicLink()) return onward(folder, entry, await follow(folder, entry))
+  if (!info.isDirectory()) {
+    const named = /^gitdir: ([^\r\n]+)\r?\n?$/.exec((await small(entry)) ?? "")?.[1]
+    return onward(folder, named ?? entry, await follow(folder, named))
+  }
+  const common = path.join(entry, "commondir")
+  if (!existsSync(common)) return { places: [folder, entry] }
+  const named = line(await small(common))
+  const shared = await follow(entry, named)
+  return shared === undefined ? { outside: named ?? common } : { places: [folder, entry, shared] }
+}
+
+// The git directory a pointer reached, with the directory its own `commondir` names, where git reads the shared config.
+// A `commondir` that is a link is not one git writes.
+async function onward(folder: string, named: string, target: string | undefined) {
+  if (target === undefined) return { outside: named }
+  const common = path.join(target, "commondir")
+  const info = await lstat(common).catch(() => undefined)
+  if (info === undefined) return { places: [folder, target] }
+  if (info.isSymbolicLink()) return { outside: common }
+  const text = line(await small(common))
+  const shared = await follow(target, text)
+  return shared === undefined ? { outside: text ?? common } : { places: [folder, target, shared] }
+}
+
+// The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device is
+// refused by its spelling, and a path that a link on the way sends to a share is refused before it is opened (class 6).
+async function follow(base: string, named: string | undefined) {
+  if (named === undefined || LinkShare.isShare(named)) return undefined
+  const target = path.resolve(base, named)
+  if (LinkShare.ofSync(target) !== undefined) return undefined
+  return realpath(target).catch(() => undefined)
+}
+
+// A pointer file holds one path, so a file past 4 KiB is not git's.
+async function small(file: string) {
+  const handle = Bun.file(file)
+  if (handle.size > 4096) return undefined
+  return handle.text().catch(() => undefined)
+}
+
+const line = (text: string | undefined) => (text === undefined ? undefined : /^([^\r\n]+)\r?\n?$/.exec(text)?.[1])
 
 /**
  * The folder that holds the `.git` nearest to `directory`, found with `stat` and no process, or undefined outside a

@@ -617,4 +617,43 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
       }),
     60_000,
   )
+
+  // T21 as the coordinator restated it (9 Dec): a capture that was memoised is never served after a revoke. T21a: the
+  // session whose capture ended prompts again. T21b: a second session in the same folder prompts. Neither starts `status`
+  // and no request carries the snapshot. Control: after a new grant the second session captures its own.
+  runnerTest.live(
+    "T21a and T21b: after a revoke, neither the session that captured nor a second one serves or starts a snapshot",
+    () =>
+      Effect.gen(function* () {
+        const gate = statusGate()
+        const s = yield* snapshotRunner(gate)
+        const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("first"))
+        yield* s.prompt("hello")
+        expect(requestText((yield* s.requests).at(-1))).toContain(facts)
+        expect(gate.state.starts).toBe(1)
+
+        yield* s.inLocation(trust.revoke())
+        const before = (yield* s.requests).length
+        yield* s.prompt("again")
+        const first = yield* s.sessions.get(s.sessionID)
+        const second = yield* s.sessions.create({ location: first.location, title: "second", agent: first.agent })
+        yield* s.sessions.prompt({ sessionID: second.id, text: "hello" })
+        yield* s.sessions.wait(second.id).pipe(Effect.timeout("60 seconds"))
+
+        expect(gate.state.starts).toBe(1)
+        // A folder that is not trusted sends no model request at all, so no request carries the snapshot.
+        expect((yield* s.requests).length).toBe(before)
+
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("granted"))
+        yield* s.sessions.prompt({ sessionID: second.id, text: "granted" })
+        yield* s.sessions.wait(second.id).pipe(Effect.timeout("60 seconds"))
+
+        expect(gate.state.starts).toBe(2)
+        expect(requestText((yield* s.requests).at(-1))).toContain(facts)
+      }),
+    60_000,
+  )
 })
