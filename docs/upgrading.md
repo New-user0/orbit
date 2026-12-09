@@ -3993,8 +3993,9 @@ build, and the launch stops with its reason and exit status 1.
 the bypass mode, and `--allow-dangerously-skip-permissions` makes bypass available to the session without starting in
 it. Before, these flags made the client answer every ask with "once". The client now answers no ask on your behalf: an
 ask that bypass keeps, such as one an ask rule of yours, a project's or managed settings asks, is rejected by a run that
-prints its answer and exits, and goes to the controller of a `stream-json` input run. `--auto` prints one line saying
-that it skips every prompt for now and that a later release makes it select auto mode.
+prints its answer and exits, and goes to the controller of a `stream-json` input run. When the session starts in
+bypass, `--auto` prints one line saying that it skips every prompt for now and that a later release makes it select auto
+mode; `orb loop` prints it with its first run only.
 
 A launch tries a bypass flag first, then `--permission-mode`, then the configured `permission_mode`, and starts in the
 first one the server accepts. When policy turns bypass off, it prints one notice and goes on with the next one. Every
