@@ -55,6 +55,8 @@ export const check = Effect.fn("GitAccess.check")(function* (
     readonly folders: readonly string[]
     readonly directory: string
     readonly top: string
+    /** The folder as it was opened, when `used` starts git in its real path (`GitLayout.nearest`). */
+    readonly spelled?: string
     readonly used: Effect.Effect<Git.Used>
   },
 ): Effect.fn.Return<Answer> {
@@ -86,11 +88,17 @@ export const check = Effect.fn("GitAccess.check")(function* (
  */
 export const precheck = Effect.fn("GitAccess.precheck")(function* (
   services: Services,
-  input: { readonly folders: readonly string[]; readonly directory: string; readonly top: string },
+  input: {
+    readonly folders: readonly string[]
+    readonly directory: string
+    readonly top: string
+    readonly spelled?: string
+  },
 ): Effect.fn.Return<Refusal | undefined> {
-  const layout = yield* GitLayout.nearest(services.fs, input.directory, input.top)
+  const spelled = input.spelled ?? input.directory
+  const layout = yield* GitLayout.nearest(services.fs, input.directory, input.top, spelled)
   if (layout === undefined) return { reason: "the trusted folder holds no repository" }
-  const places = yield* GitLayout.leads(services.fs, layout, input.directory)
+  const places = yield* GitLayout.leads(services.fs, layout, spelled)
   if (places === undefined)
     return { reason: `the .git in ${layout.worktree} leads to a share, a device path or a place that is not there` }
   const refused = yield* outside(services, input.folders, places)

@@ -24,18 +24,18 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 // `Git.pointer`; the T8 row whose link leads to a share that answers then reads it and starts git. Drop the check in
 // `follow` that no link on the way leads to a share; the S6 row whose `objects` link leads to a share that answers then
 // starts git.
-// Drop the check in `follow` that a rooted pointer with no drive names one place from the folder as spelled and from
-// its real path; D10 then starts git. Resolve such a pointer on the drive of the folder as spelled; D11 then starts
-// git.
+// Set `moved` to false in `nearest` (no refusal of a relative pointer when the folder git starts in is on another drive
+// than its real path); X2 then starts git.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))
 
-// What a row made outside its folder (the `subst` drive of rows D1 to D11), undone when its test ends.
+// What a row made outside its folder (the `subst` drive of rows D1 to D14 but D12, and X1 to X3), undone when its
+// test ends.
 const releases: (() => Promise<void>)[] = []
 afterEach(() => Promise.all(releases.splice(0).map((release) => release())))
 
-// Git names the work tree it opened by its real path, which a `subst` drive's folder is not (rows D1 to D11).
+// Git names the work tree it opened by its real path, which a `subst` drive's folder is not (rows D1 to D14, X1 to X3).
 const real = (folder: string) => realpathSync.native(folder)
 
 let count = 0

@@ -30,9 +30,12 @@ setDefaultTimeout(60_000)
 // whose pointer leads to a real repository has a trusted control: the same shape with that repository trusted as well,
 // where git runs, lists the change and leaves the mark.
 //
-// Mutation: delete the `precheck` call in `GitAccess.check`. The untrusted rows then show a `rev-parse` line.
-// Read a pointer through `FSUtil.windowsPath` again in `GitLayout`'s `place`, as before: rows D1 to D10 then show one.
-// Resolve a rooted pointer with no drive against the folder's real path alone: D10 then shows one.
+// Mutations: delete the `precheck` call in `GitAccess.check`; the untrusted rows then show a `rev-parse` line. Let
+// `GitPointer.place` take a rooted path with no drive; G1, G2, D10, D14 and the controls of D10, D12 and D14 then start
+// git. Let a part end with a space or a dot; G14 to G16 then start git. Drop its refusal of a relative pointer on a
+// moved folder, or `spelled` in `Project.resolve`'s call of `GitAccess.check`, or `crossed` in `GitLayout.leads`; X2
+// then starts git. Read a `.git` file's relative pointer against the folder as spelled (`start` in `GitLayout.leads`);
+// J1 then starts git, which reads `other`.
 
 const build = (row: Row) =>
   Effect.gen(function* () {
@@ -124,16 +127,11 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
     )
   }
 
-  // Rows D1 to D10, D13 and D14: the pointer names one place from the folder as it is spelled and another from its real
-  // path, and git starts in both, so the spelling alone refuses the row: with `other` trusted too, no git starts, while
-  // git itself, started in the folder, takes `other` there, which is what a reader that started git would have let it
-  // read. Mutation: resolve such a pointer on the drive of the folder as it is spelled (`path.resolve(drive, named)` in
-  // the reader's `place`); git then starts in the folder. Resolving the `gitdir:` of a `.git` file (`pointed`) or an
-  // entry's `commondir` (`linked`) against its base alone verifies a linked worktree of `inner`, and git starts in D13
-  // or D14. Rows Q1 to Q3: a drive with no separator after it, which git reads against its own working folder; git's
-  // answer, looking no higher than the folder whose decision covers the row's, is `other`. Mutation: let `GitPointer.place` accept such a pointer and
-  // resolve it against its base, as before; git then starts in Q1 to Q3, and in their untrusted rows above it reads
-  // `other`'s config.
+  // Rows D1 to D14, Q1 to Q3, G18 (Linux) and X1: a spelling that `GitPointer.place` does not take (a rooted path with
+  // no drive, a drive with no separator, a `..` after a link), so the spelling alone refuses the row: with `other` trusted
+  // too, no git starts, while git itself, started in the folder, takes `other`, which is what a reader that started git
+  // would have let it read. Mutation: let `GitPointer.place` take a rooted path with no drive; the D10, D12 and D14
+  // controls then start git.
   for (const row of controlled.filter((item) => item.control === "spelling")) {
     it.live(`${row.id} control: ${row.name}, with the folder it leads to trusted too, is refused; git takes it`, () =>
       Effect.gen(function* () {

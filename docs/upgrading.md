@@ -1073,13 +1073,32 @@ files first and starts no git at all in such a folder: not for the project, the 
 and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
 results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
 place that does not exist is refused without being opened, and so is a `commondir` file that is itself a link to a
-network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere. A `gitdir:` or
-`commondir` written as a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) or as `/c:/x` is read as git
-for Windows reads it, as a folder `c`, `mnt` or `cygdrive` on the drive git works on, and no longer as `C:/x`. Such a
-pointer, or any path with no drive letter, is refused in a folder opened through a `subst` drive, where git reads it on
-one drive from the folder and on another from the folder's real path. `orb flow run`
-uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder with no `.git` up
-to its project's folder, such as one whose `.git` was removed after it was opened, starts no git either.
+network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere.
+
+Orbit reads the path in a `gitdir:` line, a `commondir` file or a worktree entry's `gitdir` file only when it has one
+of the shapes git writes, and starts no git in the folder otherwise:
+
+- On Windows, a drive letter, a colon and a separator, then the path (`C:\x\.git`, `C:/x/.git`). On Linux and macOS,
+  a path that starts with `/`.
+- A relative path (`inner/.git`, `../.git/modules/sub`, `../..`). It may start with `..` parts, and it is read against
+  the real path of the folder that holds the file, as git reads it, also when the folder was opened through a link or
+  a junction.
+
+Every other spelling is refused, even when it names a folder that is trusted. That covers a path with no drive letter
+(`\x\.git`, `/x/.git` on Windows), a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`, `/c:/x`), a
+drive with no separator after it (`C:x`, `C:..\x`, which git reads against its own working folder), a network share or
+a device path, empty text or white space only, a part that starts with a space or ends with a space or a dot, a `.` or
+an empty part, a `..` after a name (`x/../inner`, which follows a link before it climbs), and a character that a path
+git writes never holds (`:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character). Before, a path with no drive letter
+was read on the drive of the folder's real path, and a `.`, `..` or empty part was taken as written. A relative path
+is also refused when the folder was opened on another drive than its real path (a `subst` drive, or a junction to
+another drive), and so a linked worktree or a submodule opened that way starts no git; open it by its real path to use
+git. `orb flow run` uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder
+with no `.git` up to its project's folder, such as one whose `.git` was removed after it was opened, starts no git
+either. These spellings are rows G0a to G18, J1, X1 to X3, D1 to D14 and Q1 to Q3 of
+`packages/flow/test/fixture/git-pointers.ts`, which the route and command tests below drive, and each surface that
+holds such a path is a row of "every surface reads its pointer with GitPointer.place" in
+`packages/core/test/git-layout.test.ts`.
 
 The same holds for a folder below its project, such as `src` in a trusted repository: Orbit looks for the folder's own
 `.git` as git looks for it, and judges the first one git may use, never the project's `.git` above it. That includes a
@@ -1092,13 +1111,15 @@ nowhere, now gives the folder no git either.
 
 The log line `git not used for this folder` gives the new reason, and names the folder to trust when one would do
 (`packages/server/test/git-pointer-precheck.test.ts`, `packages/core/test/git-pointer-doors.test.ts`,
-`packages/core/test/git-layout-walk.test.ts`, `packages/flow/test/git-pointer.test.ts`,
-`packages/flow/test/git-walk.test.ts`).
+`packages/core/test/git-layout-walk.test.ts`, `packages/core/test/git-layout.test.ts`,
+`packages/flow/test/git-pointer.test.ts`, `packages/flow/test/git-walk.test.ts`, `packages/util/src/git-pointer.test.ts`).
 
 **Affects:** people who open a submodule, a linked worktree, or another folder whose `.git` leads into a repository
-they have not trusted.
+they have not trusted, and people who open a linked worktree or a submodule through a `subst` drive, or whose `.git`
+pointer was edited by hand into a spelling git does not write.
 
-**What to do:** Nothing. To use git there, trust the folder the `.git` leads to as well.
+**What to do:** Nothing. To use git there, trust the folder the `.git` leads to as well, open the folder by its real
+path, or write the pointer as git does (`git worktree repair` rewrites a worktree's pointers).
 
 ### A git that could not be started is started again at the next use
 

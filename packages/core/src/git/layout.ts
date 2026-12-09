@@ -47,13 +47,14 @@ export interface Layout {
 /**
  * The layout of the git directory in `folder`, or none when the folder holds no `.git` that git would take for one. It
  * reads at most three small files (the `HEAD` and `commondir` of a `.git` directory, or the `.git` pointer and the
- * `commondir` and `gitdir` of its entry) and starts no process. A pointer that is a rooted path with no drive is read
- * only when `folder`, as it is spelled where git would start, is on the drive of its real path.
+ * `commondir` and `gitdir` of its entry) and starts no process. Each pointer is read by `GitPointer.place`, which takes
+ * only a shape that names one place, and `start`, the folder git starts in as it is spelled, tells whether that folder
+ * is on another drive than its real path (a `subst` drive), where a relative pointer is refused.
  */
-export const locate = Effect.fn("GitLayout.locate")(function* (fs: FSUtil.Interface, folder: string) {
-  const files = reader(fs, folder)
-  const resolved = yield* files.real(folder)
+export const locate = Effect.fn("GitLayout.locate")(function* (fs: FSUtil.Interface, folder: string, start = folder) {
+  const resolved = yield* reader(fs, false).real(folder)
   if (resolved === undefined) return undefined
+  const files = reader(fs, crossed(start, resolved))
   const here = AbsolutePath.make(resolved)
   const entry = path.join(here, ".git")
   const info = yield* files.stat(entry)
@@ -74,15 +75,21 @@ export const locate = Effect.fn("GitLayout.locate")(function* (fs: FSUtil.Interf
  * Where `locate` cannot read what git would take (a `.git` link that is dangling or leads to a share, a `.git` file it
  * cannot parse, a `.git` directory or a folder that git may take but `locate` does not verify), it is named as an
  * unverified layout and judged by `leads`, never passed over: the repository above must not answer for a folder whose
- * own git directory git uses (class 3).
+ * own git directory git uses (class 3). `spelled` is the folder as it was opened, when `directory` is its real path or a
+ * folder above it: a relative pointer is refused when that spelling is on another drive than its real path.
  */
-export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Interface, directory: string, top: string) {
-  const files = reader(fs, directory)
+export const nearest = Effect.fn("GitLayout.nearest")(function* (
+  fs: FSUtil.Interface,
+  directory: string,
+  top: string,
+  spelled: string = directory,
+) {
   const start = yield* fs.resolve(directory)
+  const files = reader(fs, crossed(spelled, start))
   const bound = yield* fs.resolve(top)
   const ceiling = path.dirname(bound)
   for (let folder = start; ceiling === bound || !same(folder, ceiling); folder = path.dirname(folder)) {
-    const layout = yield* locate(fs, folder)
+    const layout = yield* locate(fs, folder, spelled)
     if (layout) return layout
     const here = AbsolutePath.make(FSUtil.normalizePath(folder))
     const entry = path.join(here, ".git")
@@ -104,10 +111,9 @@ export const nearest = Effect.fn("GitLayout.nearest")(function* (fs: FSUtil.Inte
  * `commondir` names, where git reads the shared config. Each pointer is parsed as git parses it, which drops every line
  * break at its end. None when a pointer names a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is
  * never opened, or a place that is not there or cannot be read, and none when the `objects` or `refs` that git looks for
- * there is a link that leads to a share or nowhere (class 4, class 6), and none when a pointer is a rooted path with
- * no drive while `start`, the folder git starts in as it is spelled there, is not on the drive of its real path, or a
- * drive with no separator after it (`C:..\x`), which git reads against its own working folder and not against the
- * pointer's folder (class 3).
+ * there is a link that leads to a share or nowhere (class 4, class 6), and none when a pointer is not a shape that
+ * `GitPointer.place` takes, or is relative while `start`, the folder git starts in as it is spelled, is on another drive
+ * than its real path (class 3).
  */
 export const leads = Effect.fn("GitLayout.leads")(function* (
   fs: FSUtil.Interface,
@@ -115,7 +121,7 @@ export const leads = Effect.fn("GitLayout.leads")(function* (
   start: string = layout.worktree,
 ): Effect.fn.Return<readonly AbsolutePath[] | undefined> {
   if (layout.verified) return [layout.worktree, layout.gitDirectory, layout.commonDirectory]
-  const files = reader(fs, start)
+  const files = reader(fs, crossed(start, layout.worktree))
   const entry = layout.gitDirectory
   if (yield* files.link(entry)) return yield* onward(files, layout.worktree, yield* files.real(entry))
   if ((yield* files.stat(entry))?.type === "Directory") return yield* onward(files, layout.worktree, entry)
@@ -189,7 +195,7 @@ const follow = Effect.fnUntraced(function* (files: Files, base: string, named: s
  */
 export const remote = Effect.fn("GitLayout.remote")(function* (fs: FSUtil.Interface, layout: Layout, name = "origin") {
   if (!layout.verified) return undefined
-  const config = yield* reader(fs, layout.worktree).text(path.join(layout.commonDirectory, "config"), CONFIG_LIMIT)
+  const config = yield* reader(fs, false).text(path.join(layout.commonDirectory, "config"), CONFIG_LIMIT)
   return config === undefined ? undefined : remoteUrl(config, name)
 })
 
@@ -312,20 +318,22 @@ const pointed = Effect.fnUntraced(function* (files: Files, here: AbsolutePath, e
 // file names `<common>`, and its `gitdir` file names this folder's `.git` back. A `.git` file can name any entry, and a forged
 // entry can name any `commondir`, but only a repository that the folder was added to lists it, so the entry has to sit
 // directly under the `worktrees` of the `commondir` it names, and name this very `.git` (class 3). The back-link's folder is
-// resolved and `.git` joined to it, so a `.git` that is itself a link cannot stand for another folder's.
+// resolved and `.git` joined to it, so a `.git` that is itself a link cannot stand for another folder's. The entry's own
+// pointers are read against its real path, as git reads them, so a `..` in them climbs from where the entry really is.
 const linked = Effect.fnUntraced(function* (files: Files, here: AbsolutePath, entry: string, target: string) {
-  const common = files.place(target, line(yield* files.text(path.join(target, "commondir"), POINTER_LIMIT)))
-  const back = files.place(target, line(yield* files.text(path.join(target, "gitdir"), POINTER_LIMIT)))
+  const base = yield* files.real(target)
+  if (base === undefined) return undefined
+  const common = files.place(base, line(yield* files.text(path.join(base, "commondir"), POINTER_LIMIT)))
+  const back = files.place(base, line(yield* files.text(path.join(base, "gitdir"), POINTER_LIMIT)))
   if (common === undefined || back === undefined) return undefined
   const commonDirectory = yield* files.real(common)
-  const entries = yield* files.real(path.dirname(target))
   const listed = yield* files.real(path.dirname(back))
-  if (commonDirectory === undefined || entries === undefined || listed === undefined) return undefined
-  if (!same(entries, path.join(commonDirectory, "worktrees"))) return undefined
+  if (commonDirectory === undefined || listed === undefined) return undefined
+  if (!same(path.dirname(base), path.join(commonDirectory, "worktrees"))) return undefined
   if (!same(path.join(listed, path.basename(back)), entry)) return undefined
   return {
     worktree: here,
-    gitDirectory: AbsolutePath.make(path.join(entries, path.basename(target))),
+    gitDirectory: AbsolutePath.make(base),
     commonDirectory: AbsolutePath.make(commonDirectory),
     // The main checkout is the folder around a `.git`; the common directory of a bare repository is the checkout itself.
     canonical: AbsolutePath.make(same(path.basename(commonDirectory), ".git") ? path.dirname(commonDirectory) : commonDirectory),
@@ -343,16 +351,20 @@ const trimmed = (text: string | undefined) => (text === undefined ? undefined : 
 // Two real paths name the same place. `path.relative` ignores case on Windows, as the file system does.
 const same = (left: string, right: string) => path.relative(left, right) === ""
 
+// Whether `start`, the folder git starts in as it is spelled, is on another drive than `real`, the real path of it or of a
+// folder above it.
+const crossed = (start: string, real: string) => GitPointer.crossed(FSUtil.windowsPath(start), real)
+
 type Files = ReturnType<typeof reader>
 
 // What the reader asks of the disk. Every name is asked about a share and a link first, because a clone chooses the names
 // and opening one that leads to a share connects to a host of its choosing (class 6). A name that is blocked, missing,
-// too large or unreadable answers as not there, never as a failure (class 7). `start` is the folder git starts in.
-function reader(fs: FSUtil.Interface, start: string) {
-  const drive = path.parse(path.resolve(FSUtil.windowsPath(start))).root
-  // The place that the text of a pointer names, resolved against `base` as git resolves it, by the one reading that flow
-  // shares (`GitPointer.place`), on the drive of the folder git starts in.
-  const place = (base: string, named: string | undefined) => GitPointer.place(base, named, drive)
+// too large or unreadable answers as not there, never as a failure (class 7). `moved` says that the folder git starts in
+// is on another drive than its real path (`crossed`).
+function reader(fs: FSUtil.Interface, moved: boolean) {
+  // The place that the text of a pointer names against `base`, a real path, by the one reading that flow shares
+  // (`GitPointer.place`), or none where Orbit cannot tell which place git reads.
+  const place = (base: string, named: string | undefined) => GitPointer.place(base, named, moved)
   // The links on the way to each name are read once for every question of one call.
   const reads: LinkShare.Reads = new Map()
   const stat = Effect.fnUntraced(function* (file: string) {

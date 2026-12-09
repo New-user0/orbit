@@ -28,7 +28,7 @@ export interface Built {
    * where the server may run git for the project itself. A refused row then starts no git in `directory`.
    */
   readonly project?: string
-  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D14 but D12); the test calls it at the end. */
+  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D14 but D12, and X1 to X3). */
   readonly release?: () => Promise<void>
 }
 
@@ -53,6 +53,33 @@ export interface Row {
   readonly flow?: "refused"
   readonly build: (root: string) => Promise<Built>
 }
+
+// Rows G0a to G17: an id, how the `gitdir:` names `inner`'s git directory, the text from its real path, and the platform
+// where the spelling exists. G0a and G0b are the shapes `GitPointer.place` takes.
+const spellings: readonly (readonly [string, string, (inner: string) => string, Row["platform"]?])[] = [
+  ["G0a", "by its absolute path (the control)", (inner) => inner],
+  ["G0b", "by a relative path (the control)", () => "inner/.git"],
+  ["G1", "as a rooted path with no drive, in backslashes", (inner) => inner.slice(2), "win32"],
+  ["G2", "as a rooted path with no drive, in slashes", (inner) => slashed(inner.slice(2)), "win32"],
+  ["G3", "as a Git Bash path", (inner) => `/${inner[0]!.toLowerCase()}${slashed(inner.slice(2))}`, "win32"],
+  ["G4", "as a Cygwin path", (inner) => `/cygdrive/${inner[0]!.toLowerCase()}${slashed(inner.slice(2))}`, "win32"],
+  ["G5", "as a WSL path", (inner) => `/mnt/${inner[0]!.toLowerCase()}${slashed(inner.slice(2))}`, "win32"],
+  ["G6", "as a drive with no separator", (inner) => `${inner.slice(0, 2)}inner\\.git`, "win32"],
+  ["G7", "as a drive with no separator that climbs", (inner) => `${inner.slice(0, 2)}..\\work\\inner\\.git`, "win32"],
+  ["G8", "through a \\\\.\\ path", (inner) => `\\\\.\\${inner}`, "win32"],
+  ["G9", "through this computer's administrative share", (inner) => loopbackShare(inner), "win32"],
+  ["G11", "as a space", () => " "],
+  ["G12", "with a trailing space", (inner) => `${inner} `],
+  ["G13", "with a trailing dot", (inner) => `${inner}.`],
+  ["G14", "with a . part", (inner) => `${path.dirname(inner)}${path.sep}.${path.sep}.git`],
+  [
+    "G15",
+    "with a .. part after a name",
+    (inner) => [path.dirname(path.dirname(inner)), "x", "..", "inner", ".git"].join(path.sep),
+  ],
+  ["G16", "as a relative path with a .. part after a name", () => "x/../inner/.git"],
+  ["G17", "with an empty part", (inner) => `${path.dirname(inner)}${path.sep}${path.sep}.git`],
+]
 
 export const rows: readonly Row[] = [
   {
@@ -386,10 +413,10 @@ export const rows: readonly Row[] = [
   // the row's own folder, so that the place git reads stays in the temporary folder: there sits `other`, a repository
   // nobody trusted, while the drive path that the text spells (`Q:/proj`, or `C:` and the text) names `inner`, a
   // repository inside the trusted folder. A reader that took the text for that drive path started git, which read
-  // `other`'s config, includes and all (class 3). Git also starts in the folder's real path, on another drive, where
-  // the text names another place again, so the spelling alone refuses the row: its control trusts `other` too, and no
-  // git starts, while git itself, started in the folder, takes `other`. A folder cannot be named `q:`, so a `/q:/`
-  // pointer leads nowhere for git, and its rows have no control; nor has D11, whose text git reads as `inner` itself.
+  // `other`'s config, includes and all (class 3). A rooted path with no drive is not a shape `GitPointer.place` takes,
+  // so the spelling alone refuses the row: its control trusts `other` too, and no git starts, while git itself, started
+  // in the folder, takes `other`. A folder cannot be named `q:`, so a `/q:/` pointer leads nowhere for git, and its rows
+  // have no control; nor has D11, whose text git reads as `inner` itself.
   ...(["/q", "/mnt/q", "/cygdrive/q", "/q:"] as const).flatMap((prefix, index): Row[] => [
     {
       id: `D${index + 1}`,
@@ -467,12 +494,14 @@ export const rows: readonly Row[] = [
       ),
   },
   {
-    // With the folder named by its real path, a rooted path with no drive names one place, as for git, on that drive.
+    // With the folder named by its real path, git reads a rooted path with no drive on that drive. It is still not a
+    // shape `GitPointer.place` takes, so its control, with `other` trusted too, is refused, while git takes `other`.
+    // Before round 5 that control listed the change: the round 5 review found such a pointer read on a junction's drive.
     id: "D12",
     name: "a .git file whose gitdir: is a path of the folder's own drive without its letter, into an untrusted folder",
     expected: "refused",
     platform: "win32",
-    control: true,
+    control: "spelling",
     build: (root) => pointing(root, (other) => `gitdir: ${path.join(other, ".git").slice(2).replaceAll("\\", "/")}\n`),
   },
   {
@@ -486,14 +515,7 @@ export const rows: readonly Row[] = [
     platform: "win32",
     control: "spelling",
     build: (root) =>
-      rooted(root, bare(root), async (work, text, other) => {
-        for (const folder of other === undefined ? [path.join(work, "inner")] : [path.join(work, "inner"), other]) {
-          const entry = path.join(folder, ".git", "worktrees", "w")
-          await common(entry, "../..\n", folder)
-          await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
-        }
-        await fs.writeFile(path.join(work, ".git"), `gitdir: ${text}/worktrees/w\n`)
-      }),
+      rooted(root, bare(root), (work, text, other) => listedEntry(work, `${text}/worktrees/w`, other)),
   },
   {
     // D9 with the `commondir` written as the real path of `inner`'s git directory without its drive, which a reader
@@ -576,6 +598,103 @@ export const rows: readonly Row[] = [
       const text = `${letter(proj)}..\\..\\${path.basename(top)}\\proj\\inner\\.git`
       await fs.writeFile(path.join(proj, ".git"), `gitdir: ${text}\n`)
       return made(root, sub, [proj], other)
+    },
+  },
+  // Rows G0a to G18 (the 10 Dec decision): one row per spelling of a `gitdir:` that `GitPointer.place` does not take,
+  // each naming `inner`, a repository inside the trusted folder, so that only the spelling refuses it: no git starts.
+  // G0a and G0b are the controls, the two shapes it takes, where git lists the change. Rows T8, T9, D1 to D14 and Q1 to
+  // Q3 cover the same spellings in a `commondir` and on a `subst` drive.
+  ...spellings.map(
+    ([id, name, text, platform]): Row => ({
+      id,
+      name: `a .git file whose gitdir: names a repository in the trusted folder ${name}`,
+      expected: id.startsWith("G0") ? "listed" : "refused",
+      platform,
+      build: (root) => spelled(root, text),
+    }),
+  ),
+  {
+    // A `..` after a link: the file system climbs from where the link leads, while a reader that resolved the text as
+    // written climbed from the link itself. `lnk` leads to `z/deep`, so on Linux git reads `z/inner`, which is `other`,
+    // and the text names `inner` in the trusted folder; Windows climbs as written, and `inner` is not there.
+    id: "G18",
+    name: "a .git file whose gitdir: climbs with .. after a link",
+    expected: "refused",
+    control: process.platform === "linux" ? "spelling" : undefined,
+    build: async (root) => {
+      const work = path.join(root, "work")
+      await fs.mkdir(path.join(root, "z", "deep"), { recursive: true })
+      const other = path.join(root, "z", "inner")
+      await repository(other)
+      await plant(root, other)
+      await fs.mkdir(work, { recursive: true })
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      await fs.symlink(real(path.join(root, "z", "deep")), path.join(work, "lnk"), linkType)
+      await fs.writeFile(path.join(work, ".git"), `gitdir: ${path.join(real(work), "lnk", "..", "inner", ".git")}\n`)
+      return made(root, work, [work], real(other))
+    },
+  },
+  {
+    // The folder is `j`, a link (a junction on Windows) to `deep/work`, and its `.git` holds `../inner/.git`. Git resolves
+    // a relative pointer against the real path of the folder it works in, so it reads `deep/inner`, which is `other`, a
+    // repository nobody trusted; against the folder as spelled the text names `inner`, a repository the person trusts.
+    // Orbit reads the text against the real path, as git does, and refuses. Its control trusts `other` too: git starts
+    // and leaves the mark that only `other`'s config makes, so the place judged is the place git read.
+    id: "J1",
+    name: "a folder reached through a link whose .git file's gitdir: climbs out of the link's target",
+    expected: "refused",
+    control: true,
+    build: async (root) => {
+      const work = path.join(root, "deep", "work")
+      await fs.mkdir(work, { recursive: true })
+      const other = path.join(root, "deep", "inner")
+      await repository(other)
+      await plant(root, other)
+      await repository(path.join(root, "inner"))
+      // Written after `other`'s commit, as `pair` writes it: git takes a file of the same size and modification time as
+      // the one its index recorded for unchanged once the index is newer.
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      await fs.writeFile(path.join(work, ".git"), "gitdir: ../inner/.git\n")
+      const spelled = path.join(root, "j")
+      await fs.symlink(real(work), spelled, linkType)
+      return { ...made(root, work, [work, path.join(root, "inner")], real(other)), directory: spelled }
+    },
+  },
+  // Rows X1 to X3, the round 5 review's case: the folder is `Z:\j`, on a `subst` drive whose root is the row's own
+  // folder, and `j` is a junction to `proj`, a folder the person trusts. Its `.git` file names `inner`'s linked worktree
+  // entry for it.
+  {
+    // The entry named by its real path without its drive. Git, started in `Z:\j`, reads it on `Z:`, where `other` has
+    // the same entry, and read `other`'s config before Orbit refused: the reader took the drive of the junction's real
+    // path. A rooted path is not a shape `GitPointer.place` takes, so no git starts, with `other` trusted too.
+    id: "X1",
+    name: "a folder on a subst drive reached through a junction whose gitdir: is an entry's real path without its drive",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) =>
+      rooted(root, bare(root), (work, text, other) => listedEntry(work, `${text}/worktrees/w`, other), false, true),
+  },
+  {
+    // The entry named by a relative path. The folder, as it was opened, is on another drive than its real path, so a
+    // relative pointer is refused (the 10 Dec decision): by flow, which starts git in `Z:\j`, by the Location's doors,
+    // and by `Project.resolve`, which starts git in the real path but judges the folder as it was opened, the stricter
+    // answer (class 3). No git starts.
+    id: "X2",
+    name: "a folder on a subst drive reached through a junction whose gitdir: is a relative path to its entry",
+    expected: "refused",
+    platform: "win32",
+    build: (root) => rooted(root, () => "", (work) => listedEntry(work, "inner/.git/worktrees/w"), false, true),
+  },
+  {
+    // X2's control for flow: the same folder named by its real path, where flow starts git and the text names one place.
+    id: "X3",
+    name: "the folder of X2 named by its real path",
+    expected: "listed",
+    platform: "win32",
+    build: async (root) => {
+      const built = await rooted(root, () => "", (work) => listedEntry(work, "inner/.git/worktrees/w"), false, true)
+      return { ...built, directory: real(path.join(root, "proj")) }
     },
   },
 ]
@@ -825,6 +944,31 @@ async function pointing(root: string, pointer: (other: string) => string, outsid
   return made(root, work, [work], outside ? other : undefined)
 }
 
+// `work`, the folder the person trusts, holding `inner`, a repository, and `x`, an empty folder; `work/.git` names
+// `inner`'s git directory with the text `text` gives from its real path.
+async function spelled(root: string, text: (inner: string) => string) {
+  const work = path.join(root, "work")
+  await repository(path.join(work, "inner"))
+  await fs.mkdir(path.join(work, "x"))
+  await Bun.write(path.join(work, "a.txt"), "two\n")
+  await fs.writeFile(path.join(work, ".git"), `gitdir: ${text(real(path.join(work, "inner", ".git")))}\n`)
+  return made(root, work, [work])
+}
+
+// The entry `w` that `git worktree add` makes in `work/inner` (and in `other`, when given) for `work`, whose `.git` file
+// names it with `pointer`.
+async function listedEntry(work: string, pointer: string, other?: string) {
+  for (const folder of other === undefined ? [path.join(work, "inner")] : [path.join(work, "inner"), other]) {
+    const entry = path.join(folder, ".git", "worktrees", "w")
+    await common(entry, "../..\n", folder)
+    await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
+  }
+  await fs.writeFile(path.join(work, ".git"), `gitdir: ${pointer}\n`)
+}
+
+// A folder link: a junction on Windows, which needs no privilege.
+const linkType = process.platform === "win32" ? "junction" : "dir"
+
 // `sub` below `repo`, a repository the person trusts, with `a.txt` saying "two"; `fill` makes `sub/.git`, and `other` is
 // the untrusted repository it may lead to. The server names `repo` the project of `sub`. The row's control trusts
 // `other` as well, when `control` is set.
@@ -853,6 +997,7 @@ async function rooted(
   prefix: (letter: string) => string,
   fill: (work: string, text: string, other?: string) => Promise<void>,
   below = false,
+  junction = false,
 ): Promise<Built> {
   const drive = await substituted(root)
   const spelled = prefix(drive.letter.toLowerCase())
@@ -870,9 +1015,11 @@ async function rooted(
   }
   const other = place === undefined ? undefined : real(place)
   await fill(work, `${spelled}/${parts.join("/")}/inner/.git`, other)
+  // With `junction`, the folder is reached through `j`, a junction to it at the drive's root.
+  if (junction) await fs.symlink(real(work), path.join(root, "j"), "junction")
   return {
     ...made(root, work, [below ? repo : work], other),
-    directory: `${drive.letter}:\\${parts.join("\\")}`,
+    directory: `${drive.letter}:\\${junction ? "j" : parts.join("\\")}`,
     project: below ? real(repo) : undefined,
     release: drive.release,
   }

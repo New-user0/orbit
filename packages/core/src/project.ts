@@ -710,6 +710,9 @@ const layer = Layer.effect(
                 folders: [holder, decision],
                 directory: holder,
                 top: holder,
+                // Git starts in the real path, but the Location was opened as `input`: a relative pointer is refused
+                // when `input` is on another drive than its real path, as the Location's own doors refuse it (class 3).
+                spelled: input,
                 used: git.repo.used(holder, holder),
               },
             )

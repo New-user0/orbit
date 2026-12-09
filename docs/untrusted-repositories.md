@@ -376,32 +376,36 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
     Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first git directory from the
     folder up to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which
-    follows a link to its real path, a `gitdir:` and a `commondir` as git resolves them where Orbit can tell (below), and
+    follows a link to its real path, a `gitdir:` and a `commondir` when they have a shape Orbit can read (below), and
     the target's own `commondir`;
     a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
     `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
     which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
-    or to nowhere). A pointer that is a rooted path with no drive (a Git Bash, WSL or Cygwin spelling such as
-    `/c/x`, `/mnt/c/x` or `/cygdrive/c/x`, a drive path behind a slash such as `/c:/x`, or `\x`) is resolved as git
-    resolves it, on the drive git works on, never as `C:/x`. Git starts both in the folder as it is spelled and in its real
-    path, so where the two are on different drives (a `subst` drive) such a pointer names two places, and it is refused:
-    before, `GitLayout` read the Git Bash, WSL and Cygwin spellings as drive paths, which named a trusted repository while
-    git read an untrusted one and its config, includes and all (class 3; rows D1 to D12 of the shared table through
-    `GET /api/vcs/status` and `orb flow run`, where a row has a control it trusts the repository git takes there too, with
-    git's own answer as the oracle. Mutations: reading the text through `FSUtil.windowsPath` again fails rows D1 to D10;
-    resolving it against the folder's real path alone fails D10; resolving it on the drive of the folder as it is spelled
-    fails D11 and the controls of D1 to D3, D5 to D7, D9 and D10. Flow's `Git.pointer` reads it the same way: dropping its
-    check fails D10 through `orb flow run`, and resolving on the spelled drive fails D11). A pointer written as a drive
-    with no separator after it (`C:..\other\.git`) is not resolved as git resolves it: git for Windows takes it for an
-    absolute path and Windows reads it against git's own working folder on that drive, not against the `.git` file's
-    folder or the git directory, so it is refused by its spelling. Before, `GitLayout` and flow resolved it against that
-    base, which named a repository inside the trusted folder while git read an untrusted one and its config, includes
-    and all (class 3, class 4; rows Q1 to Q3 of the shared table, a `commondir` in a `.git` directory, a linked worktree
-    entry's `commondir` and a `gitdir:` in the `.git` file of a folder's project, through `GET /api/vcs/status` and
-    `orb flow run`, each with a control that trusts the repository git takes too and git's own answer as the oracle.
-    Mutation: accepting the spelling in `GitPointer.place` fails all three and their controls). Core and flow read the
-    text of every `gitdir:` and `commondir` with that one function (`packages/util/src/git-pointer.ts`), which a source
-    guard in `git-pointer.test.ts` pins. Git looks at each folder's
+    or to nowhere). Core and flow read the text of every `gitdir:`, `commondir` and worktree entry `gitdir` with one
+    function, `GitPointer.place` (`packages/util/src/git-pointer.ts`), which takes a closed list of shapes and answers
+    "cannot tell" for every other, which the precheck refuses without starting git (class 3, class 4). It takes an
+    absolute path with a drive letter and a separator on Windows (a `/` path elsewhere), and a relative path that may
+    start with `..` parts, read against the real path of the folder that holds the file, as git reads it. Every part
+    after that must be a name git writes: not `.`, `..` or empty, not starting with a space or ending with a space or a
+    dot, and without `:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character. So a rooted path with no drive (`\x`, `/x`,
+    and the Git Bash, WSL and Cygwin spellings `/c/x`, `/mnt/c/x`, `/cygdrive/c/x`), a drive with no separator (`C:x`,
+    `C:..\x`), a share or device path, empty or white space text, and a `..` after a name (which the file system climbs
+    from where a link leads) are all refused, whichever folder they name. A relative path is refused too when the folder
+    git starts in, as it was opened, is on another drive than its real path (`GitPointer.crossed`: a `subst` drive or a
+    junction to another drive); `Project.resolve`, which starts git in the real path, judges the folder as it was opened
+    (`spelled`), the stricter answer. Copying git's resolution spelling by spelling missed one each round (a Git Bash
+    path, a drive with no separator, a rooted path read on a junction's drive), so the list is closed instead. Tests:
+    `packages/util/src/git-pointer.test.ts` (a row per spelling, and the source guard that core and flow call the one
+    function); "every surface reads its pointer with GitPointer.place" in `packages/core/test/git-layout.test.ts` (each
+    refused spelling at each of the five places a path is read); rows G0a to G18, J1, X1 to X3, D1 to D14 and Q1 to Q3
+    of the shared table through `GET /api/vcs/status` and `orb flow run`, where a row's control trusts the repository
+    git takes as well and git's own answer is the oracle (X1 is the round 5 review's folder: a junction on a `subst`
+    drive whose `gitdir:` is a real path without its drive, where git read an untrusted repository's config before
+    Orbit refused). Mutations: taking a rooted path with no drive fails G1, G2, D10, D14 and the controls of D10, D12
+    and D14; letting a part end with a space or a dot fails G14 to G16; dropping the refusal of a relative path on a
+    moved folder fails X2 through both entry points; reading a relative pointer against the folder as spelled fails J1;
+    reading a linked worktree entry's pointers against the path the `gitdir:` spells, not its real path, fails "a
+    pointer that names the entry through a link" in `git-layout.test.ts`. Git looks at each folder's
     `.git` and then at the folder itself as a bare repository, and goes up only when it takes neither, so the walk stops
     at a `.git` in any form (a link that leads nowhere or to a share, a `.git` file it cannot parse) and at a `.git` directory or a folder that git may take for a git directory, and judges
     what is there; it goes on only past a shape that git passes over for sure (no `HEAD`, a `HEAD` file that names no

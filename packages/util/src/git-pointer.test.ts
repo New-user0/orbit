@@ -3,51 +3,103 @@ import path from "path"
 import { GitPointer } from "./git-pointer.js"
 
 // sweep-m6-b-git-trust (class 3, class 4): the text of a `gitdir:` line or a `commondir` file is read by one function,
-// which core's `GitLayout` and flow's `Git.pointer` both call, so that the place Orbit judges before git starts is the
-// place flow judges. Rows Q1 to Q3 of the shared table (`packages/flow/test/fixture/git-pointers.ts`) drive the
-// drive-relative spelling through `GET /api/vcs/status` and `orb flow run`; this pins the reading itself on every platform.
-// Mutation: drop `DRIVE_RELATIVE` from `place`; the drive-relative rows then answer a place against the base.
+// which core's `GitLayout` and flow's `Git.pointer` both call. It takes a closed list of shapes and answers none ("cannot
+// tell") for every other, which the precheck refuses without starting git (the 9 and 10 Dec decisions). The rows of the
+// shared table (`packages/flow/test/fixture/git-pointers.ts`) drive these spellings through `GET /api/vcs/status` and
+// `orb flow run`; this pins the reading itself, one row per spelling, on every platform.
+//
+// Mutations, each failing the rows named: accept a rooted path with no drive (`ROOT` as `/^([A-Za-z]:)?[\\/]/`) fails
+// the Windows rooted rows; drop the `crossed` check fails the relative rows read on a moved folder; let a part start or
+// end with a space or end with a dot fails the white space, trailing and dot rows; let a part be empty fails the empty
+// text and the empty part rows; accept a share (two separators) fails the share rows.
 
+const windows = process.platform === "win32"
 const base = path.resolve("repo", "work", ".git")
-const drive = path.parse(base).root
+const drive = windows ? path.parse(base).root.slice(0, 2) : ""
 
-describe("GitPointer.place", () => {
-  test.each(["C:..\\other\\.git", "c:other/.git", "C:", "Q:rel"])(
-    "refuses %j, a drive with no separator after it, which git reads against its own working folder",
-    (text) => {
-      expect(GitPointer.place(base, text, drive)).toBeUndefined()
-    },
-  )
+// The text and whether it is taken, on Windows and elsewhere.
+const rows: readonly (readonly [string, string, { readonly win32: boolean; readonly posix: boolean }])[] = [
+  ["absolute, drive and backslash", `${drive}\\x\\.git`, { win32: true, posix: false }],
+  ["absolute, drive and slash", `${drive}/x/.git`, { win32: true, posix: false }],
+  ["absolute, slash (a POSIX path)", "/x/.git", { win32: false, posix: true }],
+  ["relative", "inner/.git", { win32: true, posix: true }],
+  ["relative with backslashes", "inner\\.git", { win32: true, posix: false }],
+  ["relative, climbing first (a submodule's pointer)", "../.git/modules/s", { win32: true, posix: true }],
+  ["relative, climbing only (a worktree entry's commondir)", "../..", { win32: true, posix: true }],
+  ["a name with a space inside", "my work/.git", { win32: true, posix: true }],
+  ["rooted, no drive, backslash", "\\x\\.git", { win32: false, posix: false }],
+  ["a Git Bash path", "/c/x/.git", { win32: false, posix: true }],
+  ["a Cygwin path", "/cygdrive/c/x/.git", { win32: false, posix: true }],
+  ["a WSL path", "/mnt/c/x/.git", { win32: false, posix: true }],
+  ["a drive with no separator", "C:x\\.git", { win32: false, posix: false }],
+  ["a drive with no separator, climbing", "C:..\\x\\.git", { win32: false, posix: false }],
+  ["a drive alone", "C:", { win32: false, posix: false }],
+  ["a drive root alone", "C:\\", { win32: false, posix: false }],
+  ["a slash and a drive", "/C:/x/.git", { win32: false, posix: false }],
+  ["a \\\\?\\ path", "\\\\?\\C:\\x\\.git", { win32: false, posix: false }],
+  ["a \\\\.\\ path", "\\\\.\\C:\\x\\.git", { win32: false, posix: false }],
+  ["a \\??\\ path", "\\??\\C:\\x\\.git", { win32: false, posix: false }],
+  ["a UNC share", "\\\\127.0.0.1\\x$\\repo", { win32: false, posix: false }],
+  ["a share with slashes", "//127.0.0.1/x/repo", { win32: false, posix: false }],
+  ["empty text", "", { win32: false, posix: false }],
+  ["a space", " ", { win32: false, posix: false }],
+  ["a tab", "\t", { win32: false, posix: false }],
+  ["a leading space", " inner/.git", { win32: false, posix: false }],
+  ["a trailing space", "inner/.git ", { win32: false, posix: false }],
+  ["a trailing dot", "inner/.git.", { win32: false, posix: false }],
+  ["a part that ends with a space", "inner /.git", { win32: false, posix: false }],
+  ["a . part", "./inner/.git", { win32: false, posix: false }],
+  ["a . part inside", "inner/./.git", { win32: false, posix: false }],
+  ["a .. part after a name", "x/../inner/.git", { win32: false, posix: false }],
+  [
+    "an absolute path with a .. part",
+    `${windows ? `${drive}\\` : "/"}w/x/../inner/.git`,
+    { win32: false, posix: false },
+  ],
+  ["an empty part", "inner//.git", { win32: false, posix: false }],
+  ["a trailing separator", "inner/.git/", { win32: false, posix: false }],
+  ["a stream name", "inner/.git:x", { win32: false, posix: false }],
+  ["a wildcard", "inner/*.git", { win32: false, posix: false }],
+  ["a NUL", "inner/.git\u0000x", { win32: false, posix: false }],
+  ["a line break", "inner/.git\nx", { win32: false, posix: false }],
+]
 
-  test.each(["\\\\127.0.0.1\\x$\\repo", "//127.0.0.1/x/repo"])("refuses %j, a share, unopened", (text) => {
-    expect(GitPointer.place(base, text, drive)).toBeUndefined()
+describe("GitPointer.place takes a closed list of shapes", () => {
+  for (const [name, text, taken] of rows) {
+    const expected = windows ? taken.win32 : taken.posix
+    test(`${name} (${JSON.stringify(text)}): ${expected ? "the place against the base" : "none"}`, () => {
+      expect(GitPointer.place(base, text, false)).toBe(expected ? path.resolve(base, text) : undefined)
+    })
+  }
+
+  test("no text: none", () => {
+    expect(GitPointer.place(base, undefined, false)).toBeUndefined()
   })
 
-  test("refuses no text", () => {
-    expect(GitPointer.place(base, undefined, drive)).toBeUndefined()
-  })
-
-  test("resolves a relative path against its base", () => {
-    expect(GitPointer.place(base, "../other/.git", drive)).toBe(path.resolve(base, "..", "other", ".git"))
-    expect(GitPointer.place(base, "gd", drive)).toBe(path.join(base, "gd"))
-  })
-
-  test("takes an absolute path as written", () => {
-    const absolute = path.resolve("elsewhere", ".git")
-    expect(GitPointer.place(base, absolute, drive)).toBe(absolute)
-    expect(GitPointer.place(base, absolute.replaceAll("\\", "/"), drive)).toBe(absolute)
-  })
-
-  // A rooted path with no drive names the place on `drive`, and none where that is not where it names against the base.
-  test.skipIf(process.platform !== "win32")("refuses a rooted path with no drive that names another place", () => {
-    const other = drive.toUpperCase().startsWith("Z") ? "Y:\\" : "Z:\\"
-    expect(GitPointer.place(base, "\\x\\.git", drive)).toBe(path.resolve(drive, "x", ".git"))
-    expect(GitPointer.place(base, "\\x\\.git", other)).toBeUndefined()
+  // A relative pointer read for a folder that git starts in on another drive than its real path is none; an absolute one
+  // still names its place.
+  test("a relative pointer read on a moved folder: none; an absolute one: its place", () => {
+    for (const text of ["inner/.git", "../..", "../.git/modules/s"])
+      expect(GitPointer.place(base, text, true)).toBeUndefined()
+    const absolute = windows ? `${drive}\\x\\.git` : "/x/.git"
+    expect(GitPointer.place(base, absolute, true)).toBe(path.resolve(absolute))
   })
 })
 
-// The 9 Dec decision (after review round 4): one function, used by both core and flow. Mutation: give either reader a
-// resolver of its own (`path.resolve(base, named)` in core's `place` or flow's `follow`); this test then fails.
+describe("GitPointer.crossed", () => {
+  test.skipIf(!windows)("a folder on another drive than its real path is crossed, in either letter case", () => {
+    const other = drive.toUpperCase() === "Z:" ? "Y:" : "Z:"
+    expect(GitPointer.crossed(`${other}\\proj`, `${drive}\\root\\proj`)).toBe(true)
+    expect(GitPointer.crossed(`${drive.toLowerCase()}\\proj`, `${drive.toUpperCase()}\\root\\proj`)).toBe(false)
+  })
+
+  test("a folder on the drive of its real path is not crossed", () => {
+    expect(GitPointer.crossed(path.resolve("j"), path.resolve("deep", "work"))).toBe(false)
+  })
+})
+
+// The 9 and 10 Dec decisions: one function, used by both core and flow. Mutation: give either reader a resolver of its
+// own (`path.resolve(base, named)` in core's `place` or flow's `follow`); this test then fails.
 describe("core and flow read a pointer with the one function", () => {
   const sources = {
     core: path.join(import.meta.dir, "..", "..", "core", "src", "git", "layout.ts"),
@@ -57,7 +109,8 @@ describe("core and flow read a pointer with the one function", () => {
     test(`${name} imports GitPointer and resolves no pointer text itself`, async () => {
       const text = await Bun.file(file).text()
       expect(text).toContain('import { GitPointer } from "@orbit/util/git-pointer"')
-      expect(text).toContain("GitPointer.place(base, named, drive)")
+      expect(text).toContain("GitPointer.place(base, named, moved)")
+      expect(text).toContain("GitPointer.crossed(")
       expect(text).not.toMatch(/path\.(resolve|join)\(base, named\)/)
       expect(text).not.toMatch(/path\.isAbsolute\(named\)/)
     })
