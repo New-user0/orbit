@@ -2705,7 +2705,8 @@ all now. A relative `-f` name is read from the start folder too.
 When you run Orbit from its source, the `dev` script (and `dev:live`, which runs it) names the folder Bun runs it from,
 the repository root, as `ORBIT_DEV_DIRECTORY`, and the source run moves there before anything else. The `dev` script
 needs only Bun, so `bun run dev` works from PowerShell and cmd as well as from a POSIX shell. A built `orb` ignores that
-variable.
+variable. The private server and the background service that a source run starts in that folder read neither its
+`bunfig.toml` nor its `.env` files.
 
 **Affects:** programs and scripts that start `orb` with a working folder different from the `PWD` they pass, and
 people who run Orbit from its source.

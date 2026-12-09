@@ -1907,6 +1907,14 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- What a source run's own private server and background service read from the folder they start in, which is the
+  folder the run works in: `selfCommand()` in `packages/cli/src/util/process.ts` starts both with the repository's
+  `bunfig.toml` (`--config`), `--no-env-file` and this checkout's JSX preload by its path, so that folder's
+  `bunfig.toml`, its preload and its `.env` files (`.env`, `.env.local`, `.env.<NODE_ENV>` and `.env.<NODE_ENV>.local`)
+  are never read (class 10). Proof: `packages/cli/test/start-folder-in-process.test.ts` ("the command a source run
+  starts itself with reads nothing from the folder it starts in", each file under the `NODE_ENV` Bun reads it under,
+  for both commands, each with a control that drops the closing word) and `packages/cli/test/start-folder.test.ts` ("a
+  .env of the folder that sets ORBIT_TRUST_PROJECT=1 is not read").
 - Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
   `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
   `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
@@ -3509,6 +3517,8 @@ kind in turn.
 - `autoload` in `packages/cli/script/autoload.ts` is spread into the compile options by `packages/cli/script/build.ts`.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
+- A source run starts its own server and background service through `selfCommand()`, in the folder it works in. Keep
+  its `--config`, `--no-env-file` and `--preload` by path, and start any new process of the source through it.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
   four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
   debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a

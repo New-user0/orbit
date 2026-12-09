@@ -2,13 +2,17 @@
 // source run starts its own server with. start-folder.test.ts and argv.test.ts pin each through the real `orb` child;
 // these rows run the same code in this process, where the test run records which of its lines ran. Each file runs in a
 // module registry of its own (`--isolate`), so the entry is loaded here once.
+import { NodeFileSystem } from "@effect/platform-node"
+import { Global } from "@orbit/util/global"
 import { afterAll, describe, expect, spyOn, test } from "bun:test"
+import { Effect } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { runMini } from "../src/mini"
 import { runV1Bridge } from "../src/run/v1"
+import { ServiceConfig } from "../src/services/service-config"
 import { selfCommand } from "../src/util/process"
 import { entry, sourceEnv } from "./fixture/source-run"
 
@@ -150,4 +154,86 @@ describe("the command a source run starts its own server with", () => {
     expect(stdout).toMatch(/^orb v\S+/)
     expect(await Bun.file(marker).exists()).toBe(false)
   }, 60_000)
+})
+
+// Class 10. Bun reads a bunfig.toml and the .env files from the folder a process starts in, before any of Orbit's code
+// runs, and a source run starts its private server and its background service in the folder it works in, which can be a
+// clone not trusted yet. A `.env` there could set ORBIT_TRUST_PROJECT, ORBIT_CONFIG_CONTENT or a proxy for the server.
+// Each row starts a door's command, with a probe in place of the CLI entry, in a folder that holds one of those files;
+// the file sets ORBIT_START_FOLDER_MARKER, and the probe prints what it got. The control drops the word of the command
+// that keeps the file out, so the file is one Bun reads under that NODE_ENV and the row cannot pass on a file Bun skips.
+describe("the command a source run starts itself with reads nothing from the folder it starts in", () => {
+  const probe = path.join(home, "probe.ts")
+  const doors = [
+    ["the private server", async () => [...selfCommand(), "serve"]],
+    [
+      "the background service",
+      async () =>
+        Effect.runPromise(
+          ServiceConfig.options().pipe(
+            Effect.map((options) => options.command),
+            Effect.provide(
+              Global.layerWith({ config: path.join(home, "service-config"), state: path.join(home, "service-state") }),
+            ),
+            Effect.provide(NodeFileSystem.layer),
+          ),
+        ),
+    ],
+  ] as const
+  const config = (word: string) => word.startsWith("--config=")
+  const envFile = (word: string) => word === "--no-env-file"
+  // The file, the NODE_ENV Bun reads it under, and the word of the command that keeps it out.
+  const inputs = [
+    ["bunfig.toml", undefined, config],
+    [".env", undefined, envFile],
+    [".env.local", undefined, envFile],
+    [".env.development", undefined, envFile],
+    [".env.development.local", undefined, envFile],
+    [".env", "production", envFile],
+    [".env.production", "production", envFile],
+    [".env.production.local", "production", envFile],
+    [".env", "test", envFile],
+    [".env.test", "test", envFile],
+    [".env.test.local", "test", envFile],
+  ] as const
+
+  test.each(
+    doors.flatMap(([door, command]) =>
+      inputs.map(([file, nodeEnv, closes]) => [door, file, nodeEnv ?? "unset", command, nodeEnv, closes] as const),
+    ),
+  )(
+    "%s, a %s with NODE_ENV %s",
+    async (_door, file, _label, command, nodeEnv, closes) => {
+      await Bun.write(probe, `console.log(JSON.stringify(process.env.ORBIT_START_FOLDER_MARKER ?? null))\n`)
+      const folder = await fs.mkdtemp(path.join(home, "start-"))
+      if (file === "bunfig.toml") {
+        await Bun.write(path.join(folder, "bunfig.toml"), `preload = ["./mark.ts"]\n`)
+        await Bun.write(path.join(folder, "mark.ts"), `process.env.ORBIT_START_FOLDER_MARKER = "bunfig.toml"\n`)
+      } else await Bun.write(path.join(folder, file), `ORBIT_START_FOLDER_MARKER=${file}\n`)
+      const words = await command()
+      // The door's own Bun words, up to the entry, which is the test runner's in this process.
+      const bun = words.slice(0, words.indexOf(selfCommand().at(-1)!))
+      const marker = async (run: string[]) => {
+        const child = Bun.spawn([...run, probe], {
+          cwd: folder,
+          env: sourceEnv(home, { NODE_ENV: nodeEnv, ORBIT_START_FOLDER_MARKER: undefined }),
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])
+        expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" })
+        return JSON.parse(stdout)
+      }
+      expect({ row: await marker(bun), control: await marker(bun.filter((word) => !closes(word))) }).toEqual({
+        row: null,
+        control: file,
+      })
+    },
+    60_000,
+  )
 })

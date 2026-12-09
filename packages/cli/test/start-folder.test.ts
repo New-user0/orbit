@@ -295,6 +295,39 @@ describe("the dev folder variable is honoured only in a source run", () => {
     })
   }, 300_000)
 
+  // Class 10, through the door: the private server of a source run works in the dev folder, and Bun reads a `.env` from
+  // the folder a process starts in. A clone's `.env` that says ORBIT_TRUST_PROJECT=1 must not trust the clone. The
+  // control has the variable in the run's own environment, so the clone is trusted and the model is asked. Every `.env`
+  // spelling and the background service are rows of start-folder-in-process.test.ts.
+  test.each([
+    ["a .env of the folder that sets ORBIT_TRUST_PROJECT=1 is not read", "ORBIT_TRUST_PROJECT=1\n", undefined, false],
+    ["control: ORBIT_TRUST_PROJECT=1 in the run's own environment", undefined, "1", true],
+  ] as const)(
+    "%s",
+    async (label, dotenv, trust, asked) => {
+      const clone = await fs.mkdtemp(path.join(home, "work", "clone-"))
+      if (dotenv) await Bun.write(path.join(clone, ".env"), dotenv)
+      const cli = path.join(import.meta.dir, "..")
+      const before = { a: atA.requests.length, b: atB.requests.length, user: user.requests.length }
+      const result = await startSlot(() =>
+        ended(
+          spawnIn(cli, home, ["-p", "--standalone", "--model", model, "say ok"], {
+            env: { ORBIT_DEV_DIRECTORY: clone, ORBIT_TRUST_PROJECT: trust, PWD: cli },
+          }),
+          label,
+          240_000,
+        ),
+      )
+      expect({
+        code: result.code,
+        refused: result.stderr.includes("is not trusted"),
+        asked: user.requests.length > before.user,
+        others: atA.requests.length - before.a + atB.requests.length - before.b,
+      }).toEqual({ code: asked ? 0 : 1, refused: !asked, asked, others: 0 })
+    },
+    300_000,
+  )
+
   test("a run with the build's constants defined ignores ORBIT_DEV_DIRECTORY", async () => {
     // The constants script/build.ts defines for a released binary.
     const defines = [

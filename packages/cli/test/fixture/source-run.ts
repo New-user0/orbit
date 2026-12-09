@@ -8,7 +8,8 @@ export const entry = path.join(pkg, "src", "index.ts")
  * A source run of `orb` needs the preload that packages/cli/bunfig.toml names (Solid's JSX transform), and Bun reads
  * bunfig.toml only from the folder a process starts in. A compiled binary needs none, so a test that starts `orb` in a
  * folder of its own (as a person starts the released binary there) gives that folder a bunfig.toml that names the same
- * preload by its absolute path. The private server that `--standalone` starts in that folder reads it too.
+ * preload by its absolute path. Only the `orb` process the test starts there reads it: the private server and the
+ * background service that `orb` starts use the repository's config and this checkout's preload, and read no `.env`.
  */
 export async function startable(folder: string) {
   const preload = Bun.resolveSync("@opentui/solid/preload", pkg).replaceAll("\\", "/")
