@@ -185,8 +185,9 @@ function parse(source: string): Node | undefined {
       return { kind: "start" }
     }
     if (char === "(") {
-      if (!source.startsWith("(?:", at)) return undefined
-      at += 3
+      // The library writes `(?:` for its own groups, and a bare `(` for one after an escaped backslash (`\\(x\\)` is the
+      // name `\` and the group `x\`); both group alike. Any other `(?` leaves a `?` that no atom reads.
+      at += source.startsWith("(?:", at) ? 3 : 1
       const inner = alternation()
       if (inner === undefined || source[at] !== ")") return undefined
       at++
