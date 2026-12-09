@@ -1,8 +1,11 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
 import type { LLMRequest } from "@orbit/ai"
 import { Permission } from "@orbit/core/permission"
+import { AbsolutePath } from "@orbit/core/schema"
+import { repository } from "./fixture/git"
 import { testEffect } from "./lib/effect"
 import {
   DIRECTORIES_EVENT,
@@ -75,6 +78,54 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       // The oracle, on the same restarted server: a folder that is not in the list is asked about.
       yield* f.push(read("outside", path.join(f.outside, "a.txt")), done("outside-done"))
       expect(askedFolders(yield* f.run("Read the other a.txt"))).toEqual([slashed(path.join(f.outside, "*"))])
+    }),
+  )
+
+  // §2a B6 and C4, §2.6, D10 of §7 (class 3). A move leaves the session's own list as it was, reads the config list
+  // again from the destination's config (an entry there is relative to the destination), and keeps nothing of the folder
+  // it left. The oracle, before the move: a read in the folder the destination's config names is asked about.
+  // Mutations: clear the session list on `session.moved` (the read in it asks); keep reading the config of the folder
+  // left (the destination's entry asks); add the folder left as a working directory (its read is not asked about).
+  it.live("a move keeps session directories, reads config ones at the destination and drops the folder left", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const destination = path.join(f.root, "destination")
+      const extra = path.join(f.root, "extra")
+      yield* repository(destination)
+      yield* Effect.promise(async () => {
+        await fs.mkdir(extra)
+        await fs.writeFile(path.join(extra, "a.txt"), "a.txt in extra")
+        await fs.writeFile(path.join(f.repo, "left.txt"), "left behind")
+        await fs.writeFile(
+          path.join(destination, "orbit.json"),
+          JSON.stringify({ additional_directories: [path.join("..", "extra")] }),
+        )
+      })
+      yield* f.push(read("before", path.join(extra, "a.txt")), done("before-done"))
+      expect(askedFolders(yield* f.run("Read extra a.txt"))).toEqual([slashed(path.join(extra, "*"))])
+
+      yield* f.set(f.sessionID, [f.working])
+      yield* f.sessions().move({ sessionID: f.sessionID, directory: AbsolutePath.make(destination) })
+      // An idle session takes the move at once, at its next boundary.
+      yield* f
+        .sessions()
+        .get(f.sessionID)
+        .pipe(
+          Effect.repeat({
+            until: (info) => String(info.location.directory) === destination,
+            schedule: Schedule.spaced("20 millis"),
+          }),
+          Effect.timeout("20 seconds"),
+        )
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([f.working])
+
+      yield* f.push(
+        read("working", path.join(f.working, "a.txt")),
+        read("extra", path.join(extra, "a.txt")),
+        read("left", path.join(f.repo, "left.txt")),
+        done("after-done"),
+      )
+      expect(askedFolders(yield* f.run("Read the three files"))).toEqual([slashed(path.join(f.repo, "*"))])
     }),
   )
 
