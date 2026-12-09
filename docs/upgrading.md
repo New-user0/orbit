@@ -5072,10 +5072,11 @@ that the provider blocked ends as its run ends it, failed with "Provider blocked
 `content-filter` finish, and counts as a step too, whatever followed the block. Every other response ends with an error and is not a step: one cut off mid-stream, and
 one whose stream had ended but failed, reported a provider error or gave no finish that the run goes on from, which
 its run would have failed or continued. A response stored by an earlier version
-while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the process stopped in fails, and records an estimate of its request, the stored history it covered,
-priced at the model it ran on (at the fixed tier when that no longer resolves), which the turn's cost and token limits
-count: the turn's fallback for one that joined a switched turn, and otherwise the session's model as it stood when the
-compaction started, so a model you switch to after it started does not price it. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
+while its tools ran ends with an error too, since it never recorded how its stream ended. A compaction that the
+process stopped in fails, and records an estimate of its request, the stored history it covered, which the turn's cost
+and token limits count. The session records the model a compaction runs on when it starts, and the estimate is priced
+at that model (at the fixed tier when that no longer resolves), so a model you switch to after it started does not
+price it. A foreground subagent that was running when the process stopped is ended the same way by its parent's next run,
 its responses and its compaction, and so is every subagent below it, so the parent's turn counts what they sent; a
 background subagent that restart recovery resumes ends its own. A subagent is ended from its stored history, without
 loading its folder, so one that moved to another folder does not stop its parent's run. A response or compaction that
@@ -5252,8 +5253,8 @@ to the overloaded model in the middle of its work, and a running child is not mo
 continuing call names a `model`: a running child keeps its model, and only a call that continues it once it is idle
 switches it (`tool-subagent.test.ts`, "keeps the agent and model of a running child the call names others for (...)").
 A call that continues a running child must name the agent the child runs as. One that names another agent is refused
-with an error naming both agents (`permission.rejected`), and nothing is asked, queued or switched; before, the prompt
-reached the child on its own agent while the call's checks had looked at the agent it named. So a Plan-mode session
+with an error naming both agents (`permission.rejected`), and nothing is asked, queued or switched; before, the call
+moved the running child to the agent it named, and to that agent's model, in the middle of its work. So a Plan-mode session
 cannot hand a running `general` child new work by naming `explore`, and a `deny` rule on the `Agent` permission for a
 child's agent blocks every continuation of that child while it runs, whatever agent the call names
 (`tool-subagent.test.ts`, "admits a continued child by the agent that runs it (...)"). A child that moves to an agent with no model of its own keeps the model
@@ -5270,14 +5271,20 @@ session's model, as the next turn will. A turn that a restart interrupted after 
 subagents and compacts on the fallback as well (`session-runner.test.ts`, "a child started in a switched turn inherits
 the fallback (...)", "compaction in a switched turn uses the fallback (...)", "a switched turn cut off by a restart
 continues on the fallback, and a child it starts inherits it (...)" and "a switched turn cut off by a restart compacts
-on the fallback at its first boundary (...)"). A compaction that a restart cut off in a switched turn is priced at the
-model it ran on by the same rule: the fallback for one that joined the turn, and the session's model for a queued one
-delivered after the turn's last response, which the session now records when it starts the compaction
-(`session-runner.test.ts`, "a compaction cut off by a restart is priced at the model the turn ran it on (...)", "a
-manual compaction a restart cut off in a switched turn is priced at the model it ran on (...)" and "a compaction a
-restart cut off is priced at the Session's model when it started (...)"). A compaction stored by an earlier version
-carries no such record and is priced at a switched turn's fallback while that resolves, as an automatic one is ("...
-(switched)").
+on the fallback at its first boundary (...)"). The session records the model a compaction runs on when it starts it,
+and a compaction that a restart cut off is priced at that model: the fallback for an automatic one or one you asked for
+that joined the switched turn, and the session's model for a queued one delivered after the turn's last response. A
+model you switch to after the compaction started does not change its price, and a recorded model that no longer
+resolves prices it at the fixed tier (`session-runner.test.ts`, "a compaction a restart cut off in a switched turn is
+priced at the model it ran on (...)", including the "then a person's switch" rows, and "a compaction a restart cut off
+with a recorded model that no longer resolves is priced at the fixed tier, control";
+`session-native-compaction.test.ts`, "an automatic provider compaction records the model it runs on when it starts").
+A compaction stored by an earlier version carries no such record: it is priced as before, at a switched turn's
+fallback while the turn still names it and otherwise at the session's model as it stood when the compaction started,
+and the server logs one warning naming the session and the compaction (`session-runner.test.ts`, "a compaction a
+restart cut off with no recorded model is priced as before, with a log line", "a compaction cut off by a restart is
+priced at the model the turn ran it on (...)" and "a compaction a restart cut off is priced at the Session's model
+when it started (...)").
 
 **Affects:** anyone with `fallback_model` or `turn.fallbackModel` set whose turns start or continue subagents or
 compact, and anyone with `fallback_model` in config whose subagents get overloaded.
