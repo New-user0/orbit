@@ -67,7 +67,7 @@ export async function spawnOrb(home: string, own: { model: string }, args: strin
       cwd: path.join(import.meta.dir, "..", ".."),
       env: isolatedEnv(home, {
         USERPROFILE: home,
-        PWD: workspace,
+        ORBIT_DEV_DIRECTORY: workspace,
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
         ...env,

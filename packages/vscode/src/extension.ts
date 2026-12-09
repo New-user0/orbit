@@ -149,7 +149,7 @@ export function activate(context: vscode.ExtensionContext) {
           name: "Orbit",
           shellPath: program,
           cwd: folder,
-          // orb takes the working directory from PWD, which VS Code's own environment would otherwise supply.
+          // An older orb took its working directory from PWD, which VS Code's own environment would otherwise supply.
           env: { PWD: folder },
           location: vscode.TerminalLocation.Editor,
         })

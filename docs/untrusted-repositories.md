@@ -1518,6 +1518,24 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/core/test/session-prompt.test.ts` ("refuses ... when the prompt is admitted"),
   `packages/core/test/session-runner.test.ts` ("structured output"), `packages/cli/test/print.test.ts`
   ("--json-schema") and `packages/cli/test/run/noninteractive.test.ts` ("structured output").
+- Files named on the command line: `-f`, the `files` of a stream-json `user` line and a `--json-schema` file are read by
+  one reader, `readInputFile` (`packages/cli/src/util/input-file.ts`). It resolves the name against the folder the run
+  works in, which is the process's own folder and never the one `PWD` names (class 3); refuses a share or device
+  spelling (`\\host\…`, `\\?\…`, `\\.\…`, a Windows named pipe) before it touches the disk, and on Windows a local path
+  that a link on the way leads to a share or a device, or through a chain of links not followed to its end, found with
+  `LinkShare.ofSync` by reading the links alone, as `--settings` does (class 4, class 6: `--json-schema` is read before
+  the trust answer, so a clone's `schema.json` that links to `\\host\…` would otherwise send the person's NTLM hash to
+  a host the clone chose, and one that links to `\\.\pipe\…` would connect to that pipe); opens the file read-only and,
+  where the platform has it, non-blocking, so a FIFO cannot stall the run; and reads only a regular file under the
+  input's limit (10 MiB for an attachment, 1 MiB for a schema), from the handle it checked. Each refusal names the input
+  and the reason, never the file's contents, and a failed open is named by its error code alone; a bad file of a
+  stream-json line costs only that line (class 7). `-f` and stream-json files are opened only after the trust answer,
+  so an untrusted clone whose file links to one outside sends nothing; in a trusted folder a link to a local file is
+  followed, as the person named it. Proof: `packages/cli/test/input-file.test.ts` ("CLI file inputs refuse anything but
+  a regular file without blocking", whose FIFO and link-loop rows run on POSIX and whose rows for a file link to a named
+  pipe or to an admin share run on Windows with file links, and "an untrusted clone's linked inputs reach no provider",
+  which needs file links, with its untrusted `--json-schema` rows for a link to a pipe and to a share on Windows) and
+  `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file
@@ -1889,6 +1907,14 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- What a source run's own private server and background service read from the folder they start in, which is the
+  folder the run works in: `selfCommand()` in `packages/cli/src/util/process.ts` starts both with the repository's
+  `bunfig.toml` (`--config`), `--no-env-file` and this checkout's JSX preload by its path, so that folder's
+  `bunfig.toml`, its preload and its `.env` files (`.env`, `.env.local`, `.env.<NODE_ENV>` and `.env.<NODE_ENV>.local`)
+  are never read (class 10). Proof: `packages/cli/test/start-folder-in-process.test.ts` ("the command a source run
+  starts itself with reads nothing from the folder it starts in", each file under the `NODE_ENV` Bun reads it under,
+  for both commands, each with a control that drops the closing word) and `packages/cli/test/start-folder.test.ts` ("a
+  .env of the folder that sets ORBIT_TRUST_PROJECT=1 is not read").
 - Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
   `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
   `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
@@ -3491,6 +3517,8 @@ kind in turn.
 - `autoload` in `packages/cli/script/autoload.ts` is spread into the compile options by `packages/cli/script/build.ts`.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
+- A source run starts its own server and background service through `selfCommand()`, in the folder it works in. Keep
+  its `--config`, `--no-env-file` and `--preload` by path, and start any new process of the source through it.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
   four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
   debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a

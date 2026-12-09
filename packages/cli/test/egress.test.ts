@@ -108,7 +108,7 @@ test("a stream-json input run cannot search the web without consent, and does no
         "stream-json",
         "Search the web",
       ],
-      { PWD: workspace, ORBIT_TRUST_PROJECT: "1" },
+      { ORBIT_DEV_DIRECTORY: workspace, ORBIT_TRUST_PROJECT: "1" },
       "pipe",
     )
     // The controller stays connected until the run has its result, so an ask that was offered to it would wait for it.
@@ -202,7 +202,7 @@ test(
   idle + 60_000,
 )
 
-// A git repository of its own, with the given project config; the run's folder comes from PWD.
+// A git repository of its own, with the given project config, which the source run works in (ORBIT_DEV_DIRECTORY).
 async function fresh(name: string, project?: object) {
   const directory = path.join(root, "work", name)
   await fs.mkdir(directory, { recursive: true })
@@ -218,7 +218,7 @@ async function run(directory: string, flags: string[], env: Record<string, strin
   try {
     return await startSlot(async () => {
       const child = spawn(["run", "--standalone", "--model", "test/test-model", ...flags, "Search the web"], {
-        PWD: directory,
+        ORBIT_DEV_DIRECTORY: directory,
         ORBIT_TRUST_PROJECT: undefined,
         ...env,
       })

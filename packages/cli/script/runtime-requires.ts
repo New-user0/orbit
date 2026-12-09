@@ -97,6 +97,10 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     "import.meta.resolve(specifier)",
   ]),
   ...held(
+    "selfCommand finds the JSX preload of this checkout only in a run of the source (ORBIT_SOURCE), from the folder of its own file, so the server it starts in the working folder takes neither that folder's bunfig.toml preload nor a package by name from it (and, with --no-env-file, none of its .env files); a compiled binary, which the build gives ORBIT_VERSION, returns its own path before it",
+    ["packages/cli/src/util/process.ts", 'Bun.resolveSync("@opentui/solid/preload", import.meta.dir)'],
+  ),
+  ...held(
     "build-plugins.ts replaces this module with a require of the @parcel/watcher package of the target, which the bundle holds",
     [
       "packages/core/src/filesystem/watcher-binding.ts",

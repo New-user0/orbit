@@ -39,7 +39,7 @@ export async function orb(args: string[], input?: string, home = root, extraEnv:
     cwd: path.join(import.meta.dir, "..", ".."),
     env: isolatedEnv(home, {
       USERPROFILE: home,
-      PWD: workspace,
+      ORBIT_DEV_DIRECTORY: workspace,
       ORBIT_CONFIG: undefined,
       ORBIT_CONFIG_CONTENT: undefined,
       OLLAMA_CONTEXT_LENGTH: undefined,

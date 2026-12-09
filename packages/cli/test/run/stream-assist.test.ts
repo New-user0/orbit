@@ -357,7 +357,7 @@ test.each([
         [process.execPath, "run", "src/index.ts", ...row.args.slice(0, -1), "--standalone", "--model", own.model, "hi"],
         {
           cwd: path.join(import.meta.dir, "..", ".."),
-          env: isolatedEnv(home, { USERPROFILE: home, PWD: workspace, ORBIT_CONFIG: undefined }),
+          env: isolatedEnv(home, { USERPROFILE: home, ORBIT_DEV_DIRECTORY: workspace, ORBIT_CONFIG: undefined }),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",

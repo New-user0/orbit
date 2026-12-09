@@ -83,7 +83,7 @@ test("a model without native tool calling creates a file through text tool calls
       cwd: path.join(import.meta.dir, ".."),
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: workspace,
+        ORBIT_DEV_DIRECTORY: workspace,
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
         OLLAMA_CONTEXT_LENGTH: undefined,
