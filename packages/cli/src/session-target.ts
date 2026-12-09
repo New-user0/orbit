@@ -82,8 +82,7 @@ export async function resolveSessionTarget(input: {
     )
   const session =
     selected ??
-    (await firstAccepted(input.mode?.requested.candidates ?? [], create, (text) => input.mode?.notice(text)).then(
-      (created) => created.value,
+    (await firstAccepted(input.mode?.requested.candidates ?? [], create, (text) => input.mode?.notice(text)).catch(
       (error) => {
         throw new SessionTargetMutationError(error)
       },

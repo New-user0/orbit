@@ -33,14 +33,14 @@ export async function firstAccepted<A>(
   candidates: ReadonlyArray<Permission.Mode>,
   attempt: (mode: Permission.Mode | undefined) => Promise<A>,
   notice: (text: string) => void,
-): Promise<{ readonly value: A; readonly mode: Permission.Mode | undefined }> {
+): Promise<A> {
   const [mode, ...rest] = candidates
-  if (mode === undefined) return { value: await attempt(undefined), mode }
+  if (mode === undefined) return attempt(undefined)
   const outcome = await attempt(mode).then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
   )
-  if ("value" in outcome) return { value: outcome.value, mode }
+  if ("value" in outcome) return outcome.value
   if (mode !== "bypass" || !isPermissionModeForbiddenError(outcome.error) || outcome.error.reason !== "managed")
     throw outcome.error
   notice(managedNotice(rest[0]))
@@ -61,7 +61,7 @@ export async function selectLaunchMode(input: {
   readonly current: () => Promise<PermissionModeState>
   readonly notice: (text: string) => void
 }) {
-  const selected = await firstAccepted(
+  return firstAccepted(
     input.requested.candidates,
     async (mode) => {
       const target = mode ?? (input.requested.allowBypass ? (await input.current()).mode : undefined)
@@ -78,7 +78,6 @@ export async function selectLaunchMode(input: {
   ).catch((error: unknown) => {
     throw confirmable(error)
   })
-  return selected.value
 }
 
 /** Reads the session's permission state, failing with the line a launch stops with when it cannot. */
