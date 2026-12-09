@@ -370,8 +370,8 @@ What changed:
   the home directory or a filesystem root still lasts only until Orbit restarts, and covers that folder alone.
 - `orb flow ls`, `show`, `cost`, `trace`, `watch` and `approve` need the folder trusted before they open its run store,
   and take `--trust`, `--standalone` and `--server` like `orb flow run`. `orb doctor` and `orb session import` take
-  `--trust` too, and `orb doctor --probe` lists the models of the folder it asks about and probes (the one your shell
-  names in `PWD`), not of the folder the process runs in.
+  `--trust` too, and `orb doctor --probe` lists the models of the folder it asks about and probes (the one it was
+  started in).
 - A terminal or a shell command (`POST /api/shell`) checks the folder it is asked to start in as well as the Location's
   or the session's folder, and is refused when either is untrusted. A file write (`fs.write`) is refused when the folder
   it really lands in, once every link in its path is followed, is not trusted, unless that folder is Orbit's temporary
@@ -2718,6 +2718,58 @@ view is not taken for that folder").
 **Affects:** terminal UI users who trust a folder on a slow or loaded machine.
 
 **What to do:** Nothing.
+
+### Every `orb` command works in the folder it was started in, not the one `PWD` names
+
+`orb -p`, `orb run`, `orb flow`, `orb eval`, `orb doctor`, `orb loop`, a bare `orb trust`, `orb session import`,
+`orb mini` and the V1 run bridge now take their folder from the process itself, as the terminal UI already did. Before,
+each took it from the `PWD` variable when it was set, so a program that started `orb` with a working folder of its own
+but passed on its own `PWD` ran the agent, checked trust and read `-f` files in the wrong project. `PWD` is not read at
+all now. A relative `-f` name is read from the start folder too.
+
+When you run Orbit from its source, the `dev` script (and `dev:live`, which runs it) names the folder Bun runs it from,
+the repository root, as `ORBIT_DEV_DIRECTORY`, and the source run moves there before anything else. The `dev` script
+needs only Bun, so `bun run dev` works from PowerShell and cmd as well as from a POSIX shell. A built `orb` ignores that
+variable. The private server and the background service that a source run starts in that folder read neither its
+`bunfig.toml` nor its `.env` files.
+
+**Affects:** programs and scripts that start `orb` with a working folder different from the `PWD` they pass, and
+people who run Orbit from its source.
+
+**What to do:** Start `orb` in the folder it should work in (the working folder of the process, which is what a shell's
+`cd` sets). The `dev` script sets `ORBIT_DEV_DIRECTORY` itself and always works in the repository root, even when the
+variable is already set. To run the source in another folder, run `bun run --cwd packages/cli src/index.ts` from the
+repository root with `ORBIT_DEV_DIRECTORY` set to that folder's full path.
+
+### `--print` takes no value
+
+`-p` and `--print` are a flag with no value. `--print=<value>` (`--print=false` and `--print=true` included),
+`--no-print`, `-p=<value>` and a cluster of short flags that ends in `p=<value>`, such as `-cp=1`, are now a usage error
+on a print line wherever they sit on it, also after a first word that names a subcommand (`orb -p run --print=false`):
+`orb` prints `--print takes no value` and exits 1 before it starts or connects to any server. With
+`--output-format json` or `stream-json` the error comes as the run's error line in that format. Before, `--print=false`
+started the terminal UI, any other `--print=<value>` sent a message, and `-p=<value>` was not a print line at all.
+
+**Affects:** scripts that spell print mode with a value.
+
+**What to do:** Write `-p` or `--print` with no value, and leave it out for the terminal UI.
+
+### Files named on the command line must be regular files, and are never waited on
+
+The files that `-f`, the `files` of a stream-json `user` line and a `--json-schema` file name are now read by one
+reader. It refuses a network or device spelling (`\\host\share\…`, `\\?\…`, `\\.\…`, which includes a Windows named
+pipe) before it opens anything, and on Windows it refuses a local name that a link leads to a share or a device in the
+same way, without following the link. It opens the file without waiting (so a FIFO is refused at once instead of
+stopping the run until something writes to it), and refuses anything but a regular file. A `--json-schema` file may be
+at most 1 MiB; an attachment stays at 10 MiB. A missing schema file is now reported as "was not found" rather than
+"does not exist", a file that cannot be opened for another reason as "could not be opened" with the error code, and
+each error names the file and the reason, never what the file holds. A bad file in a stream-json `user` line costs
+only that line, which gets an error line.
+
+**Affects:** people and scripts that pass a directory, a device, a share path, a link to a share or a device, or a FIFO
+to these flags, a schema file over 1 MiB, and programs that match the old error text.
+
+**What to do:** Pass a regular file on a local drive; copy a file from a share first.
 
 ## Permissions
 

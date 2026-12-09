@@ -42,7 +42,7 @@ async function run(home: string, directory: string, args: string[]) {
       cwd: path.join(import.meta.dir, ".."),
       env: isolatedEnv(home, {
         USERPROFILE: home,
-        PWD: directory,
+        ORBIT_DEV_DIRECTORY: directory,
         ORBIT_TRUST_PROJECT: undefined,
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,

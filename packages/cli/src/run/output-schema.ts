@@ -1,6 +1,9 @@
 import { DEFAULT_OUTPUT_ATTEMPTS, MAX_OUTPUT_ATTEMPTS } from "@orbit/schema/session-turn"
 import type { JsonValue } from "@orbit/client/promise"
 import { Option, Schema } from "effect"
+import { inputText, readInputFile } from "../util/input-file"
+
+const SCHEMA_FILE_MAX_BYTES = 1024 * 1024
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeObject = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.MutableJson))
@@ -45,13 +48,10 @@ export function readAttempts(
   }
 }
 
-async function readFile(path: string): Promise<string | { error: string }> {
-  const file = Bun.file(path)
-  if (!(await file.exists())) return { error: `The schema file ${path} does not exist.` }
-  const bytes = await file.bytes().catch(() => undefined)
-  if (!bytes) return { error: `The schema file ${path} could not be read.` }
-  // Windows PowerShell 5.1 writes UTF-16 with a byte order mark for `>` and `Out-File`; the decoders drop the mark.
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes)
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes)
-  return new TextDecoder("utf-8").decode(bytes)
+// The schema file, read from the folder the run works in by the reader every CLI file input shares.
+function readFile(path: string): Promise<string | { error: string }> {
+  return readInputFile(path, process.cwd(), SCHEMA_FILE_MAX_BYTES).then(
+    (read) => inputText(read.bytes),
+    (error: Error) => ({ error: `--json-schema: ${error.message}` }),
+  )
 }

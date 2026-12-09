@@ -78,7 +78,7 @@ describe("orb run -f", () => {
       ],
       {
         cwd: path.join(import.meta.dir, "..", ".."),
-        env: isolatedEnv(home, { USERPROFILE: home, PWD: repo, ORBIT_CONFIG: undefined }),
+        env: isolatedEnv(home, { USERPROFILE: home, ORBIT_DEV_DIRECTORY: repo, ORBIT_CONFIG: undefined }),
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",

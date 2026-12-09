@@ -55,16 +55,15 @@ const server = Bun.serve({
     return new Response("not found", { status: 404 })
   },
 })
-const before = process.env.PWD
+const before = process.cwd()
 
 beforeAll(() => {
-  // The handler takes its folder from PWD, as `orb` started in that folder would.
-  process.env.PWD = root
+  // The handler takes its folder from the process, as `orb` started in that folder would.
+  process.chdir(root)
 })
 
 afterAll(async () => {
-  if (before === undefined) delete process.env.PWD
-  else process.env.PWD = before
+  process.chdir(before)
   await server.stop(true)
   await removeTree(root)
 })

@@ -96,7 +96,7 @@ test("orb loop sends the message to one session on each run", async () => {
       cwd: path.join(import.meta.dir, ".."),
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: path.join(root, "work"),
+        ORBIT_DEV_DIRECTORY: path.join(root, "work"),
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
         OLLAMA_CONTEXT_LENGTH: undefined,

@@ -48,7 +48,7 @@ afterAll(async () => {
 async function orb(args: string[], managed: string, extra: Record<string, string | undefined> = {}) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root, { USERPROFILE: root, PWD: project, ORBIT_MANAGED_DIR: managed, ...extra }),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed, ...extra }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",

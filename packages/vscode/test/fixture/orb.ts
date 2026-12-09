@@ -9,8 +9,8 @@ const cli = path.join(import.meta.dir, "..", "..", "..", "cli")
 
 /**
  * Puts at `file` an `orb` that runs the CLI from source with its home and its XDG folders under `root`, so it starts its
- * own background service, plus whatever `env` adds. orb reads its working folder from PWD, and the stand-in leaves PWD
- * as its caller set it: the script's own `cd` changes it, so the script puts it back.
+ * own background service, plus whatever `env` adds. The source runs only from the CLI's folder, so the stand-in names the
+ * folder its caller started it in as ORBIT_DEV_DIRECTORY, which a source run of orb works in.
  */
 export async function standIn(file: string, root: string, env: Record<string, string> = {}) {
   const variables = {
@@ -29,7 +29,7 @@ export async function standIn(file: string, root: string, env: Record<string, st
       file,
       `const child = Bun.spawn([${JSON.stringify(process.execPath)}, "run", "src/index.ts", ...process.argv.slice(2)], {
   cwd: ${JSON.stringify(cli)},
-  env: { ...process.env, ...${JSON.stringify(variables)} },
+  env: { ...process.env, ORBIT_DEV_DIRECTORY: process.cwd(), ...${JSON.stringify(variables)} },
   stdio: ["inherit", "inherit", "inherit"],
 })
 process.exit(await child.exited)
@@ -39,7 +39,8 @@ process.exit(await child.exited)
     `export ${Object.entries(variables)
       .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
       .join(" ")}`,
-    `cd ${JSON.stringify(cli)} && PWD="$OLDPWD" exec ${JSON.stringify(process.execPath)} run src/index.ts "$@"`,
+    `export ORBIT_DEV_DIRECTORY="$(pwd)"`,
+    `cd ${JSON.stringify(cli)} && exec ${JSON.stringify(process.execPath)} run src/index.ts "$@"`,
   ])
 }
 

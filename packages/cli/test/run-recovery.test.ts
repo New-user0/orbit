@@ -87,7 +87,7 @@ test("orb run does not report a step that failed when the runner continued after
     ],
     {
       cwd: path.join(import.meta.dir, ".."),
-      env: isolatedEnv(root, { USERPROFILE: root, PWD: path.join(root, "work"), OLLAMA_CONTEXT_LENGTH: undefined }),
+      env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: path.join(root, "work"), OLLAMA_CONTEXT_LENGTH: undefined }),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",

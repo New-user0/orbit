@@ -147,28 +147,17 @@ export function headlessInput(input: HeadlessInput) {
           }).pipe(Effect.catch((error) => Effect.succeed(error)))
     if (resumed instanceof Error) return reportRunError({ format, envelope }, resumed.message)
     const named = resumed?.id ?? Option.getOrUndefined(input.session)
-    // The session that --continue would pick is settled here, once, in the folder the run works in (the run moves
-    // there itself, which settles a link or a trailing separator in PWD), and the run takes that ID as its target,
-    // so the session that was checked is the session that runs.
+    // The session that --continue would pick is settled here, once, in the process's own folder, which is the folder
+    // the run works in, and the run takes that ID as its target, so the session that was checked is the session that
+    // runs.
     const checked = overlay
-      ? yield* Effect.try({
-          try: () => {
-            process.chdir(directory())
-            return process.cwd()
-          },
-          catch: () => new Error(`Failed to change directory to ${directory()}`),
-        }).pipe(
-          Effect.flatMap((folder) =>
-            ConfigOverlay.refuseActive({
-              client,
-              session: named,
-              continue: input.continue,
-              fork: input.fork,
-              directory: folder,
-            }),
-          ),
-          Effect.catch((error) => Effect.succeed(error)),
-        )
+      ? yield* ConfigOverlay.refuseActive({
+          client,
+          session: named,
+          continue: input.continue,
+          fork: input.fork,
+          directory: directory(),
+        }).pipe(Effect.catch((error) => Effect.succeed(error)))
       : named
     if (checked instanceof Error) return reportRunError({ format, envelope }, checked.message)
     const session = checked ?? named
