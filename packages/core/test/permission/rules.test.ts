@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
+import { pathRules } from "../fixture/path-rules-module"
 import { testEffect } from "../lib/effect"
 import {
   fromDocument,
@@ -405,7 +406,7 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
   ]
   for (const [name, sibling] of names)
     test(`exact(${JSON.stringify(name)}) matches it and not ${JSON.stringify(sibling)}`, async () => {
-      const { PathRules } = await import("@orbit/core/permission/rules")
+      const PathRules = await pathRules()
       const pattern = PathRules.exact(path.join(base, name))
       expect(pattern.startsWith("//")).toBe(true)
       const saved = native("Read", pattern, "allow", { source: "saved" })
@@ -416,7 +417,7 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
     })
 
   test("a folder saved as exact(folder) + /** covers what is in it and not a sibling folder", async () => {
-    const { PathRules } = await import("@orbit/core/permission/rules")
+    const PathRules = await pathRules()
     const saved = native("Read", `${PathRules.exact(path.join(base, "[d]"))}/**`, "allow", { source: "saved" })
     expect({
       inside: PathRules.matches(saved, path.join(base, "[d]", "f")),

@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
+import { pathRules } from "../fixture/path-rules-module"
 import { testEffect } from "../lib/effect"
 import { fromDocument, inject, native, readAt, step, tokenFiles } from "../lib/path-rules"
 import { runner } from "../lib/permission-runner"
@@ -53,7 +54,7 @@ const good: ReadonlyArray<readonly [string, string]> = [
 describe("permissions-3a test 9: each bad path rule is reported once and costs only itself (P10)", () => {
   for (const row of bad)
     test(`lint reports ${row.problem} once`, async () => {
-      const { PathRules } = await import("@orbit/core/permission/rules")
+      const PathRules = await pathRules()
       const problems = PathRules.lint(entry(row.action, row.pattern))
       expect(problems).toHaveLength(1)
       if (row.says !== undefined) expect(JSON.stringify(problems)).toContain(JSON.stringify(row.says).slice(1, -1))
@@ -61,7 +62,7 @@ describe("permissions-3a test 9: each bad path rule is reported once and costs o
 
   for (const [action, pattern] of good)
     test(`lint reports nothing for ${action}(${pattern.length > 40 ? `${pattern.slice(0, 12)}… (${pattern.length})` : pattern})`, async () => {
-      const { PathRules } = await import("@orbit/core/permission/rules")
+      const PathRules = await pathRules()
       expect(PathRules.lint(entry(action, pattern))).toEqual([])
     })
 

@@ -2,10 +2,11 @@
 // matches the pathological rows, then posts what each matched. Loading is left out of the deadline: only the work is
 // timed. A module that does not load fails the Worker, which the test reports as such.
 import path from "path"
-import { PathRules } from "@orbit/core/permission/rules"
+import { pathRules } from "./path-rules-module"
 
 declare const self: Worker
 
+const PathRules = await pathRules()
 const root = path.parse(process.cwd()).root
 const LENGTH = 4_096
 
