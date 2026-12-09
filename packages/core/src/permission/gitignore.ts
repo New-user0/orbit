@@ -385,8 +385,7 @@ function same(a: Node, b: Node): boolean {
   if (a.kind === "char" && b.kind === "char") return a.source === b.source || (NAME.has(a.source) && NAME.has(b.source))
   if (a.kind === "seq" && b.kind === "seq")
     return a.items.length === b.items.length && a.items.every((item, index) => same(item, b.items[index]!))
-  if (a.kind === "alt" && b.kind === "alt")
-    return a.options.length === b.options.length && a.options.every((option, index) => same(option, b.options[index]!))
+  // The library never writes a loop of a choice, so two choices are left apart.
   if (a.kind === "repeat" && b.kind === "repeat") return a.min === b.min && a.many === b.many && same(a.node, b.node)
   return a.kind === "start" && b.kind === "start"
 }
@@ -618,18 +617,16 @@ const symbols: Record<Kind, ReturnType<typeof symbolsOf>> = {
 function loopKind(node: Node): Kind | undefined {
   if (node.kind !== "repeat" || node.min !== 0 || !node.many) return undefined
   if (node.node.kind === "char" && NAME.has(node.node.source)) return "name"
-  const body = node.node
-  if (body.kind !== "seq" || body.items.length !== 2) return undefined
-  const [slash, rest] = body.items
-  return slash?.kind === "char" &&
-    slash.source === "\\/" &&
-    rest?.kind === "repeat" &&
-    rest.min === 1 &&
-    rest.many &&
-    rest.node.kind === "char" &&
-    NAME.has(rest.node.source)
-    ? "parts"
-    : undefined
+  return same(node.node, PARTS) ? "parts" : undefined
+}
+
+// What a `(?:\/[^\/]+)*` loops over: a `/`, then a character but `/` and as many more as follow.
+const PARTS: Node = {
+  kind: "seq",
+  items: [
+    { kind: "char", source: "\\/" },
+    { kind: "repeat", node: { kind: "char", source: "[^\\/]" }, min: 1, many: true },
+  ],
 }
 
 // The lowest instruction from which every place up to the loop of `items[index]` is one the loop stands in for. The walk
@@ -765,14 +762,16 @@ function loose(program: Program, subject: string, from: number, state: State, fr
 }
 
 // Room the machine reuses from one call to the next; a call never runs inside another. A list of live runs is the runs
-// (`list`), the bits live in each (`bits`, by run) and the mark of the list a run is in (`marks`, by run).
+// (`list`), the bits live in each (`bits`, by run) and the mark of the list a run is in (`marks`, by run). The marks are
+// stamps that only grow, held as doubles: they stay exact for 2^53 lists, more than any process makes, so no mark is
+// ever cleared.
 const room = {
-  seen: new Int32Array(0),
+  seen: new Float64Array(0),
   stack: new Int32Array(0),
   list: new Int32Array(0),
   bits: new Int32Array(0),
-  marks: new Int32Array(0),
-  loopMarks: new Int32Array(0),
+  marks: new Float64Array(0),
+  loopMarks: new Float64Array(0),
   loopBits: new Int32Array(0),
   live: new Int32Array(0),
   stamp: 0,
@@ -784,27 +783,20 @@ const room = {
 function fit(program: Program) {
   const size = program.code.length
   if (room.seen.length < size) {
-    room.seen = new Int32Array(size)
+    room.seen = new Float64Array(size)
     room.stack = new Int32Array(size * 2 + 2)
   }
   const runs = program.runStart.length
   if (room.list.length < runs) {
     room.list = new Int32Array(runs)
     room.bits = new Int32Array(runs)
-    room.marks = new Int32Array(runs)
+    room.marks = new Float64Array(runs)
   }
   const loops = program.loops.length
   if (room.loopMarks.length < loops) {
-    room.loopMarks = new Int32Array(loops)
+    room.loopMarks = new Float64Array(loops)
     room.loopBits = new Int32Array(loops)
     room.live = new Int32Array(loops)
-  }
-  // The marks are numbers that only grow; before they could overflow, every mark is cleared.
-  if (room.stamp > 1_000_000_000) {
-    room.seen.fill(0)
-    room.marks.fill(0)
-    room.loopMarks.fill(0)
-    room.stamp = 0
   }
   room.free = false
   room.bound = false

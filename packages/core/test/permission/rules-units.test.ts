@@ -95,6 +95,18 @@ describe("PathRules.matches", () => {
     // A relative subject is not read as a place from the root either. Mutation: keep the relative subject as it is when
     // there are no folders; `xb` less its first character then meets `//b`.
     expect(PathRules.matches(native("Read", "//b", "deny", session), "xb")).toBe(false)
+    // A `/x` rule stands for its document's folder, which needs the folders too. Mutation: drop the check for that
+    // anchor; the row then throws a TypeError.
+    expect(PathRules.matches(native("Read", "/a.txt", "deny", session), at("a.txt"))).toBe(false)
+  })
+
+  // Each document's `/x` rules stand for that document's folder, worked out once per check for each document. Mutation:
+  // key that work by the rule's source and scope alone; the second document's rule then reads the first one's folder.
+  test("two documents of one scope in a list each anchor their own /x rules", () => {
+    const rule = (holder: string) =>
+      native("Read", "/a.txt", "deny", { source: "config", scope: "project", document: at(holder, ".orbit", "orbit.json") })
+    const check = PathRules.list([rule("one"), rule("two")], folders)
+    expect([check(0, at("two", "a.txt")), check(1, at("two", "a.txt"))]).toEqual([false, true])
   })
 
   // Mutation: drop `isPathValid`; `**` then matches the empty path and one that climbs out.
@@ -138,6 +150,12 @@ describe("PathRules.exact", () => {
     expect(PathRules.exact(process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id")).toBe(
       process.platform === "win32" ? "//c/Keys/id" : "//Keys/id",
     )
+  })
+
+  // The drive itself has no part after its letter, so it is written `//c/`, not from the drive's root as a place at its
+  // top is. Mutation: write every place of two parts from the root; the drive is then `//c//`.
+  test.skipIf(process.platform !== "win32")("writes a drive itself as //c/", () => {
+    expect(PathRules.exact("C:\\")).toBe("//c/")
   })
 
   // Coordinator decision of 9 Dec (after review round 4): on Windows one part after `//c/` is a name at any depth of the
@@ -202,6 +220,12 @@ describe("PathRules.matches: a // rule of a drive on Windows (coordinator decisi
       // `//c` with nothing after it is the root's folder `c`, the whole drive.
       root: PathRules.matches(rule("//c"), subject, folders, [rule("!//c/.env")]),
     }).toEqual({ drive: false, root: true })
+  })
+
+  // A drive's letter is one drive in either case, so a `!` rule written with the other case takes back the match too.
+  // Mutation: keep the letter's case; `!//c/` then stands apart from `//C/` and takes nothing back.
+  test.skipIf(!windows)("a ! rule takes back its drive's match whatever the letter's case", () => {
+    expect(PathRules.matches(rule("//C/a/*"), "C:\\a\\b", folders, [rule("!//c/a/b")])).toBe(false)
   })
 })
 
@@ -386,6 +410,59 @@ describe("Gitignore: a choice of the whole expression", () => {
   })
 })
 
+describe("Gitignore: ranges, refused escapes, loops of a name, and reading on without states", () => {
+  const levels = (pattern: string, subjects: ReadonlyArray<string>) => {
+    const compiled = Gitignore.compile(pattern)!
+    return Object.fromEntries(subjects.map((subject) => [subject, Gitignore.hits(compiled, subject)]))
+  }
+
+  // The library keeps a range whose ends are in order, one character to itself included. Mutation: keep only a range
+  // whose first end is below its last; `[a-a]` then matches nothing.
+  test("a range of one character matches that character", () => {
+    expect(levels("[a-a]", ["a", "b"])).toEqual({ a: [true], b: [false] })
+  })
+
+  // A backslash before one of `bBcxuk` or a digit is written by the library as an assertion, a reference or a code, which
+  // the machine does not run, so the pattern matches nothing; `\d` is a class it runs. Mutation: leave a character out
+  // of the refused ones (`b`); `\b` then compiles.
+  test("each refused escape compiles to nothing, and a class escape compiles", () => {
+    expect({
+      refused: [..."bBcxuk0123456789"].filter((char) => Gitignore.compile(`\\${char}`) !== undefined),
+      digit: levels("\\d", ["7", "a"]),
+    }).toEqual({ refused: [], digit: { "7": [true], a: [false] } })
+  })
+
+  // `\\+` is a loop of the name `\` that the library writes from `\\+` in the pattern; two side by side need two
+  // backslashes, and a `*` loop next to a `+` loop still needs one. Mutations: merge two `+` loops into one (`a\b` then
+  // matches the first row); merge a `*` and a `+` loop into a `*` loop (`ab` then matches the second). A name with a
+  // backslash exists on POSIX only; these rows test the machine on the text itself, so they run everywhere.
+  test("two loops of a name side by side keep the least each needs", () => {
+    expect({
+      plus: levels("a\\\\+\\\\+b", ["a\\b", "a\\\\b"]),
+      star: levels("a\\\\*\\\\+b", ["ab", "a\\b"]),
+    }).toEqual({ plus: { "a\\b": [false], "a\\\\b": [true] }, star: { ab: [false], "a\\b": [true] } })
+  })
+
+  // A check past 16 new states reads on without keeping any. A choice that has no end (`\` at the start of a part, from
+  // `\\|y`) and matches there ends after its last character, not before it. Mutation: mark that choice's match one
+  // character early; it then ends at the `/` and the folder above the subject matches too. The pattern is compiled here,
+  // so the 21 letters before the `/` are 21 new states.
+  test("a choice with no end that matches after a check stops keeping states ends after its character", () => {
+    expect(levels("\\\\|y", ["abcdefghijklmnopqrstu/\\"])).toEqual({ "abcdefghijklmnopqrstu/\\": [false, true] })
+  })
+
+  // A pattern that needs more `/` than the subject has is not run. Mutation: run it when the subject has one `/` fewer
+  // than it needs; the check then costs work.
+  test("a pattern is not run against a subject with fewer / than it needs", () => {
+    const compiled = Gitignore.compile("a/b/c")!
+    const before = Gitignore.work()
+    expect({ hits: Gitignore.hits(compiled, "aaaaaaaa/b"), work: Gitignore.work() - before }).toEqual({
+      hits: [false, false],
+      work: 0,
+    })
+  })
+})
+
 describe("PathRules.lint", () => {
   // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks; read a
   // drive without the separator after its colon (`c:x` is a name, not a drive path).
@@ -399,6 +476,9 @@ describe("PathRules.lint", () => {
     ["Read", "*x"],
     ["Read", "src/*x"],
     ["Read", "a*.md"],
+    // An escaped space is a name's space, not a folder's separator. Mutation: leave `\ ` out of the escapes lint takes
+    // out; the pattern then reports a backslash.
+    ["Read", "a\\ b"],
   ]
   for (const [action, pattern] of valid)
     test(`reports nothing for ${action}(${pattern})`, () => {
@@ -438,6 +518,24 @@ describe("PermissionMatch.verdict: legacy rules and case", () => {
     expect(verdict("Bash", "LS", { action: "bash", resource: "ls", effect: "allow" })).toBe(
       process.platform === "win32" ? "allow" : "none",
     )
+    // A folder outside the project is a path too. Mutation: leave `external_directory` out of the path actions; on Linux
+    // and macOS the allow then misses `SRC/x`.
+    expect(
+      verdict("external_directory", "SRC/x", { action: "external_directory", resource: "src/*", effect: "allow" }),
+    ).toBe("allow")
+  })
+
+  // A native rule of a tool whose rules name no path is a wildcard, as a legacy one is. Mutation: read every native rule
+  // as a path rule; `a` then meets `a/b` as the folder above it, and `x/git status` holds `git status` as its last part.
+  test("a native rule of a tool that names no path matches as a wildcard", () => {
+    const verdict = (subject: string, resource: string): string =>
+      PermissionMatch.verdict("Bash", [subject], [], [[native("Bash", resource, "allow", session)]], folders)?.effect ??
+      "none"
+    expect({
+      command: verdict("git status", "git *"),
+      folder: verdict("a/b", "a"),
+      part: verdict("x/git status", "git *"),
+    }).toEqual({ command: "allow", folder: "none", part: "none" })
   })
 })
 
