@@ -4,10 +4,33 @@ import os from "node:os"
 import path from "node:path"
 import { createRoot, createSignal } from "solid-js"
 import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { createStatusLine, firstLine } from "../../src/util/status-line"
 import { statusLinePayload } from "../../src/util/status-line-payload"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// The rows that run a real command wait for what the command or the line does, never for a fixed time: a stall of a
+// Windows runner's C: disk can hold a command's start for seconds (core/test/fixture/runner-stall.ts). Each row has the
+// measured TUI_STALL_LIMIT, and its waits end 5 s before it, so a wait that runs out fails on the row's assertion.
+const POLL_MS = 50
+async function until(ready: () => boolean | Promise<boolean>, deadline: number) {
+  while (!(await ready()) && Date.now() < deadline) await wait(POLL_MS)
+}
+const exists = (file: string) => Bun.file(file).exists()
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const deadline = () => Date.now() + TUI_STALL_LIMIT - 5_000
+// A command writes a marker once it has reached the step a row is about: it runs on, or it is about to exit. What
+// follows (the shell's exit and the status line taking the result, or output the line must not draw) starts no
+// program, so a row that asserts the line did not change watches it this long after the marker.
+const EXIT_WINDOW = 500
 
 function harness(options: { interval?: number; delay?: number } = {}) {
   const calls: string[] = []
@@ -315,132 +338,230 @@ test("colors are kept as spans only when status_line.colors is on", () => {
   })
 })
 
-test("a real command that hangs keeps the last good line and the next trigger starts a new run", async () => {
-  const hang = process.platform === "win32" ? "ping -n 30 127.0.0.1" : "sleep 30"
-  const commands = ["echo good", hang, "echo after"]
-  const state = { index: 0 }
-  const status = createRoot(() =>
-    createStatusLine({
-      command: () => commands[state.index++],
-      interval: () => 60_000,
-      payload: () => ({}),
-    }),
-  )
-  await wait(700)
-  expect(status.line()).toBe("good")
-  status.trigger()
-  // The hang starts at about 300 ms and is still running: the line stays as it was until the next trigger replaces it.
-  await wait(2_800)
-  expect(state.index).toBe(2)
-  expect(status.line()).toBe("good")
-  status.trigger()
-  await wait(900)
-  expect(state.index).toBe(3)
-  expect(status.line()).toBe("after")
-}, 15_000)
+test(
+  "a real command that hangs keeps the last good line and the next trigger starts a new run",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-hang-"))
+    const dispose = { current: () => {} }
+    try {
+      const by = deadline()
+      // The hang writes a marker before it waits, so the row knows it is running.
+      const running = path.join(dir, "running.txt")
+      const hang =
+        process.platform === "win32"
+          ? `echo running> "${running}"& ping -n 30 127.0.0.1`
+          : `echo running > '${running}'; sleep 30`
+      const commands = ["echo good", hang, "echo after"]
+      const state = { index: 0 }
+      const status = createRoot((stop) => {
+        dispose.current = stop
+        return createStatusLine({
+          command: () => commands[state.index++],
+          interval: () => 60_000,
+          payload: () => ({}),
+        })
+      })
+      await until(() => status.line() !== undefined, by)
+      expect(status.line()).toBe("good")
+      status.trigger()
+      // The hang is running: the line stays as it was while it runs, and until the next trigger replaces it.
+      await until(() => exists(running), by)
+      await wait(EXIT_WINDOW)
+      expect(state.index).toBe(2)
+      expect(status.line()).toBe("good")
+      status.trigger()
+      await until(() => status.line() !== "good", by)
+      expect(state.index).toBe(3)
+      expect(status.line()).toBe("after")
+    } finally {
+      dispose.current()
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
+)
 
-test("a real command that prints and then fails keeps the last good line", async () => {
-  const fail = process.platform === "win32" ? "echo bad& exit /b 1" : "echo bad; exit 1"
-  const commands = ["echo good", fail]
-  const state = { index: 0 }
-  const dispose = { current: () => {} }
-  const status = createRoot((stop) => {
-    dispose.current = stop
-    return createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) })
-  })
-  await wait(700)
-  expect(status.line()).toBe("good")
-  status.trigger()
-  await wait(1_200)
-  dispose.current()
-  expect({ runs: state.index, line: status.line() }).toEqual({ runs: 2, line: "good" })
-}, 15_000)
+test(
+  "a real command that prints and then fails keeps the last good line",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-fail-"))
+    try {
+      const by = deadline()
+      const ended = path.join(dir, "ended.txt")
+      const fail =
+        process.platform === "win32"
+          ? `echo bad& echo ended> "${ended}"& exit /b 1`
+          : `echo bad; echo ended > '${ended}'; exit 1`
+      const commands = ["echo good", fail]
+      const state = { index: 0 }
+      const dispose = { current: () => {} }
+      const status = createRoot((stop) => {
+        dispose.current = stop
+        return createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) })
+      })
+      await until(() => status.line() !== undefined, by)
+      expect(status.line()).toBe("good")
+      status.trigger()
+      await until(() => exists(ended), by)
+      await wait(EXIT_WINDOW)
+      dispose.current()
+      expect({ runs: state.index, line: status.line() }).toEqual({ runs: 2, line: "good" })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
+)
 
 // The status line used to give up on a command after 2 s, so a slow script on a loaded machine never showed its line.
-test("a real command that takes longer than two seconds still draws its line", async () => {
-  const slow = process.platform === "win32" ? "ping -n 4 127.0.0.1 >nul & echo slow" : "sleep 2.5; echo slow"
-  const dispose = { current: () => {} }
-  const status = createRoot((stop) => {
-    dispose.current = stop
-    return createStatusLine({ command: () => slow, interval: () => 60_000, payload: () => ({}) })
-  })
-  const started = Date.now()
-  while (status.line() === undefined && Date.now() - started < 10_000) await wait(50)
-  dispose.current()
-  expect({ line: status.line(), slow: Date.now() - started > 2_000 }).toEqual({ line: "slow", slow: true })
-}, 15_000)
+test(
+  "a real command that takes longer than two seconds still draws its line",
+  async () => {
+    const slow = process.platform === "win32" ? "ping -n 4 127.0.0.1 >nul & echo slow" : "sleep 2.5; echo slow"
+    const dispose = { current: () => {} }
+    const status = createRoot((stop) => {
+      dispose.current = stop
+      return createStatusLine({ command: () => slow, interval: () => 60_000, payload: () => ({}) })
+    })
+    const started = Date.now()
+    await until(() => status.line() !== undefined, deadline())
+    dispose.current()
+    expect({ line: status.line(), slow: Date.now() - started > 2_000 }).toEqual({ line: "slow", slow: true })
+  },
+  TUI_STALL_LIMIT,
+)
 
-test("a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-kill-"))
-  try {
-    const marker = (name: string) => path.join(dir, name + ".txt")
-    const late = path.join(dir, "late.ts")
-    await Bun.write(late, "await Bun.sleep(Number(process.argv[2]) * 1000)\nawait Bun.write(process.argv[3], 'late')\n")
-    // The marker is written about 7 s after the start, on Linux by the shell itself, so only a stopped group never gets
-    // there. On Windows a process the shell started writes it: taskkill ends the tree from its leaves up, so under load
-    // cmd.exe can run the next step of its line between its child's end and its own, which a stop has to accept.
-    const command = (pings: number, file: string) =>
-      process.platform === "win32"
-        ? `"${process.execPath}" "${late}" ${pings - 1} "${file}"`
-        : `sleep ${pings - 1}; echo late > '${file}'`
-    const replaced = { index: 0 }
-    const commands = [command(8, marker("replaced")), "echo after"]
-    const line = createRoot((dispose) => {
-      // The control is the same command with a delay that ends soon and nothing stopping it, so it writes its marker.
-      createStatusLine({ command: () => command(1, marker("control")), interval: () => 60_000, payload: () => ({}) })
-      setTimeout(dispose, 9_000)
-      return createStatusLine({ command: () => commands[replaced.index++], interval: () => 60_000, payload: () => ({}) })
-    })
-    createRoot((dispose) => {
-      createStatusLine({ command: () => command(8, marker("closed")), interval: () => 60_000, payload: () => ({}) })
-      setTimeout(dispose, 1_000)
-    })
-    // The command goes away (the folder in view is no longer trusted) and the change asks for a run.
-    const [gone, setGone] = createSignal<string | undefined>(command(8, marker("gone")))
-    const left = createRoot((dispose) => {
-      setTimeout(dispose, 9_000)
-      return createStatusLine({ command: gone, interval: () => 60_000, payload: () => ({}) })
-    })
-    await wait(1_000)
-    line.trigger()
-    setGone(undefined)
-    left.trigger()
-    await wait(8_500)
-    expect({
-      control: await Bun.file(marker("control")).exists(),
-      replaced: await Bun.file(marker("replaced")).exists(),
-      closed: await Bun.file(marker("closed")).exists(),
-      gone: await Bun.file(marker("gone")).exists(),
-      line: line.line(),
-    }).toEqual({ control: true, replaced: false, closed: false, gone: false, line: "after" })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}, 15_000)
+test(
+  "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-kill-"))
+    const disposers: Array<() => void> = []
+    try {
+      const by = deadline()
+      const marker = (name: string) => path.join(dir, name + ".txt")
+      // A command writes its process ID once it has started, and then waits for the row to release it.
+      const pid = async (name: string) =>
+        Number(
+          (
+            await Bun.file(marker(name) + ".started")
+              .text()
+              .catch(() => "")
+          ).trim(),
+        )
+      const go = path.join(dir, "go")
+      const late = path.join(dir, "late.ts")
+      await Bun.write(
+        late,
+        [
+          "await Bun.write(process.argv[3] + '.started', String(process.pid))",
+          `while (!(await Bun.file(process.argv[4]).exists())) await Bun.sleep(${POLL_MS})`,
+          "await Bun.sleep(Number(process.argv[2]) * 1000)",
+          "await Bun.write(process.argv[3], 'late')",
+        ].join("\n"),
+      )
+      // Once released, each command writes its marker 7 s later (8 s for the control), on Linux by the shell itself, so
+      // only a stopped group never gets there. On Windows a process the shell started writes it: taskkill ends the tree
+      // from its leaves up, so under load cmd.exe can run the next step of its line between its child's end and its
+      // own, which a stop has to accept.
+      const command = (pings: number, file: string) =>
+        process.platform === "win32"
+          ? `"${process.execPath}" "${late}" ${pings - 1} "${file}" "${go}"`
+          : `echo $$ > '${file}.started'; while [ ! -e '${go}' ]; do sleep ${POLL_MS / 1000}; done; sleep ${pings - 1}; echo late > '${file}'`
+      const replaced = { index: 0 }
+      const commands = [command(8, marker("replaced")), "echo after"]
+      const line = createRoot((dispose) => {
+        disposers.push(dispose)
+        return createStatusLine({
+          command: () => commands[replaced.index++],
+          interval: () => 60_000,
+          payload: () => ({}),
+        })
+      })
+      const closed = { dispose: () => {} }
+      createRoot((dispose) => {
+        closed.dispose = dispose
+        createStatusLine({ command: () => command(8, marker("closed")), interval: () => 60_000, payload: () => ({}) })
+      })
+      // The command goes away (the folder in view is no longer trusted) and the change asks for a run.
+      const [gone, setGone] = createSignal<string | undefined>(command(8, marker("gone")))
+      const left = createRoot((dispose) => {
+        disposers.push(dispose)
+        return createStatusLine({ command: gone, interval: () => 60_000, payload: () => ({}) })
+      })
+      // Each is stopped while it runs.
+      const names = ["replaced", "closed", "gone"]
+      await until(async () => (await Promise.all(names.map(pid))).every((id) => id > 0), by)
+      const pids = await Promise.all(names.map(pid))
+      closed.dispose()
+      line.trigger()
+      setGone(undefined)
+      left.trigger()
+      // The commands are released once the stops have ended their processes, or 10 s before the row's waits run out, so
+      // a stop that never ends one still leaves the control the time to show it.
+      await until(() => pids.every((id) => !alive(id)), by - 10_000)
+      await Bun.write(go, "")
+      // The control is the same command with nothing stopping it, so it writes its marker. It starts after the release
+      // and waits a second longer, so once its marker is there, each of them would have written its own.
+      createRoot((dispose) => {
+        disposers.push(dispose)
+        createStatusLine({ command: () => command(9, marker("control")), interval: () => 60_000, payload: () => ({}) })
+      })
+      await until(async () => line.line() === "after" && (await exists(marker("control"))), by)
+      expect({
+        control: await Bun.file(marker("control")).exists(),
+        replaced: await Bun.file(marker("replaced")).exists(),
+        closed: await Bun.file(marker("closed")).exists(),
+        gone: await Bun.file(marker("gone")).exists(),
+        line: line.line(),
+      }).toEqual({ control: true, replaced: false, closed: false, gone: false, line: "after" })
+    } finally {
+      disposers.forEach((dispose) => dispose())
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
+)
 
 // Windows is not affected: cmd.exe keeps its own stdout handle, so closing it in the command does not close the pipe.
 test.skipIf(process.platform === "win32")(
   "a command that closes its stdout and keeps running is stopped, and the next trigger starts a new run",
   async () => {
-    const commands = ["echo good", "echo bad; exec >/dev/null; sleep 29.37", "echo after"]
-    const state = { index: 0 }
-    const status = createRoot(() =>
-      createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) }),
-    )
-    await wait(700)
-    expect(status.line()).toBe("good")
-    status.trigger()
-    await wait(2_800)
-    expect(state.index).toBe(2)
-    expect(status.line()).toBe("good")
-    status.trigger()
-    await wait(900)
-    expect(state.index).toBe(3)
-    expect(status.line()).toBe("after")
-    const left = await new Response(Bun.spawn(["ps", "-eo", "args"], { stdout: "pipe" }).stdout).text()
-    expect(left.split("\n").filter((row) => row.includes("sleep 29.37"))).toEqual([])
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-closed-"))
+    const dispose = { current: () => {} }
+    try {
+      const by = deadline()
+      // The command writes a marker once its stdout is closed, so the row knows it is running past that.
+      const running = path.join(dir, "running.txt")
+      const commands = [
+        "echo good",
+        `echo bad; exec >/dev/null; echo running > '${running}'; sleep 29.37`,
+        "echo after",
+      ]
+      const state = { index: 0 }
+      const status = createRoot((stop) => {
+        dispose.current = stop
+        return createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) })
+      })
+      await until(() => status.line() !== undefined, by)
+      expect(status.line()).toBe("good")
+      status.trigger()
+      // Its output is closed but it runs on: the line stays as it was.
+      await until(() => exists(running), by)
+      await wait(EXIT_WINDOW)
+      expect(state.index).toBe(2)
+      expect(status.line()).toBe("good")
+      status.trigger()
+      await until(() => status.line() !== "good", by)
+      expect(state.index).toBe(3)
+      expect(status.line()).toBe("after")
+      const left = await new Response(Bun.spawn(["ps", "-eo", "args"], { stdout: "pipe" }).stdout).text()
+      expect(left.split("\n").filter((row) => row.includes("sleep 29.37"))).toEqual([])
+    } finally {
+      dispose.current()
+      await rm(dir, { recursive: true, force: true })
+    }
   },
-  15_000,
+  TUI_STALL_LIMIT,
 )
 
 test.skipIf(process.platform === "win32")("the status line command reads the session from stdin", async () => {
@@ -462,30 +583,49 @@ test.skipIf(process.platform === "win32")("the status line command reads the ses
   expect(line).toBe("session ses_42")
 })
 
-test.skipIf(process.platform !== "win32")("the command head is not looked up in the working folder", async () => {
-  // The agent shell may set the variable, which would make the test pass without testing anything.
-  const saved = process.env.NoDefaultCurrentDirectoryInExePath
-  delete process.env.NoDefaultCurrentDirectoryInExePath
-  const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-decoy-"))
-  try {
-    const marker = (name: string) => path.join(dir, name + ".txt")
-    for (const name of ["statusdecoy", "controldecoy"])
-      await Bun.write(path.join(dir, name + ".bat"), `@echo off\r\necho ran> "${marker(name)}"\r\n`)
-    createRoot((dispose) => {
-      // The control names the file explicitly, so the decoy is known to run when it is asked for.
-      createStatusLine({ command: () => ".\\controldecoy", interval: () => 60_000, payload: () => ({}), cwd: dir })
-      createStatusLine({ command: () => "statusdecoy", interval: () => 60_000, payload: () => ({}), cwd: dir })
-      setTimeout(dispose, 1_500)
-    })
-    await wait(1_800)
-    expect(await Bun.file(marker("controldecoy")).exists()).toBe(true)
-    expect(await Bun.file(marker("statusdecoy")).exists()).toBe(false)
-  } finally {
-    if (saved === undefined) delete process.env.NoDefaultCurrentDirectoryInExePath
-    else process.env.NoDefaultCurrentDirectoryInExePath = saved
-    await rm(dir, { recursive: true, force: true })
-  }
-})
+test.skipIf(process.platform !== "win32")(
+  "the command head is not looked up in the working folder",
+  async () => {
+    // The agent shell may set the variable, which would make the test pass without testing anything.
+    const saved = process.env.NoDefaultCurrentDirectoryInExePath
+    delete process.env.NoDefaultCurrentDirectoryInExePath
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-decoy-"))
+    try {
+      const by = deadline()
+      const marker = (name: string) => path.join(dir, name + ".txt")
+      for (const name of ["statusdecoy", "controldecoy"])
+        await Bun.write(path.join(dir, name + ".bat"), `@echo off\r\necho ran> "${marker(name)}"\r\n`)
+      // After the head, the line writes a marker of its own, so the row knows the head was looked up. A decoy that ran
+      // writes its marker before the line's own.
+      const looked = marker("looked")
+      const dispose = { current: () => {} }
+      createRoot((stop) => {
+        dispose.current = stop
+        // The control names the file explicitly, so the decoy is known to run when it is asked for.
+        createStatusLine({ command: () => ".\\controldecoy", interval: () => 60_000, payload: () => ({}), cwd: dir })
+        createStatusLine({
+          command: () => `statusdecoy& echo looked> "${looked}"`,
+          interval: () => 60_000,
+          payload: () => ({}),
+          cwd: dir,
+        })
+      })
+      await until(
+        async () =>
+          (await exists(marker("controldecoy"))) && ((await exists(looked)) || (await exists(marker("statusdecoy")))),
+        by,
+      )
+      dispose.current()
+      expect(await Bun.file(marker("controldecoy")).exists()).toBe(true)
+      expect(await Bun.file(marker("statusdecoy")).exists()).toBe(false)
+    } finally {
+      if (saved === undefined) delete process.env.NoDefaultCurrentDirectoryInExePath
+      else process.env.NoDefaultCurrentDirectoryInExePath = saved
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
+)
 
 test.skipIf(process.platform !== "win32")(
   "a cmd.exe and an .exe of the working folder are not run for the head",
@@ -493,22 +633,29 @@ test.skipIf(process.platform !== "win32")(
     using _path = currentDirectoryOnPath()
     const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-exe-"))
     try {
-      // cmd.exe is the decoy for a bare "cmd", statusdecoy.exe for the head of the command.
+      const by = deadline()
+      // cmd.exe is the decoy for a bare "cmd", statusdecoy.exe for the head of the command. After the head, the line
+      // writes a marker, so the row knows the head was looked up; a decoy that ran writes its record too.
       const ran = await plant(dir, "cmd", "statusdecoy")
-      await new Promise<void>((resolve) =>
-        createRoot((dispose) => {
-          createStatusLine({ command: () => "statusdecoy", interval: () => 60_000, payload: () => ({}), cwd: dir })
-          setTimeout(() => {
-            dispose()
-            resolve()
-          }, 1_500)
-        }),
-      )
+      const looked = path.join(dir, "looked.txt")
+      const dispose = { current: () => {} }
+      createRoot((stop) => {
+        dispose.current = stop
+        createStatusLine({
+          command: () => `statusdecoy& echo looked> "${looked}"`,
+          interval: () => 60_000,
+          payload: () => ({}),
+          cwd: dir,
+        })
+      })
+      await until(async () => (await exists(looked)) || (await ran()).length > 0, by)
+      dispose.current()
       expect(await ran()).toEqual([])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
   },
+  TUI_STALL_LIMIT,
 )
 
 test("the payload carries the new fields", () => {

@@ -1,6 +1,6 @@
 import path, { dirname, isAbsolute, join, relative, sep } from "path"
 import { realpathSync } from "fs"
-import { readdir } from "fs/promises"
+import { readdir, realpath } from "fs/promises"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
@@ -49,6 +49,12 @@ export namespace FSUtil {
     readonly writeWithDirs: (path: string, content: string | Uint8Array, mode?: number) => Effect.Effect<void, Error>
     readonly readDirectoryEntries: (path: string) => Effect.Effect<DirEntry[], Error>
     readonly resolve: (path: string) => Effect.Effect<string>
+    /**
+     * The real path the system gives for `path` (`realpath` without the part-by-part walk): every link followed and, on
+     * Windows, the case and 8.3 short names the disk uses. A path that is not there answers `undefined`; any other
+     * failure, such as a name the disk refuses, is an error.
+     */
+    readonly real: (path: string) => Effect.Effect<string | undefined, Error>
     readonly findUp: (target: string, start: string, stop?: string) => Effect.Effect<string[], Error>
     readonly up: (options: UpOptions) => Effect.Effect<string[], Error>
     readonly globUp: (pattern: string, start: string, stop?: string) => Effect.Effect<string[], Error>
@@ -108,6 +114,22 @@ export namespace FSUtil {
         return yield* fs.realPath(resolved).pipe(
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(resolved)),
           Effect.orDie,
+        )
+      })
+
+      const real = Effect.fn("FileSystem.real")(function* (file: string) {
+        // Bun answers the asynchronous `realpath` from the system, as `realpathSync.native`, without blocking the thread.
+        return yield* Effect.tryPromise({
+          try: () => realpath(file),
+          catch: (cause) => new FileSystemError({ method: "real", cause }),
+        }).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.cause instanceof Error &&
+              "code" in error.cause &&
+              (error.cause.code === "ENOENT" || error.cause.code === "ENOTDIR"),
+            () => Effect.succeed(undefined),
+          ),
         )
       })
 
@@ -220,6 +242,7 @@ export namespace FSUtil {
         isFile,
         readDirectoryEntries,
         resolve,
+        real,
         readJson,
         writeJson,
         ensureDir,
