@@ -58,18 +58,39 @@ beforeAll(async () => {
 })
 
 // A file that cannot be opened, so that its open fails with a code other than "not found": on POSIX a link to itself
-// (ELOOP); on Windows a file whose ACL denies reading its data to everyone (EPERM), since a loop of links there is
-// refused as a chain not followed to its end before anything opens it.
+// (ELOOP); on Windows a file another process holds open without sharing it (EBUSY), since a loop of links there is
+// refused as a chain not followed to its end before anything opens it. An ACL that denies reading does not do: the CI
+// runner's account read through one, and the row sent the file. A sharing violation holds for every account.
 const locked = windows ? "locked.json" : "loop.json"
+let holder: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined
 async function unopenable() {
   if (!windows) return fs.symlink(locked, path.join(folder, locked))
   await Bun.write(path.join(folder, locked), markerSchema)
-  const icacls = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe")
-  const denied = Bun.spawn([icacls, path.join(folder, locked), "/deny", "*S-1-1-0:(RD)"], { stdout: "ignore" })
-  expect(await denied.exited).toBe(0)
+  const powershell = path.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  )
+  holder = Bun.spawn(
+    [
+      powershell,
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$h = [IO.File]::Open($env:LOCKED_FILE, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('held'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $h.Close()",
+    ],
+    { stdin: "pipe", stdout: "pipe", env: { ...process.env, LOCKED_FILE: path.join(folder, locked) } },
+  )
+  // The file is held once the holder says so: the row never starts before the open it depends on.
+  const said = await holder.stdout.getReader().read()
+  expect(new TextDecoder().decode(said.value).trim()).toBe("held")
 }
 
 afterAll(async () => {
+  holder?.stdin.end()
+  await holder?.exited
   await model.stop()
   await removeTree(home)
 })
@@ -195,7 +216,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       const before = model.requests.length
       const result = await run(args(locked))
       refused(result, before)
-      expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EPERM" : "ELOOP"})`)
+      expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EBUSY" : "ELOOP"})`)
       expect(result.stdout + result.stderr).not.toContain(path.join(folder, locked))
     }, 300_000)
 
