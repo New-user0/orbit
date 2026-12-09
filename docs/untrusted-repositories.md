@@ -2792,6 +2792,15 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the agent, skill and command readers and `parseOption`, at levels 6 to 8 against an alias-free control; the
   `ParsedSize.within` and `ConfigMarkdown` rows), the rule rows named in "Where each surface is gated", and the alias rows of
   `packages/flow/test/load.test.ts`.
+- Match a pattern a repository writes in time linear in the path it is tested against, never with a backtracking
+  regular expression, since a check runs on the event loop. A native Read or Edit rule (`PathRules`): the `ignore`
+  library writes the expression and `Gitignore` runs it as an automaton, with the pattern capped at 1,024 characters. A
+  legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules are read
+  only once one of its rules matches, and each is tested once per subject, so they add to the cost of a check instead
+  of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses).
+  Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the three backtracking shapes
+  of a native rule, 1,000 rules with 1,000 `!` rules, and a legacy deny of six `*` parts against a 400-character path),
+  and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it replaced).
 
 **How to test:**
 
@@ -4553,12 +4562,6 @@ The program-wide register of every follow-up, these gaps included, with each one
   plugin-supplied system part, host-supplied instruction entries, a hosted tool's provider-format result, and the opaque
   window of a native compaction; instruction text the person chose to run (an activated skill's body, command templates, MCP prompt commands); image and PDF bytes, which cannot be escaped; Unicode spellings of the tag are FU-M4-38. A new sink that puts text from a file or a
   tool into a request needs the same call and a row in that table.
-- **A legacy path rule's pattern can make one check slow.** The legacy wildcard turns each `*` into `.*` and tests
-  the resource with a backtracking regular expression, so a legacy deny rule with several `*` parts, which an
-  untrusted folder may still write, met by one long path that it does not match, holds the server for seconds on
-  each check. A native Read or Edit rule (`PathRules`) does not: the `ignore` library writes its expression, and
-  `Gitignore` runs it as an automaton whose time is the path's length times the expression's size, with the pattern
-  capped at 1,024 characters (`permission/rules-deadline.test.ts`). Carried by `permissions-17` as FU-M6-012.
 
 ## Review checklist
 
