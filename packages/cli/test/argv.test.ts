@@ -222,6 +222,12 @@ describe("print takes no value", () => {
     expect(classify(["-mp=x", "hi"])).toEqual({ mode: "root", args: ["-mp=x", "hi"] })
   })
 
+  // A cluster of booleans whose last letter is not print gives the value to that letter. Mutation: treating every
+  // all-boolean cluster with a value as print's makes `-c=1` a usage error.
+  test("control: -c=1 gives the value to -c, not to print", () => {
+    expect(classify(["-c=1", "hi"])).toEqual({ mode: "root", args: ["-c=1", "hi"] })
+  })
+
   // Where a bare -p would not make the line a print line, a print spelling with a value is the subcommand's to read.
   test.each<[string[], Classified]>([
     [["run", "hi", "--print=x"], { mode: "root", args: ["run", "hi", "--print=x"] }],
