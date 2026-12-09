@@ -379,6 +379,28 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  // permissions-6-p2 T22 (§2.5, §4.0 D14): the second migration of the permission train adds the root session's
+  // `directories` column, and a session from before reads it as null, which the projection reads as none. The migration
+  // does not exist yet, so the row applies every migration after the last one at its base (the builder imports it by
+  // name, as the rows above do). Mutation: drop the column from the migration.
+  test("adds the session directories column to an existing database, empty for its sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_old')`)
+
+        const added = migrations.filter((migration) => migration.id > sessionResumeSeqMigration.id)
+        yield* DatabaseMigration.applyOnly(db, added)
+        yield* DatabaseMigration.applyOnly(db, added)
+
+        expect(yield* db.all(sql`SELECT id, directories FROM session_v2`)).toEqual([
+          { id: "ses_old", directories: null },
+        ])
+      }),
+    )
+  })
+
   test("rejects a non-empty database without a session table", async () => {
     await expect(
       run(

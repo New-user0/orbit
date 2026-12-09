@@ -35,6 +35,17 @@ import {
   sessionID,
   type Layout,
 } from "./lib/working-directories"
+import {
+  DIRECTORIES_EVENT,
+  askedFolders,
+  directoriesOf,
+  done,
+  family,
+  read,
+  slashed,
+  spawn,
+  type Reason,
+} from "./lib/session-working-directories"
 
 // permissions-6-p1: the working directories of a session from the config (`additional_directories`), what the
 // `WorkingDirectories` service makes of each entry, and how the folder question decides a place in one. Every row that
@@ -717,6 +728,147 @@ describe("WorkingDirectories entries and contains", () => {
         }),
       )
       expect(result.value).toEqual({ named: true, real: true, outward: false, outside: false })
+    }),
+  )
+})
+
+// permissions-6-p2 (§2a A, §4.0 D3 to D8): the session's own list, set through `WorkingDirectories.set` on a server with
+// the real runner, and observed through the runner's questions. Unlike a config entry, which is skipped alone, one entry
+// that `set` refuses refuses the whole call: nothing is published and the old list stays.
+describe("WorkingDirectories.set", () => {
+  // T9 "wildcard rows" (D4 to D6, D13, ownership B3; class 4). A share or device spelling is refused before any disk
+  // access, a name holding `*` or `?` (outside Windows also `\`) is refused as written, as it resolves and where it
+  // really leads, and a name with a null byte or relative to another drive is refused as relative. The control, a plain
+  // folder, is set and lifts the folder question. Mutations: remove the share check (a share is statted, or set); remove
+  // the check of where an entry leads (the `~` link to `w*` is set); drop the `\` (the backslash row is set).
+  it.live("set refuses share, device and wildcard entries before any disk access", () =>
+    Effect.gen(function* () {
+      const recorded = recordedFileSystem()
+      const f = yield* family({ replace: [FSUtil.node.replace(recorded.layer)] })
+      const at = (...parts: string[]) => path.join(f.root, ...parts)
+      yield* Effect.promise(async () => {
+        if (win) return
+        // Where a name may hold the character, the folder is there, so only the refusal keeps it out.
+        for (const name of ["w*", "w?", "w\\x"]) await fs.mkdir(at(name))
+        await link(at("w*"), path.join(f.home, "to-star"))
+      })
+      const drive = f.working.slice(0, 2)
+      const other = drive[0]!.toUpperCase() === "C" ? "D" : "C"
+      const rows: ReadonlyArray<readonly [string, Reason]> = [
+        ...(win
+          ? ([
+              [`\\\\localhost\\${drive[0]}$${f.working.slice(2)}`, "share"],
+              [`\\\\?\\${f.working}`, "share"],
+              [`\\\\.\\${f.working}`, "share"],
+              ["\\\\orbit-test.invalid\\share\\working", "share"],
+              [`${other}:working`, "relative"],
+            ] as const)
+          : ([
+              ["\\\\orbit-test.invalid\\share\\working", "wildcard"],
+              [at("w\\x"), "wildcard"],
+              ["~/to-star", "wildcard"],
+            ] as const)),
+        [at("w*"), "wildcard"],
+        [at("w?"), "wildcard"],
+        [`${f.working}\u0000`, "relative"],
+      ]
+      const refused = yield* Effect.forEach(rows, ([entry]) =>
+        Effect.gen(function* () {
+          recorded.touched.length = 0
+          const error = yield* f.set(f.sessionID, [entry]).pipe(Effect.flip)
+          return {
+            entry,
+            reason: error.reason,
+            shares: sharesTouched(recorded.touched),
+            named: recorded.touched.filter((file) => /w[*?]/.test(file)),
+          }
+        }),
+      )
+      expect(refused).toEqual(rows.map(([entry, reason]) => ({ entry, reason, shares: [], named: [] })))
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toEqual([])
+      yield* f.push(read("refused", path.join(f.working, "a.txt")), done("refused-done"))
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+
+      // The control: the same folder named plainly is set, and a read in it is not asked about.
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      yield* f.push(read("set", path.join(f.working, "b.txt")), done("set-done"))
+      expect(yield* f.run("Read b.txt")).toEqual([])
+    }),
+  )
+
+  // T18's set row (D3; class 7). A folder that is not there, or a file, beside a valid folder refuses the whole call
+  // with a typed error naming the entry: nothing is published, the old list stays, and the valid folder is still asked
+  // about. Mutation: skip a bad entry and set the rest, as a config entry is skipped (the valid folder is no longer asked
+  // about and a second event is written).
+  it.live("set: failure matrix of an entry", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const missing = path.join(f.root, "missing")
+      const file = path.join(f.root, "a-file")
+      yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+      yield* f.set(f.sessionID, [f.outside])
+      const rows = [
+        [[missing, f.working], "missing", missing],
+        [[f.working, file], "not-directory", file],
+      ] as const
+      const refused = yield* Effect.forEach(rows, ([entries]) =>
+        f.set(f.sessionID, entries).pipe(
+          Effect.flip,
+          Effect.map((error) => ({ reason: error.reason, directory: error.directory })),
+        ),
+      )
+      expect([...refused]).toEqual(rows.map(([, reason, directory]) => ({ reason, directory })))
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+      yield* f.push(
+        read("valid", path.join(f.working, "a.txt")),
+        done("valid-done"),
+        read("old", path.join(f.outside, "a.txt")),
+        done("old-done"),
+      )
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+      expect(yield* f.run("Read the other a.txt")).toEqual([])
+    }),
+  )
+
+  // T13 (D7, D8, D4 of §7; class 3). A subagent reads its root's list at each check. The control: before any set, a
+  // subagent's read in the folder is asked about. A set named on the subagent writes its root's list and leaves its own
+  // row with none. Forced timing: the next subagent's read is held after it starts, the root sets the folder, and the
+  // read, released, is not asked about. Mutation: read the child's own session instead of the root (the held read asks).
+  it.live("a subagent sees its root's directories, including one set while it runs", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      yield* f.push(
+        spawn("first", "Read a.txt"),
+        read("first-read", path.join(f.working, "a.txt")),
+        done("first-child-done"),
+        done("first-done"),
+      )
+      const before = yield* f.run("Ask a subagent")
+      expect(before.map((request) => [request.sessionID === f.sessionID, askedFolders([request])])).toEqual([
+        [false, [slashed(path.join(f.working, "*"))]],
+      ])
+      const child = before[0]!.sessionID
+
+      yield* f.set(child, [f.outside])
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([f.outside])
+      expect(directoriesOf(yield* f.sessions().get(child)) ?? []).toEqual([])
+      expect(yield* f.events(child, DIRECTORIES_EVENT)).toEqual([])
+      yield* f.push(read("root-read", path.join(f.outside, "a.txt")), done("root-done"))
+      expect(yield* f.run("Read the other a.txt")).toEqual([])
+
+      const held = yield* f.holdTool("Read", f.sessionID)
+      yield* f.push(
+        spawn("second", "Read b.txt"),
+        read("second-read", path.join(f.working, "b.txt")),
+        done("second-child-done"),
+        done("second-done"),
+      )
+      const running = yield* f.run("Ask another subagent").pipe(Effect.forkChild)
+      expect(yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))).not.toBe(f.sessionID)
+      yield* f.set(f.sessionID, [f.outside, f.working])
+      yield* Deferred.succeed(held.release, undefined)
+      expect(yield* Fiber.join(running)).toEqual([])
     }),
   )
 })

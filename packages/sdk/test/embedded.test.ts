@@ -970,3 +970,72 @@ it.live("preserves unknown workspace provider errors", () =>
     }),
   ),
 )
+
+// permissions-6-p2 T16 (§2.7, §4.0 M5; FU-M4-212; class 13). The embedded host's `sessions.move` fails with the errors
+// the `session.move` route answers with, so a caller gets one set of typed errors whichever transport it uses: an unknown
+// session, a destination that is not there, one that is a file, and one that is not trusted. Each row runs on both
+// transports and compares the tag and the message. The host trusts no folder by itself; the session's folder is granted.
+// Mutation: pass `host.sessions.move` through (the host answers with core's own errors).
+it.live(
+  "sessions.move fails with the HTTP endpoint's errors",
+  () =>
+    withEmbedded("orbit-embedded-move-errors-", (fixture) =>
+      Effect.gen(function* () {
+        const repo = path.join(fixture.directory, "repo")
+        const untrusted = path.join(fixture.directory, "untrusted")
+        const file = path.join(fixture.directory, "a-file")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(fixture.directory, "config"))
+          await fs.mkdir(repo)
+          await fs.mkdir(untrusted)
+          await fs.writeFile(file, "not a folder")
+        })
+        const orbit = yield* fixture.sdk.Orbit.create({
+          config: { directory: path.join(fixture.directory, "config"), content: "{}" },
+          models: { fetch: false },
+          fs: { filewatcher: false },
+          trust: { implicit: false },
+        })
+        yield* orbit.location.trust.update({ location: { directory: repo }, trust: true, persist: false })
+        const session = yield* orbit.sessions.create({
+          location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make(repo) }),
+        })
+        const rows = [
+          { name: "unknown session", sessionID: sessionID(fixture), directory: repo, tag: "SessionNotFoundError" },
+          {
+            name: "missing folder",
+            sessionID: session.id,
+            directory: path.join(fixture.directory, "missing"),
+            tag: "InvalidRequestError",
+          },
+          { name: "a file", sessionID: session.id, directory: file, tag: "InvalidRequestError" },
+          { name: "untrusted folder", sessionID: session.id, directory: untrusted, tag: "UntrustedFolderError" },
+        ]
+        const seen = (error: { readonly _tag: string; readonly message: string }) => ({
+          tag: error._tag,
+          message: error.message,
+        })
+        const answers = yield* Effect.forEach(rows, (row) =>
+          Effect.gen(function* () {
+            const input = { sessionID: row.sessionID, directory: fixture.sdk.AbsolutePath.make(row.directory) }
+            return {
+              name: row.name,
+              http: seen(yield* orbit.session.move(input).pipe(Effect.flip)),
+              embedded: seen(yield* orbit.sessions.move(input).pipe(Effect.flip)),
+            }
+          }),
+        )
+        expect(answers.map((answer) => ({ name: answer.name, tag: answer.http.tag }))).toEqual(
+          rows.map((row) => ({ name: row.name, tag: row.tag })),
+        )
+        expect(answers.map((answer) => ({ name: answer.name, answer: answer.embedded }))).toEqual(
+          answers.map((answer) => ({ name: answer.name, answer: answer.http })),
+        )
+        // Nothing moved.
+        expect((yield* orbit.sessions.get({ sessionID: session.id })).location.directory).toBe(
+          fixture.sdk.AbsolutePath.make(repo),
+        )
+      }),
+    ),
+  20_000,
+)

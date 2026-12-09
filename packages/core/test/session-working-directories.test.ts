@@ -1,0 +1,189 @@
+import { describe, expect, setDefaultTimeout } from "bun:test"
+import path from "path"
+import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
+import type { LLMRequest } from "@orbit/ai"
+import { Permission } from "@orbit/core/permission"
+import { testEffect } from "./lib/effect"
+import {
+  DIRECTORIES_EVENT,
+  askedFolders,
+  directoriesOf,
+  done,
+  family,
+  read,
+  slashed,
+  spawn,
+} from "./lib/session-working-directories"
+
+// permissions-6-p2 (§2a A, §4.0 D1, D2, D9 to D11): a root session's own working directories, set through
+// `WorkingDirectories.set` and observed through the runner. Each row that expects no question has an oracle in the same
+// run that is asked (the same read before the set), so no row passes because nothing is ever asked.
+
+const it = testEffect(Layer.empty)
+
+// Each row starts one or two servers over a new git repository and runs a few scripted steps.
+setDefaultTimeout(60_000)
+
+/** The text of each System message a model request carried, in order. */
+const systemMessages = (request: LLMRequest | undefined) =>
+  (request?.messages ?? [])
+    .filter((message) => message.role === "system")
+    .map((message) =>
+      message.content.map((part) => (part.type === "text" ? part.text : JSON.stringify(part))).join("\n"),
+    )
+
+/** Whether `text` names `folder`, in the platform's spelling or with forward slashes. */
+const names = (text: string, folder: string) => text.includes(folder) || text.includes(slashed(folder))
+
+describe("permissions-6-p2: a root session's own working directories", () => {
+  // T20 "a set between steps" (D0, D1). The first prompt's read of a file in the folder is asked about (the oracle); the
+  // set publishes one event; the next prompt's read of the same folder is not asked about, and the history the first
+  // step wrote is as it was. Mutation: cache the session part of `current` across the event (the second read asks).
+  it.live("a set between steps", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      yield* f.push(read("first", path.join(f.working, "a.txt")), done("first-done"))
+      expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
+      const before = yield* f.sessions().messages({ sessionID: f.sessionID })
+
+      yield* f.set(f.sessionID, [f.working])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+
+      yield* f.push(read("second", path.join(f.working, "b.txt")), done("second-done"))
+      expect(yield* f.run("Read b.txt")).toEqual([])
+      const after = yield* f.sessions().messages({ sessionID: f.sessionID })
+      expect(after.slice(0, before.length)).toEqual(before)
+    }),
+  )
+
+  // T20 (D2, D11). Setting the list it already has, in any spelling of the same folders, publishes nothing; after a
+  // restart over the same database the projection still holds the list, and a read in the folder is not asked about.
+  // Mutations: publish on every set (two more events); keep the list in memory only (the restart forgets it).
+  it.live("restart keeps session directories; a no-op set publishes nothing", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      yield* f.set(f.sessionID, [f.working])
+      yield* f.set(f.sessionID, [f.working])
+      // The same folder, relative to the session folder.
+      yield* f.set(f.sessionID, [path.join("..", "working")])
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
+
+      yield* f.restart
+      expect(directoriesOf(yield* f.sessions().get(f.sessionID))).toEqual([f.working])
+      yield* f.push(read("after-restart", path.join(f.working, "a.txt")), done("after-restart-done"))
+      expect(yield* f.run("Read a.txt")).toEqual([])
+      // The oracle, on the same restarted server: a folder that is not in the list is asked about.
+      yield* f.push(read("outside", path.join(f.outside, "a.txt")), done("outside-done"))
+      expect(askedFolders(yield* f.run("Read the other a.txt"))).toEqual([slashed(path.join(f.outside, "*"))])
+    }),
+  )
+
+  // T19 (D10, PC17). After a set, the root's next model request carries one System update that names the folder, and
+  // the first system part is byte for byte the one the request before the set carried. Control: the same two prompts
+  // without a set carry no such update. Mutation: render the list in `core/environment` (system[0] changes and no
+  // update comes).
+  it.live("the instruction source adds a dated update and leaves system[0] unchanged", () =>
+    Effect.gen(function* () {
+      const control = yield* family()
+      yield* control.push(done("one"), done("two"))
+      yield* control.run("First")
+      yield* control.run("Second")
+      const plain = yield* control.requests
+      expect(systemMessages(plain.at(-1)).filter((text) => names(text, control.working))).toEqual([])
+
+      const f = yield* family()
+      yield* f.push(done("one"), done("two"))
+      yield* f.run("First")
+      const first = (yield* f.requests).at(-1)
+      yield* f.set(f.sessionID, [f.working])
+      yield* f.run("Second")
+      const second = (yield* f.requests).at(-1)
+      expect(systemMessages(second).filter((text) => names(text, f.working))).toHaveLength(1)
+      expect(JSON.stringify(second?.system[0])).toBe(JSON.stringify(first?.system[0]))
+    }),
+  )
+
+  // T19 (D10) for a running child: the root sets a folder while its subagent's first tool call is held; the subagent's
+  // next request carries one System update naming the folder, and its first system part is the one its first request
+  // carried. Mutation: read the instruction source from the child's own session (no update reaches the child).
+  it.live("a running subagent's next request carries the update", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const held = yield* f.holdTool("Read", f.sessionID)
+      yield* f.push(
+        spawn("spawn", "Read a.txt in the other folder"),
+        read("child-read", path.join(f.outside, "a.txt")),
+        done("child-done"),
+        done("root-done"),
+      )
+      const running = yield* f.run("Ask a subagent").pipe(Effect.forkChild)
+      const child = yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))
+      const childFirst = (yield* f.requests).at(-1)
+      yield* f.set(f.sessionID, [f.working])
+      yield* Deferred.succeed(held.release, undefined)
+      yield* Fiber.join(running)
+      const requests = yield* f.requests
+      // The child's second request is the one that carried its read's result.
+      const childSecond = requests.find((request) =>
+        request.messages.some((message) =>
+          message.content.some((part) => part.type === "tool-result" && part.id === "child-read"),
+        ),
+      )
+      expect(child).not.toBe(f.sessionID)
+      expect(systemMessages(childSecond).filter((text) => names(text, f.working))).toHaveLength(1)
+      expect(JSON.stringify(childSecond?.system[0])).toBe(JSON.stringify(childFirst?.system[0]))
+    }),
+  )
+
+  // T23 (D9, D14). A subagent's read of a file in the folder waits on its question; a set that adds an unrelated folder
+  // leaves it waiting, and the set that adds its folder settles it once, as allowed: one `permission.replied`, and a
+  // person's answer after that finds nothing. Mutation: do not re-check on `session.directories.updated` (the question
+  // stays pending).
+  it.live("a set settles a pending question of the family once", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      const replied = yield* f.replies()
+      yield* f.push(
+        spawn("spawn", "Read a.txt"),
+        read("child-read", path.join(f.working, "a.txt")),
+        done("child-done"),
+        done("root-done"),
+      )
+      yield* f.sessions().prompt({ sessionID: f.sessionID, text: "Ask a subagent" })
+      const [question] = yield* f.questions()
+      expect(question?.sessionID).not.toBe(f.sessionID)
+      expect(askedFolders(question === undefined ? [] : [question])).toEqual([slashed(path.join(f.working, "*"))])
+
+      // The control: a folder that does not hold the file settles nothing. The set after it is the barrier that the
+      // re-check of this one is over.
+      yield* f.set(f.sessionID, [f.outside])
+      expect((yield* f.pending(f.sessionID)).map((request) => request.id)).toEqual([question!.id])
+
+      yield* f.set(f.sessionID, [f.outside, f.working])
+      yield* f
+        .pending(f.sessionID)
+        .pipe(
+          Effect.repeat({ until: (requests) => requests.length === 0, schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("20 seconds"),
+        )
+      yield* f.sessions().wait(f.sessionID).pipe(Effect.timeout("60 seconds"))
+      expect(replied.filter((item) => item.requestID === question!.id)).toEqual([
+        expect.objectContaining({ requestID: question!.id, reply: "once" }),
+      ])
+      const late = yield* f.reply(f.sessionID, question!.id, "reject").pipe(Effect.flip)
+      expect(late).toBeInstanceOf(Permission.NotFoundError)
+      // The child's read ran: its result reached the child's next request.
+      const requests = yield* f.requests
+      expect(
+        requests.some((request) =>
+          request.messages.some((message) =>
+            message.content.some(
+              (part) =>
+                part.type === "tool-result" && part.id === "child-read" && JSON.stringify(part).includes("a.txt in"),
+            ),
+          ),
+        ),
+      ).toBe(true)
+    }),
+  )
+})
