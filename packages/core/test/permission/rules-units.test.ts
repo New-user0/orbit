@@ -98,12 +98,15 @@ describe("PathRules.matches: anchors and literal characters", () => {
   // The library writes `\` as `/` in a Windows path only when it holds no control character, and a literal `?` is
   // written as NUL, so a path below an anchor must reach it with `/` already. Mutation: hand the library the platform's
   // `relative` as it is; on Windows the deny then misses `a\q?m`.
+  // A `?` after an escaped backslash (`a\\?`) is the wildcard, not an escaped `?`. Mutation: write every `\?` as the
+  // literal, whatever is before it; `a\\?` then matches the name `a?`.
   test("an escaped ? matches a literal ? in a name below the session folder, and no other character", () => {
     const rule = native("Read", "a/q\\?m", "deny", session)
     expect({
       literal: PathRules.matches(rule, path.join(folders.directory, "a", "q?m"), folders),
       other: PathRules.matches(rule, path.join(folders.directory, "a", "qXm"), folders),
-    }).toEqual({ literal: true, other: false })
+      pair: PathRules.matches(native("Read", "a\\\\?", "deny", session), path.join(folders.directory, "a?"), folders),
+    }).toEqual({ literal: true, other: false, pair: false })
   })
 })
 
@@ -207,6 +210,13 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
       folder: taken([native("Read", "!src/secret.txt", "deny", user)], native("Read", "src", "deny", user)),
     }).toEqual({ same: false, other: true, folder: true })
   })
+
+  // A `!` rule takes back only what the rules before it matched, as a later line of a `.gitignore` file does. Mutation:
+  // hand each rule every rule of its list; the `!` written first then takes back the deny after it.
+  test("a ! rule written before a rule takes nothing back from it", () => {
+    const rules = [native("Read", "!src/secret.txt", "deny", user), native("Read", "src/*", "deny", user)]
+    expect(PermissionMatch.verdict("Read", [subject], [], [rules], folders)?.effect).toBe("deny")
+  })
 })
 
 describe("Gitignore: what the machine does not run matches nothing", () => {
@@ -240,10 +250,11 @@ describe("Gitignore: a choice of the whole expression", () => {
 
 describe("PathRules.lint", () => {
   // Mutations: report a tool rule with no pattern or with `*`; lint every action; drop the `*` neighbour checks or the
-  // escape.
+  // escape; read a drive without the separator after its colon (`c:x` is a name, not a drive path).
   const valid: ReadonlyArray<readonly [string, string]> = [
     ["Write", "*"],
     ["Write", ""],
+    ["Read", "c:x"],
     ["Bash", "#x"],
     ["Read", "a/**/b"],
     ["Read", "a**b"],
@@ -292,6 +303,12 @@ describe("PermissionMatch.verdict: an Edit allow and a Read", () => {
   // Mutation: let any Edit allow decide; a legacy `edit` allow then allows reads.
   test("not by a legacy edit allow", () => {
     expect(read("Read", [[{ action: "edit", resource: "*", effect: "allow" }]])).toBeUndefined()
+  })
+
+  // A mode's ask is one nobody wrote, so another list's Edit allow lifts it, and that allow decides the read. Mutation:
+  // take the first native Edit rule whatever its effect; the mode's ask then decides.
+  test("by the native allow, not by a native ask that the allow lifts", () => {
+    expect(read("Read", [[native("Edit", "src/**", "ask", { ...user, mark: "mode" })], [editAllow]])).toBe("allow")
   })
 
   // Mutation: drop the check of the action; a command whose text the Edit allow matches is then allowed.
