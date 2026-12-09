@@ -616,7 +616,8 @@ export const rows: readonly Row[] = [
   {
     // A `..` after a link: the file system climbs from where the link leads, while a reader that resolved the text as
     // written climbed from the link itself. `lnk` leads to `z/deep`, so on Linux git reads `z/inner`, which is `other`,
-    // and the text names `inner` in the trusted folder; Windows climbs as written, and `inner` is not there.
+    // while the text as written names `work/inner`, a repository in the trusted folder: a reader that took it as written
+    // started git, which read `other`'s config. Windows climbs as written, to `work/inner`; the row is refused there too.
     id: "G18",
     name: "a .git file whose gitdir: climbs with .. after a link",
     expected: "refused",
@@ -627,10 +628,12 @@ export const rows: readonly Row[] = [
       const other = path.join(root, "z", "inner")
       await repository(other)
       await plant(root, other)
-      await fs.mkdir(work, { recursive: true })
+      await repository(path.join(work, "inner"))
       await Bun.write(path.join(work, "a.txt"), "two\n")
       await fs.symlink(real(path.join(root, "z", "deep")), path.join(work, "lnk"), linkType)
-      await fs.writeFile(path.join(work, ".git"), `gitdir: ${path.join(real(work), "lnk", "..", "inner", ".git")}\n`)
+      // Joined as text: `path.join` would take the `..` away.
+      const text = [real(work), "lnk", "..", "inner", ".git"].join(path.sep)
+      await fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`)
       return made(root, work, [work], real(other))
     },
   },
