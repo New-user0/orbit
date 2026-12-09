@@ -2828,7 +2828,7 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
   one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
   pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
-  it (at most 128, at most 64 new ones per check), so the work of a check is a small number of places per character.
+  it (at most 128, at most 16 new ones per check), so the work of a check is a small number of places per character.
   The compiled form is kept with each rule, so a list is compiled once, when lint reads it. A legacy rule
   (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules are read only once one
   of its rules matches, and each is tested once per subject, so they add to the cost of a check instead of multiplying
