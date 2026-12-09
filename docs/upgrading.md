@@ -2771,6 +2771,28 @@ to these flags, a schema file over 1 MiB, and programs that match the old error 
 
 **What to do:** Pass a regular file on a local drive; copy a file from a share first.
 
+### The VS Code chat chooses a permission mode, and Build/Plan is gone
+
+The Build/Plan button beside the model picker is now a menu of permission modes: Ask first, Accept edits, Plan, Skip all
+prompts and Don't ask, in that order, with the current one checked. It lists only the modes the server offers the
+session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
+leaves the button where it was and adds one note to the chat with the server's reason. A mode chosen before the chat has
+a session goes with the request that creates it; if the server refuses it there, that message is not sent, the note
+says why, and the menu goes back to Ask first. The button follows a change of mode made anywhere, such as in the
+terminal UI or by entering plan. Skip all prompts and Don't ask are drawn in the error colour while they are on. Against
+an Orbit service too old to report modes, the button is disabled and says so. A permission card asked in a mode other
+than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches the session to
+the plan agent, and leaving it switches back to build.
+
+New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
+the chat starts, and is sent when you choose it. Without it the menu does not offer that mode. Only your user settings
+count; a workspace cannot set it. Your organization's managed settings can still turn the mode off.
+
+**Affects:** VS Code users.
+
+**What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
+your user settings only if you want to be able to run sessions without any permission prompt.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

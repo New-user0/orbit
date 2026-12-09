@@ -2,8 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent } from "@orbit/client"
 import { Controller } from "../src/controller"
-import type { Item } from "../src/protocol"
-import { ModeController, type ModeView } from "./fixture/mode"
+import type { Item, ModeView } from "../src/protocol"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -219,6 +218,29 @@ test.each([
   ["that fails the read", () => new Response("broken", { status: 500 }), "unknown"],
   ["that answers no state", () => Response.json({ data: { mode: "default" } }), "unknown"],
   [
+    "that leaves out allow_bypass",
+    () => Response.json({ data: { mode: "plan", available: ["default", "plan"], unavailable: [] } }),
+    "unknown",
+  ],
+  [
+    "that names a mode the chat does not know",
+    () => Response.json({ data: { mode: "sideways", allow_bypass: false, available: ["default"], unavailable: [] } }),
+    "unknown",
+  ],
+  [
+    "that lists the modes out of order",
+    () =>
+      Response.json({
+        data: {
+          mode: "default",
+          allow_bypass: true,
+          available: ["dont-ask", "sideways", "bypass", "plan", "default"],
+          unavailable: [],
+        },
+      }),
+    { mode: "default", available: ["default", "plan", "bypass", "dont-ask"], allowBypass: true },
+  ],
+  [
     "with the route",
     () =>
       Response.json({
@@ -238,8 +260,9 @@ test.each([
     port: 0,
     fetch(request) {
       const url = new URL(request.url)
+      // The trust route answers its status bare, and the folder is trusted, so the mode is asked for.
       if (url.pathname === "/api/location/trust")
-        return Response.json({ data: { directory: "/tmp/none", trusted: true, persistent: true, withheld: [] } })
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
       if (url.pathname === "/api/session/ses_old")
         return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
       if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
@@ -248,7 +271,73 @@ test.each([
     },
   })
   const views: ModeView[] = []
-  const controller = new ModeController(
+  const logs: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "log") logs.push(update.text)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    await controller.open("ses_old")
+    const deadline = Date.now() + 5000
+    while (views.length === 0 && Date.now() < deadline) await Bun.sleep(20)
+    expect(views.at(-1)).toEqual(expected)
+    // A read that says nothing costs one line in the log; the control costs none.
+    expect(logs.filter((text) => text.startsWith("could not read the permission mode"))).toHaveLength(
+      expected === "unknown" ? 1 : 0,
+    )
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// clients-ux-21 §2a.1 step 7: a reload of the config and a reconnect each read the mode again, so the view follows a
+// change that sent no mode event. The stub server's stream says `config.updated`, then the stream ends and the chat
+// reconnects (`server.connected`); each time the mode it answers has moved on.
+test("a reload of the config and a reconnect read the mode again", async () => {
+  const answers = ["default", "accept-edits", "plan"]
+  const reads: string[] = []
+  const ready = Promise.withResolvers<void>()
+  let connections = 0
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/permission-mode") {
+        const mode = answers[Math.min(reads.length, answers.length - 1)] ?? "default"
+        reads.push(mode)
+        return Response.json({ data: { mode, allow_bypass: false, available: ["default", "accept-edits", "plan"] } })
+      }
+      if (url.pathname !== "/api/event") return new Response("not found", { status: 404 })
+      connections++
+      const type = connections === 1 ? "config.updated" : "server.connected"
+      return new Response(
+        new ReadableStream({
+          async start(stream) {
+            await ready.promise
+            stream.enqueue(
+              new TextEncoder().encode(`data: ${JSON.stringify({ id: `evt_${connections}`, type, created: 0, data: {} })}\n\n`),
+            )
+            if (connections === 1) stream.close()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
     Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
     "/tmp/none",
     (update) => {
@@ -259,9 +348,130 @@ test.each([
   opened.push(controller)
   try {
     await controller.open("ses_old")
+    expect(views.at(-1)).toMatchObject({ mode: "default" })
+    ready.resolve()
+    const shown = () => {
+      const view = views.at(-1)
+      return view === "unknown" ? view : view?.mode
+    }
+    const deadline = Date.now() + 8000
+    while ((reads.length < 3 || shown() !== "plan") && Date.now() < deadline) await Bun.sleep(20)
+    expect(reads).toEqual(["default", "accept-edits", "plan"])
+    expect(views.at(-1)).toMatchObject({ mode: "plan" })
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// An answer about a session the chat has left says nothing about the chat: the read of the opened session is held until
+// the person starts a new session, and the view stays on the new session's mode.
+test("a mode read for a session the chat has left is not shown", async () => {
+  const asked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/permission-mode") {
+        asked.resolve()
+        await release.promise
+        return Response.json({ data: { mode: "plan", allow_bypass: false, available: ["default", "plan"] } })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    const opening = controller.open("ses_old")
+    await asked.promise
+    controller.reset()
+    release.resolve()
+    await opening
+    expect(views.at(-1)).toEqual({
+      mode: "default",
+      available: ["default", "accept-edits", "plan", "dont-ask"],
+      allowBypass: false,
+    })
+    expect(views.map((view) => (view === "unknown" ? view : view.mode))).not.toContain("plan")
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// A read that begins while a change of mode is on its way waits for the change, so an answer older than the change is
+// never drawn after it. The stub server holds the change; meanwhile a mode event asks for a read. The server answers a
+// read with the mode it had when the read arrived, and holds a read that arrives during the change until after it.
+test("a read asked for while a change is on its way does not undo the change", async () => {
+  const state = { mode: "default", reads: 0 }
+  const changing = Promise.withResolvers<void>()
+  const change = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname !== "/api/session/ses_old/permission-mode") return new Response("not found", { status: 404 })
+      const answer = () =>
+        Response.json({ data: { mode: state.mode, allow_bypass: false, available: ["default", "accept-edits"] } })
+      if (request.method === "GET") {
+        state.reads++
+        const seen = answer()
+        if (state.mode === "default" && state.reads > 1) await change.promise.then(() => Bun.sleep(50))
+        return seen
+      }
+      changing.resolve()
+      await change.promise
+      state.mode = "accept-edits"
+      return answer()
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    await controller.open("ses_old")
+    const setting = controller.setMode("accept-edits")
+    await changing.promise
+    controller.handle({
+      id: "evt_mode",
+      created: 0,
+      type: "session.permission.mode.selected",
+      data: { sessionID: "ses_old", mode: "default", source: "api" },
+    } as unknown as OrbitEvent)
+    await Bun.sleep(50)
+    change.resolve()
+    await setting
+    // The change's answer and the read after it both say accept-edits; a stale read would draw default after them.
+    const accepted = () => views.filter((view) => view !== "unknown" && view.mode === "accept-edits").length
     const deadline = Date.now() + 5000
-    while (views.length === 0 && Date.now() < deadline) await Bun.sleep(20)
-    expect(views.at(-1)).toEqual(expected)
+    while ((state.reads < 2 || accepted() < 2) && Date.now() < deadline) await Bun.sleep(20)
+    expect(state.reads).toBe(2)
+    expect(views.at(-1)).toMatchObject({ mode: "accept-edits" })
   } finally {
     await server.stop(true)
   }

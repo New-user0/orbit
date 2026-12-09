@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import WebSocket from "ws"
 import { permissionItem } from "../src/controller"
-import type { FormRequest, FromView, Item } from "../src/protocol"
+import type { FormRequest, FromView, Item, ModeView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // The glue between the review (`src/review.ts`) and VS Code, which cannot run under Bun. As in `extension-trust.test.ts`
@@ -41,7 +41,12 @@ const providers = new Map<string, unknown>()
 // What the next modal question is answered with: the button the person picks, by its title.
 const answer: { title?: string } = {}
 const picks: unknown[][] = []
-const program: { path?: string; bridge?: boolean } = {}
+const program: {
+  path?: string
+  bridge?: boolean
+  // What VS Code reports for `orbit.allowDangerouslySkipPermissions`, by settings level.
+  allow?: { globalValue?: boolean; workspaceValue?: boolean; workspaceFolderValue?: boolean }
+} = {}
 const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
 // The file editors the person switches to, which the chat reads its editor field from.
 const switched: Array<(editor: unknown) => void> = []
@@ -161,9 +166,12 @@ const vscode = stub({
     // setting is off.
     getConfiguration: () =>
       stub({
-        inspect: (key: string) => ({
-          globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
-        }),
+        inspect: (key: string) =>
+          key === "allowDangerouslySkipPermissions"
+            ? program.allow
+            : {
+                globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
+              },
         get: (_: string, fallback: unknown) => fallback,
       }),
     onDidChangeConfiguration: (listener: (typeof configured)[number]) => {
@@ -699,19 +707,7 @@ test("the chat starts the orb the person configured, connects to the endpoint it
       return new Response("Not Found", { status: 404 })
     },
   })
-  const endpoint = { url: `http://127.0.0.1:${service.port}`, auth: { type: "basic", username: "orbit", password: "glue" } }
-  // A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint as `orb service start --json` does.
-  const bin = path.join(folder, "bin")
-  await fs.mkdir(bin, { recursive: true })
-  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
-  const built = await Bun.build({
-    entrypoints: ["/orb.ts"],
-    files: {
-      "/orb.ts": `console.log(process.argv.includes("--version") ? "orb v0.0.0-glue" : ${JSON.stringify(JSON.stringify(endpoint))})`,
-    },
-    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
-  })
-  expect(built.success).toBe(true)
+  await orb("bin", service.port)
   chat().controller = undefined
   try {
     await chat().send("hello")
@@ -726,3 +722,53 @@ test("the chat starts the orb the person configured, connects to the endpoint it
     await service.stop(true)
   }
 }, 60_000)
+
+// Class 8: only the person's own settings make bypass available to the chat's sessions. A repository's workspace or
+// folder settings that turn `orbit.allowDangerouslySkipPermissions` on are not read; the person's own value is (control).
+test.each([
+  ["a workspace's", { workspaceValue: true, workspaceFolderValue: true }, false],
+  ["the person's", { globalValue: true }, true],
+] as const)(
+  "only the person's own setting offers bypass (%s)",
+  async (name, setting, offered) => {
+    const service = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("Not Found", { status: 404 }),
+    })
+    await orb(name === "a workspace's" ? "bin-workspace" : "bin-person", service.port)
+    program.allow = setting
+    chat().controller = undefined
+    try {
+      await chat().send("hello")
+      expect((chat() as unknown as { mode: ModeView }).mode).toEqual({
+        mode: "default",
+        available: ["default", "accept-edits", "plan", ...(offered ? ["bypass" as const] : []), "dont-ask"],
+        allowBypass: offered,
+      })
+    } finally {
+      program.allow = undefined
+      const controller = (await chat().controller) as { dispose(): void } | undefined
+      controller?.dispose()
+      await service.stop(true)
+    }
+  },
+  60_000,
+)
+
+// A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint of the service on `port` as
+// `orb service start --json` does. The person's `orbit.executable` names it.
+async function orb(name: string, port: number | undefined) {
+  const endpoint = { url: `http://127.0.0.1:${port}`, auth: { type: "basic", username: "orbit", password: "glue" } }
+  const bin = path.join(folder, name)
+  await fs.mkdir(bin, { recursive: true })
+  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
+  const built = await Bun.build({
+    entrypoints: ["/orb.ts"],
+    files: {
+      "/orb.ts": `console.log(process.argv.includes("--version") ? "orb v0.0.0-glue" : ${JSON.stringify(JSON.stringify(endpoint))})`,
+    },
+    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
+  })
+  expect(built.success).toBe(true)
+}

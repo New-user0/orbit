@@ -446,7 +446,7 @@ test("asks a server whose 404 comes too late for nothing but trust and events", 
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle("explanatory")).toBe(false)
     await controller.send("hello").catch(() => undefined)
 
@@ -511,7 +511,7 @@ test("asks an old server for nothing but trust and events: no model list, no cho
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle(null)).toBe(false)
     await controller.send("hello").catch(() => undefined)
 

@@ -1858,6 +1858,14 @@ every other extension):
   trust. The terminals start the program that `find` returned as their own process, and type nothing into a shell. Proof:
   `test/program.test.ts` (planted `orb.exe` decoys, with the variable deleted, under Bun and under a real Node process)
   and `test/manifest.test.ts`.
+- The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
+  session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
+  repository's `.vscode/settings.json` cannot turn it on. Without it no create or mode change carries `allow_bypass` and
+  the menu offers no bypass. The button shows only a mode the server answered, and a server that cannot say leaves it
+  disabled; a refusal's sentence is written out with `plain`. Proof: `test/manifest.test.ts` ("has application scope"),
+  `test/extension-review.test.ts` ("only the person's own setting offers bypass"), `test/controller.test.ts` ("bypass is
+  offered only with the setting", "a refused %s is a note"), `test/extension-mode.test.ts`, `test/recovery.test.ts`
+  ("leaves the mode view as the server says").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 

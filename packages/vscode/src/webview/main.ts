@@ -1,9 +1,10 @@
+import type { PermissionMode } from "@orbit/client"
 import type {
   Check,
   FileChange,
   FromView,
   Item,
-  Mode,
+  ModeView,
   Model,
   Todo,
   ToView,
@@ -21,6 +22,16 @@ declare function acquireVsCodeApi(): { postMessage(message: FromView): void }
 const vscode = acquireVsCodeApi()
 const SPIN = ["◜", "◝", "◞", "◟"]
 
+// How the menu, the button and a card name each permission mode.
+const modes: Record<PermissionMode, { readonly label: string; readonly tooltip: string }> = {
+  default: { label: "Ask first", tooltip: "Asks before edits and commands" },
+  "accept-edits": { label: "Accept edits", tooltip: "Edits files without asking; asks for commands" },
+  plan: { label: "Plan", tooltip: "Plans first; asks before edits and commands" },
+  bypass: { label: "Skip all prompts", tooltip: "Runs every tool without asking" },
+  auto: { label: "Auto", tooltip: "Lets the server decide each request without asking" },
+  "dont-ask": { label: "Don't ask", tooltip: "Refuses whatever would ask" },
+}
+
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
   const node = document.createElement(tag)
   if (className) node.className = className
@@ -30,7 +41,8 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 
 const state = {
   busy: false,
-  mode: "build" as Mode,
+  // The permission mode as the extension last reported it; nothing is shown until it has.
+  mode: undefined as ModeView | undefined,
   models: [] as ReadonlyArray<Model>,
   model: "",
   workspace: { folder: "" } as Workspace,
@@ -57,6 +69,8 @@ column.append(empty)
 
 const menu = element("div", "menu")
 menu.hidden = true
+const modeMenu = element("div", "menu")
+modeMenu.hidden = true
 const map = element("div", "menu map")
 map.hidden = true
 const composer = element("div", "composer")
@@ -79,7 +93,7 @@ stopButton.type = "button"
 stopButton.title = "Stop"
 bar.append(chipRow, element("span", "spacer"), agentsChip, modeButton, modelButton, sendButton, stopButton)
 composer.append(input, bar)
-app.append(banner, scroll, menu, map, composer)
+app.append(banner, scroll, menu, modeMenu, map, composer)
 
 const nodes = new Map<string, HTMLElement>()
 const items = new Map<string, Item>()
@@ -113,11 +127,14 @@ input.addEventListener("keydown", (event) => {
 })
 sendButton.addEventListener("click", submit)
 stopButton.addEventListener("click", () => vscode.postMessage({ type: "stop" }))
-modeButton.addEventListener("click", () =>
-  vscode.postMessage({ type: "mode", mode: state.mode === "build" ? "plan" : "build" }),
-)
+modeButton.addEventListener("click", () => {
+  modeMenu.hidden = !modeMenu.hidden
+  menu.hidden = true
+  if (typeof state.mode === "object") paintModes(state.mode)
+})
 modelButton.addEventListener("click", () => {
   menu.hidden = !menu.hidden
+  modeMenu.hidden = true
   paintMenu()
 })
 agentsChip.addEventListener("click", () => {
@@ -128,6 +145,7 @@ agentsChip.addEventListener("click", () => {
 document.addEventListener("click", (event) => {
   const target = event.target as Node
   if (!menu.hidden && !menu.contains(target) && target !== modelButton) menu.hidden = true
+  if (!modeMenu.hidden && !modeMenu.contains(target) && target !== modeButton) modeMenu.hidden = true
   if (!map.hidden && !map.contains(target) && !agentsChip.contains(target)) map.hidden = true
 })
 
@@ -165,7 +183,9 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
       return paint()
     }
     case "mode":
-      state.mode = message.mode
+      // The modes on offer may have changed, so an open menu closes.
+      state.mode = message.view
+      modeMenu.hidden = true
       return paint()
     case "trust":
       return paintTrust(message.trust)
@@ -428,6 +448,7 @@ function permission(item: Extract<Item, { type: "permission" }>) {
   if (totals.additions) head.append(element("span", "add", `+${totals.additions}`))
   if (totals.deletions) head.append(element("span", "del", `−${totals.deletions}`))
   card.append(head)
+  if (item.mode && item.mode !== "default") card.append(element("div", "muted", `Asked in ${modes[item.mode].label}`))
   // Above the diff and outside the resources, so a long list of either leaves them in view.
   shown.warnings.forEach((warning) => card.append(element("div", "perm-warning", warning)))
   if (shown.changes.length > 0) {
@@ -534,8 +555,7 @@ function paint() {
       ` ${working > 0 ? working : agents.length} agent${(working || agents.length) === 1 ? "" : "s"}`,
     ),
   )
-  modeButton.textContent = `${state.mode === "build" ? "Build" : "Plan"} ▾`
-  modeButton.title = state.mode === "build" ? "Build: edits and runs commands" : "Plan: reads only, never edits"
+  paintModeButton()
   const model = state.models.find((item) => `${item.providerID}/${item.id}` === state.model)
   modelButton.textContent = `${model?.name ?? "Default model"} ▾`
   sendButton.hidden = state.busy
@@ -620,6 +640,39 @@ function paintMenu() {
         menu.hidden = true
         if (value) vscode.postMessage({ type: "model", model: value })
         paint()
+      })
+      return row
+    }),
+  )
+}
+
+// The button shows the mode the server confirmed. A mode that runs or refuses without asking is drawn as a warning, so a
+// person sees it is on. A server that cannot say leaves the button disabled.
+function paintModeButton() {
+  const view = state.mode
+  modeButton.hidden = view === undefined
+  modeButton.disabled = view === "unknown"
+  if (view === undefined || view === "unknown") {
+    modeButton.textContent = "Mode ▾"
+    modeButton.title = "This server cannot change permission modes"
+    modeButton.className = "pick"
+    return
+  }
+  modeButton.textContent = `${modes[view.mode].label} ▾`
+  modeButton.title = modes[view.mode].tooltip
+  modeButton.className = view.mode === "bypass" || view.mode === "dont-ask" ? "pick danger" : "pick"
+}
+
+// The modes the server offers, in its order. A choice is only asked for: the button changes when the server answers.
+function paintModes(view: Exclude<ModeView, "unknown">) {
+  modeMenu.replaceChildren(
+    ...view.available.map((mode) => {
+      const row = element("div", mode === view.mode ? "option mode-option checked" : "option mode-option")
+      row.title = modes[mode].tooltip
+      row.append(element("span", "check", mode === view.mode ? "✓" : ""), element("span", "grow", modes[mode].label))
+      row.addEventListener("click", () => {
+        modeMenu.hidden = true
+        vscode.postMessage({ type: "mode", mode })
       })
       return row
     }),

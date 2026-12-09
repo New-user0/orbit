@@ -6,9 +6,8 @@ import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { Controller, limits } from "../src/controller"
-import type { Item } from "../src/protocol"
+import type { Item, ModeView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { ModeController, type ModeView } from "./fixture/mode"
 import { serve } from "./fixture/serve"
 
 // A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks to "Create <name>.txt" gets a Write call
@@ -167,15 +166,19 @@ test("a chat shows the reply, surfaces the edit with its patch, and applies it o
   const sessions = await controller.sessions()
   expect(sessions).toHaveLength(1)
   const replayed = new Map<string, Item>()
+  const views: ModeView[] = []
   const other = new Controller(
     client,
     workspace,
     (update) => {
       if (update.type === "item") replayed.set(update.item.id, update.item)
+      if (update.type === "mode") views.push(update.view)
     },
     neverAsked,
   )
-  expect(await other.open(sessions[0]?.id ?? "")).toBe("build")
+  await other.open(sessions[0]?.id ?? "")
+  // Opening a session shows the mode the server reads for it.
+  expect(views.at(-1)).toMatchObject({ mode: "default" })
   expect([...replayed.values()].map((item) => item.type)).toEqual(["user", "tool", "text"])
   expect([...replayed.values()].find((item) => item.type === "tool")).toMatchObject({
     name: "Write",
@@ -539,7 +542,7 @@ async function modeChat(
   const items = new Map<string, Item>()
   const busy: boolean[] = []
   const views: ModeView[] = []
-  const controller = new ModeController(
+  const controller = new Controller(
     client,
     running.workspace,
     (update) => {
@@ -672,13 +675,62 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
 
   await chat.running.client.session.permissionMode.set({ sessionID, mode: "accept-edits" })
   expect(await until(() => (modeOf(chat.last()) === "accept-edits" ? true : undefined))).toBe(true)
+  // Switching to the plan agent elsewhere is entering plan, and the view follows that too.
+  await chat.running.client.session.switchAgent({ sessionID, agent: "plan" })
+  expect(await until(() => (modeOf(chat.last()) === "plan" ? true : undefined))).toBe(true)
 
   expect((await chat.running.client.session.permissionMode.get({ sessionID: otherID })).mode).toBe("default")
   expect((await chat.client.session.get({ sessionID: otherID })).agent).toBe("build")
   expect(other.views.map(modeOf).filter((mode) => mode !== "default")).toEqual([])
+
+  // A new session starts on Ask first, and so does one after a choice that never reached a session.
+  chat.controller.reset()
+  expect(modeOf(chat.last())).toBe("default")
+  await chat.controller.setMode("plan")
+  expect(modeOf(chat.last())).toBe("plan")
+  chat.controller.reset()
+  expect(modeOf(chat.last())).toBe("default")
   chat.controller.dispose()
   other.controller.dispose()
 }, 90_000)
+
+// Class 13: a mode chosen before the first session that the server refuses at the create (here bypass, which the
+// organization turned off) costs that prompt: one error note with the server's sentence, no session and no prompt, and
+// the menu back on Ask first. The next prompt asks for no mode and runs.
+test("a mode refused at the create is a note, and the prompt waits for the person", async () => {
+  const chat = await modeChat("managed", true)
+  await chat.controller.setMode("bypass")
+  expect(modeOf(chat.last())).toBe("bypass")
+
+  await chat.controller.send("Say hello for the refused create")
+  const created = posted(chat.requests, "/api/session")
+  expect(created.map((request) => JSON.parse(request.body))).toEqual([
+    expect.objectContaining({ permission_mode: "bypass", allow_bypass: true }),
+  ])
+  expect(posted(chat.requests, "/prompt")).toEqual([])
+  const notes = () =>
+    [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
+  expect(notes()).toEqual([expect.stringMatching(/^The message was not sent: /)])
+  expect(chat.last()).toEqual({
+    mode: "default",
+    available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+    allowBypass: true,
+  })
+
+  const first = chat.mark()
+  await chat.controller.send("Say hello after the refused create")
+  await chat.settled(first)
+  expect(JSON.parse(posted(chat.requests, "/api/session")[1]?.body ?? "{}")).not.toHaveProperty("permission_mode")
+  expect(posted(chat.requests, "/prompt")).toHaveLength(1)
+  expect(notes()).toHaveLength(1)
+  // Once the session exists, the menu offers what the server offers it, which leaves bypass out here.
+  expect(chat.last()).toEqual({
+    mode: "default",
+    available: ["default", "accept-edits", "plan", "dont-ask"],
+    allowBypass: false,
+  })
+  chat.controller.dispose()
+}, 60_000)
 
 // T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
 // with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it), then the state
@@ -711,6 +763,8 @@ test.each([
       mode,
       ...(mode === "bypass" ? { allow_bypass: true } : {}),
     })
+    // The setting goes only with bypass.
+    if (mode !== "bypass") expect(JSON.parse(sent[set]?.body ?? "{}")).not.toHaveProperty("allow_bypass")
     expect(
       sent.slice(set + 1).some((request) => request.method === "GET" && request.path.endsWith("/permission-mode")),
     ).toBe(true)
@@ -746,6 +800,11 @@ test.each([
     expect(view.mode).toBe("default")
     expect(view.allowBypass).toBe(allow)
     expect(view.available.includes("bypass")).toBe(allow)
+    // Choosing bypass all the same: the server refuses it to a session that was not allowed it, and the request does not
+    // ask for it either.
+    await chat.controller.setMode("bypass")
+    expect((await chat.state()).mode).toBe(allow ? "bypass" : "default")
+    expect(modeOf(chat.last())).toBe(allow ? "bypass" : "default")
     const carrying = chat.requests.filter((request) => request.body.includes("allow_bypass"))
     if (allow)
       expect(JSON.parse(posted(chat.requests, "/api/session")[0]?.body ?? "{}")).toMatchObject({ allow_bypass: true })
@@ -807,20 +866,5 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
     allow_bypass: true,
   })
   expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
-  chat.controller.dispose()
-}, 60_000)
-
-// T6, row 10 (owner, 29 Nov, Q4: Plan follows the reference): in Plan the model's edit is asked about, not refused, and
-// "Allow" writes the file. Plan's stage is permissions-7-p2's (ownership row 12); this row drives it through the dropdown.
-test("no card in accept-edits: in Plan an edit posts a card, and Allow writes the file", async () => {
-  const chat = await modeChat()
-  await chat.controller.setMode("plan")
-  const first = chat.mark()
-  await chat.controller.send("Create t6-plan.txt")
-  const card = await until(() => chat.permissions()[0])
-  expect(card).toMatchObject({ action: "Edit", status: "pending" })
-  await chat.controller.reply(card?.id ?? "", "once")
-  await chat.settled(first)
-  expect(await exists(path.join(chat.running.workspace, "t6-plan.txt"))).toBe(true)
   chat.controller.dispose()
 }, 60_000)

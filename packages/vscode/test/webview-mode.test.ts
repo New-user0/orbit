@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import type { ModeView } from "./fixture/mode"
+import type { ModeView } from "../src/protocol"
 
 // clients-ux-21 T7 and T8: the mode dropdown and the card's mode line as the webview draws them. As in
 // `webview-trust.test.ts`, the webview gets the few document calls it makes, and the test reads what it draws. Each node
@@ -42,8 +42,8 @@ class Node {
     this.handlers.set(type, handler)
   }
   setAttribute() {}
-  contains() {
-    return false
+  contains(other: Node): boolean {
+    return other === this || this.children.some((child) => child.contains(other))
   }
   querySelector() {
     return null
@@ -72,6 +72,8 @@ class Node {
 }
 
 const listeners: ((event: { data: unknown }) => void)[] = []
+// The document's own click listeners, which close an open menu.
+const clicks: ((event: { target: Node }) => void)[] = []
 const posted: unknown[] = []
 const body = new Node("body")
 const saved = { setInterval: globalThis.setInterval }
@@ -85,7 +87,9 @@ beforeAll(async () => {
       getElementById: () => null,
       createElement: (tag: string) => new Node(tag),
       createTextNode: (text: string) => Object.assign(new Node("#text"), { own: text }),
-      addEventListener() {},
+      addEventListener: (type: string, listener: (event: { target: Node }) => void) => {
+        if (type === "click") clicks.push(listener)
+      },
       querySelectorAll: () => [],
     },
     window: { addEventListener: (_: string, listener: (event: { data: unknown }) => void) => listeners.push(listener) },
@@ -140,6 +144,14 @@ const button = () => {
 const entries = () => all(body).filter((node) => has(node, "mode-option") && !node.hidden)
 const label = (node: Node) => ring.find((mode) => node.textContent.includes(labels[mode][0]))
 
+// Before the extension reports a mode there is nothing to show, so the button is hidden; once it does, it shows.
+test("the mode button waits for the first mode", () => {
+  const waiting = all(body).filter((node) => node.tag === "button" && node.textContent === "Mode ▾")
+  expect(waiting.map((node) => node.hidden)).toEqual([true])
+  deliver({ type: "mode", view: view("default", ring) })
+  expect(button().hidden).toBe(false)
+})
+
 // T7, row 12: the menu lists the modes the server offers in ring order, checks the current one, and has no bypass entry
 // when the session may not use it. Choosing an entry asks the extension and changes nothing until the server answers.
 test.each<[string, Shown, ReadonlyArray<Shown>]>([
@@ -187,6 +199,8 @@ test.each([
   ["accept-edits", "Asked in Accept edits"],
   ["default", undefined],
   [undefined, undefined],
+  // A mode this chat does not know is not named.
+  ["sideways", undefined],
 ] as const)("the card names the mode it was asked in (%s)", async (mode, line) => {
   const { permissionItem } = await import("../src/controller")
   const id = `per_mode_${mode ?? "none"}`
@@ -208,4 +222,38 @@ test.each([
   if (line === undefined) return expect(lines).toEqual([])
   expect(lines.map((node) => node.textContent)).toContain(line)
   expect(lines.some((node) => has(node, "muted"))).toBe(true)
+})
+
+// The mode menu closes on a click anywhere else, and when the model menu opens; a click inside it leaves it open.
+test("a click outside the mode menu closes it", () => {
+  deliver({ type: "mode", view: view("default", ring) })
+  const menu = () => all(body).find((node) => node.children.some((child) => has(child, "mode-option")))!
+  const open = () => {
+    click(button())
+    expect(menu().hidden).toBe(false)
+  }
+  const elsewhere = (target: Node) => {
+    for (const listener of clicks) listener({ target })
+  }
+
+  open()
+  elsewhere(menu())
+  expect(menu().hidden).toBe(false)
+  elsewhere(button())
+  expect(menu().hidden).toBe(false)
+  elsewhere(body)
+  expect(menu().hidden).toBe(true)
+
+  // Choosing an entry closes the menu, and so does a new mode from the extension.
+  open()
+  click(entries().find((node) => label(node) === "plan")!)
+  expect(menu().hidden).toBe(true)
+  open()
+  deliver({ type: "mode", view: view("plan", ring) })
+  expect(menu().hidden).toBe(true)
+
+  open()
+  const model = all(body).find((node) => node.tag === "button" && node.textContent.startsWith("Default model"))!
+  click(model)
+  expect(menu().hidden).toBe(true)
 })

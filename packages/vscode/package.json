@@ -340,6 +340,12 @@
           "default": true,
           "description": "Show a notice in the editor when Orbit needs your review or finishes while the Orbit chat is hidden or the window is in the background. These are notices inside VS Code, not operating system notifications."
         },
+        "orbit.allowDangerouslySkipPermissions": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Let the sessions the Orbit chat starts use **Skip all prompts**, the permission mode that runs every tool without asking you. With this off, the mode menu does not offer it. Your organization's managed settings can still turn it off. Only your user settings count: a workspace cannot set this, because it decides whether a session may run anything without asking."
+        },
         "orbit.ideBridge.enabled": {
           "type": "boolean",
           "default": true,

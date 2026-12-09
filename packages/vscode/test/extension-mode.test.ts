@@ -1,7 +1,7 @@
 import { beforeAll, expect, mock, test } from "bun:test"
 import type { PermissionMode } from "@orbit/client"
 import type { FromView, ToView } from "../src/protocol"
-import type { ModeView } from "./fixture/mode"
+import type { ModeView } from "../src/protocol"
 
 // clients-ux-21 T2, row 4 (class 8): the mode button shows only a mode the server confirmed. The extension runs in the
 // editor's host, which gives it the `vscode` module, so as in `extension-trust.test.ts` it gets a stand-in in which every
@@ -97,8 +97,11 @@ test("the button shows only confirmed modes", async () => {
   // The server's state arrives meanwhile, and a webview that loads is given the mode the server last confirmed.
   chat().apply({ type: "mode", view: view("default") })
   expect(drawn().at(-1)).toBe("default")
+  expect(drawn()).not.toContain("accept-edits")
+  posted.length = 0
   await chat().receive({ type: "ready" })
-  expect(drawn().at(-1)).toBe("default")
+  // A webview that loads is given that mode, once.
+  expect(drawn()).toEqual(["default"])
   expect(drawn()).not.toContain("accept-edits")
 
   held.resolve()
