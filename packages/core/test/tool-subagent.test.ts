@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
+import { sql } from "drizzle-orm"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { TestLLM } from "@orbit/ai/testing"
@@ -417,6 +418,59 @@ describe("SubagentTool", () => {
             status: "error",
             error: { type: "tool.execution", message: "Agent primary cannot run as a subagent" },
           })
+        }),
+      ),
+    ),
+  )
+
+  // A child that names no model of its own takes the model the parent's turn is on (clients-ux-26 part 2), so a parent
+  // turn that cannot be read (here the prompt that began it no longer decodes) fails the call and starts no child, rather
+  // than guessing the Session's model. Control: the same call while the turn reads starts its child. A Session that is not
+  // there has no turn to read, so asking for its fallback fails as not found.
+  it.live("fails a call whose parent's turn cannot be read, and starts no child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const database = yield* Database.Service
+          const bus = yield* Bus.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const call = (id: string) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id,
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "review", prompt: "review this" },
+              },
+            })
+          yield* sessions.prompt({ sessionID: parent.id, text: "Delegate", turn: { maxSteps: 5 }, resume: false })
+          yield* SessionInbox.promote(database.db, bus, parent.id, "steer")
+
+          expect(yield* call("call-readable")).toMatchObject({ status: "completed" })
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+
+          yield* database.db.run(
+            sql`update session_message set data = json_set(data, '$.turn', json('{"maxSteps":0}')) where session_id = ${parent.id} and type = 'user'`,
+          )
+          // The failure carries the decode error as its cause, so the call reports that error.
+          expect(yield* call("call-unreadable")).toEqual({
+            status: "error",
+            error: { type: "unknown", message: expect.stringContaining(`Failed to decode message`) },
+          })
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+          expect(yield* sessions.turnFallback(Session.ID.create()).pipe(Effect.flip)).toBeInstanceOf(
+            Session.NotFoundError,
+          )
         }),
       ),
     ),
