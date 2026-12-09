@@ -5,7 +5,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { GitLayout } from "@orbit/core/git/layout"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
-import { searchable, used, walk, walks } from "../../flow/test/fixture/git-pointers"
+import { named, searchable, shared, used, walk, walks } from "../../flow/test/fixture/git-pointers"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -53,5 +53,31 @@ describe("GitLayout.nearest stops wherever git may stop, and passes over only wh
         if (row.leads === "own") return expect(places).toEqual([found.sub, layout!.gitDirectory])
         expect(places).toContain(path.join(found.other, ".git"))
       }),
+    )
+})
+
+// The round 6 review's case (class 3, class 4): a folder whose path holds a name the platform allows, which a reading of
+// a pointer's text by the Windows rule refused everywhere, so a trusted linked worktree or separate git directory there
+// got no git. Each shape (`named` in the shared fixture, which flow's `git-walk.test.ts` drives through `Git.pointer`)
+// leads where git itself goes; a shape whose pointer text would hold a line break is refused, the stricter answer.
+// Mutations: read a part outside Windows by the Windows rule in `GitPointer.place`, or ban a leading space on Windows
+// again; the linked worktree and separate git directory rows then lead nowhere.
+describe("GitLayout follows each shape git makes in a folder whose name the platform allows", () => {
+  for (const row of named)
+    it.live(
+      `${row.shape.name}, in a folder named ${JSON.stringify(row.name)}: ${row.refused ? "refused" : "where git goes"}`,
+      () =>
+        Effect.gen(function* () {
+          const files = yield* FSUtil.Service
+          const root = (yield* tmpdirScoped()).path
+          const shaped = yield* Effect.promise(() => row.shape.build(path.join(root, row.name)))
+
+          const layout = yield* GitLayout.nearest(files, shaped.work, shaped.work)
+          const places = layout === undefined ? undefined : (yield* GitLayout.leads(files, layout))?.map(String)
+
+          expect(yield* Effect.promise(() => used(shaped.work, shaped.work))).toBe(shaped.places[1])
+          expect(yield* Effect.promise(() => shared(shaped.work))).toBe(shaped.places.at(-1))
+          expect(places).toEqual(row.refused ? undefined : [...shaped.places])
+        }),
     )
 })

@@ -122,22 +122,22 @@ export async function pointer(
   const found = nearest(directory, top)
   if (found === undefined) return undefined
   // `lstat` takes a link for a link, so a directory here is the git directory itself. A `.git` gone since `nearest` saw
-  // it reads as a pointer that names nothing.
+  // it reads as a pointer that names nothing. A link is followed to where it leads (`reach`), as core's `GitLayout.leads`
+  // follows it: its own path is no pointer text, so it is never read by `GitPointer.place`, which would refuse a folder
+  // whose name it does not take (class 3).
   const info = quietly(() => lstatSync(found.entry))
   const target = info?.isDirectory()
     ? found.entry
-    : follow(
-        found.folder,
-        info?.isSymbolicLink() ? found.entry : GITFILE.exec(small(found.entry) ?? "")?.[1],
-        found.moved,
-      )
+    : info?.isSymbolicLink()
+      ? reach(found.entry)
+      : follow(found.folder, GITFILE.exec(small(found.entry) ?? "")?.[1], found.moved)
   if (target === undefined) return { outside: found.entry }
   const common = shared(target, found.moved)
   if (common === undefined) return { outside: path.join(target, "commondir") }
   // Git asks whether it may search `objects` and `refs`, which follows a link.
   const part = ["objects", "refs"]
     .map((name) => path.join(common, name))
-    .find((item) => quietly(() => lstatSync(item))?.isSymbolicLink() && follow(common, item, found.moved) === undefined)
+    .find((item) => quietly(() => lstatSync(item))?.isSymbolicLink() && reach(item) === undefined)
   if (part !== undefined) return { outside: part }
   return { places: common === target ? [found.folder, target] : [found.folder, target, common] }
 }
@@ -208,12 +208,17 @@ function shared(directory: string, moved: boolean) {
 }
 
 // The real path that the text of a pointer names against `base`, a real path, by the one reading that core's `GitLayout`
-// shares (`GitPointer.place`), which takes only a shape that names one place. A path that a link on the way sends to a
-// share is refused before it is opened (class 6).
+// shares (`GitPointer.place`), which takes only a shape that names one place.
 function follow(base: string, named: string | undefined, moved: boolean) {
   const target = GitPointer.place(base, named, moved)
-  if (target === undefined || LinkShare.ofSync(target) !== undefined) return undefined
-  return quietly(() => realpathSync.native(target))
+  return target === undefined ? undefined : reach(target)
+}
+
+// The real path of `file`, where the links on the way to it lead, as core's reader answers it (`files.real`), or
+// undefined where a link on the way sends it to a share, which is refused before it is opened (class 6), or nowhere.
+function reach(file: string) {
+  if (LinkShare.ofSync(file) !== undefined) return undefined
+  return quietly(() => realpathSync.native(file))
 }
 
 // A pointer file holds one path, so a file past 4 KiB is not git's.

@@ -23,11 +23,14 @@ import path from "path"
  * - on other platforms, a `/` and the parts (`/x/.git`);
  * - a relative path: any number of `..` parts, then the parts (`inner/.git`, `../.git/modules/s`, `../..`).
  *
- * A part is a name with no separator, no `:`, `*`, `?`, `"`, `<`, `>`, `|` or control character, that does not start with
- * a space and does not end with a space or a dot. So `.` and `..` after a name, an empty part and a trailing separator
- * are none, as are a rooted path with no drive (`\x`, `/c/x`, `/cygdrive/c/x`, `/mnt/c/x` on Windows), a drive with no
- * separator (`C:x`, `C:..\x`), a share or a device (`\\host\share`, `//host/share`, `\\?\`, `\\.\`), which is never
- * opened (class 6), empty text and text that is only white space.
+ * A part is a name that the platform allows in a path, so that a folder git works in, under any name it can have, is read.
+ * Outside Windows that is any name but `.` and `..` with no `/`, NUL or line break: `a:b`, `*`, `\`, ` x`, `x ` and `x.`
+ * are names there, which git writes as they are. On Windows a part has no separator, `:`, `*`, `?`, `"`, `<`, `>`, `|` or
+ * control character, and does not end with a space or a dot, which Windows drops from a name, so the text would name
+ * another place than the one git opens; it may start with a space. So `.` and `..` after a name, an empty part, a trailing
+ * separator, empty text and a share with slashes (`//host/share`) are none everywhere, and on Windows so are a rooted
+ * path with no drive (`\x`, `/c/x`, `/cygdrive/c/x`, `/mnt/c/x`), a drive with no separator (`C:x`, `C:..\x`), a share or
+ * a device (`\\host\share`, `\\?\`, `\\.\`), which is never opened (class 6), and text that is only white space.
  */
 export function place(base: string, text: string | undefined, crossed: boolean) {
   if (text === undefined) return undefined
@@ -50,6 +53,10 @@ export const crossed = (spelled: string, real: string) =>
 
 const ROOT = process.platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\//
 const SEPARATOR = process.platform === "win32" ? /[\\/]/ : /\//
-// A name git can have written: no separator, colon, wildcard, quote, angle bracket, bar or control character, not
-// starting with a space, and not ending with a space or a dot, which Windows drops from a name.
-const PART = /^(?! )[^\\/:*?"<>|\u0000-\u001f]*[^\\/:*?"<>|\u0000-\u001f .]$/
+// A name the platform allows. On Windows: no separator, colon, wildcard, quote, angle bracket, bar or control character,
+// and not ending with a space or a dot, which Windows drops from a name; NTFS allows a leading space. Elsewhere: any name
+// but `.` and `..`, with no `/`, NUL or line break.
+const PART =
+  process.platform === "win32"
+    ? /^[^\\/:*?"<>|\u0000-\u001f]*[^\\/:*?"<>|\u0000-\u001f .]$/
+    : /^(?!\.\.?$)[^/\u0000\r\n]+$/

@@ -26,6 +26,9 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 // starts git.
 // Set `moved` to false in `nearest` (no refusal of a relative pointer when the folder git starts in is on another drive
 // than its real path); X2 then starts git.
+// Read a part by the Windows rule outside Windows in `GitPointer.place`, or ban a leading space on Windows, and send a
+// `.git` link's path through it again (the round 6 review's case); N1 to N3, each a trusted repository in a folder whose
+// name the platform allows, then say that git is not used.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))

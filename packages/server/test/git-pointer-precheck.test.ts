@@ -36,7 +36,9 @@ setDefaultTimeout(60_000)
 // moved folder, or `spelled` in `Project.resolve`'s call of `GitAccess.check`, or `crossed` in `GitLayout.leads`; X2
 // then starts git. Read a `.git` file's relative pointer against the folder as spelled (`start` in `GitLayout.leads`);
 // J1 then starts git, which reads `other`. Tell the drive of `GitLayout.nearest`'s walk from `fs.resolve`, which keeps a
-// `subst` drive's letter; the walk then passes over X4's `.git` and git starts in the folder.
+// `subst` drive's letter; the walk then passes over X4's `.git` and git starts in the folder. Read a part outside Windows
+// by the Windows rule in `GitPointer.place`, or ban a leading space on Windows again (the round 6 review's case); N1 and
+// N2, a trusted linked worktree and separate git directory in a folder whose name the platform allows, then list nothing.
 
 const build = (row: Row) =>
   Effect.gen(function* () {

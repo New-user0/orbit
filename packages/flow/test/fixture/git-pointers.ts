@@ -81,6 +81,98 @@ const spellings: readonly (readonly [string, string, (inner: string) => string, 
   ["G17", "with an empty part", (inner) => `${path.dirname(inner)}${path.sep}${path.sep}.git`],
 ]
 
+/** A git directory that git made for `work`, a folder whose own `.git` is not a directory. */
+export interface Shaped {
+  readonly work: string
+  /** The real paths git uses in `work`: the folder, its git directory and, where it is another, the common directory. */
+  readonly places: readonly string[]
+  /** The folder whose decision covers `work`: its main checkout for a linked worktree, and `work` itself otherwise. */
+  readonly trusted: string
+}
+
+/**
+ * The shapes git makes for a folder whose git directory is not its own `.git` directory, each built in `folder`. `text`
+ * says that a pointer's text names the folder's path: the `gitdir:` and the entry's `gitdir` file that `git worktree add`
+ * writes, and the `gitdir:` that `git init --separate-git-dir` writes, both absolute. A `.git` link has no text; it is
+ * followed to where it leads.
+ */
+export const shapes: readonly {
+  readonly name: string
+  readonly text: boolean
+  readonly build: (folder: string, name?: string) => Promise<Shaped>
+}[] = [
+  {
+    name: "a linked worktree that its repository lists",
+    text: true,
+    build: async (folder, name = "work") => {
+      const main = path.join(folder, "main")
+      await repository(main)
+      const work = path.join(folder, name)
+      await git(main, "worktree", "add", "-q", "-b", "side", work)
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      const common = real(path.join(main, ".git"))
+      // Git names the entry after the folder, with any character that a ref cannot hold replaced.
+      const [entry] = await fs.readdir(path.join(common, "worktrees"))
+      return {
+        work: real(work),
+        places: [real(work), real(path.join(common, "worktrees", entry!)), common],
+        trusted: main,
+      }
+    },
+  },
+  {
+    name: "a repository whose git directory is separate (git init --separate-git-dir)",
+    text: true,
+    build: async (folder, name = "work") => {
+      const work = path.join(folder, name)
+      await fs.mkdir(work, { recursive: true })
+      await git(work, "init", "-q", "-b", "main", "--separate-git-dir", path.join(work, "gd"))
+      await commitOne(work)
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      return { work: real(work), places: [real(work), real(path.join(work, "gd"))], trusted: work }
+    },
+  },
+  {
+    name: "a .git link to a repository",
+    text: false,
+    build: async (folder, name = "work") => {
+      const work = path.join(folder, name)
+      await repository(path.join(work, "inner"))
+      await Bun.write(path.join(work, "a.txt"), "two\n")
+      await fs.symlink(real(path.join(work, "inner", ".git")), path.join(work, ".git"), linkType)
+      return { work: real(work), places: [real(work), real(path.join(work, "inner", ".git"))], trusted: work }
+    },
+  },
+]
+
+/**
+ * Folder names that the platform allows and that a reading of a pointer's text by the Windows rule refused (the round 6
+ * review's case): outside Windows a colon, wildcards, a quote, angle brackets and a bar, a backslash, a leading and a
+ * trailing space, a trailing dot, and a line break, which a link's path can hold but no pointer's text does; on Windows a
+ * leading space, which NTFS keeps.
+ */
+export const allowed = process.platform === "win32" ? [" x"] : ["a:b", "*?", '"<>|', "a\\b", " x", "x ", "x.", "a\nb"]
+
+/**
+ * Each shape in a folder of each allowed name, as core's `GitLayout` and flow's `Git.pointer` read it, with git's own
+ * answer as the oracle. A pointer's text holds no line break, so a shape whose text names the folder's path is refused in
+ * a folder whose name has one, the stricter answer, while git uses it.
+ */
+export const named = allowed.flatMap((name) =>
+  shapes.map((shape) => ({ name, shape, refused: shape.text && /[\r\n]/.test(name) })),
+)
+
+// The folder of rows N1 to N3 and the name of the trusted folder in it. Outside Windows the folder's names start and end
+// with a space, hold a quote, angle brackets and a bar, and end with a dot, and the trusted folder's name holds a colon.
+// Git is never started below a folder whose path holds a colon, which its ceiling list (`GIT_CEILING_DIRECTORIES`)
+// separates, so only the trusted folder's own name holds one; and `orb flow run` cannot load a workflow whose path holds
+// a `?` or a backslash, so the wildcards and the backslash are left to the `named` table. On Windows both names start
+// with a space.
+const unusual = (root: string) =>
+  process.platform === "win32"
+    ? { folder: path.join(root, " x"), name: " work" }
+    : { folder: path.join(root, ' "<>| ', "x."), name: "w:1" }
+
 export const rows: readonly Row[] = [
   {
     id: "T1",
@@ -663,6 +755,22 @@ export const rows: readonly Row[] = [
       return { ...made(root, work, [work, path.join(root, "inner")], real(other)), directory: spelled }
     },
   },
+  // Rows N1 to N3, the round 6 review's case: each of the shapes, in a folder whose path holds names the platform allows
+  // (`unusual`) and that a reading of a pointer's text by the Windows rule refused everywhere, so that git started nowhere
+  // there. Git writes the folder's path into the pointer as it is, and the person trusts the folder, so git runs. N3 is a
+  // `.git` link, which flow read as pointer text while core followed it.
+  ...shapes.map(
+    (shape, index): Row => ({
+      id: `N${index + 1}`,
+      name: `${shape.name}, in a folder whose path holds names the platform allows`,
+      expected: "listed",
+      build: async (root) => {
+        const place = unusual(root)
+        const shaped = await shape.build(place.folder, place.name)
+        return made(root, shaped.work, [shaped.trusted])
+      },
+    }),
+  ),
   // Rows X1 to X3, the round 5 review's case: the folder is `Z:\j`, on a `subst` drive whose root is the row's own
   // folder, and `j` is a junction to `proj`, a folder the person trusts. Its `.git` file names `inner`'s linked worktree
   // entry for it.
@@ -1119,6 +1227,11 @@ export async function plant(root: string, other: string) {
 async function repository(folder: string) {
   await fs.mkdir(folder, { recursive: true })
   await git(folder, "init", "-q", "-b", "main")
+  await commitOne(folder)
+}
+
+// `a.txt` saying "one", committed in the repository of `folder`.
+async function commitOne(folder: string) {
   await identity(folder)
   await Bun.write(path.join(folder, "a.txt"), "one\n")
   await git(folder, "add", "a.txt")

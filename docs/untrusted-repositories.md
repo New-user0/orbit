@@ -386,11 +386,17 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     "cannot tell" for every other, which the precheck refuses without starting git (class 3, class 4). It takes an
     absolute path with a drive letter and a separator on Windows (a `/` path elsewhere), and a relative path that may
     start with `..` parts, read against the real path of the folder that holds the file, as git reads it. Every part
-    after that must be a name git writes: not `.`, `..` or empty, not starting with a space or ending with a space or a
-    dot, and without `:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character. So a rooted path with no drive (`\x`, `/x`,
-    and the Git Bash, WSL and Cygwin spellings `/c/x`, `/mnt/c/x`, `/cygdrive/c/x`), a drive with no separator (`C:x`,
-    `C:..\x`), a share or device path, empty or white space text, and a `..` after a name (which the file system climbs
-    from where a link leads) are all refused, whichever folder they name. A relative path is refused too when the folder
+    after that must be a name the platform allows, so that a folder under any name it can have is read: never `.`, `..`
+    or empty, and never with a line break, which no pointer text holds; outside Windows any other name (`a:b`, `*`, `\`,
+    ` x`, `x `, `x.` are names there, which git writes as they are); on Windows without `:`, `*`, `?`, `"`, `<`, `>`, `|`
+    or a control character and not ending with a space or a dot, which Windows drops from a name (a leading space is
+    allowed). So on Windows a rooted path with no drive (`\x`, `/x`, and the Git Bash, WSL and Cygwin spellings `/c/x`,
+    `/mnt/c/x`, `/cygdrive/c/x`), a drive with no separator (`C:x`, `C:..\x`), a share or device path and white space
+    text, and everywhere empty text, a share with slashes and a `..` after a name (which the file system climbs from
+    where a link leads) are refused, whichever folder they name. A `.git` link has no text: core and flow follow it to
+    its real path (flow's `reach`), never through `GitPointer.place` (rows N1 to N3, and the `named` table that
+    `git-layout-walk.test.ts` and `git-walk.test.ts` drive with git's answer as the oracle, a folder whose name has a
+    line break included). A relative path is refused too when the folder
     git starts in, as it was opened, is on another drive than its real path (`GitPointer.crossed`: a `subst` drive or a
     junction to another drive); `Project.resolve`, which starts git in the real path, judges the folder as it was opened
     (`spelled`), the stricter answer. Copying git's resolution spelling by spelling missed one each round (a Git Bash
@@ -402,7 +408,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     git takes as well and git's own answer is the oracle (X1 is the round 5 review's folder: a junction on a `subst`
     drive whose `gitdir:` is a real path without its drive, where git read an untrusted repository's config before
     Orbit refused). Mutations: taking a rooted path with no drive fails G1, G2, D10, D14 and the controls of D10, D12
-    and D14; letting a part end with a space or a dot fails G14 to G16; dropping the refusal of a relative path on a
+    and D14; letting a part end with a space or a dot fails G14 to G16; reading a part outside Windows by the Windows
+    rule, or banning a leading space on Windows, fails N1 and N2 and the linked worktree and separate git directory rows
+    of the `named` table; sending a `.git` link's path through `GitPointer.place` in flow again fails the `named` link
+    row whose folder name has a line break (outside Windows); dropping the refusal of a relative path on a
     moved folder fails X2 through both entry points; telling the walk's drive from `fs.resolve`, which keeps a `subst`
     drive's letter, fails X4 and "stops the walk at a .git directory whose commondir is relative" in
     `git-layout.test.ts`, and passing flow's walk no `moved` fails the same row of flow's `git-walk.test.ts`;

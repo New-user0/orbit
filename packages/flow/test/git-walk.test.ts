@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { Git } from "../src/git"
-import { searchable, substituted, walk, walks } from "./fixture/git-pointers"
+import { named, searchable, shared, substituted, used, walk, walks } from "./fixture/git-pointers"
 
 // sweep-m6-b-git-trust (classes 3, 6): flow's walk (`Git.pointer`, and `Git.holder` for the run store) stops where core's
 // `GitLayout.nearest` stops, on the same table (`walks` in the shared fixture, which core's `git-layout-walk.test.ts`
@@ -78,4 +78,24 @@ describe("Git.pointer and Git.holder stop where core's walk stops", () => {
       expect(Git.holder(found.sub, found.repo)).toBe(found.repo)
     },
   )
+})
+
+// The round 6 review's case (class 3, class 4): each shape git makes, in a folder whose path holds a name the platform
+// allows, leads flow where it leads core's `GitLayout` (the same `named` table in `git-layout-walk.test.ts`), with git's
+// own answer as the oracle; a shape whose pointer text would hold a line break is refused by both, the stricter answer.
+// Mutations: read a part outside Windows by the Windows rule in `GitPointer.place`, or ban a leading space on Windows
+// again; the linked worktree and separate git directory rows then answer `outside`. Send a `.git` link's own path
+// through `follow` (`GitPointer.place`) again instead of `reach`; the link row in a folder whose name has a line break
+// then answers `outside`, while core follows the link.
+describe("Git.pointer follows each shape git makes in a folder whose name the platform allows", () => {
+  for (const row of named)
+    test(`${row.shape.name}, in a folder named ${JSON.stringify(row.name)}: ${row.refused ? "refused" : "where git goes"}`, async () => {
+      const shaped = await row.shape.build(path.join(root, `case-${++count}`, row.name))
+
+      const led = await Git.pointer(shaped.work, shaped.work)
+
+      expect(await used(shaped.work, shaped.work)).toBe(shaped.places[1])
+      expect(await shared(shaped.work)).toBe(shaped.places.at(-1))
+      expect(led).toEqual(row.refused ? { outside: path.join(shaped.work, ".git") } : { places: shaped.places })
+    })
 })

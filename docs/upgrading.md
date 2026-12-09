@@ -1084,20 +1084,34 @@ of the shapes git writes, and starts no git in the folder otherwise:
   the real path of the folder that holds the file, as git reads it, also when the folder was opened through a link or
   a junction.
 
-Every other spelling is refused, even when it names a folder that is trusted. That covers a path with no drive letter
-(`\x\.git`, `/x/.git` on Windows), a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`, `/c:/x`), a
-drive with no separator after it (`C:x`, `C:..\x`, which git reads against its own working folder), a network share or
-a device path, empty text or white space only, a part that starts with a space or ends with a space or a dot, a `.` or
-an empty part, a `..` after a name (`x/../inner`, which follows a link before it climbs), and a character that a path
-git writes never holds (`:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character). Before, a path with no drive letter
+Each part of the path must be a name the system allows. On Linux and macOS that is any name but `.` and `..` without a
+line break, so a folder whose path holds `:`, `*`, `?`, `"`, `<`, `>`, `|`, `\`, or a name that starts or ends with a
+space or ends with a dot, is read as git writes it, and a trusted linked worktree, a repository made with
+`git init --separate-git-dir` or a `.git` link there uses git as before (rows N1 to N3, and the `named` table of
+`packages/flow/test/fixture/git-pointers.ts`). Git still starts in no folder below one whose path holds a `:` outside
+Windows, because git's list of ceiling folders cannot name it (`packages/core/test/git-passed-over.test.ts`); a colon in
+the trusted folder's own name is fine (row N1 to N3's folder `w:1`). On
+Windows a part has none of `:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character and does not end with a space or a
+dot, which Windows drops from a name; it may start with a space. `orb flow run` follows a `.git` link to its real path,
+as the server does, whatever the names in the folder's path (row N3, and the `named` link row whose folder name holds a
+line break).
+
+Every other spelling is refused, even when it names a folder that is trusted. That covers, everywhere, empty text, a
+`.` or an empty part, a `..` after a name (`x/../inner`, which follows a link before it climbs), a share written with
+slashes (`//host/share`) and a line break inside the path; and on Windows a path with no drive letter (`\x\.git`,
+`/x/.git`), a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`, `/c:/x`), a drive with no separator
+after it (`C:x`, `C:..\x`, which git reads against its own working folder), a network share or a device path, white
+space only, and a part that ends with a space or a dot. On Linux and macOS a backslash is part of a name, so
+`\\host\share` names a folder of that name, not a share. Before, a path with no drive letter
 was read on the drive of the folder's real path, and a `.`, `..` or empty part was taken as written. A relative path
 is also refused when the folder was opened on another drive than its real path (a `subst` drive, or a junction to
 another drive), and so a linked worktree or a submodule opened that way starts no git; open it by its real path to use
 git. That includes the relative `commondir` of a `.git` directory below the project's folder on such a drive, which is
 refused rather than passed over for the project's repository (row X4). `orb flow run` uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder
 with no `.git` up to its project's folder, such as one whose `.git` was removed after it was opened, starts no git
-either. These spellings are rows G0a to G18, J1, X1 to X4, D1 to D14 and Q1 to Q3 of
-`packages/flow/test/fixture/git-pointers.ts`, which the route and command tests below drive, and each surface that
+either. These spellings are rows G0a to G18, J1, N1 to N3, X1 to X4, D1 to D14 and Q1 to Q3 of
+`packages/flow/test/fixture/git-pointers.ts`, which the route and command tests below drive, each part's rule is a row
+of `packages/util/src/git-pointer.test.ts` on Windows and elsewhere, and each surface that
 holds such a path is a row of "every surface reads its pointer with GitPointer.place" in
 `packages/core/test/git-layout.test.ts`.
 

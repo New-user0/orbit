@@ -313,11 +313,19 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
     )
 
   // A name that is a share or a device is not looked at: opening it connects to a host that the clone chose. The recorder
-  // sees every path that the file system is asked about. The spelling alone refuses it, so it is not read as a local path
-  // either, on any platform (`hosted`). Mutation: dropping the share check of the reader's `place` reads
-  // `//evil.test/share/x` as `/evil.test/share/x` off Windows, and the other spellings as folders below the base.
+  // sees every path that the file system is asked about. On Windows the spelling alone refuses it, so it is not read as a
+  // local path either (`hosted`). Outside Windows a backslash is part of a name (the round 6 review's case), so a spelling
+  // with backslashes names a folder of that name below the folder, which is a local path and reaches no host, and only a
+  // path outside the folder counts; the spelling with slashes is refused there too. Mutation: dropping the share check
+  // of the reader's `place` reads `//evil.test/share/x` as `/evil.test/share/x` off Windows, and the other spellings as
+  // folders below the base on Windows.
   const shares = ["\\\\evil.test\\share\\x", "//evil.test/share/x", "\\\\?\\UNC\\evil.test\\share\\x", "\\\\.\\pipe\\x"]
-  const hosted = (touched: readonly string[]) => touched.filter((file) => file.includes("evil.test"))
+  const hosted = (folder: string, target: string, touched: readonly string[]) =>
+    touched.filter(
+      (file) =>
+        file.includes("evil.test") &&
+        (process.platform === "win32" || !target.includes("\\") || !file.startsWith(`${folder}${path.sep}`)),
+    )
   for (const target of shares)
     it.live(
       `never touches a share that a .git file names (${target})`,
@@ -333,7 +341,7 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toMatchObject({ verified: false, canonical: found.crafted })
           expect(sharesTouched(recorder.touched)).toEqual([])
-          expect(hosted(recorder.touched)).toEqual([])
+          expect(hosted(found.crafted, target, recorder.touched)).toEqual([])
         }),
       SLOW,
     )
@@ -360,7 +368,7 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toBeUndefined()
           expect(sharesTouched(recorder.touched)).toEqual([])
-          expect(hosted(recorder.touched)).toEqual([])
+          expect(hosted(found.crafted, target, recorder.touched)).toEqual([])
         }),
       SLOW,
     )
