@@ -75,8 +75,8 @@ interface Cache {
 // code, filled as each is first read. The same places always go on alike, so a subject that comes back to places it was
 // at (a path of many folders) reads each character with one look-up.
 interface State {
-  readonly runs: Int32Array
-  readonly bits: Int32Array
+  readonly runs: ReadonlyArray<number>
+  readonly bits: ReadonlyArray<number>
   readonly free: boolean
   readonly bound: boolean
   next: Map<number, State> | undefined
@@ -84,7 +84,7 @@ interface State {
 
 const RUN = 30
 const STATES = 128
-const FRESH = 64
+const FRESH = 16
 
 // A loop that can wait for anything a place in `[low, start)` reads before it reaches the loop: `[^/]*` for anything
 // without a `/`, `(?:\/[^\/]+)*` for whole parts. While it is live (`need`: the bits of its characters that are), a
@@ -741,10 +741,14 @@ function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8A
 
 // Reads the subject on from character `from` with the places of `state`, keeping no state.
 function loose(program: Program, subject: string, from: number, state: State, free: Uint8Array, bound: Uint8Array) {
-  let runs = Int32Array.from(state.runs)
-  let bits = Int32Array.from(state.bits)
-  let spare = { runs: new Int32Array(program.runStart.length), bits: new Int32Array(program.runStart.length) }
-  let length = runs.length
+  // Two lists, each with room for every run, read from and written to in turn.
+  const size = program.runStart.length
+  let runs = new Int32Array(size)
+  let bits = new Int32Array(size)
+  runs.set(state.runs)
+  bits.set(state.bits)
+  let spare = { runs: new Int32Array(size), bits: new Int32Array(size) }
+  let length = state.runs.length
   for (let at = from; at < subject.length && (length > 0 || program.restarts); at++) {
     length = step(program, runs, bits, length, subject[at]!, subject.charCodeAt(at))
     if (room.free) free[at + 1] = 1
@@ -818,7 +822,7 @@ function start(program: Program) {
 // The places after the live `runs` (with their `bits`, the first `length` of them) read `char`, in `room.list`: each
 // place that reads it goes on, and a match may start again, as `RegExp.test` tries each character. Gives the list's
 // length.
-function step(program: Program, runs: Int32Array, bits: Int32Array, length: number, char: string, code: number) {
+function step(program: Program, runs: ArrayLike<number>, bits: ArrayLike<number>, length: number, char: string, code: number) {
   const stamp = fit(program)
   let count = 0
   for (let index = 0; index < length; index++) {
@@ -882,10 +886,14 @@ function keep(program: Program, count: number) {
   const stamp = room.stamp
   const free = room.free
   const bound = room.bound
-  // A hash of which runs are live, whatever the order of the list, and a state that is the list when each of its runs is
-  // in the list (`room.marks`) with the same bits: states that differ only in their bits share a hash.
+  // A hash that does not depend on the order of the list, and a state that is the list when each of its runs is in the
+  // list (`room.marks`) with the same bits. The bits are in the hash, so the states of one long name after a `*`, which
+  // differ only in their bits, do not share a bucket; checking them again only guards against two lists that collide.
   let hash = (free ? 1 : 0) | (bound ? 2 : 0) | (count << 2)
-  for (let index = 0; index < count; index++) hash = (hash + Math.imul(room.list[index]! + 1, 0x9e3779b1)) | 0
+  for (let index = 0; index < count; index++) {
+    const run = room.list[index]!
+    hash = (hash + Math.imul(Math.imul(run + 1, 0x9e3779b1) ^ room.bits[run]!, 0x85ebca6b)) | 0
+  }
   const cache = program.cache
   const known = cache.states
     .get(hash)
@@ -903,8 +911,13 @@ function keep(program: Program, count: number) {
     cache.kept = 0
     cache.first = undefined
   }
-  const runs = room.list.slice(0, count)
-  const state: State = { runs, bits: runs.map((run) => room.bits[run]!), free, bound, next: undefined }
+  const runs: number[] = []
+  const bits: number[] = []
+  for (let index = 0; index < count; index++) {
+    runs.push(room.list[index]!)
+    bits.push(room.bits[room.list[index]!]!)
+  }
+  const state: State = { runs, bits, free, bound, next: undefined }
   const bucket = cache.states.get(hash)
   if (bucket === undefined) cache.states.set(hash, [state])
   else bucket.push(state)
