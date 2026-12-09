@@ -3,7 +3,7 @@
 // the moment the option could go back to a mode the session has left.
 import { expect, test } from "bun:test"
 import type { SessionConfigOption } from "@agentclientprotocol/sdk"
-import { durableEvent, ephemeralEvent, rpcError, startSession, type Wire } from "./wire-fixture"
+import { durableEvent, ephemeralEvent, rpcError, secondModel, startSession, testModel, type Wire } from "./wire-fixture"
 
 /**
  * A permission mode route whose reads answer with the state as it was when each read arrived. A read made while `hold`
@@ -107,6 +107,61 @@ test("control: reads that answer in order are each applied", async () => {
     await acp.until(() => permissionValues(acp, acp.sessionId).includes(mode), `a pushed Permissions option in ${mode}`)
   }
   expect(permissionValues(acp, acp.sessionId)).toEqual(["accept-edits", "plan"])
+})
+
+// A read that fails after the session was attached (the server cannot say the mode for now) changes nothing: the option
+// stays on the last mode the server said, and later pushes still carry it. The failed read is waited for, then two model
+// switches by another client each push the options, so the failed answer has had its turn before the rows are read.
+// Mutation: offer a failed read's empty answer (drop `!permission`); the option leaves the editor.
+test("a read that fails after attach leaves the option on the last mode the server said", async () => {
+  const failed = Promise.withResolvers<void>()
+  const route = { fail: false }
+  await using acp = await startSession({
+    fetch: (request) => {
+      if (request.method !== "GET" || !request.path.endsWith("/permission-mode")) return undefined
+      if (!route.fail)
+        return Response.json({
+          data: {
+            mode: "default",
+            root: "ses_root",
+            allow_bypass: false,
+            available: ["default", "plan"],
+            unavailable: [],
+          },
+        })
+      route.fail = false
+      failed.resolve()
+      return Response.json({ message: "unavailable" }, { status: 503 })
+    },
+  })
+  route.fail = true
+  acp.server.send(
+    durableEvent("session.permission.mode.selected", { sessionID: acp.sessionId, mode: "plan", source: "api" }),
+  )
+  await failed.promise
+  for (const model of [secondModel.id, testModel.id]) {
+    acp.server.send(
+      durableEvent("session.model.selected", { sessionID: acp.sessionId, model: { providerID: "test", id: model } }),
+    )
+    await acp.until(
+      () =>
+        acp.updates.some(
+          (item) =>
+            item.sessionId === acp.sessionId &&
+            item.update.sessionUpdate === "config_option_update" &&
+            item.update.configOptions.some(
+              (option: SessionConfigOption) => option.id === "model" && option.currentValue === `test/${model}`,
+            ),
+        ),
+      `a pushed model option on ${model}`,
+    )
+  }
+  const pushes = acp.updates.flatMap((item) =>
+    item.sessionId === acp.sessionId && item.update.sessionUpdate === "config_option_update"
+      ? [item.update.configOptions.find((option: SessionConfigOption) => option.id === "permission_mode")?.currentValue]
+      : [],
+  )
+  expect(pushes).toEqual(["default", "default"])
 })
 
 // Class 9 at the ACP door: a refusal's message reaches the editor written out, whatever the server put in it: a title

@@ -1454,6 +1454,20 @@ test("selectLaunchMode stops before it selects when a root server refuses bypass
   )
   expect(outcome).toMatchObject({ _tag: "PermissionModeUnavailableError", reason: "environment" })
   expect(setup.posts).toEqual([])
+
+  // Control: a launch that does not make bypass available is not guarded, so it never reads the state for the guard and
+  // a read that would fail cannot stop it. Mutation: guard every launch (the failing read stops this one).
+  const reads: string[] = []
+  const chosen = await selectLaunchMode({
+    client: setup.client,
+    sessionID,
+    requested: flags({ permissionMode: Option.some("accept-edits") }),
+    scope: "run",
+    current: () => (reads.push(sessionID), Promise.reject(new Error("no mode route"))),
+    notice: () => {},
+  })
+  expect({ chosen, reads }).toEqual({ chosen: "accept-edits", reads: [] })
+  expect(setup.posts).toEqual([`/api/session/${sessionID}/permission-mode`])
 })
 
 // The restore a signal waits for is bounded: a server that takes the connection and never answers costs one line once the
