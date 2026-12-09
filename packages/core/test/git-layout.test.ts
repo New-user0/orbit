@@ -350,6 +350,33 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
     )
 })
 
+// sweep-m6-b-git-trust (classes 3, 4, 6): the walk of `GitAccess.precheck` stops at a `.git` link that leads nowhere, as
+// git stops to look at it, so the repository above never answers for the folder. A link that `locate` cannot read is
+// still named. Mutation: dropping the link step of `GitLayout.nearest` makes the walk answer with the repository above.
+describe("GitLayout.nearest", () => {
+  it.live("stops at a .git link that leads nowhere, which leads to no place, and finds the repository above without it", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const root = (yield* tmpdirScoped()).path
+      const sub = path.join(root, "repo", "sub")
+      yield* repository(path.join(root, "repo"))
+      yield* Effect.promise(async () => {
+        await fs.mkdir(sub, { recursive: true })
+        await fs.symlink(path.join(root, "missing"), path.join(sub, ".git"), process.platform === "win32" ? "junction" : "dir")
+      })
+      const top = yield* real(path.join(root, "repo"))
+
+      const dangling = yield* GitLayout.nearest(files, sub, top)
+
+      expect(dangling).toMatchObject({ worktree: yield* real(sub), verified: false })
+      expect(yield* GitLayout.leads(files, dangling!)).toBeUndefined()
+
+      yield* Effect.promise(() => fs.rm(path.join(sub, ".git")))
+      expect(yield* GitLayout.nearest(files, sub, top)).toMatchObject({ worktree: top, verified: true })
+    }),
+  )
+})
+
 describe("GitLayout.remote", () => {
   it.live("reads the origin of a repository and of its linked worktree", () =>
     Effect.gen(function* () {

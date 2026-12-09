@@ -96,6 +96,23 @@ export const rows: readonly Row[] = [
     },
   },
   {
+    // The pointer itself stays in the trusted folder; the git directory it names sends git on with its `commondir`.
+    id: "T5",
+    name: "a .git file whose gitdir: names a directory in the trusted folder whose commondir names an untrusted repository",
+    expected: "refused",
+    control: true,
+    build: async (root) => {
+      const { work, other } = await pair(root)
+      const entry = path.join(work, "gd")
+      await fs.mkdir(entry)
+      await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+      await fs.writeFile(path.join(entry, "commondir"), `${path.join(other, ".git")}\n`)
+      await fs.copyFile(path.join(other, ".git", "index"), path.join(entry, "index"))
+      await fs.writeFile(path.join(work, ".git"), "gitdir: gd\n")
+      return made(root, work, [work], other)
+    },
+  },
+  {
     id: "T6",
     name: "a linked worktree that its trusted repository lists",
     expected: "listed",
@@ -157,6 +174,19 @@ export const rows: readonly Row[] = [
     expected: "refused",
     platform: "win32",
     build: (root) => pointing(root, (other) => `gitdir: \\\\.\\${path.join(other, ".git")}\n`, false),
+  },
+  {
+    // The repository is inside the trusted folder, so only the spelling refuses it: a device path is never opened.
+    id: "T9",
+    name: "a gitdir: naming a repository inside the trusted folder through a \\\\?\\ path",
+    expected: "refused",
+    platform: "win32",
+    build: async (root) => {
+      const { work } = await pair(root)
+      await repository(path.join(work, "inner"))
+      await fs.writeFile(path.join(work, ".git"), `gitdir: \\\\?\\${path.join(work, "inner", ".git")}\n`)
+      return made(root, work, [work])
+    },
   },
   {
     id: "T10",

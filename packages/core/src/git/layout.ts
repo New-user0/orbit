@@ -105,24 +105,21 @@ export const leads = Effect.fn("GitLayout.leads")(function* (
   return yield* onward(files, layout.worktree, yield* follow(files, layout.worktree, named))
 })
 
-// The git directory a pointer reached, with the common directory that its `commondir` names when it has one. A
-// `commondir` that is a link is not one git writes, and is refused.
+// The git directory a pointer reached, with the common directory that its `commondir` names when it has one.
 const onward = Effect.fnUntraced(function* (files: Files, worktree: AbsolutePath, target: string | undefined) {
   if (target === undefined) return undefined
   const common = path.join(target, "commondir")
-  if (yield* files.link(common)) return undefined
   if ((yield* files.stat(common)) === undefined) return [worktree, AbsolutePath.make(target)]
   const shared = yield* follow(files, target, line(yield* files.text(common, POINTER_LIMIT)))
   return shared === undefined ? undefined : [worktree, AbsolutePath.make(target), AbsolutePath.make(shared)]
 })
 
 // The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device
-// spelling is refused by its text before any part of it is looked at.
+// spelling is refused as written, because `windowsPath` would turn `\\?\C:\` into a plain drive path; the reader answers
+// a path that a link on the way sends to a share as not there, before anything is opened.
 const follow = Effect.fnUntraced(function* (files: Files, base: string, named: string | undefined) {
-  if (named === undefined) return undefined
-  const spelled = FSUtil.windowsPath(named)
-  if (LinkShare.isShare(named) || LinkShare.isShare(spelled)) return undefined
-  return yield* files.real(path.resolve(base, spelled))
+  if (named === undefined || LinkShare.isShare(named)) return undefined
+  return yield* files.real(path.resolve(base, FSUtil.windowsPath(named)))
 })
 
 /**

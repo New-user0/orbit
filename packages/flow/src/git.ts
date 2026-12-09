@@ -109,9 +109,9 @@ export async function root(
 /**
  * Where the `.git` nearest to `directory` (`holder`, no higher than `top`) leads, read from files with no process, as
  * core's `GitAccess.precheck` reads it: `places` are the real paths git would read from (the folder, the git directory
- * that a link or a `gitdir:` line reaches or the `.git` directory itself, and the directory a `commondir` names), and
- * `outside` names a pointer that leads to a share or a device (refused by its text, never opened), to a place that is not
- * there, or that cannot be read. Undefined outside a repository.
+ * that a link or a `gitdir:` line reaches or the `.git` directory itself, and the directory its `commondir` names), and
+ * `outside` names a pointer that leads to a share or a device (never opened), to a place that is not there, or that
+ * cannot be read. Undefined outside a repository.
  */
 export async function pointer(
   directory: string,
@@ -122,35 +122,24 @@ export async function pointer(
   const entry = path.join(folder, ".git")
   const info = await lstat(entry).catch(() => undefined)
   if (info === undefined) return { outside: entry }
-  if (info.isSymbolicLink()) return onward(folder, entry, await follow(folder, entry))
-  if (!info.isDirectory()) {
-    const named = /^gitdir: ([^\r\n]+)\r?\n?$/.exec((await small(entry)) ?? "")?.[1]
-    return onward(folder, named ?? entry, await follow(folder, named))
-  }
-  const common = path.join(entry, "commondir")
-  if (!existsSync(common)) return { places: [folder, entry] }
-  const named = line(await small(common))
-  const shared = await follow(entry, named)
-  return shared === undefined ? { outside: named ?? common } : { places: [folder, entry, shared] }
-}
-
-// The git directory a pointer reached, with the directory its own `commondir` names, where git reads the shared config.
-// A `commondir` that is a link is not one git writes.
-async function onward(folder: string, named: string, target: string | undefined) {
-  if (target === undefined) return { outside: named }
+  // `lstat` takes a link for a link, so a directory here is the `.git` directory itself.
+  const target = info.isDirectory()
+    ? entry
+    : await follow(folder, info.isSymbolicLink() ? entry : /^gitdir: ([^\r\n]+)\r?\n?$/.exec((await small(entry)) ?? "")?.[1])
+  if (target === undefined) return { outside: entry }
+  // Git reads the shared config in the directory that the git directory's `commondir` names.
   const common = path.join(target, "commondir")
-  const info = await lstat(common).catch(() => undefined)
-  if (info === undefined) return { places: [folder, target] }
-  if (info.isSymbolicLink()) return { outside: common }
+  if (LinkShare.ofSync(common) !== undefined) return { outside: common }
+  if (!existsSync(common)) return { places: [folder, target] }
   const text = line(await small(common))
   const shared = await follow(target, text)
   return shared === undefined ? { outside: text ?? common } : { places: [folder, target, shared] }
 }
 
-// The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device is
-// refused by its spelling, and a path that a link on the way sends to a share is refused before it is opened (class 6).
+// The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device
+// spelling, or a path that a link on the way sends to one, is refused before it is opened (class 6).
 async function follow(base: string, named: string | undefined) {
-  if (named === undefined || LinkShare.isShare(named)) return undefined
+  if (named === undefined) return undefined
   const target = path.resolve(base, named)
   if (LinkShare.ofSync(target) !== undefined) return undefined
   return realpath(target).catch(() => undefined)

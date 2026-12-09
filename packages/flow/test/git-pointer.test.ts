@@ -73,6 +73,8 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
         if (row.expected === "refused") {
           expect(revParse(result.git)).toEqual([])
           expect(await built.marked()).toBe(false)
+          // The run says that it does not use git, as for any repository outside the trusted folder.
+          expect(result.stdout + result.stderr).toContain("git is not used")
           return
         }
         // Core uses the repository, so the server's git is in the trace; flow is stricter and says it does not.
@@ -95,6 +97,7 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
       const result = await orb(built.directory, ["flow", "clean", "--standalone", "--trust"])
 
       expect(result.code).toBe(1)
+      expect(result.stderr).toContain("does not use git here")
       expect(revParse(result.git)).toEqual([])
       expect(await built.marked()).toBe(false)
     },
