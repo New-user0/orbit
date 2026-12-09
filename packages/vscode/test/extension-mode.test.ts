@@ -1,5 +1,7 @@
 import { beforeAll, expect, mock, test } from "bun:test"
-import type { FromView, ModeView, ToView } from "../src/protocol"
+import type { PermissionMode } from "@orbit/client"
+import type { FromView, ToView } from "../src/protocol"
+import type { ModeView } from "./fixture/mode"
 
 // clients-ux-21 T2, row 4 (class 8): the mode button shows only a mode the server confirmed. The extension runs in the
 // editor's host, which gives it the `vscode` module, so as in `extension-trust.test.ts` it gets a stand-in in which every
@@ -38,7 +40,7 @@ const vscode = stub({
 type Chat = {
   controller: Promise<unknown> | undefined
   panel: unknown
-  receive(message: FromView): Promise<unknown>
+  receive(message: FromView | { type: "mode"; mode: PermissionMode }): Promise<unknown>
   apply(update: { type: "mode"; view: ModeView }): void
 }
 const chat = () => providers.get("orbit.chat") as Chat

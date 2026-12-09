@@ -5,9 +5,10 @@ import os from "node:os"
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
-import { Controller, limits, type Update } from "../src/controller"
-import type { Item, ModeView } from "../src/protocol"
+import { Controller, limits } from "../src/controller"
+import type { Item } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { ModeController, type ModeView } from "./fixture/mode"
 import { serve } from "./fixture/serve"
 
 // A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks to "Create <name>.txt" gets a Write call
@@ -538,10 +539,10 @@ async function modeChat(
   const items = new Map<string, Item>()
   const busy: boolean[] = []
   const views: ModeView[] = []
-  const controller = new Controller(
+  const controller = new ModeController(
     client,
     running.workspace,
-    (update: Update) => {
+    (update) => {
       if (update.type === "busy") return void busy.push(update.busy)
       if (update.type === "mode") return void views.push(update.view)
       if (update.type === "item") items.set(update.item.id, update.item)

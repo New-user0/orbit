@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent } from "@orbit/client"
 import { Controller } from "../src/controller"
-import type { Item, ModeView } from "../src/protocol"
+import type { Item } from "../src/protocol"
+import { ModeController, type ModeView } from "./fixture/mode"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -247,7 +248,7 @@ test.each([
     },
   })
   const views: ModeView[] = []
-  const controller = new Controller(
+  const controller = new ModeController(
     Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
     "/tmp/none",
     (update) => {

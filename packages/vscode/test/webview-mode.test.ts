@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import type { ModeView } from "../src/protocol"
+import type { ModeView } from "./fixture/mode"
 
 // clients-ux-21 T7 and T8: the mode dropdown and the card's mode line as the webview draws them. As in
 // `webview-trust.test.ts`, the webview gets the few document calls it makes, and the test reads what it draws. Each node
@@ -142,12 +142,12 @@ const label = (node: Node) => ring.find((mode) => node.textContent.includes(labe
 
 // T7, row 12: the menu lists the modes the server offers in ring order, checks the current one, and has no bypass entry
 // when the session may not use it. Choosing an entry asks the extension and changes nothing until the server answers.
-test.each([
+test.each<[string, Shown, ReadonlyArray<Shown>]>([
   ["with bypass offered", "default", ring],
   ["without bypass", "accept-edits", ["default", "accept-edits", "plan", "dont-ask"]],
   ["in bypass", "bypass", ring],
   ["in don't-ask", "dont-ask", ["default", "accept-edits", "plan", "dont-ask"]],
-] as const)("the menu lists the available modes in order (%s)", (_, mode, available) => {
+])("the menu lists the available modes in order (%s)", (_, mode, available) => {
   deliver({ type: "mode", view: view(mode, available) })
   const shown = button()
   expect(shown.textContent.startsWith(labels[mode][0])).toBe(true)
