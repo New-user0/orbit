@@ -135,6 +135,7 @@ import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { overloaded } from "./lib/provider-failure"
+import { seedStep } from "./lib/context-history"
 import { tempGlobalLayer } from "./fixture/global"
 import { SessionContext } from "@orbit/core/session/context"
 import { SessionHistory } from "@orbit/core/session/history"
@@ -12609,6 +12610,36 @@ describe("SessionRunnerLLM message budget", () => {
     expect(after[0]!.used).toBeGreaterThan(11_000)
     expect(after[0]!.used).toBeLessThan(30_000)
   })
+
+  // A step of a switched turn that saves oversized results reloads its context, and the reload keeps the turn on its
+  // fallback (clients-ux-26 part 2). Control: the same turn, unswitched, sends the wrappers on the Session's model.
+  for (const switched of [true, false])
+    budgetScenario(
+      `a switched turn's step that saves oversized results stays on the fallback (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* limit(s, 60_000)
+        yield* s.session.prompt({
+          sessionID,
+          text: "Search five ways",
+          turn: { fallbackModel: { providerID: Provider.ID.make("fake"), id: ID.make("replacement") } },
+          resume: false,
+        })
+        if (switched) yield* s.llm.push(Stream.fail(overloaded()), Stream.fail(overloaded()), Stream.fail(overloaded()))
+        yield* s.llm.push(emits("", 45_000, 45_000, 45_000, 45_000, 45_000), TestLLM.text("Done", "done-switched-budget"))
+        const scheduled = yield* subscribeRetries(s)
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        if (switched)
+          for (let index = 0; index < 2; index++) {
+            yield* Queue.take(scheduled)
+            yield* TestClock.adjust("1 minute")
+          }
+        yield* Fiber.join(run)
+
+        const on = switched ? replacementModel : model
+        expect(wrapped(s.requests.at(-1))).toEqual(["call_1", "call_2", "call_3", "call_4"])
+        expect(s.requests.map((request) => request.model)).toEqual([...(switched ? [model, model, model] : []), on, on])
+      },
+    )
 })
 
 // Startup recovery as a server start runs it (clients-ux-26 §2a, §5a "Entry point"): its own Job service over the
@@ -16420,6 +16451,45 @@ describe("clients-ux-26 part 2", () => {
       expect(part2Warnings).toHaveLength(1)
     }),
   )
+
+  // A step of a switched turn that clears old tool results reloads its context, and the reload keeps the turn on its
+  // fallback. Eight earlier reads, then an hour of quiet while the fallback's tool runs: the next step clears the three
+  // oldest reads and still asks the fallback. Control: the same turn, unswitched, clears on the Session's model.
+  for (const switched of [true, false])
+    scenario(
+      `a switched turn's step that clears old tool results stays on the fallback (${switched ? "switched" : "unswitched, control"})`,
+      function* (s) {
+        yield* seedStep(s.bus, sessionID, {
+          id: "msg_part2_reads",
+          calls: Array.from({ length: 8 }, (_, index) => ({
+            id: `call_read${index + 1}`,
+            name: "Read",
+            text: `read ${index + 1}`.padEnd(400, "x"),
+          })),
+          finish: "stop",
+        })
+        yield* s.session.prompt({ sessionID, text: "Work", turn: { fallbackModel: fallbackRef }, resume: false })
+        if (switched) yield* s.llm.push(...overloads())
+        yield* s.llm.push(TestLLM.tool("call-held", "held", { text: "idle" }), TestLLM.text("Done", "after-idle-clear"))
+        const hold = s.hold("idle")
+        const run = yield* resumeThroughRetries(s).pipe(Effect.forkChild)
+        yield* Deferred.await(hold.started)
+        yield* TestClock.adjust("61 minutes")
+        yield* Deferred.succeed(hold.release, undefined)
+        const exit = yield* Fiber.join(run)
+
+        expect(limitOf(exit)).toBeUndefined()
+        const cleared = yield* s.db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(and(eq(EventTable.aggregate_id, sessionID), eq(EventTable.type, "session.context.cleared.1")))
+          .all()
+          .pipe(Effect.orDie)
+        expect(cleared).toHaveLength(1)
+        const on = switched ? replacementModel : model
+        expect(s.requests.map((request) => request.model)).toEqual([...(switched ? [model, model, model] : []), on, on])
+      },
+    )
 
   // FU-M2-109 (D10): nothing reaches a provider for a turn refused before its first request, a title included. A wake-up
   // (a background job's notice after the turn's idle marker) continues the turn's options, and the turn's spend already
