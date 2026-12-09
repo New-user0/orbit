@@ -99,7 +99,9 @@ test("a trusted folder's run store is opened by every reader once the server say
 test("a reader opens no run store above the project's folder the server names", async () => {
   const above = path.join(root, "above")
   const inner = path.join(above, "inner")
-  await fs.mkdir(path.join(above, ".git"), { recursive: true })
+  // The shape git takes for a repository: a HEAD naming a ref, and `objects` and `refs` folders.
+  await fs.mkdir(path.join(above, ".git", "objects"), { recursive: true })
+  await fs.mkdir(path.join(above, ".git", "refs"), { recursive: true })
   await Bun.write(path.join(above, ".git", "HEAD"), "ref: refs/heads/main\n")
   await fs.mkdir(inner, { recursive: true })
   const { Store } = await import("@orbit/flow")
