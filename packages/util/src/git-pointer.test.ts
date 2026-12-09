@@ -15,7 +15,8 @@ import { GitPointer } from "./git-pointer.js"
 
 const windows = process.platform === "win32"
 const base = path.resolve("repo", "work", ".git")
-const drive = windows ? path.parse(base).root.slice(0, 2) : ""
+// The drive of the base on Windows; elsewhere a drive spelling is only text, which no POSIX path starts with.
+const drive = windows ? path.parse(base).root.slice(0, 2) : "C:"
 
 // The text and whether it is taken, on Windows and elsewhere.
 const rows: readonly (readonly [string, string, { readonly win32: boolean; readonly posix: boolean }])[] = [
