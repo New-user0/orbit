@@ -162,11 +162,8 @@ export interface Interface {
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
-  /**
-   * The model a subagent that inherits its model takes from this Session: the fallback its running turn moved to after
-   * repeated overloads, else the Session's own model.
-   */
-  readonly inheritedModel: (
+  /** The fallback model this Session's running turn moved to after repeated overloads, if it has moved. */
+  readonly turnFallback: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<Model.Ref | undefined, NotFoundError | MessageDecodeError>
   readonly environment: (input: {
@@ -473,9 +470,9 @@ const layer = Layer.effect(
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
       get: (sessionID) => sessions.forSession(sessionID).get(),
-      inheritedModel: Effect.fn("Session.inheritedModel")(function* (sessionID) {
-        const session = yield* result.get(sessionID)
-        return (yield* SessionTurn.current(db, sessionID)).fallback ?? session.model
+      turnFallback: Effect.fn("Session.turnFallback")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return (yield* SessionTurn.current(db, sessionID)).fallback
       }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)

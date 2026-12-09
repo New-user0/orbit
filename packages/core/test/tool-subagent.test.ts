@@ -155,7 +155,17 @@ const subagentPluginSupervisor = makeLocationNode({
       yield* registerToolPlugin(WorkflowTool.Plugin, { session }, (name, callback) => hooks.register("tool", name, callback))
     }),
   ),
-  deps: [Agent.node, Config.node, Model.node, Permission.node, Session.node, Job.node, Tool.node, PluginHooks.node],
+  deps: [
+    Agent.node,
+    Config.node,
+    Model.node,
+    Permission.node,
+    Session.node,
+    Job.node,
+    Tool.node,
+    PluginHooks.node,
+    SessionRunnerModel.node,
+  ],
 })
 
 const nodes = LayerNode.group([
@@ -1481,6 +1491,7 @@ const shellSubagentSupervisor = makeLocationNode({
     Job.node,
     Tool.node,
     PluginHooks.node,
+    SessionRunnerModel.node,
     Environment.node,
     FileAccess.node,
     FSUtil.node,

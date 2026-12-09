@@ -11,6 +11,7 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { PlanMode } from "../../plan-mode.js"
 import { Session } from "../../session.js"
+import { SessionRunnerModel } from "../../session/runner/model.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -76,6 +77,7 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
   const config = yield* Config.Service
   const permission = yield* Permission.Service
   const models = yield* Model.Service
+  const runnerModels = yield* SessionRunnerModel.Service
 
   const resolveModel = Effect.fn("SubagentTool.resolveModel")(function* (input: string) {
     const ref = yield* Effect.try({
@@ -166,10 +168,26 @@ export const spawner = Effect.fn("SubagentTool.spawner")(function* () {
         },
       })
       .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
-    // A child that names no model of its own runs on the model the parent's turn is on, its fallback included.
-    const inherited = yield* sessions
-      .inheritedModel(parent.id)
+    // A child that names no model of its own runs on the model the parent's turn is on: the turn's fallback once it has
+    // switched, unless that fallback no longer resolves. The runner then returns the parent's turn to the Session's
+    // model, so the child takes that one too. The check is the runner's own resolution, and the warning names no model,
+    // since a model ID comes from config.
+    const fallback = yield* sessions
+      .turnFallback(parent.id)
       .pipe(Effect.mapError((error) => new ToolFailure({ message: `Could not read the turn of ${parent.id}`, error })))
+    const inherited =
+      fallback !== undefined &&
+      (yield* runnerModels.resolve({ ...parent, model: fallback }, models.available).pipe(
+        Effect.as(true),
+        Effect.catch(() =>
+          Effect.logWarning("the turn's fallback model no longer resolves, so a new subagent runs on the session's").pipe(
+            Effect.annotateLogs({ sessionID: parent.id, messageID: context.messageID }),
+            Effect.as(false),
+          ),
+        ),
+      ))
+        ? fallback
+        : parent.model
     return { agent, inherited }
   })
 

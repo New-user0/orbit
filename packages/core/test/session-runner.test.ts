@@ -16186,16 +16186,34 @@ describe("clients-ux-26 part 2", () => {
         }),
     },
   ] as const
+  // A fallback that stopped resolving before the call (its provider dropped it while the fallback's tool ran) has
+  // returned the parent's turn to the Session's model (D9), so the child takes the Session's model too, with one warning
+  // that names no model. The live fallback is the control.
   const turns = [
-    { name: "a switched turn", switched: true, own: undefined, expected: replacementModel },
-    { name: "an unswitched turn (control)", switched: false, own: undefined, expected: model },
-    { name: "a switched turn whose agent names its own model (control)", switched: true, own: ownRef, expected: unreasonedModel },
+    { name: "a switched turn", switched: true, lost: false, own: undefined, expected: replacementModel },
+    {
+      name: "a switched turn whose fallback stopped resolving before the call",
+      switched: true,
+      lost: true,
+      own: undefined,
+      expected: model,
+    },
+    { name: "an unswitched turn (control)", switched: false, lost: false, own: undefined, expected: model },
+    {
+      name: "a switched turn whose agent names its own model (control)",
+      switched: true,
+      lost: false,
+      own: ownRef,
+      expected: unreasonedModel,
+    },
   ] as const
+  const subagentWarnings = () => part2Warnings.filter((warning) => warning.includes("a new subagent"))
   for (const spawner of spawners)
     for (const turn of turns)
-      scenario(
+      scenarioOn(warnedIt)(
         `a child started in a switched turn inherits the fallback (${spawner.name}, ${turn.name})`,
         function* (s) {
+          part2Warnings.length = 0
           yield* registerSubagentTools
           const agents = yield* Agent.Service
           yield* agents.transform((editor) =>
@@ -16206,6 +16224,17 @@ describe("clients-ux-26 part 2", () => {
           )
           yield* s.session.prompt({ sessionID, text: "Delegate", turn: { fallbackModel: fallbackRef }, resume: false })
           if (turn.switched) yield* s.llm.push(...overloads())
+          if (turn.lost) {
+            yield* s.llm.push(TestLLM.tool("call-lost", "echo", { text: "x" }))
+            s.echoProbe = Effect.sync(() =>
+              s.modelHooks.set(
+                "replacement",
+                Effect.fail(
+                  new SessionRunnerModel.ModelUnavailableError({ providerID: fallbackRef.providerID, modelID: fallbackRef.id }),
+                ),
+              ),
+            )
+          }
           yield* s.llm.push(
             spawner.call(),
             TestLLM.text("Child done", "child-done"),
@@ -16217,7 +16246,19 @@ describe("clients-ux-26 part 2", () => {
           expect(yield* fallbackNotices(s)).toHaveLength(turn.switched ? 1 : 0)
           expect(childRequests(s).map((request) => request.model)).toEqual([turn.expected])
           // The parent's own requests stay on the model its turn is on.
-          expect(s.requests.at(-1)?.model).toBe(turn.switched ? replacementModel : model)
+          expect(s.requests.at(-1)?.model).toBe(turn.switched && !turn.lost ? replacementModel : model)
+          expect(subagentWarnings()).toHaveLength(turn.lost ? 1 : 0)
+          if (!turn.lost) return
+          expect(subagentWarnings()[0]).toContain(sessionID)
+          expect(subagentWarnings()[0]).not.toContain("replacement")
+          // The child Session is stored on the parent's own model (none here: the default), not on the lost fallback.
+          const children = yield* s.db
+            .select({ model: SessionTable.model })
+            .from(SessionTable)
+            .where(eq(SessionTable.parent_id, sessionID))
+            .all()
+            .pipe(Effect.orDie)
+          expect(children.map((child) => child.model?.id)).toEqual([undefined])
         },
       )
 
@@ -16574,43 +16615,46 @@ const trustLLM = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected request"
 const trustStack = (trusted: boolean) =>
   Layer.merge(
     trustLLM,
-    AppNodeBuilder.build(LayerNode.group([Session.node, SessionRecap.node, LocationServiceMap.node, Global.node]), [
-      Global.node.replace(tempGlobalLayer),
-      offlineModels,
-      Watcher.node.replace(Watcher.configured({ enabled: false })),
-      LayerNodePlatform.llmClient.replace(trustLLM),
-      ...(trusted ? [] : [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))]),
-      Model.node.replace(
-        Layer.mock(Model.Service, {
-          get: (providerID, id) =>
-            Effect.succeed(
-              Model.Info.make({
-                ...Model.Info.default(providerID, id),
-                capabilities: { tools: true, input: ["text"], output: ["text"] },
-              }),
-            ),
-          all: () => Effect.succeed([]),
-          available: () => Effect.succeed([]),
-          default: () => Effect.undefined,
-          small: () => Effect.undefined,
-        }),
-      ),
-      SessionRunnerModel.node.replace(
-        Layer.succeed(SessionRunnerModel.Service, {
-          resolve: (session) =>
-            Effect.succeed(
-              SessionRunnerModel.resolved(
-                LanguageModel.make({ id: session.model?.id ?? "parent", provider: "test", route: OpenAIChat.route }),
-                {
+    AppNodeBuilder.build(
+      LayerNode.group([Database.node, Bus.node, Session.node, SessionRecap.node, LocationServiceMap.node, Global.node]),
+      [
+        Global.node.replace(tempGlobalLayer),
+        offlineModels,
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
+        LayerNodePlatform.llmClient.replace(trustLLM),
+        ...(trusted ? [] : [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))]),
+        Model.node.replace(
+          Layer.mock(Model.Service, {
+            get: (providerID, id) =>
+              Effect.succeed(
+                Model.Info.make({
+                  ...Model.Info.default(providerID, id),
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
-                  cost: [],
-                  limit: { context: 200_000, output: 32_000 },
-                },
+                }),
               ),
-            ),
-        }),
-      ),
-    ]),
+            all: () => Effect.succeed([]),
+            available: () => Effect.succeed([]),
+            default: () => Effect.undefined,
+            small: () => Effect.undefined,
+          }),
+        ),
+        SessionRunnerModel.node.replace(
+          Layer.succeed(SessionRunnerModel.Service, {
+            resolve: (session) =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  LanguageModel.make({ id: session.model?.id ?? "parent", provider: "test", route: OpenAIChat.route }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 200_000, output: 32_000 },
+                  },
+                ),
+              ),
+          }),
+        ),
+      ],
+    ),
   )
 describe("clients-ux-26 part 2 untrusted config", () => {
   for (const folder of [
@@ -16641,8 +16685,11 @@ describe("clients-ux-26 part 2 untrusted config", () => {
             agent: Agent.ID.make("build"),
             model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
           })
-          // Three overloads move the turn to the fallback model that config names.
-          yield* llm.push(...[0, 1, 2].map(() => Stream.fail(overloaded())), TestLLM.text("Done", "trust-done"))
+          // Three overloads move the turn to the fallback model that config names. In the folder that is not trusted no
+          // turn runs to take them, so they are left out there and the recap gets the next answer; a turn that ran
+          // anyway would get the fixture's unexpected answers and show in the requests.
+          if (folder.trusted)
+            yield* llm.push(...[0, 1, 2].map(() => Stream.fail(overloaded())), TestLLM.text("Done", "trust-done"))
           yield* sessions.prompt({ sessionID: session.id, text: "Work" })
           if (folder.trusted) yield* llm.wait(4)
           yield* sessions.wait(session.id)
@@ -16652,12 +16699,21 @@ describe("clients-ux-26 part 2 untrusted config", () => {
           const recapped = yield* recap.generate(session.id)
           const requests = yield* llm.requests()
 
-          // Since trust-first no work starts in a folder that is not trusted, so none of what it sets is sent, because
-          // nothing is: the prompt waits in the inbox and there is nothing to recap.
+          // Since trust-first no turn starts in a folder that is not trusted, so neither its fallback nor its output cap
+          // can reach a request: the prompt waits in the inbox and there is nothing to recap yet.
           if (!folder.trusted) {
             expect(requests).toEqual([])
             expect(recapped).toBeUndefined()
-            return expect((yield* sessions.inbox(session.id)).map((item) => item.type)).toEqual(["user"])
+            expect((yield* sessions.inbox(session.id)).map((item) => item.type)).toEqual(["user"])
+            // A side query has no trust gate of its own: once the prompt is delivered, a recap does reach a provider, and
+            // it runs on the person's side model, never the project's.
+            const db = (yield* Database.Service).db
+            const bus = yield* Bus.Service
+            yield* SessionInbox.promote(db, bus, session.id, "steer")
+            expect((yield* recap.generate(session.id))?.text).toBe("Recap of the work")
+            return expect((yield* llm.requests()).map((request) => String(request.model.id))).toEqual([
+              `${folder.chosen}-side`,
+            ])
           }
           expect(requests.map((request) => String(request.model.id))).toEqual([
             "parent",
