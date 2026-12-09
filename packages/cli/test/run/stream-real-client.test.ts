@@ -95,12 +95,24 @@ describe("a refused credential or route ends the run instead of being retried", 
 
 // A stream that stays open: with keepalive comments the silence watchdog must be rearmed by each one, without them the
 // stream is dead after the silence window and is reopened.
+// The watchdog is a wall-clock timer in the same process as the fixture server, so a stall of the process longer than the
+// window tears the stream down however often comments come: a 300 ms window lost to a stall of at least 250 ms on a loaded
+// Windows runner (CI run 48307475566, CPU at 100%). The worst heartbeat gap measured under CI-like load was 84 ms
+// (Windows, the scenario confined to four CPUs beside four busy loops) and 57 ms (Linux in Docker, four CPUs, two test
+// workers, two busy loops); twice that, rounded up to 5 s, is the window.
+const SILENCE_MS = 5_000
+
 describe("the silence watchdog follows the keepalive comments", () => {
-  async function open(heartbeat: boolean) {
+  async function open(
+    heartbeat: boolean,
+    wait: (seen: { subscriptions: number }, lines: Array<Record<string, any>>) => Promise<void>,
+  ) {
     const seen = { subscriptions: 0 }
     const encoder = new TextEncoder()
     const fixture = Bun.serve({
       port: 0,
+      // The server's own idle timeout (10 s) would end a silent stream too, so only the watchdog may end one here.
+      idleTimeout: 0,
       fetch(request) {
         if (new URL(request.url).pathname !== "/api/event") return Response.json({}, { status: 404 })
         seen.subscriptions += 1
@@ -139,26 +151,29 @@ describe("the silence watchdog follows the keepalive comments", () => {
       },
       resolveFile: async () => ({ url: "data:text/plain;base64,", filename: "a", mime: "text/plain" }),
       write: (line) => lines.push(JSON.parse(line)),
-      reconnect: { baseMs: 5, capMs: 10, giveUpMs: 60_000, silenceMs: 300 },
+      reconnect: { baseMs: 5, capMs: 10, giveUpMs: 60_000, silenceMs: SILENCE_MS },
     })
-    // Several silence windows.
-    await Bun.sleep(1_200)
+    await wait(seen, lines)
     const subscriptions = seen.subscriptions
     done.resolve()
     await Promise.race([run, Bun.sleep(3_000)])
     await fixture.stop(true)
-    return {
-      subscriptions,
-      reconnected: lines.filter((line) => line.type === "system" && line.subtype === "reconnected").length,
-    }
+    return { subscriptions, reconnected: reconnected(lines) }
   }
+  const reconnected = (lines: Array<Record<string, any>>) =>
+    lines.filter((line) => line.type === "system" && line.subtype === "reconnected").length
 
+  // Half a window past the first one, where a watchdog that comments do not rearm has already torn the stream down.
   test("a stream with keepalive comments is never torn down", async () => {
-    expect(await open(true)).toEqual({ subscriptions: 1, reconnected: 0 })
+    expect(await open(true, () => Bun.sleep(SILENCE_MS * 1.5))).toEqual({ subscriptions: 1, reconnected: 0 })
   }, 30_000)
 
+  // Waits for the reopened stream itself; the deadline only ends a run whose watchdog never fires.
   test("the same stream without them is reopened", async () => {
-    const result = await open(false)
+    const result = await open(false, async (seen, lines) => {
+      const deadline = Date.now() + 20_000
+      while ((seen.subscriptions < 2 || reconnected(lines) === 0) && Date.now() < deadline) await Bun.sleep(50)
+    })
     expect(result.subscriptions).toBeGreaterThan(1)
     expect(result.reconnected).toBeGreaterThan(0)
   }, 30_000)

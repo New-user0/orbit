@@ -302,6 +302,9 @@ export const CompactionRunning = Schema.Struct({
   reason: Schema.Literals(["auto", "manual"]),
   summary: Schema.String,
   recent: Schema.String,
+  // The model the compaction runs on, as it started: the turn's fallback when the compaction joined a turn that switched
+  // to one, otherwise the Session's model. Unset for a compaction recorded before this field.
+  model: Model.Ref.pipe(optional),
 }).annotate({ identifier: "Session.Message.Compaction.Running" })
 
 export interface CompactionCompleted extends Schema.Schema.Type<typeof CompactionCompleted> {}

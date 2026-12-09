@@ -69,6 +69,7 @@ import { Ripgrep } from "../ripgrep.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionInstructions } from "../session/instructions.js"
+import { SessionRunnerModel } from "../session/runner/model.js"
 import { InstructionTriggers } from "../instruction-triggers.js"
 import { SideQuery } from "../side-query.js"
 import { Shell } from "../shell.js"
@@ -169,6 +170,7 @@ const services = [
   Session.Service,
   SessionCompaction.Service,
   SessionInstructions.Service,
+  SessionRunnerModel.Service,
   InstructionTriggers.Service,
   SideQuery.Service,
   Shell.Service,
@@ -231,6 +233,7 @@ export const requirements = LayerNode.group([
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
+  SessionRunnerModel.node,
   InstructionTriggers.node,
   SideQuery.node,
   Shell.node,
