@@ -736,6 +736,10 @@ describe("WorkingDirectories entries and contains", () => {
 // the real runner, and observed through the runner's questions. Unlike a config entry, which is skipped alone, one entry
 // that `set` refuses refuses the whole call: nothing is published and the old list stays.
 describe("WorkingDirectories.set", () => {
+  // Each row starts a server over a new git repository and runs scripted steps, as the rows of
+  // session-working-directories.test.ts do, and takes their limit.
+  const limit = 60_000
+
   // T9 "wildcard rows" (D4 to D6, D13, ownership B3; class 4). A share or device spelling is refused before any disk
   // access, a name holding `*` or `?` (outside Windows also `\`) is refused as written, as it resolves and where it
   // really leads, and a name with a null byte or relative to another drive is refused as relative. The control, a plain
@@ -795,6 +799,7 @@ describe("WorkingDirectories.set", () => {
       yield* f.push(read("set", path.join(f.working, "b.txt")), done("set-done"))
       expect(yield* f.run("Read b.txt")).toEqual([])
     }),
+    limit,
   )
 
   // T18's set row (D3; class 7). A folder that is not there, or a file, beside a valid folder refuses the whole call
@@ -829,6 +834,7 @@ describe("WorkingDirectories.set", () => {
       expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
       expect(yield* f.run("Read the other a.txt")).toEqual([])
     }),
+    limit,
   )
 
   // T13 (D7, D8, D4 of §7; class 3). A subagent reads its root's list at each check. The control: before any set, a
@@ -870,5 +876,6 @@ describe("WorkingDirectories.set", () => {
       yield* Deferred.succeed(held.release, undefined)
       expect(yield* Fiber.join(running)).toEqual([])
     }),
+    limit,
   )
 })

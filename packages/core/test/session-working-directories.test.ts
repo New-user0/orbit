@@ -47,14 +47,15 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       const f = yield* family()
       yield* f.push(read("first", path.join(f.working, "a.txt")), done("first-done"))
       expect(askedFolders(yield* f.run("Read a.txt"))).toEqual([slashed(path.join(f.working, "*"))])
-      const before = yield* f.sessions().messages({ sessionID: f.sessionID })
+      // Oldest first, so that the first step's messages lead both lists.
+      const before = yield* f.sessions().messages({ sessionID: f.sessionID, order: "asc" })
 
       yield* f.set(f.sessionID, [f.working])
       expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toHaveLength(1)
 
       yield* f.push(read("second", path.join(f.working, "b.txt")), done("second-done"))
       expect(yield* f.run("Read b.txt")).toEqual([])
-      const after = yield* f.sessions().messages({ sessionID: f.sessionID })
+      const after = yield* f.sessions().messages({ sessionID: f.sessionID, order: "asc" })
       expect(after.slice(0, before.length)).toEqual(before)
     }),
   )

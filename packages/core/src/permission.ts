@@ -1111,9 +1111,10 @@ const layer = Layer.effect(
       if (now !== item.request.mode) yield* redecide(item.request.id, item)
     })
 
-    // After a session's mode or agent changes (a selection, leaving or entering plan, a revocation by policy), each pending
-    // question of its root's family is decided again with the inputs it kept, plugin hooks included. One that now allows is
-    // settled as allowed once; one that now denies or still asks stays pending for the person.
+    // After a session's mode or agent changes (a selection, leaving or entering plan, a revocation by policy), or its
+    // root's own working directories do, each pending question of its root's family is decided again with the inputs it
+    // kept, plugin hooks included. One that now allows is settled as allowed once; one that now denies or still asks stays
+    // pending for the person.
     const recheck = Effect.fn("Permission.recheck")(function* (sessionID: SessionSchema.ID) {
       if (closed || pending.size === 0) return
       const family = (id: SessionSchema.ID) =>
@@ -1132,7 +1133,11 @@ const layer = Layer.effect(
     // can span Locations (a root or a child that entered a worktree) and its questions stay where they were asked. The bus
     // keeps to the Location it finds in the subscriber's context, so the subscription runs without one, and each re-check
     // with this one.
-    yield* bus.subscribe([SessionEvent.PermissionModeSelected, SessionEvent.AgentSelected]).pipe(
+    yield* bus.subscribe([
+      SessionEvent.PermissionModeSelected,
+      SessionEvent.AgentSelected,
+      SessionEvent.DirectoriesUpdated,
+    ]).pipe(
       Stream.runForEach((event) =>
         recheck(event.data.sessionID).pipe(
           Effect.catchCause((cause) => Effect.logError("failed to decide pending questions again", { cause })),

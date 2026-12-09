@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { and, asc, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { Event } from "@orbit/schema/event"
@@ -27,48 +27,21 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 // server over a new repository with the real Session, SessionRunner, FileAccess, Permission and WorkingDirectories, a
 // scripted model (`TestLLM`) that makes the tool calls, and a restart over the same database. Every observable is read
 // through the runner (a question asked or not, a model request), never from the service back.
-//
-// permissions-6-p2 adds `WorkingDirectories.set`, its `InvalidError` and `Session.Info.directories`. Until then the
-// view below types what the tests call, so the package typechecks on the test branch while every test still fails there.
-// The builder replaces `setDirectories` with a plain call of `set` and `directoriesOf` with the field, and deletes the
-// view.
 
 /** Why `WorkingDirectories.set` refused an entry (§2.2). */
-export type Reason = "missing" | "not-directory" | "share" | "wildcard" | "relative"
-
-/** `WorkingDirectories.InvalidError`, as the tests read it. */
-export interface InvalidError {
-  readonly _tag: string
-  readonly directory: string
-  readonly reason: Reason
-}
-
-interface SetView {
-  readonly set?: (sessionID: Session.ID, directories: ReadonlyArray<string>) => Effect.Effect<void, InvalidError, never>
-}
+export type Reason = WorkingDirectories.Reason
 
 /**
- * `WorkingDirectories.set` of the Location the effect runs in. The Location's graph builds the service for `Permission`;
- * its type is not among the services `Instance.provide` names until the builder lists `WorkingDirectories.node` there,
- * which the routes of clients-ux-3-p2 need as well.
+ * `WorkingDirectories.set` of the Location the effect runs in. Every session these tests name is there, so a session
+ * that is not is a broken test.
  */
 export const setDirectories = (sessionID: Session.ID, directories: ReadonlyArray<string>) =>
-  Effect.serviceOption(WorkingDirectories.Service).pipe(
-    Effect.flatMap((found) => {
-      const view: (WorkingDirectories.Interface & SetView) | undefined = Option.getOrUndefined(found)
-      if (view?.set === undefined)
-        return Effect.die(
-          new Error("WorkingDirectories.set does not exist in a session's Location yet (permissions-6-p2)"),
-        )
-      return view.set(sessionID, directories)
-    }),
-  ) as unknown as Effect.Effect<void, InvalidError, Instance.Services>
+  WorkingDirectories.Service.use((service) => service.set(sessionID, directories)).pipe(
+    Effect.catchTag("Session.NotFoundError", Effect.die),
+  )
 
 /** The durable session directories a session's info carries (`Session.Info.directories`), or undefined. */
-export const directoriesOf = (info: Session.Info): ReadonlyArray<string> | undefined => {
-  const view: Session.Info & { readonly directories?: ReadonlyArray<string> } = info
-  return view.directories
-}
+export const directoriesOf = (info: Session.Info): ReadonlyArray<string> | undefined => info.directories
 
 export const DIRECTORIES_EVENT = Event.versionedType("session.directories.updated", 1)
 export const MOVED_EVENT = Event.versionedType("session.moved", 1)

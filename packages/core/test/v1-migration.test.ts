@@ -61,6 +61,7 @@ const session = (
   permission_mode: null,
   allow_bypass: null,
   permission_run: null,
+  directories: null,
   agent: null,
   model: null,
   time_created: 1,

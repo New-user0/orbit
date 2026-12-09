@@ -41,6 +41,18 @@ export class DestinationUnavailableError extends Schema.TaggedError<DestinationU
 ) {}
 
 export interface Interface {
+  /**
+   * The folder a move of `sessionID` to `directory` goes to, read from that session's folder as `move` reads it, once it
+   * is known to be a folder whose project is trusted. The model's `session_move` asks about this folder and then moves
+   * to it, so the folder asked about is the folder moved to (class 3).
+   */
+  readonly destination: (
+    sessionID: Session.ID,
+    directory: string,
+  ) => Effect.Effect<
+    AbsolutePath,
+    NotFoundError | DestinationNotFoundError | DestinationNotDirectoryError | WorkspaceTrust.UntrustedError
+  >
   readonly move: (input: {
     sessionID: Session.ID
     directory: AbsolutePath
@@ -79,14 +91,11 @@ const layer = Layer.effect(
       return session
     })
 
-    const resolveDestination = Effect.fn("SessionMove.resolveDestination")(function* (
-      session: Session.Info,
-      input: Parameters<Interface["move"]>[0],
-    ) {
+    const checked = Effect.fnUntraced(function* (session: Session.Info, input: string) {
       // The destination is read from the session's own folder, whoever asks (a route, a plugin, the model's tool), and
       // that one value is both the folder checked below and the folder the session moves to (class 3).
-      const directory = FileAccess.resolveNamed(session.location.directory, input.directory.trim(), global.home)
-      if (directory === undefined) return yield* new DestinationNotFoundError({ directory: input.directory })
+      const directory = FileAccess.resolveNamed(session.location.directory, input.trim(), global.home)
+      if (directory === undefined) return yield* new DestinationNotFoundError({ directory: AbsolutePath.make(input) })
       const info = yield* fs.stat(directory).pipe(Effect.orElseSucceed(() => undefined))
       if (!info) return yield* new DestinationNotFoundError({ directory })
       if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory })
@@ -96,10 +105,19 @@ const layer = Layer.effect(
       const state = yield* trust.status(project.canonical)
       if (!state.trusted)
         return yield* new WorkspaceTrust.UntrustedError({ directory: state.directory, persistent: state.persistent })
+      return { directory, project }
+    })
+
+    const resolveDestination = Effect.fn("SessionMove.resolveDestination")(function* (
+      session: Session.Info,
+      input: Parameters<Interface["move"]>[0],
+    ) {
+      const found = yield* checked(session, input.directory)
+      const directory = found.directory
       const destination: SessionInbox.MovePayload = {
         location: Location.Ref.make({ directory, workspaceID: input.workspaceID }),
-        projectID: project.id,
-        subpath: RelativePath.make(path.relative(project.directory, directory).replaceAll("\\", "/")),
+        projectID: found.project.id,
+        subpath: RelativePath.make(path.relative(found.project.directory, directory).replaceAll("\\", "/")),
       }
       yield* locations.contextEffect(destination.location).pipe(
         Effect.scoped,
@@ -124,6 +142,9 @@ const layer = Layer.effect(
     })
 
     return Service.of({
+      destination: Effect.fn("SessionMove.destination")(function* (sessionID, directory) {
+        return (yield* checked(yield* get(sessionID), directory)).directory
+      }),
       move: Effect.fn("SessionMove.move")(function* (input) {
         const session = yield* get(input.sessionID)
         const destination = yield* resolveDestination(session, input)

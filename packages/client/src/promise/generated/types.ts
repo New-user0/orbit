@@ -937,6 +937,16 @@ export type SessionRenamed = {
   data: { sessionID: string; title: string }
 }
 
+export type SessionDirectoriesUpdated = {
+  id: string
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.directories.updated"
+  durable: { aggregateID: string; seq: number; version: 1 }
+  location?: LocationRef
+  data: { sessionID: string; directories: Array<string> }
+}
+
 export type SessionViewed = {
   id: string
   created: number
@@ -2558,6 +2568,7 @@ export type SessionInfo = {
   permissions?: PermissionRuleset
   permissionMode?: PermissionMode
   allowBypass?: boolean
+  directories?: Array<string>
   revert?: SessionRevert
   location: LocationPublicRef
 }
@@ -3101,6 +3112,7 @@ export type SessionEventDurable =
   | SessionMetadataUpdated
   | SessionPermissions
   | SessionPermissionModeSelected
+  | SessionDirectoriesUpdated
   | SessionViewed
   | SessionDeleted
   | SessionForked
@@ -3171,6 +3183,7 @@ export type V2Event =
   | SessionMetadataUpdated
   | SessionPermissions
   | SessionPermissionModeSelected
+  | SessionDirectoriesUpdated
   | SessionViewed
   | SessionUsageUpdated
   | SessionContextUpdated
@@ -4185,6 +4198,7 @@ export type SessionImportInput = {
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
+      readonly directories?: ReadonlyArray<string>
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string
@@ -4577,6 +4591,7 @@ export type SessionImportInput = {
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
+      readonly directories?: ReadonlyArray<string>
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string
@@ -4969,6 +4984,7 @@ export type SessionImportInput = {
       }>
       readonly permissionMode?: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
       readonly allowBypass?: boolean
+      readonly directories?: ReadonlyArray<string>
       readonly revert?: {
         readonly messageID: string
         readonly partID?: string
