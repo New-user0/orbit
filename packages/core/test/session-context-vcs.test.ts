@@ -618,11 +618,50 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
     60_000,
   )
 
-  // T21 as the coordinator restated it (9 Dec): a capture that was memoised is never served after a revoke. T21a: the
-  // session whose capture ended prompts again. T21b: a second session in the same folder prompts. Neither starts `status`
-  // and no request carries the snapshot. Control: after a new grant the second session captures its own.
+  // T21 as the coordinator restated it (9 Dec): a capture that was memoised is never served after a revoke.
+  // T21a (forced): the session's own memo holds a capture that no step has stored yet, because the preview of its
+  // instructions (`Session.instructions`) ran it. Trust is revoked and granted again, and the folder changes meanwhile.
+  // The next prompt step captures afresh, so its request names the new file, and `status` runs a second time.
+  // While the folder is untrusted the runner takes no step at all (`SessionExecution.permitted`), so the read after the
+  // revoke that the spec row names cannot happen on the production path: the memo is first read after the new grant.
+  // Mutation: replace the `memo.clear()` on a trust event with `Effect.void`. The step then serves the preview's capture:
+  // `status` starts once and the request does not name the new file.
   runnerTest.live(
-    "T21a and T21b: after a revoke, neither the session that captured nor a second one serves or starts a snapshot",
+    "T21a (forced): a capture memoised before a revoke is not served at the session's next step after a new grant",
+    () =>
+      Effect.gen(function* () {
+        const gate = statusGate()
+        const s = yield* snapshotRunner(gate)
+        const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+
+        const preview = yield* s.sessions.instructions(s.sessionID)
+        expect(preview.initial).toContain(facts)
+        expect(gate.state.starts).toBe(1)
+
+        yield* s.inLocation(trust.revoke())
+        yield* Effect.promise(() => Bun.write(path.join(s.repo, "after-revoke.txt"), "new\n"))
+        const before = (yield* s.requests).length
+        yield* s.prompt("while revoked")
+        expect((yield* s.requests).length).toBe(before)
+        expect(gate.state.starts).toBe(1)
+
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("granted"))
+        yield* s.prompt("granted")
+
+        expect(gate.state.starts).toBe(2)
+        const granted = requestText((yield* s.requests).at(-1))
+        expect(granted).toContain(facts)
+        expect(granted).toContain("after-revoke.txt")
+      }),
+    60_000,
+  )
+
+  // T21b: after a revoke, a second session in the same folder takes a prompt step. Neither it nor the session that
+  // captured starts `status`, and no model request is sent. Control: after a new grant the second session captures its own.
+  runnerTest.live(
+    "T21b: after a revoke, neither the session that captured nor a second one in the folder starts status or sends a request",
     () =>
       Effect.gen(function* () {
         const gate = statusGate()
@@ -643,7 +682,6 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         yield* s.sessions.wait(second.id).pipe(Effect.timeout("60 seconds"))
 
         expect(gate.state.starts).toBe(1)
-        // A folder that is not trusted sends no model request at all, so no request carries the snapshot.
         expect((yield* s.requests).length).toBe(before)
 
         yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
