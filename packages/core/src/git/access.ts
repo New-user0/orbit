@@ -90,7 +90,7 @@ export const precheck = Effect.fn("GitAccess.precheck")(function* (
 ): Effect.fn.Return<Refusal | undefined> {
   const layout = yield* GitLayout.nearest(services.fs, input.directory, input.top)
   if (layout === undefined) return { reason: "the trusted folder holds no repository" }
-  const places = yield* GitLayout.leads(services.fs, layout)
+  const places = yield* GitLayout.leads(services.fs, layout, input.directory)
   if (places === undefined)
     return { reason: `the .git in ${layout.worktree} leads to a share, a device path or a place that is not there` }
   const refused = yield* outside(services, input.folders, places)

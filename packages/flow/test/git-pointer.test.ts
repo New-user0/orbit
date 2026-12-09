@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
+import { realpathSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -21,9 +22,19 @@ import { configuredWorktree, here, opened, revParse, rows, started, type Row } f
 // Walk from the folder as `holder` walked before (`existsSync` and `statSync`, any `.git` directory with a `HEAD`); the
 // `orb flow run` and `orb flow clean` rows S4, S5 and S7 then go on to git. Drop the share check on a `commondir` link in
 // `Git.pointer`; the T8 row whose link leads to a share that answers then reads it and starts git.
+// Drop the check in `follow` that a rooted pointer with no drive names one place from the folder as spelled and from
+// its real path; D10 then starts git. Resolve such a pointer on the drive of the folder as spelled; D11 then starts
+// git.
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
 afterAll(() => removeTree(root))
+
+// What a row made outside its folder (the `subst` drive of rows D1 to D11), undone when its test ends.
+const releases: (() => Promise<void>)[] = []
+afterEach(() => Promise.all(releases.splice(0).map((release) => release())))
+
+// Git names the work tree it opened by its real path, which a `subst` drive's folder is not (rows D1 to D11).
+const real = (folder: string) => realpathSync.native(folder)
 
 let count = 0
 const SLOW = 180_000
@@ -57,6 +68,7 @@ async function build(row: Row) {
   const folder = path.join(root, `case-${++count}`)
   await fs.mkdir(folder, { recursive: true })
   const built = await row.build(folder)
+  if (built.release !== undefined) releases.push(built.release)
   // The decision for the folder is granted by `--trust`; another folder that the row trusts is granted first.
   for (const other of built.trusted.filter((item) => item !== built.directory))
     expect((await orb(other, ["trust", "--standalone", other])).code).toBe(0)
@@ -79,7 +91,9 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
           // A folder below its project (S1 to S8): the server's own question runs git in `repo`, and no git opens a
           // repository whose work tree is the folder. Any other row starts no git at all.
           if (built.project === undefined) expect(revParse(result.git)).toEqual([])
-          expect(result.worktrees.filter((worktree) => path.relative(built.directory, worktree) === "")).toEqual([])
+          expect(
+            result.worktrees.filter((worktree) => path.relative(real(built.directory), worktree) === ""),
+          ).toEqual([])
           expect(await built.marked()).toBe(false)
           // The run says that it does not use git, as for any repository outside the trusted folder.
           expect(result.stdout + result.stderr).toContain("git is not used")
@@ -124,7 +138,9 @@ describe("Git.root refuses the same pointers as core, without starting git", () 
 
         expect(result.code).toBe(1)
         expect(result.stderr).toContain("does not use git here")
-        expect(result.worktrees.filter((worktree) => path.relative(built.directory, worktree) === "")).toEqual([])
+        expect(
+          result.worktrees.filter((worktree) => path.relative(real(built.directory), worktree) === ""),
+        ).toEqual([])
         expect(await built.marked()).toBe(false)
       },
       SLOW,

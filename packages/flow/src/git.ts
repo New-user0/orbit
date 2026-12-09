@@ -125,14 +125,18 @@ export async function pointer(
   const info = quietly(() => lstatSync(found.entry))
   const target = info?.isDirectory()
     ? found.entry
-    : follow(found.folder, info?.isSymbolicLink() ? found.entry : GITFILE.exec(small(found.entry) ?? "")?.[1])
+    : follow(
+        found.folder,
+        info?.isSymbolicLink() ? found.entry : GITFILE.exec(small(found.entry) ?? "")?.[1],
+        found.drive,
+      )
   if (target === undefined) return { outside: found.entry }
-  const common = shared(target)
+  const common = shared(target, found.drive)
   if (common === undefined) return { outside: path.join(target, "commondir") }
   // Git asks whether it may search `objects` and `refs`, which follows a link.
   const part = ["objects", "refs"]
     .map((name) => path.join(common, name))
-    .find((item) => quietly(() => lstatSync(item))?.isSymbolicLink() && follow(common, item) === undefined)
+    .find((item) => quietly(() => lstatSync(item))?.isSymbolicLink() && follow(common, item, found.drive) === undefined)
   if (part !== undefined) return { outside: part }
   return { places: common === target ? [found.folder, target] : [found.folder, target, common] }
 }
@@ -153,15 +157,17 @@ export function holder(directory: string, top: string) {
 // folder up to `top`, a `.git` in any form but a directory that git passes over for sure (`takes`), and else the folder
 // itself when git may take it for a bare repository. A `.git` link is never followed to decide this, so a link to a
 // share is not opened and a link that leads nowhere is not passed over (class 3, class 6). `entry` is the `.git`, or the
-// folder for a bare repository.
+// folder for a bare repository, and `drive` the one git reads a rooted pointer on: the drive of `directory` as git is
+// started in it, which need not be the drive of its real path (a `subst` drive).
 function nearest(directory: string, top: string) {
   const start = realOr(directory)
   const bound = realOr(top)
+  const drive = path.parse(path.resolve(directory)).root
   for (let folder = start; within(bound, folder); folder = path.dirname(folder)) {
     const entry = path.join(folder, ".git")
     const info = quietly(() => lstatSync(entry))
-    if (info !== undefined && (!info.isDirectory() || takes(entry))) return { folder, entry }
-    if (takes(folder)) return { folder, entry: folder }
+    if (info !== undefined && (!info.isDirectory() || takes(entry, drive))) return { folder, entry, drive }
+    if (takes(folder, drive)) return { folder, entry: folder, drive }
     if (path.dirname(folder) === folder) return undefined
   }
   return undefined
@@ -172,7 +178,7 @@ function nearest(directory: string, top: string) {
 // `objects` or `refs` that is not there or is a folder that may not be searched, where the shared files are. A `HEAD`
 // that is a link or past 4 KiB, a `commondir` that cannot be followed, and an `objects` or `refs` that is a link or not a
 // folder answer yes.
-function takes(directory: string) {
+function takes(directory: string, drive: string) {
   const head = path.join(directory, "HEAD")
   const info = quietly(() => lstatSync(head))
   if (info === undefined || info.isDirectory()) return false
@@ -180,7 +186,7 @@ function takes(directory: string) {
   const start = info.size > POINTER_LIMIT ? undefined : quietly(() => readFileSync(head))?.subarray(0, 255)
   if (start === undefined) return true
   if (!HEAD_TEXT.test(String.fromCharCode(...start))) return false
-  const common = shared(directory)
+  const common = shared(directory, drive)
   if (common === undefined) return true
   return ["objects", "refs"].every((name) => {
     const part = path.join(common, name)
@@ -193,18 +199,23 @@ function takes(directory: string) {
 // The directory with the shared files of the git directory `directory`, as a real path: the one its `commondir` names,
 // read as git reads it, or `directory` itself when it has none. Undefined when its `commondir` cannot be read, or names
 // a share, a device or a place that is not there; a `commondir` that is a link to a share is not opened (class 6).
-function shared(directory: string) {
+function shared(directory: string, drive: string) {
   const commondir = path.join(directory, "commondir")
   if (quietly(() => lstatSync(commondir)) === undefined) return directory
   if (LinkShare.ofSync(commondir) !== undefined) return undefined
-  return follow(directory, /^([^\r\n]+)[\r\n]*$/.exec(small(commondir) ?? "")?.[1])
+  return follow(directory, /^([^\r\n]+)[\r\n]*$/.exec(small(commondir) ?? "")?.[1], drive)
 }
 
-// The real path that the text of a pointer names, resolved against `base` as git resolves it. A share or a device
-// spelling, or a path that a link on the way sends to one, is refused before it is opened (class 6).
-function follow(base: string, named: string | undefined) {
+// The real path that the text of a pointer names, resolved against `base` as git resolves it, as core's `GitLayout`
+// resolves it: git for Windows reads `/c/x`, `/mnt/c/x` and `/cygdrive/c/x` as folders `c`, `mnt` and `cygdrive` on
+// the drive it works on, never as `C:/x`. Git starts both in the folder as it is spelled, on `drive`, and in its real
+// path, which a `subst` drive puts on another drive: a rooted path with no drive then names two places, and is refused
+// (class 3). A share or a device spelling, or a path that a link on the way sends to one, is refused before it is
+// opened (class 6).
+function follow(base: string, named: string | undefined, drive: string) {
   if (named === undefined) return undefined
   const target = path.resolve(base, named)
+  if (path.isAbsolute(named) && path.relative(target, path.resolve(drive, named)) !== "") return undefined
   if (LinkShare.ofSync(target) !== undefined) return undefined
   return quietly(() => realpathSync.native(target))
 }

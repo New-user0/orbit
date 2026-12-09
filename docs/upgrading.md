@@ -1073,7 +1073,11 @@ files first and starts no git at all in such a folder: not for the project, the 
 and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
 results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
 place that does not exist is refused without being opened, and so is a `commondir` file that is itself a link to a
-network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere. `orb flow run`
+network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere. A `gitdir:` or
+`commondir` written as a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) or as `/c:/x` is read as git
+for Windows reads it, as a folder `c`, `mnt` or `cygdrive` on the drive git works on, and no longer as `C:/x`. Such a
+pointer, or any path with no drive letter, is refused in a folder opened through a `subst` drive, where git reads it on
+one drive from the folder and on another from the folder's real path. `orb flow run`
 uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder with no `.git` up
 to its project's folder, such as one whose `.git` was removed after it was opened, starts no git either.
 

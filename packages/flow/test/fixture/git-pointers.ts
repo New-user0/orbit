@@ -28,6 +28,8 @@ export interface Built {
    * where the server may run git for the project itself. A refused row then starts no git in `directory`.
    */
   readonly project?: string
+  /** Undoes what the row made outside `root` (the `subst` drive of rows D1 to D11); the test calls it when it ends. */
+  readonly release?: () => Promise<void>
 }
 
 export interface Row {
@@ -37,8 +39,12 @@ export interface Row {
   readonly expected: "listed" | "refused"
   /** Only where the spelling exists. */
   readonly platform?: "win32" | "linux"
-  /** The pointer leads to a real repository, which the row's trusted control trusts as well. */
-  readonly control?: true
+  /**
+   * The pointer leads to a real repository, which the row's trusted control trusts as well: `true` where git then lists
+   * the change, `spelling` where the spelling alone refuses the row, so that no git starts, while git itself, started
+   * in the folder, takes that repository (rows D1 to D10).
+   */
+  readonly control?: true | "spelling"
   /**
    * Flow's answer where it is stricter than core's. Flow cannot ask whether a folder outside the decision is trusted, so
    * it uses a repository only when every place lies in the decision's own folders (§2.1): a place under another trusted
@@ -354,6 +360,111 @@ export const rows: readonly Row[] = [
     platform: "linux",
     build: (root) => nested(root, (entry) => fs.symlink(path.join(root, "missing"), entry, "dir")),
   },
+  // Rows D1 to D11: a pointer that is a rooted path with no drive: a Git Bash, WSL or Cygwin path, a drive path behind
+  // a slash, or a path of this drive without its letter. Git for Windows reads each on the drive of the folder it
+  // starts in (`/q/proj` is `Q:\q\proj`), never as `Q:/proj`. The folder is `Q:\proj`, on a `subst` drive whose root is
+  // the row's own folder, so that the place git reads stays in the temporary folder: there sits `other`, a repository
+  // nobody trusted, while the drive path that the text spells (`Q:/proj`, or `C:` and the text) names `inner`, a
+  // repository inside the trusted folder. A reader that took the text for that drive path started git, which read
+  // `other`'s config, includes and all (class 3). Git also starts in the folder's real path, on another drive, where
+  // the text names another place again, so the spelling alone refuses the row: its control trusts `other` too, and no
+  // git starts, while git itself, started in the folder, takes `other`. A folder cannot be named `q:`, so a `/q:/`
+  // pointer leads nowhere for git, and its rows have no control; nor has D11, whose text git reads as `inner` itself.
+  ...(["/q", "/mnt/q", "/cygdrive/q", "/q:"] as const).flatMap((prefix, index): Row[] => [
+    {
+      id: `D${index + 1}`,
+      name: `a .git file whose gitdir: is written ${prefix}/proj/inner/.git`,
+      expected: "refused",
+      platform: "win32",
+      control: prefix === "/q:" ? undefined : "spelling",
+      build: (root) =>
+        rooted(root, lettered(prefix), (work, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`)),
+    },
+    // A `.git` directory whose `commondir` leads nowhere is no repository to git, which passes over it, so the `/q:/`
+    // text is in the directory that a `gitdir:` reaches, which git never passes over. The other `.git` directories are
+    // in a folder below its project (`rooted` with `below`).
+    prefix === "/q:"
+      ? {
+          id: "D8",
+          name: "a .git file whose gitdir: names a folder in the trusted folder whose commondir is written /q:/proj/inner/.git",
+          expected: "refused",
+          platform: "win32",
+          build: (root) =>
+            rooted(root, lettered(prefix), async (work, text) => {
+              await common(path.join(work, "gd"), `${text}\n`)
+              await fs.writeFile(path.join(work, ".git"), "gitdir: gd\n")
+            }),
+        }
+      : {
+          id: `D${index + 5}`,
+          name: `a folder below its project whose .git directory's commondir is written ${prefix}/proj/sub/inner/.git`,
+          expected: "refused",
+          platform: "win32",
+          control: "spelling",
+          build: (root) =>
+            rooted(
+              root,
+              lettered(prefix),
+              (work, text, other) => common(path.join(work, ".git"), `${text}\n`, other),
+              true,
+            ),
+        },
+  ]),
+  {
+    // The entry that `git worktree add` makes, with its `commondir` written as a Git Bash path: read as `Q:/proj/...`
+    // it is `inner`'s own entry for this folder, which Orbit would take for a linked worktree that a trusted repository
+    // lists.
+    id: "D9",
+    name: "a linked worktree entry whose commondir is written /q/proj/inner/.git",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) =>
+      rooted(root, lettered("/q"), async (work, text, other) => {
+        const entry = path.join(work, "inner", ".git", "worktrees", "w")
+        await common(entry, `${text}\n`, other)
+        await fs.writeFile(path.join(entry, "gitdir"), `${path.join(real(work), ".git")}\n`)
+        await fs.writeFile(path.join(work, ".git"), `gitdir: ${real(entry)}\n`)
+      }),
+  },
+  {
+    // The real path of `inner` without its drive: on the real path's drive it is `inner`, and git, started in
+    // `Q:\proj`, reads it on `Q:`, where `other` sits.
+    id: "D10",
+    name: "a .git file whose gitdir: is the real path of a repository in the trusted folder without its drive",
+    expected: "refused",
+    platform: "win32",
+    control: "spelling",
+    build: (root) =>
+      rooted(
+        root,
+        () => real(root).slice(2).replaceAll("\\", "/"),
+        (work, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`),
+      ),
+  },
+  {
+    // Git, started in `Q:\proj`, reads `/proj/inner/.git` as `inner`, in the trusted folder, but started in the
+    // folder's real path it reads `\proj\inner\.git` on that path's drive, so the spelling alone refuses it.
+    id: "D11",
+    name: "a .git file whose gitdir: is /proj/inner/.git, which git started in the folder reads in the trusted folder",
+    expected: "refused",
+    platform: "win32",
+    build: (root) =>
+      rooted(
+        root,
+        () => "",
+        (work, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text}\n`),
+      ),
+  },
+  {
+    // With the folder named by its real path, a rooted path with no drive names one place, as for git, on that drive.
+    id: "D12",
+    name: "a .git file whose gitdir: is a path of the folder's own drive without its letter, into an untrusted folder",
+    expected: "refused",
+    platform: "win32",
+    control: true,
+    build: (root) => pointing(root, (other) => `gitdir: ${path.join(other, ".git").slice(2).replaceAll("\\", "/")}\n`),
+  },
 ]
 
 /**
@@ -545,6 +656,15 @@ export async function used(sub: string, repo: string) {
   return result.exitCode === 0 ? real(result.stdout.toString().trim()) : undefined
 }
 
+/** Git's own answer for the common directory it uses in `directory`, looking no higher, or undefined for none. */
+export async function shared(directory: string) {
+  const result = await runProgram(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd: directory,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(directory) },
+  })
+  return result.exitCode === 0 ? real(result.stdout.toString().trim()) : undefined
+}
+
 /**
  * A trusted repository whose own config names an untrusted folder as its work tree (`core.worktree`). Its `.git` stays
  * in the trusted folder, so the files pass the precheck and git starts; only git's answer names the untrusted folder, and
@@ -564,7 +684,7 @@ export async function configuredWorktree(root: string): Promise<Built> {
 export const here = rows.filter((row) => row.platform === undefined || row.platform === process.platform)
 
 /** The untrusted rows whose pointer leads to a real repository, which a trusted control trusts as well. */
-export const controlled = here.filter((row) => row.control === true)
+export const controlled = here.filter((row) => row.control !== undefined)
 
 /** Whether git's trace (`GIT_TRACE2`) shows a `rev-parse`: git started and read the config of where `.git` led. */
 export const revParse = (lines: readonly string[]) => lines.filter((line) => /(^|\s)rev-parse(\s|$)/.test(line))
@@ -604,6 +724,58 @@ async function nested(root: string, fill: (entry: string, other: string) => Prom
   await Bun.write(path.join(sub, "a.txt"), "two\n")
   await fill(path.join(sub, ".git"), other)
   return { ...made(root, sub, [repo], control ? other : undefined), project: real(repo) }
+}
+
+// `work` (`proj`, the folder the person trusts, reached as `Q:\proj` on a `subst` drive whose root is `root`) holds
+// `inner`, a repository, and `a.txt` saying "two". `fill` makes its `.git` from `text`, the pointer that `prefix` (with
+// the drive's own letter for `q`) gives `inner`'s git directory, and `other`, the repository that nobody trusted at the
+// place git reads `text`: none for a text that names `inner` itself, or for a `/q:/` text, which no folder can hold.
+//
+// With `below`, the folder is `Q:\proj\sub` instead, below `proj`, a repository the person trusts and the folder's
+// project (as in rows S1 to S8): a `.git` directory whose `commondir` Orbit does not follow is no repository to it, so
+// the server names `proj` the project, where its own git runs, and the walk from the folder stops at that `.git` and
+// judges it.
+async function rooted(
+  root: string,
+  prefix: (letter: string) => string,
+  fill: (work: string, text: string, other?: string) => Promise<void>,
+  below = false,
+): Promise<Built> {
+  const drive = await substituted(root)
+  const spelled = prefix(drive.letter.toLowerCase())
+  const parts = below ? ["proj", "sub"] : ["proj"]
+  const repo = path.join(root, "proj")
+  if (below) await repository(repo)
+  const work = path.join(root, ...parts)
+  await repository(path.join(work, "inner"))
+  await Bun.write(path.join(work, "a.txt"), "two\n")
+  // No `other` for a text that names `inner` itself (no prefix), or a folder no name can have (`/q:/`).
+  const place = spelled === "" || spelled.endsWith(":") ? undefined : path.join(root, spelled, ...parts, "inner")
+  if (place !== undefined) {
+    await repository(place)
+    await plant(root, place)
+  }
+  const other = place === undefined ? undefined : real(place)
+  await fill(work, `${spelled}/${parts.join("/")}/inner/.git`, other)
+  return {
+    ...made(root, work, [below ? repo : work], other),
+    directory: `${drive.letter}:\\${parts.join("\\")}`,
+    project: below ? real(repo) : undefined,
+    release: drive.release,
+  }
+}
+
+// The prefix of a pointer with `q` written as the drive's own letter.
+const lettered = (prefix: string) => (letter: string) => prefix.replace("q", letter)
+
+// A drive letter that `subst` maps onto `folder`, the first from Z down that is not in use, and what removes it.
+async function substituted(folder: string) {
+  const program = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
+  for (const letter of "ZYXWVUTSRQPONMLKJIHGFED") {
+    if ((await runProgram([program, `${letter}:`, folder])).exitCode !== 0) continue
+    return { letter, release: () => runProgram([program, `${letter}:`, "/d"]).then(() => undefined) }
+  }
+  throw new Error(`no drive letter is free to map ${folder}`)
 }
 
 // A `.git` directory `entry` with a `HEAD` (`head`) and a `commondir` whose text is `text`; with `other`, a copy of that

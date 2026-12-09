@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import { AppProcess } from "@orbit/util/process"
@@ -13,6 +14,7 @@ import {
   here,
   revParse,
   rows,
+  shared,
   type Built,
   type Row,
 } from "../../flow/test/fixture/git-pointers"
@@ -29,11 +31,16 @@ setDefaultTimeout(60_000)
 // where git runs, lists the change and leaves the mark.
 //
 // Mutation: delete the `precheck` call in `GitAccess.check`. The untrusted rows then show a `rev-parse` line.
+// Read a pointer through `FSUtil.windowsPath` again in `GitLayout`'s `place`, as before: rows D1 to D10 then show one.
+// Resolve a rooted pointer with no drive against the folder's real path alone: D10 then shows one.
 
 const build = (row: Row) =>
   Effect.gen(function* () {
     const root = (yield* tmpdirScoped("orbit-git-pointer-")).path
-    return yield* Effect.promise(() => row.build(root))
+    const built = yield* Effect.promise(() => row.build(root))
+    const release = built.release
+    if (release !== undefined) yield* Effect.addFinalizer(() => Effect.promise(release))
+    return built
   })
 
 /**
@@ -70,6 +77,21 @@ const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logge
     return { ...answer, folders }
   })
 
+/**
+ * No git started in the row's folder. A folder below its project (S1 to S8, D5 to D7): the project's own question runs
+ * git in `repo`, and none starts in the folder, under any spelling of it (a `subst` drive's or its real path). Any
+ * other row starts no git at all.
+ */
+const refused = (
+  built: Built,
+  answer: { readonly git: readonly string[]; readonly folders: readonly string[]; readonly value: unknown },
+) => {
+  const at = (folder: string) => realpathSync.native(folder)
+  if (built.project === undefined) expect(revParse(answer.git)).toEqual([])
+  expect(answer.folders.filter((folder) => path.relative(at(built.directory), at(folder)) === "")).toEqual([])
+  expect(answer.value).toEqual([])
+}
+
 describe("starts no git when the folder's .git leads to a folder that is not trusted, for every spelling of the pointer", () => {
   for (const row of here) {
     it.live(`${row.id}: ${row.name}: ${row.expected}`, () =>
@@ -78,11 +100,7 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
         const answer = yield* statusOf(built, built.trusted, row.expected === "listed")
 
         if (row.expected === "refused") {
-          // A folder below its project (S1 to S8): the project's own question runs git in `repo`, and none starts in the
-          // folder. Any other row starts no git at all.
-          if (built.project === undefined) expect(revParse(answer.git)).toEqual([])
-          expect(answer.folders.filter((folder) => path.relative(built.directory, folder) === "")).toEqual([])
-          expect(answer.value).toEqual([])
+          refused(built, answer)
           expect(yield* Effect.promise(built.marked)).toBe(false)
           return
         }
@@ -92,7 +110,7 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
     )
   }
 
-  for (const row of controlled) {
+  for (const row of controlled.filter((item) => item.control === true)) {
     it.live(`${row.id} control: ${row.name}, with the folder it leads to trusted too, lists the change`, () =>
       Effect.gen(function* () {
         const built = yield* build(row)
@@ -102,6 +120,23 @@ describe("starts no git when the folder's .git leads to a folder that is not tru
         expect(revParse(answer.git).length).toBeGreaterThan(0)
         // A git that reads `other`'s config, its include and all, ran the program it names.
         expect(yield* Effect.promise(built.marked)).toBe(true)
+      }),
+    )
+  }
+
+  // Rows D1 to D10: the pointer names one place from the folder as it is spelled and another from its real path, and
+  // git starts in both, so the spelling alone refuses the row: with `other` trusted too, no git starts, while git
+  // itself, started in the folder, takes `other` there, which is what a reader that started git would have let it read.
+  // Mutation: resolve such a pointer on the drive of the folder as it is spelled (`path.resolve(drive, named)` in the
+  // reader's `place`); git then starts in the folder.
+  for (const row of controlled.filter((item) => item.control === "spelling")) {
+    it.live(`${row.id} control: ${row.name}, with the folder it leads to trusted too, is refused; git takes it`, () =>
+      Effect.gen(function* () {
+        const built = yield* build(row)
+        const answer = yield* statusOf(built, [...built.trusted, built.outside!], false)
+
+        refused(built, answer)
+        expect(yield* Effect.promise(() => shared(built.directory))).toBe(path.join(built.outside!, ".git"))
       }),
     )
   }
