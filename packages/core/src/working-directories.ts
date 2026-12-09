@@ -163,18 +163,18 @@ const layer = Layer.effect(
     // session is not there or its chain does not end (`SessionRoot.of` logs that once).
     const rootOf = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
-      if (session === undefined) return { session: undefined, root: undefined }
+      if (session === undefined) return undefined
       const walked = yield* SessionRoot.of(
         link(session),
         (id) => store.get(id).pipe(Effect.map((found) => (found === undefined ? undefined : link(found)))),
         Config.experimental(yield* config.entries(), "subagent_depth") ?? 1,
       )
-      return { session, root: walked.ended ? walked.last.info : undefined, last: walked.last }
+      return walked.ended ? walked.last.info : undefined
     })
 
     // The session part: the top-level session's own list, read at every check, made again only when the list changed.
     const sessioned = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-      const root = (yield* rootOf(sessionID)).root
+      const root = yield* rootOf(sessionID)
       const directories = root?.directories ?? []
       if (root === undefined || directories.length === 0) return []
       const key = JSON.stringify(directories)
@@ -206,19 +206,10 @@ const layer = Layer.effect(
       sessionID: SessionSchema.ID,
       directories: readonly string[],
     ) {
-      const walked = yield* rootOf(sessionID)
-      if (walked.session === undefined) return yield* new NotFoundError({ sessionID })
-      // A chain that does not end names a parent that is not there.
-      if (walked.root === undefined)
-        return yield* new NotFoundError({ sessionID: walked.last.parent_id ?? walked.last.id })
-      const root = walked.root
-      // Every entry's spelling first, so that no entry reads the disk before a share or device spelling of another is
-      // refused (class 4).
-      yield* Effect.forEach(directories, (entry) => {
-        const folder = FSUtil.resolveNamed(location.directory, entry, Global.Path.home)
-        const named = folder === undefined ? "relative" : (unplaceable(entry) ?? unplaceable(folder))
-        return named === undefined ? Effect.void : Effect.fail(new InvalidError({ directory: entry, reason: named }))
-      })
+      // A session whose chain does not end (`SessionRoot.of`) has no top-level session to write to.
+      const root = yield* rootOf(sessionID)
+      if (root === undefined) return yield* new NotFoundError({ sessionID })
+      // Each entry's spelling is checked before that entry reads the disk, and the first refusal ends the call.
       const found = (yield* Effect.forEach(directories, (entry) =>
         inspect(entry, "session").pipe(
           Effect.catchTag("WorkingDirectories.Refusal", (refusal) => Effect.fail(refusal.error)),
@@ -244,11 +235,8 @@ const layer = Layer.effect(
         read: current(session.id).pipe(
           Effect.map((found) => (found.length === 0 ? Instructions.removed : found.map((item) => item.folder))),
         ),
-        render: {
-          initial: (folders) => ["# Other working folders", "", introduce, "", ...listing(folders)].join("\n"),
-          changed: (_previous, folders) => [changed, "", ...listing(folders)].join("\n"),
-          removed: () => "This session no longer has working folders besides its own folder.",
-        },
+        // A list that becomes empty renders nothing, as an empty one does from the start.
+        render: { initial: section, changed: (_previous, folders) => section(folders) },
       })
 
     return Service.of({ current, contains, set, source })
@@ -288,9 +276,15 @@ const explain: Record<Reason, string> = {
   relative: "its name holds a null byte or is relative to another drive",
 }
 
-const introduce = "Besides its own folder, this session works in these folders:"
-const changed = "The folders this session works in besides its own folder are now:"
-const listing = (folders: readonly string[]) => folders.map((folder) => `- \`${folder}\``)
+// Written for the model: the folders besides its own that it may work in.
+const section = (folders: readonly string[]) =>
+  [
+    "# Other working folders",
+    "",
+    "Besides its own folder, this session works in these folders:",
+    "",
+    ...folders.map((folder) => `- \`${folder}\``),
+  ].join("\n")
 
 // Why a spelling of a working directory cannot be placed, or undefined. A share or a device path connects when it is
 // read (class 4). The placed allow is a wildcard rule (`Wildcard.match`), which reads `*` and `?` as wildcards and,
