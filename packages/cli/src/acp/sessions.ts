@@ -187,11 +187,7 @@ export const make = Effect.fnUntraced(function* (input: {
         attached: {
           id: session.id,
           cwd,
-          selection: yield* Ref.make<Selection>({
-            model: session.model,
-            modeID: session.agent,
-            permission: yield* readPermission(session.id),
-          }),
+          selection: yield* Ref.make<Selection>({ model: session.model, modeID: session.agent }),
         },
         scope: Scope.forkUnsafe(scope),
         selected: yield* Queue.unbounded<Selection>(),
@@ -201,7 +197,15 @@ export const make = Effect.fnUntraced(function* (input: {
       const replaced = sessions.get(session.id)
       sessions.set(session.id, entry)
       if (replaced) yield* Scope.close(replaced.scope, Exit.void)
-      yield* registerMcp(entry.attached, mcpServers).pipe(Effect.onError(() => remove(session.id, entry)))
+      yield* Effect.gen(function* () {
+        // Read once the entry is in `sessions`, so a selection made while this read is out starts a read of its own. That
+        // later read answers through the fold, and this answer is dropped as `refreshPermission` drops an overtaken one, so
+        // the attach's answer never carries a mode the session has left.
+        const permission = yield* readPermission(session.id)
+        if ((yield* Ref.get(entry.reads)) === 0)
+          yield* Ref.update(entry.attached.selection, (selection) => ({ ...selection, permission }))
+        yield* registerMcp(entry.attached, mcpServers)
+      }).pipe(Effect.onError(() => remove(session.id, entry)))
       const responded = yield* ACPConnection.Responded
       // Updates wait for the response that hands the client this session. `changes` emits the latest catalog
       // first, so a reload since `current` is still pushed. One fold applies catalog and selection changes so

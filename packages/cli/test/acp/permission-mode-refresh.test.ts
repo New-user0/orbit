@@ -3,7 +3,16 @@
 // the moment the option could go back to a mode the session has left.
 import { expect, test } from "bun:test"
 import type { SessionConfigOption } from "@agentclientprotocol/sdk"
-import { durableEvent, ephemeralEvent, rpcError, secondModel, startSession, testModel, type Wire } from "./wire-fixture"
+import {
+  durableEvent,
+  ephemeralEvent,
+  rpcError,
+  secondModel,
+  startSession,
+  startWire,
+  testModel,
+  type Wire,
+} from "./wire-fixture"
 
 /**
  * A permission mode route whose reads answer with the state as it was when each read arrived. A read made while `hold`
@@ -94,6 +103,39 @@ test("an earlier read started by a config change that answers last is dropped to
     "a pushed Permissions option in dont-ask",
   )
   expect(permissionValues(acp, acp.sessionId)).toEqual(["plan", "dont-ask"])
+})
+
+// The attach reads the mode too, and a selection by another client can land while that read is out. The attach's read is
+// held with the old mode, the selection is read and answers plan, then the held read answers default. The editor sees
+// only plan: the session/new answer leaves the option out, and a push brings plan. Mutations: read before the entry is in
+// `sessions` (the selection is dropped, no second read starts and the option stays on default); apply the attach's
+// answer whatever was read since (drop the `=== 0` check; the session/new answer shows default, a mode the session left).
+test("a selection that lands while the attach reads the mode is read again and wins over the attach's answer", async () => {
+  const route = heldRoute()
+  await using acp = await startWire({ fetch: route.fetch })
+  await acp.initialize()
+  const reads = () =>
+    acp.server.requests.filter((request) => request.method === "GET" && request.path.endsWith("/permission-mode"))
+
+  route.hold = true
+  const created = acp.newSession()
+  await route.held.promise
+  const sessionId = reads()[0]?.path.split("/").at(-2) ?? ""
+  expect(sessionId).toStartWith("ses_")
+
+  route.state = { ...route.state, mode: "plan" }
+  acp.server.send(
+    durableEvent("session.permission.mode.selected", { sessionID: sessionId, mode: "plan", source: "api" }),
+  )
+  await acp.until(() => reads().length === 2, "a read started by the selection")
+  route.release()
+
+  const session = await created
+  await acp.until(() => permissionValues(acp, sessionId).includes("plan"), "a pushed Permissions option in plan")
+  const answered = (session.configOptions ?? []).flatMap((option: SessionConfigOption) =>
+    option.id === "permission_mode" ? [option.currentValue] : [],
+  )
+  expect([...answered, ...permissionValues(acp, sessionId)]).toEqual(["plan"])
 })
 
 // Control (class 14): reads that answer in order are each applied, so the check drops only answers a later read
