@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -19,30 +20,55 @@ import { tmpdir } from "../fixture/tmpdir"
 // the fail-closed rows run an injected host so they need no PowerShell at all.
 
 // What each failed run of a real host ended with. PowerShellParse reports a start that failed, an output that could not
-// be read and an end by a signal all as `spawn`, so the rows' preparation prints the cause beside it.
+// be read and an end by a signal all as `spawn`, so the rows' preparation prints the cause beside it, with what the host
+// wrote to stderr and, on Linux, what the machine had left. Linux core of CI run 48262027336 met six runs of
+// /usr/bin/pwsh within two seconds that all ended by SIGABRT, and PowerShellParse drains stderr, so nothing said why.
+// A .NET host aborts that way on an unhandled exception and when it cannot start a thread (it prints "Out of memory.").
 const hostFailures: string[] = []
 const observed = Layer.effect(
   ChildProcessSpawner,
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner
-    const note = <E>(cause: Cause.Cause<E>) =>
+    const note = <E>(cause: Cause.Cause<E>, stderr: Uint8Array[] = []) =>
       Effect.sync(() => {
-        if (!Cause.hasInterruptsOnly(cause)) hostFailures.push(Cause.pretty(cause))
+        if (Cause.hasInterruptsOnly(cause)) return
+        const printed = Buffer.concat(stderr).toString().trim()
+        hostFailures.push([Cause.pretty(cause), ...(printed ? [`stderr: ${printed}`] : []), ...machine()].join("\n"))
       })
     return make((command) =>
       spawner.spawn(command).pipe(
-        Effect.tapCause(note),
-        Effect.map((handle) =>
-          makeHandle({
+        Effect.tapCause((cause) => note(cause)),
+        Effect.map((handle) => {
+          const stderr: Uint8Array[] = []
+          return makeHandle({
             ...handle,
-            exitCode: handle.exitCode.pipe(Effect.tapCause(note)),
-            stdout: handle.stdout.pipe(Stream.tapCause(note)),
-          }),
-        ),
+            exitCode: handle.exitCode.pipe(Effect.tapCause((cause) => note(cause, stderr))),
+            stdout: handle.stdout.pipe(Stream.tapCause((cause) => note(cause))),
+            stderr: handle.stderr.pipe(Stream.tap((chunk) => Effect.sync(() => stderr.push(chunk)))),
+          })
+        }),
       ),
     )
   }),
 )
+
+// On Linux: the load and task counts (`/proc/loadavg`), the memory still available, and the task limit of the cgroup the
+// tests run in, which a host that cannot start a thread would have reached.
+function machine() {
+  if (process.platform !== "linux") return []
+  const group = readFileSync("/proc/self/cgroup", "utf8").match(/^0::(.*)$/m)?.[1]
+  const pids = group === undefined ? undefined : path.join("/sys/fs/cgroup", group)
+  const read = (file: string) => readFileSync(file, "utf8").trim()
+  return [
+    `loadavg: ${read("/proc/loadavg")}`,
+    ...read("/proc/meminfo")
+      .split("\n")
+      .filter((line) => /^(MemAvailable|SwapFree|Committed_AS|CommitLimit):/.test(line)),
+    ...(pids !== undefined && existsSync(path.join(pids, "pids.max"))
+      ? [`pids: ${read(path.join(pids, "pids.current"))} of ${read(path.join(pids, "pids.max"))}`]
+      : []),
+  ]
+}
 const real = Layer.provide(
   PowerShellParse.layerWith(),
   Layer.provide(observed, LayerNode.compile(CrossSpawnSpawner.node)),
@@ -817,6 +843,61 @@ describe("PowerShellParse fails closed", () => {
     )
     expect(await parse("Get-Date", layer)).toEqual({ valid: false, reason: "spawn" })
     expect(hostFailures.splice(0).join("\n")).toContain("no pwsh here")
+  })
+
+  // Mutation: dropping the stderr tap of `observed` loses the line in both rows; on Linux, dropping `machine()` loses the
+  // loadavg line.
+  test("the note of a run that ended by a signal holds what the host wrote to stderr", async () => {
+    hostFailures.splice(0)
+    const aborting = make(() =>
+      Effect.succeed(
+        makeHandle({
+          pid: ProcessId(1),
+          exitCode: Effect.sleep(Duration.millis(10)).pipe(
+            Effect.andThen(
+              Effect.fail(
+                PlatformError.systemError({ _tag: "Unknown", module: "ChildProcess", method: "exitCode", description: "SIGABRT" }),
+              ),
+            ),
+          ),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.empty,
+          stderr: Stream.make(new TextEncoder().encode("Out of memory.\n")),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
+    )
+    const layer = Layer.provide(
+      PowerShellParse.layerWith({ host: () => "/fake/pwsh" }),
+      Layer.provide(observed, Layer.succeed(ChildProcessSpawner, aborting)),
+    )
+    expect(await parse("Get-Date", layer)).toEqual({ valid: false, reason: "spawn" })
+    const noted = hostFailures.splice(0).join("\n")
+    expect(noted).toContain("SIGABRT")
+    expect(noted).toContain("stderr: Out of memory.")
+    if (process.platform === "linux") expect(noted).toContain("loadavg: ")
+  })
+
+  // The same through the real spawner and a real process, so the stderr that a host writes before it aborts is read before
+  // its end is: a script that takes PowerShell's arguments, writes a line and sends itself SIGABRT.
+  test.skipIf(process.platform === "win32")("a real host that aborts is noted with its stderr", async () => {
+    hostFailures.splice(0)
+    await using directory = await tmpdir()
+    const host = path.join(directory.path, "pwsh")
+    await fs.writeFile(host, `#!/bin/sh\necho "Out of memory." >&2\nkill -ABRT $$\n`, { mode: 0o755 })
+    const layer = Layer.provide(
+      PowerShellParse.layerWith({ host: () => host }),
+      Layer.provide(observed, LayerNode.compile(CrossSpawnSpawner.node)),
+    )
+    expect(await parse("Get-Date", layer)).toEqual({ valid: false, reason: "spawn" })
+    const noted = hostFailures.splice(0).join("\n")
+    expect(noted).toContain("SIGABRT")
+    expect(noted).toContain("stderr: Out of memory.")
   })
 
   test("a timeout is retried once and then is timeout", async () => {
