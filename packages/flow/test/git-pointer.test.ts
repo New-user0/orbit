@@ -1,0 +1,103 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { isolatedEnv } from "../../cli/test/fixture/environment"
+import { removeTree } from "../../core/test/fixture/remove-tree"
+import { here, revParse, rows, started, type Row } from "./fixture/git-pointers"
+
+// sweep-m6-b-git-trust, FU-M4-344, rows T12 and T13 (classes 1, 3, 12): `orb flow run` and `orb flow clean` ask flow's
+// `Git.root` which repository git uses, and it must refuse the same pointers as core's `GitAccess.precheck` before git
+// starts: the rows are the ones core's route test (`packages/server/test/git-pointer-precheck.test.ts`) drives. Each
+// command runs as a person runs it, with a server of its own and the folder trusted with `--trust`, so the server's own
+// git and the command's are both in git's trace (`GIT_TRACE2`, which every git process the command starts inherits): a
+// refused row starts no `rev-parse` at all, and a listed one uses the repository. Where a place of the repository lies in a
+// second trusted folder (T7, T11), flow cannot ask that folder's trust and refuses, the stricter answer (class 3). A
+// workflow that calls no model is run from the trusted folder itself.
+//
+// Mutation: call `spawn` before `pointer` in `Git.root`. The refused rows then show the command's own `rev-parse` line.
+
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-pointer-"))
+afterAll(() => removeTree(root))
+
+let count = 0
+const SLOW = 180_000
+
+/** `orb` with `args` in `directory`, with every git it starts traced; a server with no folder trusted unless granted. */
+async function orb(directory: string, args: readonly string[]) {
+  const trace = path.join(root, `trace-${++count}.txt`)
+  const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
+    cwd: path.join(import.meta.dir, "..", "..", "cli"),
+    env: isolatedEnv(root, {
+      USERPROFILE: root,
+      ORBIT_DEV_DIRECTORY: directory,
+      ORBIT_TRUST_PROJECT: undefined,
+      ORBIT_CONFIG: undefined,
+      ORBIT_CONFIG_CONTENT: undefined,
+      GIT_TRACE2: trace,
+    }),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  return { code, stdout, stderr, git: await started(trace) }
+}
+
+async function build(row: Row) {
+  const folder = path.join(root, `case-${++count}`)
+  await fs.mkdir(folder, { recursive: true })
+  const built = await row.build(folder)
+  // The decision for the folder is granted by `--trust`; another folder that the row trusts is granted first.
+  for (const other of built.trusted.filter((item) => item !== built.directory))
+    expect((await orb(other, ["trust", "--standalone", other])).code).toBe(0)
+  const workflow = path.join(built.directory, "noop.ts")
+  await Bun.write(workflow, `export default { name: "noop", async run() { return "ok" } }\n`)
+  return { built, workflow }
+}
+
+describe("Git.root refuses the same pointers as core, without starting git", () => {
+  for (const row of here) {
+    test(
+      `T12 ${row.id}: orb flow run where ${row.name}: ${row.expected}`,
+      async () => {
+        const { built, workflow } = await build(row)
+
+        const result = await orb(built.directory, ["flow", "run", "--standalone", "--trust", workflow])
+
+        expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+        if (row.expected === "refused") {
+          expect(revParse(result.git)).toEqual([])
+          expect(await built.marked()).toBe(false)
+          return
+        }
+        // Core uses the repository, so the server's git is in the trace; flow is stricter and says it does not.
+        if (row.flow === "refused") {
+          expect(result.stdout + result.stderr).toContain("git is not used")
+          return
+        }
+        expect(revParse(result.git).length).toBeGreaterThan(0)
+        expect(result.stdout + result.stderr).not.toContain("git is not used")
+      },
+      SLOW,
+    )
+  }
+
+  test(
+    "T13: orb flow clean where the .git file names an untrusted repository (T2) refuses before any git",
+    async () => {
+      const { built } = await build(rows.find((row) => row.id === "T2")!)
+
+      const result = await orb(built.directory, ["flow", "clean", "--standalone", "--trust"])
+
+      expect(result.code).toBe(1)
+      expect(revParse(result.git)).toEqual([])
+      expect(await built.marked()).toBe(false)
+    },
+    SLOW,
+  )
+})

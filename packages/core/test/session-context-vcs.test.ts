@@ -37,7 +37,9 @@ import { VcsInstructions } from "@orbit/core/vcs/instructions"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
-import { Context, Effect, Layer } from "effect"
+import { AppProcess } from "@orbit/util/process"
+import { Context, Effect, Fiber, Layer, Schedule } from "effect"
+import { ChildProcess } from "effect/unstable/process"
 import { currentDirectoryOnPath, plant } from "./fixture/decoy"
 import { tempGlobalLayer } from "./fixture/global"
 import { keys, live, planted } from "./fixture/git-keys"
@@ -45,6 +47,7 @@ import { traced } from "./fixture/git-trace"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 import { noMemory } from "./lib/memory"
+import { done, requestText, runner } from "./lib/permission-runner"
 import { noScratchpad } from "./lib/scratchpad"
 import { insertSession } from "./lib/session-row"
 import { stubSnapshot } from "./lib/tool"
@@ -507,5 +510,111 @@ describe.skipIf(process.platform !== "win32")("the git of the snapshot and decoy
     }).pipe(Effect.scoped),
     // It starts git several times, which took more than the default 5 s on a loaded Windows runner.
     30_000,
+  )
+})
+
+// sweep-m6-b-git-trust, FU-M4-073 (class 1), rows T20, T22 and T23, through the real runner: a prompt is admitted with
+// `Session.prompt`, the real `SessionRunner` builds each step's request, and a scripted model answers it. A git snapshot
+// reaches a model request only when the folder is still trusted after its capture ends. The capture's `git status --short`
+// is held on a promise by a wrapper around the real process spawner, so a revoke lands while the step waits on it.
+//
+// Mutation: delete the trust check after the join in `VcsInstructions.read`. T20 then finds the snapshot in the request.
+const runnerTest = testEffect(Layer.empty)
+const facts = "Git facts for this folder"
+
+/** The snapshot's `git status`, held while `hold` is set, and counted. */
+const statusGate = () => {
+  const state = {
+    hold: false,
+    starts: 0,
+    entered: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }
+  const node = AppProcess.node.replace(
+    Layer.effect(
+      AppProcess.Service,
+      AppProcess.Service.pipe(
+        Effect.map((real) =>
+          AppProcess.Service.of({
+            ...real,
+            run: (command, options) => {
+              const status =
+                ChildProcess.isStandardCommand(command) && command.args.includes("status") && command.args.includes("--short")
+              if (!status) return real.run(command, options)
+              state.starts++
+              if (!state.hold) return real.run(command, options)
+              state.hold = false
+              state.entered.resolve()
+              return Effect.promise(() => state.release.promise).pipe(Effect.andThen(real.run(command, options)))
+            },
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
+  )
+  return { state, node }
+}
+
+const snapshotRunner = (gate: ReturnType<typeof statusGate>) =>
+  runner({
+    // The undo snapshot is off, so that the git snapshot is the only git of a step.
+    user: { snapshots: false },
+    replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })), gate.node],
+  })
+
+describe("drops a snapshot whose capture outlived the folder's trust", () => {
+  runnerTest.live(
+    "T22 (oracle): with no revoke, the step's request carries the snapshot",
+    () =>
+      Effect.gen(function* () {
+        const gate = statusGate()
+        const s = yield* snapshotRunner(gate)
+        yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: false, via: "test" })))
+        yield* s.push(done())
+
+        yield* s.prompt("hello")
+
+        expect(requestText((yield* s.requests).at(-1))).toContain(facts)
+        expect(gate.state.starts).toBe(1)
+      }),
+    60_000,
+  )
+
+  runnerTest.live(
+    "T20 (forced) and T23: a revoke while the capture runs leaves the snapshot out of that step; after a new grant it returns",
+    () =>
+      Effect.gen(function* () {
+        const gate = statusGate()
+        const s = yield* snapshotRunner(gate)
+        const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("first"))
+        gate.state.hold = true
+
+        const running = yield* Effect.forkChild(s.prompt("hello"))
+        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout("30 seconds"))
+        yield* s.inLocation(trust.revoke())
+        yield* s.inLocation(trust.trusted()).pipe(
+          Effect.filterOrFail((trusted) => !trusted),
+          Effect.retry(Schedule.spaced("10 millis")),
+          Effect.timeout("10 seconds"),
+        )
+        gate.state.release.resolve()
+        yield* Fiber.join(running)
+
+        const revoked = (yield* s.requests).at(-1)
+        expect(revoked).toBeDefined()
+        expect(requestText(revoked)).not.toContain(facts)
+        expect(gate.state.starts).toBe(1)
+
+        // T23: after a new grant the next step runs `status` again, as nothing of the dropped capture was kept.
+        yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        yield* s.push(done("again"))
+        yield* s.prompt("again")
+
+        expect(gate.state.starts).toBe(2)
+        expect(requestText((yield* s.requests).at(-1))).toContain(facts)
+      }),
+    60_000,
   )
 })
