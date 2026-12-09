@@ -88,21 +88,78 @@ export function matches(
   folders?: Folders,
   later: ReadonlyArray<Permission.Rule> = [],
 ) {
-  const own = compile(rule)
-  if (own === undefined || own.pattern.negative) return false
-  const below = relative(own.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
-  if (below === undefined || !ignore.isPathValid(below)) return false
-  const group = groupOf(rule, own.anchor, folders)
-  const taken = later.flatMap((other) => {
-    if (other.origin?.syntax !== "native" || other.effect !== rule.effect) return []
-    const taker = compile(other)
-    return taker?.pattern.negative === true && groupOf(other, taker.anchor, folders) === group
-      ? [Gitignore.hits(taker.pattern, below)]
-      : []
+  return list([rule, ...later], folders)(0, subject)
+}
+
+/**
+ * One list of rules made ready to match: the function it returns says whether the native path rule at `index` matches
+ * `subject` once the `!` rules after it in the list take back what they take (`matches`). The list's `!` rules are read
+ * only once one of its rules has matched, and each is tested at most once per subject however many rules before it match,
+ * so they add to the cost of a check instead of multiplying it (class 7).
+ */
+export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
+  const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
+  const taken = new Map<string, Taken>()
+  return (index: number, subject: string) => {
+    const rule = rules[index]!
+    const own = compile(rule)
+    if (own === undefined || own.pattern.negative) return false
+    const below = relative(own.anchor, rule.origin, subject, folders)?.replaceAll("?", QUESTION)
+    if (below === undefined || !ignore.isPathValid(below)) return false
+    const hits = Gitignore.hits(own.pattern, below)
+    if (!hits.includes(true)) return false
+    made.takers ??= takersOf(rules, folders)
+    const group = `${rule.effect}\0${groupOf(rule, own.anchor, folders)}`
+    const takers = made.takers.get(group) ?? []
+    const key = `${group}\0${below}`
+    const state = taken.get(key) ?? { from: takers.length, after: [] }
+    taken.set(key, state)
+    const levels = takenFrom(
+      takers,
+      state,
+      below,
+      takers.findIndex((taker) => taker.index > index),
+    )
+    // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the
+    // library leaves a path ignored once a folder above it is.
+    return hits.some((hit, level) => hit && levels?.[level] !== true)
+  }
+}
+
+// A native `!` path rule of a list: where it stands in the list, and its pattern.
+interface Taker {
+  readonly index: number
+  readonly pattern: Gitignore.Pattern
+}
+
+// What one group's `!` rules take back of one subject: `after[k]` holds, for each level of the subject, whether the
+// group's `!` rules from its `k`th on take it, worked out from the last of them back to `from`.
+interface Taken {
+  from: number
+  readonly after: Array<ReadonlyArray<boolean>>
+}
+
+// What the group's `!` rules from `first` on take back, each tested once however often this is asked; nothing for none.
+function takenFrom(takers: ReadonlyArray<Taker>, state: Taken, below: string, first: number) {
+  if (first === -1) return undefined
+  while (state.from > first) {
+    state.from--
+    const hits = Gitignore.hits(takers[state.from]!.pattern, below)
+    const rest = state.after[state.from + 1]
+    state.after[state.from] = rest === undefined ? hits : hits.map((hit, level) => hit || rest[level] === true)
+  }
+  return state.after[first]
+}
+
+// The native `!` path rules of a list, in its order, by the effect and group (`groupOf`) whose matches they take back.
+function takersOf(rules: ReadonlyArray<Permission.Rule>, folders: Folders | undefined) {
+  const found = rules.flatMap((rule, index) => {
+    if (rule.origin?.syntax !== "native") return []
+    const taker = compile(rule)
+    if (taker?.pattern.negative !== true) return []
+    return [{ index, pattern: taker.pattern, group: `${rule.effect}\0${groupOf(rule, taker.anchor, folders)}` }]
   })
-  // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the library
-  // leaves a path ignored once a folder above it is.
-  return Gitignore.hits(own.pattern, below).some((hit, index) => hit && !taken.some((hits) => hits[index]))
+  return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>
 }
 
 // The rules one `.gitignore` file would hold together: one action and one anchor, a `/x` one by the folder it stands for.
@@ -177,12 +234,14 @@ function posix(place: string) {
 
 /**
  * A `//` pattern that matches the absolute path `place` and nothing else: every character the matcher reads as more than
- * itself is escaped, and so are spaces that end a part. A `!` or `#` is a name anywhere but at the start of a pattern,
- * which this one never is. A folder is saved as the result followed by `/**`.
+ * itself is escaped, and every whitespace character is written as a class of itself. A `!` or `#` is a name anywhere but
+ * at the start of a pattern, which this one never is. A folder is saved as the result followed by `/**`.
  */
 export function exact(place: string) {
   const parts = posix(path.resolve(place)).split("/").slice(1)
-  return `//${parts.map((part) => part.replace(/[\\*?[\]]/g, "\\$&").replace(/ +$/, (spaces) => "\\ ".repeat(spaces.length))).join("/")}`
+  // The library drops whitespace (any `\s`: a tab, a no-break space, a byte order mark) that ends a pattern, and reads a
+  // backslash before whitespace as a space, so `\` cannot escape it; in a class it is itself.
+  return `//${parts.map((part) => part.replace(/[\\*?[\]]/g, "\\$&").replace(/\s/g, "[$&]")).join("/")}`
 }
 
 /** What is wrong with a native path rule, said in words a person can act on. */
@@ -229,7 +288,8 @@ export function lint(rule: Permission.Rule): Problem[] {
       ? [
           {
             kind: "wildcard" as const,
-            message: "a `*` may only start or end the pattern, or sit in `**`, after a `/` or before a `.`",
+            message:
+              "no `*` of the pattern starts or ends it or sits in `**`, after a `/` or before a `.`; one of them must",
           },
         ]
       : []),
@@ -258,17 +318,22 @@ export function lint(rule: Permission.Rule): Problem[] {
   ]
 }
 
-// Whether a `*` sits where a path pattern does not take one: not at either end, not in `**`, not after `/` and not before
-// `.`. An escaped `*` is a name.
+// Whether the pattern's `*`s sit only where a path pattern does not take one: it holds a `*`, and none of its `*`s is at
+// either end, in `**`, after `/` or before `.`. One `*` in such a place keeps the whole pattern, so `docs/*draft*v2` and
+// `**/a*b` are kept and `a*b` is not. An escaped `*` is a name.
 function misplaced(pattern: string) {
-  return [...pattern.replace(/\\./g, "__")].some(
-    (char, index, chars) =>
-      char === "*" &&
-      index !== 0 &&
-      index !== chars.length - 1 &&
-      chars[index - 1] !== "*" &&
-      chars[index + 1] !== "*" &&
-      chars[index - 1] !== "/" &&
-      chars[index + 1] !== ".",
+  const chars = [...pattern.replace(/\\./g, "__")]
+  const stars = chars.flatMap((char, index) => (char === "*" ? [index] : []))
+  return (
+    stars.length > 0 &&
+    !stars.some(
+      (index) =>
+        index === 0 ||
+        index === chars.length - 1 ||
+        chars[index - 1] === "*" ||
+        chars[index + 1] === "*" ||
+        chars[index - 1] === "/" ||
+        chars[index + 1] === ".",
+    )
   )
 }

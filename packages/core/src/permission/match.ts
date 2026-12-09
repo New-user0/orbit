@@ -9,29 +9,14 @@ import { PathRules } from "./rules.js"
 /** The folders of the Location a request is decided in, which a native path rule's anchors stand for. */
 export type Folders = PathRules.Folders
 
-// `later` is the rules after `rule` in its list, whose `!` path rules can take back what it matched.
-type Matcher = (
-  rule: Permission.Rule,
-  subject: string,
-  folders: Folders | undefined,
-  later: ReadonlyArray<Permission.Rule>,
-) => boolean
-
 /**
- * How a rule written in the native syntax matches a resource, by the family of its action (keyed by the canonical name
- * of the family's tool). A rule in the legacy syntax, and a native rule of a family not listed, is matched as a wildcard.
+ * The families whose rules written in the native syntax are path rules (`PathRules`), by the canonical name of the
+ * family's tool. A rule in the legacy syntax, and a native rule of a family not listed, is matched as a wildcard.
  */
-const families = new Map<string, Matcher>([
-  ["Read", PathRules.matches],
-  ["Edit", PathRules.matches],
-])
+const families = new Set(["Read", "Edit"])
 
 // The actions whose resource is a path. A legacy rule for one ignores case on every platform, as a native path rule does.
 const paths = new Set(["Read", "Edit", "external_directory"])
-
-const matcher = (action: string, rule: Permission.Rule): Matcher =>
-  (rule.origin?.syntax === "native" ? families.get(ToolNames.canonical(rule.action)) : undefined) ??
-  ((rule, subject) => Wildcard.match(subject, rule.resource, paths.has(ToolNames.canonical(action)) || undefined))
 
 // A rule names an action the way it was written: `edit` and `Edit` are one action, as `shell` and `Bash` are, so a rule
 // written before the tools took their current names still decides. Only the spellings of one tool are equal, never two tools.
@@ -41,11 +26,14 @@ export function actionMatches(action: string, pattern: string) {
 
 /** The last rule of `rules` for `action` that matches any of `subjects`, which are the spellings of one resource. */
 export function last(action: string, subjects: ReadonlyArray<string>, rules: Permission.Ruleset, folders?: Folders) {
+  // The list is read once for its native path rules, whose `!` rules can take back what an earlier one matched.
+  const native = PathRules.list(rules, folders)
+  const ignoreCase = paths.has(ToolNames.canonical(action)) || undefined
   return rules.findLast((rule, index) => {
     if (!actionMatches(action, rule.action)) return false
-    const match = matcher(action, rule)
-    const later = rules.slice(index + 1)
-    return subjects.some((subject) => match(rule, subject, folders, later))
+    if (rule.origin?.syntax === "native" && families.has(ToolNames.canonical(rule.action)))
+      return subjects.some((subject) => native(index, subject))
+    return subjects.some((subject) => Wildcard.match(subject, rule.resource, ignoreCase))
   })
 }
 

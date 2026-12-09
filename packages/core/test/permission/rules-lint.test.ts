@@ -28,6 +28,9 @@ const bad: ReadonlyArray<{ readonly problem: string; readonly action: string; re
   { problem: "a pattern longer than 1,024 characters", action: "Read", pattern: `${"a/".repeat(512)}b` },
   { problem: ":* in the pattern", action: "Read", pattern: "src:*" },
   { problem: "a * the reference calls misplaced", action: "Read", pattern: "a*b" },
+  // Coordinator decision of 9 Dec (after review round 2): a pattern is skipped only when none of its `*`s starts or
+  // ends it or sits in `**`, after `/` or before `.`, as the reference decides it for the whole pattern.
+  { problem: "a * inside a name, before a folder", action: "Read", pattern: "x*y/z" },
   // Mutation: drop the `#` check; this row then has no problem.
   { problem: "a leading #", action: "Read", pattern: "#secret", says: "\\#" },
   // Mutation: keep the backslashes after the drive in the suggestion.
@@ -54,6 +57,11 @@ const good: ReadonlyArray<readonly [string, string]> = [
   ["Read", "\\#a"],
   ["Read", "[!x]"],
   ["Read", `${"a".repeat(1_024)}`],
+  // One `*` in a place a path pattern takes keeps the pattern, whatever its other `*`s (coordinator decision of 9 Dec,
+  // after review round 2). Mutation: test each `*` on its own (the earlier rule); these three rows then report a problem.
+  ["Read", "docs/*draft*v2"],
+  ["Read", "**/a*b"],
+  ["Read", "src/*foo*"],
 ]
 
 describe("permissions-3a test 9: each bad path rule is reported once and costs only itself (P10)", () => {

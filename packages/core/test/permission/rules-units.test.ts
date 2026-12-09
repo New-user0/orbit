@@ -185,6 +185,8 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
         { action: "Read", resource: "!src/secret.txt", effect: "deny", origin: { ...user, syntax: "legacy" } },
       ]),
       itself: PathRules.matches(native("Read", "!src/secret.txt", "deny", user), subject, folders),
+      // A later rule without `!` takes nothing back. Mutation: take every later native rule of the group for a `!` one.
+      positive: taken([native("Read", "src/secret.txt", "deny", user)]),
     }).toEqual({
       same: false,
       spelled: false,
@@ -194,6 +196,7 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
       anchor: true,
       legacy: true,
       itself: false,
+      positive: true,
     })
   })
 
@@ -216,6 +219,23 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
   test("a ! rule written before a rule takes nothing back from it", () => {
     const rules = [native("Read", "!src/secret.txt", "deny", user), native("Read", "src/*", "deny", user)]
     expect(PermissionMatch.verdict("Read", [subject], [], [rules], folders)?.effect).toBe("deny")
+  })
+
+  // `PermissionMatch.last` reads a list's `!` rules once and keeps what they take for each subject, from the last `!`
+  // back (`PathRules.list`). Mutations: hand each rule every `!` rule of its group, wherever it stands (the `!` between
+  // the two denies then takes the second back too); keep what they take per group and not per subject (the second
+  // spelling is then taken back with the first); keep only the nearest `!` rule's answer instead of joining it with the
+  // ones after it (the third row then keeps the first deny).
+  test("each rule meets only the ! rules after it, and each subject is taken back on its own", () => {
+    const first = native("Read", "src/*", "deny", user)
+    const second = native("Read", "src/*.txt", "deny", user)
+    const take = (name: string) => native("Read", `!src/${name}`, "deny", user)
+    const other = path.join(folders.directory, "src", "other.txt")
+    expect({
+      between: PermissionMatch.last("Read", [subject], [first, take("secret.txt"), second, take("x")], folders),
+      spellings: PermissionMatch.last("Read", [subject, other], [first, take("secret.txt")], folders),
+      after: PermissionMatch.last("Read", [subject], [first, take("x"), second, take("secret.txt")], folders),
+    }).toEqual({ between: second, spellings: first, after: undefined })
   })
 })
 
@@ -267,6 +287,24 @@ describe("PathRules.lint", () => {
     test(`reports nothing for ${action}(${pattern})`, () => {
       expect(PathRules.lint(native(action, pattern, "deny", session))).toEqual([])
     })
+
+  // Coordinator decision of 9 Dec (after review round 2): the test is over the whole pattern, as the reference's. A
+  // pattern is kept when any one of its `*`s starts or ends it, sits in `**`, after `/` or before `.`, and dropped when it
+  // holds a `*` and none does; an escaped `*` is a name and keeps nothing. Mutations: test each `*` on its own (the
+  // earlier rule; every kept row with a second `*` then reports); drop one of the five places (the row kept only by it
+  // reports); drop the escape (`a\**b` is then kept by `**`).
+  const kept = ["docs/*draft*v2", "**/a*b", "src/*foo*", "*a*b", "a*b*", "a*b**c", "a*b/*c", "a*b*.md"]
+  const dropped = ["a*b", "x*y/z", "a*b*c", "a\\**b", "a/b*c*d"]
+  test("keeps a pattern with one * in a place a path pattern takes, and drops one with none", () => {
+    const kinds = (pattern: string) => PathRules.lint(native("Read", pattern, "deny", session)).map((problem) => problem.kind)
+    expect({
+      kept: Object.fromEntries(kept.map((pattern) => [pattern, kinds(pattern)])),
+      dropped: Object.fromEntries(dropped.map((pattern) => [pattern, kinds(pattern)])),
+    }).toEqual({
+      kept: Object.fromEntries(kept.map((pattern) => [pattern, []])),
+      dropped: Object.fromEntries(dropped.map((pattern) => [pattern, ["wildcard"]])),
+    })
+  })
 })
 
 describe("PermissionMatch.verdict: legacy rules and case", () => {

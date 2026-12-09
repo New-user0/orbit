@@ -480,6 +480,10 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
   // without a session (§5); permissions-13-p1 drives `exact` through a reply. On the base there is no `PathRules`.
   // Mutation: skip escaping `[`; the `[a]` row then matches its sibling.
   const base = path.resolve("/orbit-exact")
+  // Every character `\s` matches: a tab, the line breaks, a space, a no-break space, a byte order mark and the others.
+  const whitespace = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((char) =>
+    /\s/.test(char),
+  )
   const names: ReadonlyArray<readonly [string, string]> = [
     ["st*r", "stXr"],
     ["q?m", "qXm"],
@@ -488,9 +492,24 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
     ["#x", "x"],
     ["sp ", "sp"],
     ...(process.platform === "win32" ? [] : ([["b\\s", "bs"]] as const)),
+    // Coordinator decision of 9 Dec (after review round 2, class 8): the library drops any whitespace (`\s`) that ends a
+    // pattern, and reads a backslash before whitespace as a space, so a name ending in a tab, a no-break space or a byte
+    // order mark must still match itself and not the name without it. One row per character `\s` matches, a run of them,
+    // a folder saved with `/**` after it (which the matcher takes off, so its name ends the pattern), and on POSIX, where
+    // a name holds a backslash, whitespace after one. Mutation: escape only trailing spaces (the earlier `/ +$/`); every
+    // row but the space's then matches its sibling and not itself.
+    ...whitespace.map((char) => [`n${char}`, "n"] as const),
+    ["n \t ", "n"],
+    ["[\t", "["],
+    ...(process.platform === "win32"
+      ? []
+      : whitespace.filter((char) => char !== " ").map((char) => [`b\\${char}c`, "b\\ c"] as const)),
   ]
+  // A title in printable ASCII, so each whitespace row is told apart in the report.
+  const shown = (name: string) =>
+    JSON.stringify(name.replace(/[^\x21-\x7e]/g, (char) => `<${char.charCodeAt(0).toString(16).padStart(4, "0")}>`))
   for (const [name, sibling] of names)
-    test(`exact(${JSON.stringify(name)}) matches it and not ${JSON.stringify(sibling)}`, async () => {
+    test(`exact(${shown(name)}) matches it and not ${shown(sibling)}`, async () => {
       const PathRules = await pathRules()
       const pattern = PathRules.exact(path.join(base, name))
       expect(pattern.startsWith("//")).toBe(true)
@@ -509,4 +528,14 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
       sibling: PathRules.matches(saved, path.join(base, "d", "f")),
     }).toEqual({ inside: true, sibling: false })
   })
+
+  for (const char of ["\t", " ", "﻿"])
+    test(`a folder saved as exact(${shown(`d${char}`)}) + /** covers what is in it and not d`, async () => {
+      const PathRules = await pathRules()
+      const saved = native("Read", `${PathRules.exact(path.join(base, `d${char}`))}/**`, "allow", { source: "saved" })
+      expect({
+        inside: PathRules.matches(saved, path.join(base, `d${char}`, "f")),
+        sibling: PathRules.matches(saved, path.join(base, "d", "f")),
+      }).toEqual({ inside: true, sibling: false })
+    })
 })
