@@ -794,6 +794,8 @@ export type SessionMessageModelSelected = {
   previous?: ModelRef
 }
 
+export type PermissionModeRefusal = { mode: PermissionMode; reason: string; message: string }
+
 export type PromptFileAttachment = {
   data: PromptBase64
   mime: string
@@ -2259,6 +2261,15 @@ export type SessionStatsInfo = {
   models: Array<SessionStatsModelUsage>
 }
 
+export type PermissionModeState = {
+  mode: PermissionMode
+  root: string
+  allow_bypass: boolean
+  notice?: string
+  available: Array<PermissionMode>
+  unavailable: Array<PermissionModeRefusal>
+}
+
 export type SessionMessageUser = {
   id: string
   metadata?: { [x: string]: JsonValue }
@@ -3298,6 +3309,24 @@ export type InvalidCursorError = { readonly _tag: "InvalidCursorError"; readonly
 export const isInvalidCursorError = (value: unknown): value is InvalidCursorError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "InvalidCursorError"
 
+export type PermissionModeUnavailableError = {
+  readonly _tag: "PermissionModeUnavailableError"
+  readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+  readonly reason: string
+  readonly message: string
+}
+export const isPermissionModeUnavailableError = (value: unknown): value is PermissionModeUnavailableError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionModeUnavailableError"
+
+export type PermissionModeForbiddenError = {
+  readonly _tag: "PermissionModeForbiddenError"
+  readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+  readonly reason: string
+  readonly message: string
+}
+export const isPermissionModeForbiddenError = (value: unknown): value is PermissionModeForbiddenError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionModeForbiddenError"
+
 export type SessionNotFoundError = {
   readonly _tag: "SessionNotFoundError"
   readonly sessionID: string
@@ -3768,6 +3797,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["id"]
   readonly parentID?: {
     readonly id?: string | null
@@ -3799,6 +3830,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["parentID"]
   readonly title?: {
     readonly id?: string | null
@@ -3830,6 +3863,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["title"]
   readonly agent?: {
     readonly id?: string | null
@@ -3861,6 +3896,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["agent"]
   readonly model?: {
     readonly id?: string | null
@@ -3892,6 +3929,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["model"]
   readonly location?: {
     readonly id?: string | null
@@ -3923,6 +3962,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["location"]
   readonly metadata?: {
     readonly id?: string | null
@@ -3954,6 +3995,8 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["metadata"]
   readonly permissions?: {
     readonly id?: string | null
@@ -3985,10 +4028,112 @@ export type SessionCreateInput = {
         readonly folders?: ReadonlyArray<string>
       }
     }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
   }["permissions"]
+  readonly permission_mode?: {
+    readonly id?: string | null
+    readonly parentID?: string | null
+    readonly title?: string | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+    readonly location?: { readonly directory: string } | null
+    readonly metadata?: { readonly [x: string]: JsonValue } | null
+    readonly permissions?: ReadonlyArray<{
+      readonly action: string
+      readonly resource: string
+      readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
+    }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
+  }["permission_mode"]
+  readonly allow_bypass?: {
+    readonly id?: string | null
+    readonly parentID?: string | null
+    readonly title?: string | null
+    readonly agent?: string | null
+    readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+    readonly location?: { readonly directory: string } | null
+    readonly metadata?: { readonly [x: string]: JsonValue } | null
+    readonly permissions?: ReadonlyArray<{
+      readonly action: string
+      readonly resource: string
+      readonly effect: "allow" | "deny" | "ask"
+      readonly origin?: {
+        readonly source: "builtin" | "agent" | "config" | "managed" | "session" | "saved"
+        readonly scope?: string
+        readonly document?: string
+        readonly syntax?: "legacy" | "native"
+        readonly mark?:
+          | "own-folder"
+          | "mode"
+          | "default-ask"
+          | "scratchpad"
+          | "tool-output"
+          | "memory"
+          | "plan-folder"
+          | "posture"
+          | "working"
+        readonly folders?: ReadonlyArray<string>
+      }
+    }> | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly allow_bypass?: boolean | null
+  }["allow_bypass"]
 }
 
 export type SessionCreateOutput = { data: SessionInfo }["data"]
+
+export type SessionPermissionModeGetInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
+
+export type SessionPermissionModeGetOutput = { data: PermissionModeState }["data"]
+
+export type SessionPermissionModeSetInput = {
+  readonly sessionID: { readonly sessionID: string }["sessionID"]
+  readonly mode: {
+    readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+    readonly allow_bypass?: boolean | undefined
+    readonly expected?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | undefined
+    readonly scope?: "run" | undefined
+  }["mode"]
+  readonly allow_bypass?: {
+    readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+    readonly allow_bypass?: boolean | undefined
+    readonly expected?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | undefined
+    readonly scope?: "run" | undefined
+  }["allow_bypass"]
+  readonly expected?: {
+    readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+    readonly allow_bypass?: boolean | undefined
+    readonly expected?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | undefined
+    readonly scope?: "run" | undefined
+  }["expected"]
+  readonly scope?: {
+    readonly mode: "default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto"
+    readonly allow_bypass?: boolean | undefined
+    readonly expected?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | undefined
+    readonly scope?: "run" | undefined
+  }["scope"]
+}
+
+export type SessionPermissionModeSetOutput = { data: PermissionModeState }["data"]
 
 export type SessionImportInput = {
   readonly info: {
@@ -8081,24 +8226,35 @@ export type ConfigUpdateInput = {
     readonly shell?: string | null
     readonly output_style?: string | null
     readonly language?: string | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
     readonly memory?: { readonly enabled?: boolean | null }
   }["shell"]
   readonly output_style?: {
     readonly shell?: string | null
     readonly output_style?: string | null
     readonly language?: string | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
     readonly memory?: { readonly enabled?: boolean | null }
   }["output_style"]
   readonly language?: {
     readonly shell?: string | null
     readonly output_style?: string | null
     readonly language?: string | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
     readonly memory?: { readonly enabled?: boolean | null }
   }["language"]
+  readonly permission_mode?: {
+    readonly shell?: string | null
+    readonly output_style?: string | null
+    readonly language?: string | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
+    readonly memory?: { readonly enabled?: boolean | null }
+  }["permission_mode"]
   readonly memory?: {
     readonly shell?: string | null
     readonly output_style?: string | null
     readonly language?: string | null
+    readonly permission_mode?: ("default" | "accept-edits" | "plan" | "bypass" | "dont-ask" | "auto") | null
     readonly memory?: { readonly enabled?: boolean | null }
   }["memory"]
 }
