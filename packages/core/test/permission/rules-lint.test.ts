@@ -93,6 +93,9 @@ const good: ReadonlyArray<readonly [string, string]> = [
   // character: both run, so the budget does not take in every escaped backslash before `(` or `.`.
   ["Read", "x\\\\(ab\\\\)y"],
   ["Read", "a\\\\.b"],
+  // A trailing `/**` that a space follows is left for the library, which writes `\/.+` for it: a loop of the library's
+  // own. Mutation: take a loop of `.` as one a person wrote (`fromLibrary`); this row then reports the budget.
+  ["Read", "a/** "],
 ]
 
 // Coordinator decision of 9 Dec (after review round 5, class 7): a pattern whose expression holds a choice, a group or a

@@ -639,13 +639,31 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
       expect(decided(rules, action)).toEqual([...expected])
     })
 
-  // The ask is one somebody wrote, so an allow of another list does not lift it, and it is the same rule each time.
+  // The ask is one somebody wrote, so an allow of another list does not lift it, and it is the same rule each time; an
+  // ask over the budget is itself. Mutations: make a new ask each time (drop the look-up in `PathRules.asked`; "same");
+  // copy an ask too (drop its own check; "itself").
   test("the ask holds over another list's allow, and is one rule", () => {
     const deny = over("deny")
+    const ask = over("ask")
     expect({
       verdict: PermissionMatch.verdict("Read", [other], [], [[deny], [native("Read", "**", "allow", session)]], folders)
         ?.effect,
       same: PermissionMatch.last("Read", [subject], [deny], folders) === PermissionMatch.last("Read", [other], [deny], folders),
-    }).toEqual({ verdict: "ask", same: true })
+      itself: PermissionMatch.last("Read", [subject], [ask], folders) === ask,
+    }).toEqual({ verdict: "ask", same: true, itself: true })
+  })
+
+  // Only a native Read or Edit rule is a path rule, so only one can be over the budget: a legacy rule, and a native rule
+  // of another tool, is a wildcard whatever its text. `a\\|*` is a choice as a path pattern, and as a wildcard the text
+  // `a//|` and anything after it. Mutations: drop the `syntax` check in `PathRules.over` ("legacy"); drop the family
+  // check in `PermissionMatch.last` (the Bash deny then asks).
+  test("a legacy rule, and a native rule of another tool, is never over the budget", () => {
+    const legacy = { action: "Read", resource: choice, effect: "deny" as const }
+    const command = native("Bash", "a\\\\|*", "deny", session)
+    expect({
+      legacy: PathRules.over(legacy),
+      native: PathRules.over(over("deny")),
+      command: PermissionMatch.last("Bash", ["a\\\\|b"], [command], folders)?.effect,
+    }).toEqual({ legacy: false, native: true, command: "deny" })
   })
 })

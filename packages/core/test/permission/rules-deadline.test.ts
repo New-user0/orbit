@@ -124,11 +124,16 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
 // in for a place (`drop` returning the list as it is) or not carrying an earlier loop's reach (`reach`) fires the 4,096
 // deadline; the other reductions are pinned by the counted rows below, which do not depend on the machine's load.
 // Measured on Windows, idle and beside 12 busy loops: linting the 9 lists 3.0 s and 11.1 s; the 200-character checks
-// 0.4 s and 1.3 s; the 4,096-character checks 3.7 s and 16.1 s; writing the 128 KB patterns 0.4 s and 2.1 s.
+// 0.4 s and 1.3 s; the 4,096-character checks 3.7 s and 16.1 s; writing the 128 KB patterns 0.4 s and 2.1 s. Round 5,
+// with the two lists over the budget added: linting the 11 lists 3.5 s and 5.8 s, the 200-character checks 0.4 s and
+// 0.7 s, the 4,096-character checks 3.9 s and 5.3 s.
 const COMPILE = 30_000
 const CHECK = 10_000
 const LONG = 40_000
 const WRITE = 5_000
+// The 16 checks of the two lists over the budget (round 5). Measured on Windows, idle and beside 12 busy loops: 51 ms
+// and 102 ms; with `bounded` always true they take 10.1 s.
+const CHOICES = 5_000
 
 // Re-plan of review round 4 (class 7): `Gitignore.expression` writes the library's expression in one pass per replacer,
 // and `Gitignore.compile` is linear in the pattern too, so patterns of 128 KB of each shape on which a library replacer
@@ -172,13 +177,14 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
     "a literal name",
     "? parts",
     "mixed **/a*/*. parts",
-    // Review round 5 (coordinator decision of 9 Dec, after review round 5): the reviewer's list of 102 top-level choices
-    // in each of 1,000 rules took 1.3 to 3.8 s a check; both lists are over the budget, so lint reports each of their
-    // 2,000 rules and no check runs them. Mutation: `bounded` always true in `Gitignore.compile`; the check deadline
-    // fires.
-    "top-level choices",
-    "groups of choices repeated",
   ]
+  // Review round 5 (coordinator decision of 9 Dec, after review round 5): the reviewer's list of 102 top-level choices in
+  // each of 1,000 rules took 1.3 to 3.8 s a check against a name of `a` and `b`; both lists are over the budget, so lint
+  // reports each of their 2,000 rules and no check runs them, and their 16 checks against 1,000-character paths, a name
+  // of `a` and `b` among them, take milliseconds. Mutation: `bounded` always true in `Gitignore.compile`; lint then
+  // reports nothing, and with that assertion left out the `CHOICES` deadline fires (the two checks of the name of `a`
+  // and `b` take about 5 s each).
+  const choices = ["top-level choices", "groups of choices repeated"]
   type Row = { readonly family: string; readonly subject: string; readonly pass: number; readonly length: number; readonly found: string | null }
 
   test("linting compiles 11 lists of 1,001 rules inside the deadline, and checks against 200-character paths read every rule", async () => {
@@ -190,13 +196,23 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
         problems: 2_000,
       })
       const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
-        { type: "check", length: 200, passes: 2 },
+        { type: "check", length: 200, passes: 2, families, subjects: ["deep", "name", "dots"] },
         CHECK,
         "checking the lists",
       )
       expect(checked.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
         families.flatMap((family) =>
           ["deep", "name", "dots"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 200, "*"])),
+        ),
+      )
+      const over = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
+        { type: "check", length: 1_000, passes: 2, families: choices },
+        CHOICES,
+        "checking the lists of choices",
+      )
+      expect(over.rows.map((row) => [row.family, row.subject, row.pass, row.length, row.found])).toEqual(
+        choices.flatMap((family) =>
+          ["deep", "name", "dots", "ab"].flatMap((subject) => [0, 1].map((pass) => [family, subject, pass, 1_000, "*"])),
         ),
       )
     } finally {
@@ -210,7 +226,13 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
     try {
       await worker.ask({ type: "compile" }, COMPILE, "linting the lists")
       const checked = await worker.ask<{ readonly rows: ReadonlyArray<Row> }>(
-        { type: "check", length: 4_096, passes: 2, families: families.slice(0, 2).concat("*. parts") },
+        {
+          type: "check",
+          length: 4_096,
+          passes: 2,
+          families: families.slice(0, 2).concat("*. parts"),
+          subjects: ["deep", "name", "dots"],
+        },
         LONG,
         "checking the lists",
       )
@@ -236,8 +258,9 @@ describe("permissions-3a: 1,000 long rules of each shape (coordinator decision o
 // max(100 ms, 2x legacy) and the heap grows by no more than 20 MB from before the list is made to after its checks.
 // Measured on Windows, idle and beside 12 busy loops: the slowest check of any seed 6.4 ms and 39.7 ms (100 ms is more
 // than twice that), the most a heap grew 12.2 MB both times, the longest process 2.8 s and 7.8 s (so `SEED` is 20 s).
-// Mutation: run patterns over the budget (`bounded` always true); the checks of the seeds' lists that hold them then go
-// over the bound.
+// The lists' rules over the budget hold a few choices each and would be cheap to run; the reviewer's costly shape is the
+// fixed rows above. Mutation: run patterns over the budget (`bounded` always true); no list then holds a rule over the
+// budget (`mixed`).
 const SEED = 20_000
 
 describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decision of 9 Dec, after review round 5)", () => {

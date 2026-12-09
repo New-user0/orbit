@@ -52,15 +52,21 @@ const lists = families.map(([name, make]) => ({
   rules: [native("*"), ...Array.from({ length: 1_000 }, (_, n) => native(make(n)))],
 }))
 
-// Subjects of `length` characters below the session folder: a deep path of `a` folders, one long name of `a`, and one
-// long name of `.`.
+// Subjects of `length` characters below the session folder: a deep path of `a` folders, one long name of `a`, one long
+// name of `.`, and one long name of `a` and `b` drawn from a fixed seed, as review round 5's subjects were.
 const subjects = (length: number) => {
   const size = length - folders.directory.length - 1
   const folders2000 = "a/".repeat(Math.floor((size - 2) / 2))
+  const state = { seed: 1 }
+  const draw = () => {
+    state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+    return state.seed % 2 === 0 ? "a" : "b"
+  }
   return {
     deep: path.join(folders.directory, `${"c".repeat(size - folders2000.length - 2)}${folders2000}zz`),
     name: path.join(folders.directory, "a".repeat(size)),
     dots: path.join(folders.directory, ".".repeat(size)),
+    ab: path.join(folders.directory, Array.from({ length: size }, draw).join("")),
   }
 }
 
