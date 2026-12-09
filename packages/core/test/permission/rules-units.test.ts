@@ -3,6 +3,7 @@ import path from "path"
 import ignore from "ignore"
 import type { Permission } from "@orbit/schema/permission"
 import { CompatNames } from "@orbit/compat/names"
+import { Agent } from "@orbit/core/agent"
 import { PermissionMatch } from "@orbit/core/permission/match"
 import { Gitignore } from "@orbit/core/permission/gitignore"
 import { PathRules } from "@orbit/core/permission/rules"
@@ -461,6 +462,29 @@ describe("Gitignore: ranges, refused escapes, loops of a name, and reading on wi
       work: 0,
     })
   })
+
+  // A program's jump and run tables take two bytes a number below 32,768 instructions and four from there, so a pattern
+  // of 40,000 instructions still jumps where it was written (`Gitignore.compile` is exported; `PathRules` hands it at most
+  // 1,024 characters, about 2,000 instructions). Mutations: four bytes always (a short pattern's tables are then
+  // `Int32Array`); two bytes always (the long pattern's jumps past 32,767 then wrap, and its subject no longer matches).
+  test("a program's tables take two bytes a number below 32,768 instructions and four from there", () => {
+    const tables = (pattern: Gitignore.Pattern) =>
+      [pattern.program.x, pattern.program.y, pattern.program.run].map((table) => table.constructor.name)
+    const short = Gitignore.compile("**/a*.txt")!
+    const long = Gitignore.compile(`${"a/".repeat(20_000)}*x`)!
+    const hits = (subject: string) => Gitignore.hits(long, subject).flatMap((hit, level) => (hit ? [level] : []))
+    expect({
+      short: tables(short),
+      long: tables(long),
+      match: hits(`${"a/".repeat(20_000)}bx`),
+      other: hits(`${"a/".repeat(20_000)}by`),
+    }).toEqual({
+      short: ["Int16Array", "Int16Array", "Int16Array"],
+      long: ["Int32Array", "Int32Array", "Int32Array"],
+      match: [20_000],
+      other: [],
+    })
+  })
 })
 
 describe("PathRules.lint", () => {
@@ -651,6 +675,24 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
       same: PermissionMatch.last("Read", [subject], [deny], folders) === PermissionMatch.last("Read", [other], [deny], folders),
       itself: PermissionMatch.last("Read", [subject], [ask], folders) === ask,
     }).toEqual({ verdict: "ask", same: true, itself: true })
+  })
+
+  // The rule over the budget is the last that matches, so its own ask decides even when an ask that nobody wrote matched
+  // before it: an agent's list holds the posture's question beside the agent's own rules, and another list's allow lifts
+  // that question but not the deny's ask. The control has no rule over the budget, so the allow lifts the question.
+  // Mutation: return any earlier rule but an allow (`rule.effect !== "allow"` for `rule.effect === "deny"`); the posture's
+  // question is then returned, and the allow lifts it.
+  test("an ask nobody wrote before it gives way to its ask, which another list's allow does not lift", () => {
+    const question = Agent.postureRule({ action: "Read", resource: "*", effect: "ask" })
+    const allow = native("Read", "**", "allow", session)
+    const decided = (rules: Permission.Ruleset) => {
+      const rule = PermissionMatch.verdict("Read", [other], [], [rules, [allow]], folders)
+      return rule === undefined ? "none" : `${rule.effect} ${rule.resource}`
+    }
+    expect({ over: decided([question, over("deny")]), control: decided([question]) }).toEqual({
+      over: `ask ${choice}`,
+      control: "allow **",
+    })
   })
 
   // Only a native Read or Edit rule is a path rule, so only one can be over the budget: a legacy rule, and a native rule
