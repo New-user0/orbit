@@ -236,8 +236,6 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const { parent, agent, inherited } = yield* spawn.admit(context, input.agent)
-
               const existing =
                 input.sessionID === undefined
                   ? undefined
@@ -253,17 +251,31 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A child still running, by its job or its execution, takes the prompt into the turn it is in, on its own
+              // agent and model. Admission checks the agent the call names, so a call that names another agent is
+              // refused before anything is checked, asked or queued: the prompt reaches only an agent admission checked.
+              // An idle child is switched to the named agent below, so its new run is on the admitted agent too.
+              const running =
+                existing !== undefined &&
+                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+              if (running) {
+                const own = (yield* agents.select(existing.agent)).id
+                if (own !== input.agent) {
+                  const reason = `Session ${existing.id} is still running as agent ${own}, so it cannot be continued as agent ${input.agent}. Continue it as ${own}, or wait until it finishes.`
+                  return yield* new ToolFailure({
+                    message: reason,
+                    error: new Permission.BlockedError({ rules: [], permission: name, resources: [input.agent, own], reason }),
+                  })
+                }
+              }
+              const { parent, agent, inherited } = yield* spawn.admit(context, input.agent)
               const override = input.model === undefined ? undefined : yield* spawn.resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               // A child whose agent names no model inherits again when a continuation starts a new run of it, as a new
               // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
               // only for the turn that switched. A child that moves to such an agent keeps the model its previous agent
-              // gave it. A child still running, by its job or its execution, keeps its agent and its model whatever the
-              // call names: the prompt only joins the turn it is in, and a later call that finds it idle switches it.
-              const running =
-                existing !== undefined &&
-                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+              // gave it. A running child keeps its model whatever the call names: the prompt only joins its turn.
               if (existing !== undefined && !running) {
                 const switched = existing.agent !== agent.id
                 const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined

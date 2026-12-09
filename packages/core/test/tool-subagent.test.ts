@@ -828,33 +828,34 @@ describe("SubagentTool", () => {
       ),
     )
 
-  // A running child keeps its agent and its model even when the continuing call names a model or an agent that names
-  // one: the prompt only joins its running turn, as the reference's follow-up carries neither. Controls: the same calls
-  // on an idle child switch it. Mutation: dropping the running check moves both running cells.
+  // A running child keeps its model even when the continuing call names one: the prompt only joins its running turn, as
+  // the reference's follow-up carries none. A call that names another agent for it, here one that names a model, is
+  // refused and changes nothing (the admission cells under Plan mode below hold the rest of that rule). Controls: the
+  // same calls on an idle child switch it. Mutation: dropping the running check moves both running cells.
   const runningNamedCells = [
     {
       name: "an explicit model, running",
       running: true,
       input: { agent: "fallback", model: "test/override" },
-      expected: { agent: "fallback", model: parentModel },
+      expected: { status: "completed", agent: "fallback", model: parentModel },
     },
     {
       name: "an explicit model, idle (control)",
       running: false,
       input: { agent: "fallback", model: "test/override" },
-      expected: { agent: "fallback", model: overrideModel },
+      expected: { status: "completed", agent: "fallback", model: overrideModel },
     },
     {
       name: "an agent that names a model, running",
       running: true,
       input: { agent: "reviewer" },
-      expected: { agent: "fallback", model: parentModel },
+      expected: { status: "error", agent: "fallback", model: parentModel },
     },
     {
       name: "an agent that names a model, idle (control)",
       running: false,
       input: { agent: "reviewer" },
-      expected: { agent: "reviewer", model: childModel },
+      expected: { status: "completed", agent: "reviewer", model: childModel },
     },
   ] as const
   for (const cell of runningNamedCells)
@@ -897,7 +898,7 @@ describe("SubagentTool", () => {
               },
             })
 
-            expect(result).toMatchObject({ status: "completed", metadata: { sessionID: child.id } })
+            expect(result.status).toBe(cell.expected.status)
             const continued = yield* sessions.get(child.id)
             expect(continued.agent).toBe(Agent.ID.make(cell.expected.agent))
             expect(continued.model?.id).toBe(cell.expected.model.id)
@@ -1318,6 +1319,115 @@ describe("SubagentTool in Plan mode", () => {
     // A loaded Windows host needs more than the default limit.
     30_000,
   )
+
+  // clients-ux-26 part 2, classes 8 and 12 (coordinator decision of 9 Dec, after review round 5): a call that continues
+  // a running child reaches the child's own agent, so admission runs against that agent: Plan mode's limit and the
+  // Agent permission's rules. A call that names another agent is refused with a typed error naming both, before anything
+  // is checked, asked or queued, and the child is unchanged. An idle child is switched to the named agent, the one
+  // admission checked. The Workflow tool's agents take no sessionID, so a script cannot continue a child: it starts a new
+  // one. Mutations: admitting by the named agent alone (no running-agent check) lets every "mismatch" cell through, with
+  // the prompt reaching the running child on its own agent; checking the named agent before the refusal leaves the ask
+  // cell waiting on a question.
+  const build = Agent.ID.make("build")
+  const denyGeneral = {
+    permissions: [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: SubagentTool.name, resource: "general", effect: "deny" },
+    ],
+  }
+  // An ask rule for the named agent: a refusal that checked the named agent first would wait on this question.
+  const askExplore = {
+    permissions: [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: SubagentTool.name, resource: "explore", effect: "ask" },
+    ],
+  }
+  const continueCells = [
+    { name: "Plan mode, a running general child named explore", config: {}, caller: plan, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "Plan mode, a general child this process drains, named explore", config: {}, caller: plan, child: "general", running: "execution", named: "explore", expected: "mismatch" },
+    { name: "Plan mode, a running general child named general", config: {}, caller: plan, child: "general", running: "job", named: "general", expected: "plan" },
+    { name: "Plan mode, a running explore child named explore (control)", config: {}, caller: plan, child: "explore", running: "job", named: "explore", expected: "queued" },
+    { name: "Plan mode, an idle general child named explore (control)", config: {}, caller: plan, child: "general", running: "none", named: "explore", expected: "switched" },
+    { name: "a deny rule for general, a running general child named explore", config: denyGeneral, caller: build, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "a deny rule for general, a running general child named general", config: denyGeneral, caller: build, child: "general", running: "job", named: "general", expected: "denied" },
+    { name: "a deny rule for general, a running explore child named explore (control)", config: denyGeneral, caller: build, child: "explore", running: "job", named: "explore", expected: "queued" },
+    { name: "a deny rule for general, an idle general child named explore (control)", config: denyGeneral, caller: build, child: "general", running: "none", named: "explore", expected: "switched" },
+    { name: "an ask rule for explore, a running general child named explore, asks nothing", config: askExplore, caller: build, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "the Workflow tool in Plan mode, a running general child passed by its sessionID", config: {}, caller: plan, child: "general", running: "job", named: "explore", expected: "workflow" },
+  ] as const
+  for (const cell of continueCells)
+    productionIt.live(`admits a continued child by the agent that runs it (${cell.name})`, () =>
+      inProject(cell.config, (location) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const jobs = yield* Job.Service
+          const parent = yield* sessions.create({ location, model: parentModel, agent: cell.caller })
+          const registry = yield* activate(parent.location)
+          const child = yield* sessions.create({
+            parentID: parent.id,
+            title: "continued",
+            agent: Agent.ID.make(cell.child),
+            model: parentModel,
+          })
+          if (cell.running === "job") yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+          if (cell.running === "execution") executing.add(child.id)
+          const prompt = `continue as ${cell.named}`
+
+          const result = yield* (
+            cell.expected === "workflow"
+              ? call(registry, parent.id, cell.caller, "Workflow", {
+                  description: "continue workflow",
+                  script: `return await tools.agent({ description: "scan", prompt: "${prompt}", agent: "${cell.named}", sessionID: "${child.id}" })`,
+                })
+              : call(registry, parent.id, cell.caller, SubagentTool.name, {
+                  agent: cell.named,
+                  description: "follow up",
+                  prompt,
+                  sessionID: child.id,
+                  background: true,
+                })
+          ).pipe(Effect.ensuring(Effect.sync(() => executing.delete(child.id))))
+
+          const reached = (yield* sessions.inbox(child.id)).some(
+            (message) => message.type === "user" && message.payload.text === prompt,
+          )
+          const continued = String((yield* sessions.get(child.id)).agent)
+          yield* jobs.cancel(child.id)
+          if (cell.expected === "mismatch")
+            return expect({ result, reached, continued }).toEqual({
+              result: {
+                status: "error",
+                error: {
+                  type: "permission.rejected",
+                  message: `Session ${child.id} is still running as agent ${cell.child}, so it cannot be continued as agent ${cell.named}. Continue it as ${cell.child}, or wait until it finishes.`,
+                },
+              },
+              reached: false,
+              continued: cell.child,
+            })
+          if (cell.expected === "plan")
+            return expect({ result, reached, continued }).toEqual({
+              result: refusal("explore", cell.named),
+              reached: false,
+              continued: cell.child,
+            })
+          if (cell.expected === "denied") {
+            expect(result).toMatchObject({ status: "error", error: { type: "permission.rejected" } })
+            return expect({ reached, continued }).toEqual({ reached: false, continued: cell.child })
+          }
+          if (cell.expected === "workflow") {
+            const children = (yield* sessions.list({ parentID: parent.id })).data
+            expect(children.map((item) => String(item.agent)).toSorted()).toEqual(["explore", "general"])
+            return expect({ reached, continued }).toEqual({ reached: false, continued: cell.child })
+          }
+          expect(result).toMatchObject({ status: "completed", metadata: { sessionID: child.id, status: "running" } })
+          expect({ reached, continued }).toEqual({
+            reached: true,
+            continued: cell.expected === "switched" ? cell.named : cell.child,
+          })
+        }),
+      ),
+    )
 
   // Class 13. Every shell notice waiting in the child's inbox is withdrawn when its run ends, as the reference drops every
   // notification queued for the agent: the notice of a shell that was killed, and the notice of one that is not running
