@@ -1141,14 +1141,15 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
 
 // clients-ux-21 part 2: text from a model, a tool, a provider or a session's title reaches the chat written out (class 9).
 // A chat on the server of this file whose event stream is known to be connected, so no event a row waits for is missed.
-async function watched() {
+// `answer`, when given, answers each request in the server's place, as an older server would.
+async function watched(answer: (request: Request) => Promise<Response> = fetch) {
   const stream = { connected: false }
   const client = Orbit.make({
     baseUrl: server.url ?? "",
     headers: { authorization: `Basic ${btoa("orbit:secret")}` },
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init)
-      const response = await fetch(request)
+      const response = await answer(request)
       if (new URL(request.url).pathname !== "/api/event" || !response.body) return response
       const decoder = new TextDecoder()
       const read = { text: "" }
@@ -1212,6 +1213,43 @@ test("titles are written out", async () => {
     "Renamed \\x1b]0;x\\x07 \\u{202e}title",
     "Plain title",
   ])
+  chat.controller.dispose()
+}, 60_000)
+
+// The server of this file stores a title written out already, so these rows stand in for an older server, which stores
+// and sends a title as it was given: the title of a session the chat opens and of a rename it hears of are drawn on one
+// line, written out, and so is the reason a prompt was not admitted. Mutation: drop `plain` where the controller draws the
+// opened session's title, the renamed one, or the refused prompt's note, and its row fails.
+test("an older server's raw titles and a refused prompt's reason are written out", async () => {
+  const raw = "Old \x1b]0;x\x07 ‮title\nnext"
+  const opened = { id: "" }
+  const chat = await watched(async (request) => {
+    const url = new URL(request.url)
+    if (request.method === "POST" && url.pathname === `/api/session/${opened.id}/prompt`)
+      throw new Error(`refused ${raw}`)
+    const response = await fetch(request)
+    if (request.method !== "GET" || url.pathname !== `/api/session/${opened.id}`) return response
+    const found = (await response.json()) as { data: Record<string, unknown> }
+    return Response.json({ data: { ...found.data, title: raw } }, { status: response.status })
+  })
+  const created = await chat.client.session.create({ title: "Plain title", location: { directory: workspace } })
+  opened.id = created.id
+  await chat.controller.open(created.id)
+  chat.controller.handle({
+    type: "session.renamed",
+    data: { sessionID: created.id, title: `Renamed ${raw}` },
+  } as Parameters<Controller["handle"]>[0])
+  expect(chat.titles).toEqual([
+    "Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+    "Renamed Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+  ])
+  await chat.controller.send("hello")
+  const notes = [...chat.items.values()].flatMap((item) =>
+    item.type === "note" && item.tone === "error" ? [item.text] : [],
+  )
+  expect(notes).toHaveLength(1)
+  writtenOut(notes[0])
+  expect(notes[0]).not.toContain("\n")
   chat.controller.dispose()
 }, 60_000)
 

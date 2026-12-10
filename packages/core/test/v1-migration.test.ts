@@ -1153,7 +1153,9 @@ describe("V1Migration database workflow", () => {
   // writing them out, and every client and the session list show them, so the migration stores each title written out
   // (StoredTitle.of): the escape that sets a terminal's title, the one that clears a line, U+009B and the right-to-left
   // override come back as text. Rows: a session of the V1 table and one of a previous V2 database, each with a plain
-  // control. Mutation: copy the title column in either SQL, and that source's first row stores the raw characters.
+  // control, and a session of a previous V2 database with no title (the V1 table requires one), which keeps none.
+  // Mutation: copy the title column in either SQL, and that source's first row stores the raw characters; write out a
+  // missing title, and its row fails.
   for (const [source, title, stored] of [
     [
       "the V1 table",
@@ -1167,8 +1169,9 @@ describe("V1Migration database workflow", () => {
       "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build",
     ],
     ["a previous V2 database", "Fix the build", "Fix the build"],
+    ["a previous V2 database", null, null],
   ] as const)
-    test(`a migrated session from ${source} stores ${title === stored ? "a plain title" : "its title written out"}`, async () => {
+    test(`a migrated session from ${source} stores ${title === null ? "no title" : title === stored ? "a plain title" : "its title written out"}`, async () => {
       await using tmp = await tmpdir()
       const filename = path.join(tmp.path, "orbit-next.db")
       if (source === "a previous V2 database") {

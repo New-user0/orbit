@@ -1384,6 +1384,8 @@ test.each<[string, () => Promise<void>]>([
       chat().panel = { reveal() {}, webview: { postMessage: async (message: ToView) => void posted.push(message) } }
       try {
         chat().apply({ type: "item", item: { type: "text", id: "text_hostile", text: `${hostile}\nnext` } })
+        // A list in a message too: the to-dos of a plan.
+        window().apply({ type: "plan", todos: [{ content: hostile, status: "pending" }] })
       } finally {
         chat().panel = panel
       }
@@ -1391,6 +1393,8 @@ test.each<[string, () => Promise<void>]>([
       const text = item && "text" in item ? item.text : ""
       writtenOut(text, "lines")
       expect(text.endsWith("\nnext")).toBe(true)
+      const plan = posted.flatMap((message) => (message.type === "plan" ? [message] : []))[0]
+      writtenOut(plan?.todos[0]?.content, "lines")
     },
   ],
   [
@@ -1398,6 +1402,7 @@ test.each<[string, () => Promise<void>]>([
     async () => {
       window().apply({ type: "log", text: `${hostile}\nnext` })
       writtenOut(logged.at(-1), "lines")
+      expect(logged.at(-1)!.endsWith("\nnext")).toBe(true)
     },
   ],
   [
@@ -1409,6 +1414,8 @@ test.each<[string, () => Promise<void>]>([
       const [message, options] = warnings.at(-1)! as [string, { detail: string }]
       writtenOut(message, "line")
       writtenOut(options.detail, "lines")
+      // The question's paragraphs keep their line breaks.
+      expect(options.detail).toContain("\n")
     },
   ],
   [
@@ -1424,10 +1431,17 @@ test.each<[string, () => Promise<void>]>([
     "the restore question (a modal showWarningMessage)",
     async () => {
       const restore = async (_: string, confirm: (dry: unknown) => Promise<boolean>) =>
-        confirm({ canRewind: true, filesChanged: [path.join(folder, hostile)], insertions: 1, deletions: 1 })
+        confirm({
+          canRewind: true,
+          filesChanged: [path.join(folder, hostile), path.join(folder, "next.txt")],
+          insertions: 1,
+          deletions: 1,
+        })
       await standing({ restore }, () => chat().receive({ type: "restore", messageID: "msg_hostile" }))
       const [, options] = warnings.at(-1)! as [string, { detail: string }]
       writtenOut(options.detail, "lines")
+      // One file on each line.
+      expect(options.detail.endsWith("\nnext.txt")).toBe(true)
     },
   ],
   [
@@ -1513,7 +1527,7 @@ test("the Runs view's sinks write their text out", async () => {
         `if (args[1] === "ls") process.stdout.write(${JSON.stringify(listed)})`,
         `if (args[1] === "show") process.stdout.write(${JSON.stringify(JSON.stringify({ nodes: [node] }))})`,
         `if (args[1] === "clean") process.stdout.write(${JSON.stringify(hostile)})`,
-        `if (args[1] === "approve") { process.stderr.write(${JSON.stringify(`${hostile}\n`)}); process.exit(1) }`,
+        `if (args[1] === "approve") { process.stderr.write(${JSON.stringify(`${hostile}\nnext\n`)}); process.exit(1) }`,
       ].join("\n"),
     },
     compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
@@ -1535,6 +1549,8 @@ test("the Runs view's sinks write their text out", async () => {
       writtenOut(item.label, "line")
       writtenOut(item.tooltip, "lines")
     }
+    // The tooltip keeps the line breaks between the node's name and its message.
+    expect(tree.getTreeItem(gate).tooltip).toContain("\n\n")
     await commands.get("orbit.runs.clean")!()
     await commands.get("orbit.runs.approve")!(gate)
     await commands.get("orbit.runs.watch")!(run)
@@ -1546,5 +1562,81 @@ test("the Runs view's sinks write their text out", async () => {
   writtenOut((inputs[before.inputs][0] as { title: string }).title, "line")
   writtenOut(errors[before.errors][0], "notice")
   writtenOut(logged.slice(before.logged).at(-1), "lines")
+  // The log keeps every line of what `orb` wrote; the notice takes its first.
+  expect(logged.slice(before.logged).at(-1)!.endsWith("\nnext")).toBe(true)
   expect((terminals.at(-1) as { name: string }).name).toBe("orb flow watch")
+})
+
+// An `orb` for the rows below, built into its own folder under the test's: it prints a version, and for each subcommand
+// that `fails` names it writes `text` to stderr and exits 1.
+async function failing(name: string, fails: ReadonlyArray<string>, text: string) {
+  const bin = path.join(folder, name)
+  await fs.mkdir(bin, { recursive: true })
+  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
+  const built = await Bun.build({
+    entrypoints: ["/orb.ts"],
+    files: {
+      "/orb.ts": [
+        `if (process.argv.includes("--version")) { console.log("orb v0.0.0-glue"); process.exit(0) }`,
+        `if (${JSON.stringify(fails)}.some((name) => process.argv.includes(name))) { process.stderr.write(${JSON.stringify(text)}); process.exit(1) }`,
+      ].join("\n"),
+    },
+    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
+  })
+  expect(built.success).toBe(true)
+}
+
+// clients-ux-21 part 2 (class 9), the sinks no row above reaches: what `orb` wrote when the background service could not
+// start goes to the output channel written out with its lines kept, and the Runs view's failure to read a run names the
+// run, from the run store a clone ships, written out with no link. Mutation: drop the run's name from the failure, or
+// log the failed start on one line, and the row fails (dropping `shown` fails `shown-sinks.test.ts`).
+test("the failed start's log line and the Runs view's failure to read a run write their text out", async () => {
+  const previous = { path: program.path, controller: chat().controller }
+  const before = { errors: errors.length, logged: logged.length }
+  try {
+    await failing("start-orb", ["service"], `${hostile}\nnext\n`)
+    chat().controller = undefined
+    expect(await (chat() as unknown as { connect(): Promise<unknown> }).connect()).toBeUndefined()
+    const failed = logged.slice(before.logged).filter((line) => line.startsWith("failed: "))
+    expect(failed).toHaveLength(1)
+    writtenOut(failed[0], "lines")
+    expect(failed[0].endsWith("\nnext")).toBe(true)
+
+    await failing("show-orb", ["show"], `${hostile}\n`)
+    expect(await trees.get("orbit.runs")!.getChildren({ kind: "run", run: `run-${hostile}` })).toEqual([])
+  } finally {
+    program.path = previous.path
+    chat().controller = previous.controller
+  }
+  const notice = String(errors.slice(before.errors).at(-1)![0])
+  writtenOut(notice, "notice")
+  expect(notice.replaceAll("\\[", "[").replaceAll("\\]", "]")).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+})
+
+// The output style the server could not change is told in Orbit's own words, with no code span, link or other markup
+// VS Code would draw in a notification. Mutation: put the command back in backticks, and the row fails.
+test("the output style that was not changed is a notice without markup", async () => {
+  const before = warnings.length
+  await standing({ outputStyle: async () => false }, () => commands.get("orbit.outputStyle")!() as Promise<void>)
+  const shownWarnings = warnings.slice(before).map((warning) => String(warning[0]))
+  expect(shownWarnings).toHaveLength(1)
+  expect(shownWarnings[0]).toContain("Run orb service restart if it is old")
+  expect(shownWarnings[0]).not.toMatch(/[[\]()`]/)
+})
+
+// The end of a busy period, with the chat out of sight, is VS Code's information message in Orbit's own words, with the
+// Open button; a new question waiting for review is the warning. Mutation: show either as the other kind, and the row
+// fails.
+test("the end of a busy period is an information notice, and a new question a warning", async () => {
+  const before = { informations: informations.length, warnings: warnings.length }
+  window().apply({ type: "busy", busy: true })
+  window().apply({ type: "busy", busy: false })
+  expect(informations.slice(before.informations)).toEqual([["Orbit finished", "Open"]])
+  expect(warnings.slice(before.warnings)).toEqual([])
+  // A new question waiting for the person is the warning, once.
+  const asked = permissionItem({ id: "per_notice", sessionID: "ses_glue", action: "bash", resources: ["ls"] })
+  window().apply({ type: "item", item: asked })
+  window().apply({ type: "item", item: asked })
+  expect(warnings.slice(before.warnings)).toEqual([["Orbit needs your review", "Open"]])
+  expect(informations.slice(before.informations)).toHaveLength(1)
 })
