@@ -2895,9 +2895,12 @@ workspace trust the button is disabled and says that the server cannot change pe
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
 the chat starts where the service says that mode is available, and is sent when you choose it. Where the service says
 it is not (your organization's managed settings, a `permission.mode` policy or a server running as root turned it off),
-the menu does not offer it and the chat does not ask for it, whatever the setting. While it is off the chat never asks for that mode, but a session still
-starts in it, and is offered it, when your config's `permission_mode` names it (unless your organization turned it off);
-a session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
+the menu does not offer it and the chat does not ask for it, whatever the setting. The chat asks for it only once it has
+read the mode a new session starts in, so a message sent while the button still reads "Reading mode…" starts a session
+that is never offered Skip all prompts, even with the setting on. While the setting is off the chat never asks for that
+mode to be available, and chooses it only when your config's `permission_mode` starts the chat in it, including when
+you choose it back from the menu after choosing another mode; such a session starts in it, and is offered it (unless
+your organization turned it off). A session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
 setting at once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace
 cannot set it. Your organization's managed settings can still turn the mode off.
 

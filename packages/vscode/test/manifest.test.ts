@@ -53,9 +53,11 @@ test("orbit.allowDangerouslySkipPermissions has application scope", () => {
   expect(setting.default).toBe(false)
   expect(setting.scope).toBe("application")
   expect(setting.markdownDescription).toContain("a workspace cannot set this")
-  expect(setting.markdownDescription).toContain("While this is off the chat never asks for it")
-  expect(setting.markdownDescription).toContain("when your config's `permission_mode` names it")
+  expect(setting.markdownDescription).toContain("While this is off the chat never asks for it to be available")
+  expect(setting.markdownDescription).toContain("only when your config's `permission_mode` starts the chat in it")
   expect(setting.markdownDescription).not.toContain("are not offered it")
+  // The limit "with the setting, a message sent before the mode is read starts a session without bypass" pins.
+  expect(setting.markdownDescription).toContain('a message sent while the mode button still reads "Reading mode…"')
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {

@@ -1945,11 +1945,15 @@ every other extension):
 - The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
   session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
   repository's `.vscode/settings.json` cannot turn it on. Without it the chat never asks for bypass: no create or change
-  carries `allow_bypass`, and no create names bypass, since a create that names it starts the session in it even without
-  `allow_bypass`, so a bypass chosen before the setting was turned off never goes. With it, the chat asks only where the
-  server says bypass is available (`permissions.bypass` of `config.effective`, read with the starting mode): before the
-  first session the menu offers bypass only then, and anything but a true `bypass` is none, so the setting only ever
-  hides bypass and never adds it. A session still starts in bypass, and
+  carries `allow_bypass`, and a create names bypass only when the server says the chat starts in it (the configured
+  `permission_mode`), which starts that session in bypass whatever the create names; since a create that names bypass
+  starts the session in it even without `allow_bypass`, a bypass chosen before the setting was turned off never goes
+  otherwise ("the bypass door before the first session" in `test/recovery.test.ts`, the rows with the setting off). With
+  it, the chat asks only where the server says bypass is available (`permissions.bypass` of `config.effective`, read with
+  the starting mode): before the first session the menu offers bypass only then, and anything but a true `bypass` is
+  none, so the setting only ever hides bypass and never adds it. A message sent before that read answers asks for no
+  bypass, so its session is never offered it ("with the setting, a message sent before the mode is read starts a session
+  without bypass" in `test/controller.test.ts`). A session still starts in bypass, and
   is offered it, when the configured `permission_mode` (the person's own config or a trusted project's) names it, as the
   reference does, unless the organization or the root guard turns bypass off; a session started while the setting was
   on keeps the server's offer, as the allowance is fixed per session. The button shows only a mode the server answered

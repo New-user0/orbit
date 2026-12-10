@@ -2026,7 +2026,8 @@ test("a starting mode that answers after a session opened is not shown", async (
 // from the server sends it), take a bypass the menu does not offer as the choice (the second row loses Accept edits),
 // leave a bypass choice the server took back (the server offering it again shows it chosen), drop the start's own bypass
 // (the bypass-start rows offer none), report `allowBypass` from the offer alone (Accept edits chosen after a bypass start
-// claims it), read a bypass that is no boolean as bypass (both malformed rows offer it).
+// claims it), read a bypass that is no boolean as bypass (both malformed rows offer it), let `pending` drop a bypass
+// choice whenever the setting is off (the row that chooses Skip all prompts back after a bypass start names none).
 const said = (bypass: unknown, mode?: PermissionMode) =>
   Response.json({ compatibility: true, permissions: { bypass, always: true, ...(mode && { mode }) } })
 const offered: PermissionMode[] = ["default", "accept-edits", "plan", "bypass", "dont-ask"]
@@ -2080,6 +2081,16 @@ test.each([
     ["accept-edits"],
     { mode: "accept-edits", available: offered, allowBypass: false, chosen: true },
     ["accept-edits", undefined],
+  ],
+  // Without the setting the chat names bypass only when it starts in it: choosing it back is the configured start, and
+  // the create names it with no `allow_bypass`, as the server starts that session in bypass either way.
+  [
+    "the chat starts in bypass, the setting off, Accept edits then Skip all prompts chosen",
+    [() => said(true, "bypass")],
+    false,
+    ["accept-edits", "bypass"],
+    { mode: "bypass", available: offered, allowBypass: true, chosen: true },
+    ["bypass", undefined],
   ],
   [
     "a bypass that is no boolean",

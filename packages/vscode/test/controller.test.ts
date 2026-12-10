@@ -515,13 +515,15 @@ function started(name: "mode" | "managed") {
 /**
  * A chat on one of those servers whose client writes down every request it makes, so a row can see what was sent.
  * `allow` is the person's `orbit.allowDangerouslySkipPermissions`; `rewrite` may change an answer before the client reads
- * it; `folder` is the chat's folder when it is not the server's workspace.
+ * it; `folder` is the chat's folder when it is not the server's workspace. The chat is returned once the read of the mode
+ * it starts in has answered, unless `early` asks for it at once (a row that holds that read on purpose).
  */
 async function modeChat(
   name: "mode" | "managed" = "mode",
   allow = false,
   rewrite?: (request: Logged, response: Response) => Promise<Response>,
   folder?: string,
+  early = false,
 ) {
   const running = await started(name)
   const requests: Logged[] = []
@@ -575,6 +577,14 @@ async function modeChat(
   // The event stream must be connected before the first prompt so no event is missed.
   if ((await until(() => stream.connected || undefined)) !== true)
     throw new Error("The chat's event stream did not connect")
+  // The first create asks for bypass (`allow_bypass`) and for the mode the button showed only from that read's answer, and
+  // nothing orders the read before a row's first send: a first `config.effective` can be slow under load. Until it has
+  // answered the button shows `reading`.
+  if (
+    !early &&
+    (await until(() => (views.at(-1) === undefined || views.at(-1) === "reading" ? undefined : true))) !== true
+  )
+    throw new Error("The mode the chat starts in was not read")
   const session = async () => (await controller.sessions())[0]?.id ?? ""
   return {
     running,
@@ -1012,6 +1022,41 @@ test.each([
   },
   60_000,
 )
+
+// T5b with the setting, the documented limit (class 8): the chat asks for bypass only once the server has said it is
+// available here, so a message sent while the button still reads "Reading mode…" starts a session that is never offered
+// bypass, though the setting is on. The read of the mode the chat starts in is held until the create has gone. Control:
+// the row above with the setting, whose read answered first. Mutation: send `allow_bypass` from the setting alone, and
+// this create carries it and the session is offered bypass.
+test("with the setting, a message sent before the mode is read starts a session without bypass", async () => {
+  const created = Promise.withResolvers<void>()
+  const chat = await modeChat(
+    "mode",
+    true,
+    async (request, response) => {
+      if (request.path === "/api/config/effective") await created.promise
+      if (request.method === "POST" && request.path.endsWith("/api/session")) created.resolve()
+      return response
+    },
+    undefined,
+    true,
+  )
+  expect(chat.last()).toBe("reading")
+  const first = chat.mark()
+  await chat.controller.send("Say hello before the mode is read")
+  await chat.settled(first)
+
+  const create = JSON.parse(posted(chat.requests, "/api/session")[0]?.body ?? "{}")
+  expect(create).not.toHaveProperty("allow_bypass")
+  expect(create).not.toHaveProperty("permission_mode")
+  expect(await chat.state()).toMatchObject({ mode: "default", allow_bypass: false })
+  const view = await until(() => chat.last())
+  if (typeof view !== "object") throw new Error("Expected the chat's view of the mode")
+  expect(view.available.includes("bypass")).toBe(false)
+  expect(view.allowBypass).toBe(false)
+  expect(posted(chat.requests, "/prompt")).toHaveLength(1)
+  chat.controller.dispose()
+}, 60_000)
 
 // T6, row 9: in Accept edits the model's edit in the project is written with no card. A question the mode does not lift
 // still reaches the person as a card, and the chat never answers it for them (no auto-accept): the folder question about
