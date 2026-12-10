@@ -87,25 +87,28 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
   yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
   const project = yield* trustedProject(client, directory())
   const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
-  const result = yield* Effect.promise(() =>
-    run({
-      client,
-      workflow,
-      file,
-      directory: directory(),
-      trusted: project !== undefined,
-      project,
-      input: input.input,
-      resume: input.resume,
-      permissions: input.auto ? "auto" : "reject",
-      model: Option.getOrUndefined(input.model),
-      budget:
-        Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
-          ? { maxCost: Option.getOrUndefined(input.maxCost), maxTokens: Option.getOrUndefined(input.maxTokens) }
-          : undefined,
-      log: (line) => process.stderr.write(`${progress(line)}\n`),
-    }),
-  )
+  // The run opens the folder's run store, which can lead to a share, so its refusal is reported as the readers report it.
+  const result = yield* Effect.tryPromise({
+    try: () =>
+      run({
+        client,
+        workflow,
+        file,
+        directory: directory(),
+        trusted: project !== undefined,
+        project,
+        input: input.input,
+        resume: input.resume,
+        permissions: input.auto ? "auto" : "reject",
+        model: Option.getOrUndefined(input.model),
+        budget:
+          Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
+            ? { maxCost: Option.getOrUndefined(input.maxCost), maxTokens: Option.getOrUndefined(input.maxTokens) }
+            : undefined,
+        log: (line) => process.stderr.write(`${progress(line)}\n`),
+      }),
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(stopAtShare(undefined)))
   if (result.status === "failed") process.exitCode = 1
   // 2 means the run needs a person: it paused at a gate rather than failing. The person decides on what the workflow
   // says at the gate, so the text goes through `plain`, and cannot hide itself with a carriage return or an escape.

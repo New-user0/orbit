@@ -55,6 +55,7 @@ export default Runtime.handler(
           ?.split(",")
           .map((model) => model.trim())
           .filter(Boolean)
+    // The eval opens the folder's run store, which can lead to a share, so its refusal is reported as the readers do.
     const result = yield* Effect.tryPromise({
       try: () =>
         evaluate({
@@ -71,7 +72,7 @@ export default Runtime.handler(
           log: (line) => process.stderr.write(`${progress(line)}${EOL}`),
         }),
       catch: (cause) => cause,
-    })
+    }).pipe(Effect.catch(stopAtShare(input.format)))
     if (!result.scores) {
       process.exitCode = 1
       return yield* Effect.fail(new Error(`Eval ${result.id} did not finish: ${plain(result.error ?? result.status)}`))

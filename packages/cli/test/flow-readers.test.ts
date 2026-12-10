@@ -278,21 +278,50 @@ async function spellings(name: string) {
   ] as const
 }
 
+// The doors that take a workflow file: `orb flow run`, and `orb flow replay --file`, which takes it after the run store of
+// a trusted folder. For replay a module is refused as well, before the trust question about the folder that holds it.
+// Mutations: replay loading the file without `requireLocal` first (a YAML file then fails with a stack), or refusing it
+// only where it loads it (a module then reaches the trust question about the share's folder first).
 test.skipIf(!windows)(
   "a workflow on a share is refused with one plain line that names the fix, and the share is not contacted",
   async () => {
     contacts.length = 0
+    const replayed = path.join(root, "replay-local-store")
+    await fs.mkdir(replayed, { recursive: true })
+    const run = "run_20260101000020_0a1b2c"
+    const { Store } = await import("@orbit/flow")
+    const store = Store.at(replayed)
+    store.create({ id: run, workflow: "local", file: "w.yaml", directory: replayed, input: {} })
+    store.close()
     // A name with a line break in it is still one line, as `plain` writes it. Mutation: the line written without `plain`.
     const broken = [["a name with a line break", `\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\line\nbreak.yaml`]] as const
-    for (const [spelling, file] of [...(await spellings("shared.yaml")), ...broken]) {
-      const result = await orb(root, ["flow", "run", "--standalone", file])
-      expect({ spelling, failed: result.code !== 0 }).toEqual({ spelling, failed: true })
-      const line = oneLine(result.stderr)
-      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("Workflow file") })
-      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("network share") })
-      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("local folder") })
-      expect(result.stdout).toBe("")
-    }
+    const doors = [
+      {
+        door: "orb flow run",
+        directory: root,
+        files: [...(await spellings("shared.yaml")), ...broken],
+        args: (file: string) => ["flow", "run", "--standalone", file],
+      },
+      {
+        door: "orb flow replay --file",
+        directory: replayed,
+        files: [...(await spellings("replayed.yaml")), ...(await spellings("replayed.ts"))],
+        args: (file: string) => ["flow", "replay", run, "--standalone", "--trust", "--file", file],
+      },
+    ]
+    for (const door of doors)
+      for (const [spelling, file] of door.files) {
+        const cell = { door: door.door, spelling }
+        const result = await orb(door.directory, door.args(file))
+        expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
+        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) }).toEqual({ ...cell, stack: false })
+        const lines = result.stderr.trim().split(/\r?\n/)
+        expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
+        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("Workflow file") })
+        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("network share") })
+        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("local folder") })
+        expect({ ...cell, stdout: result.stdout }).toEqual({ ...cell, stdout: "" })
+      }
     expect(contacts).toEqual([])
   },
   240_000,
@@ -384,9 +413,11 @@ test.skipIf(!windows)(
   240_000,
 )
 
-// Every other command that opens the run store reports the same refusal the same way: one line on stderr, or one JSON
-// line on stdout for those that take `--format json`. Mutation: `runStore` (or the store open of `clean` or of
-// `eval --resume`) opening the store without `stopAtShare`, which prints the error with its stack.
+// Every command that opens the run store reports the same refusal the same way: one line on stderr, or one JSON line on
+// stdout for those that take `--format json`. One table, command × format. `orb flow run` and `orb eval` open the store
+// inside the run itself. Mutations: `runStore` (or the store open of `clean` or of `eval --resume`), or the run of
+// `orb flow run` or of `orb eval`, without `stopAtShare`, which prints the error with its stack (and, for `orb eval`
+// under `--format json`, no JSON).
 test.skipIf(!windows)(
   "every command that opens a run store that links to a share refuses it in one line, or a JSON error",
   async () => {
@@ -404,45 +435,55 @@ test.skipIf(!windows)(
     // `clean` works only in a git repository, and `eval --resume` reads its local suite before the store.
     const init = Bun.spawn(["git", "init", "--quiet", project], { stdout: "ignore", stderr: "ignore" })
     expect(await init.exited).toBe(0)
-    await Bun.write(path.join(project, "local.json"), JSON.stringify({ name: "local", models: [], tasks: [] }))
+    // A suite with a model, which a plain `orb eval` needs before it opens the store.
+    await Bun.write(
+      path.join(project, "local.json"),
+      JSON.stringify({ name: "local", models: ["acme/model"], tasks: [] }),
+    )
+    await Bun.write(path.join(project, "local.yaml"), "name: local\nnodes: []\n")
     const run = "run_20260101000000_0a1b2c"
     const store = path.join(project, ".orbit", "runs.db")
 
-    for (const args of [
-      ["flow", "show", run],
-      ["flow", "cost", run],
-      ["flow", "trace", run],
-      ["flow", "watch"],
-      ["flow", "approve", run, "gate"],
-      ["flow", "replay", run],
-      ["flow", "resume", run],
-      ["flow", "clean", "--trust"],
-      ["eval", "--resume", run, "local.json"],
-    ]) {
-      const result = await orb(project, [...args, "--standalone"])
-      expect({ args, failed: result.code !== 0 }).toEqual({ args, failed: true })
-      const lines = result.stderr.trim().split(/\r?\n/)
-      expect({ args, lines }).toEqual({ args, lines: [expect.stringContaining(store)] })
-      expect({ args, line: lines[0] }).toEqual({ args, line: expect.stringContaining("network share") })
-    }
-    for (const args of [
-      ["flow", "show", run],
-      ["flow", "cost", run],
-      ["eval", "--resume", run, "local.json"],
-    ]) {
-      const result = await orb(project, [...args, "--standalone", "--format", "json"])
-      expect({ args, failed: result.code !== 0 }).toEqual({ args, failed: true })
-      expect({ args, stack: /^\s+at /m.test(result.stderr) }).toEqual({ args, stack: false })
-      const lines = result.stdout.trim().split(/\r?\n/)
-      expect({ args, lines: lines.length }).toEqual({ args, lines: 1 })
-      expect({ args, error: JSON.parse(lines[0]) }).toEqual({
-        args,
-        error: {
-          type: "error",
-          error: { type: "share", path: store, message: expect.stringContaining("network share") },
-        },
-      })
-    }
+    // Each command, and whether it takes `--format json`.
+    const commands = [
+      [["flow", "ls"], true],
+      [["flow", "show", run], true],
+      [["flow", "cost", run], true],
+      [["flow", "trace", run], false],
+      [["flow", "watch"], false],
+      [["flow", "approve", run, "gate"], false],
+      [["flow", "replay", run], false],
+      [["flow", "resume", run], false],
+      [["flow", "clean", "--trust"], false],
+      [["flow", "run", "local.yaml"], false],
+      [["eval", "--resume", run, "local.json"], true],
+      [["eval", "local.json"], true],
+    ] as const
+    for (const [args, json] of commands)
+      for (const format of json ? ["text", "json"] : ["text"]) {
+        const cell = { args, format }
+        const result = await orb(project, [...args, "--standalone", ...(format === "json" ? ["--format", "json"] : [])])
+        expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
+        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) ? result.stderr : false }).toEqual({
+          ...cell,
+          stack: false,
+        })
+        if (format === "text") {
+          const lines = result.stderr.trim().split(/\r?\n/)
+          expect({ ...cell, lines }).toEqual({ ...cell, lines: [expect.stringContaining(store)] })
+          expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("network share") })
+          continue
+        }
+        const lines = result.stdout.trim().split(/\r?\n/)
+        expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
+        expect({ ...cell, error: JSON.parse(lines[0]) }).toEqual({
+          ...cell,
+          error: {
+            type: "error",
+            error: { type: "share", path: store, message: expect.stringContaining("network share") },
+          },
+        })
+      }
     expect(contacts).toEqual([])
   },
   240_000,
@@ -497,3 +538,72 @@ test("a local workflow, a local suite and a local run store are still read (cont
   expect({ code: listed.code, stderr: listed.code === 0 ? "" : listed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(JSON.parse(listed.stdout)).toContainEqual(expect.objectContaining({ workflow: "local", status: "succeeded" }))
 }, 240_000)
+
+// clients-ux-52 T9 (FU-M4-326, class 3), through the real commands. In a folder `sub` of a trusted repository whose own
+// `.git` is one that git passes over, git uses the repository above, so `orb flow run` writes the run store there; the
+// readers, `orb flow ls` and `orb flow show`, find it from the files with the same rules (`GitLayout`) and the project's
+// folder the server names, and read the run back. Mutation: the store lookup taking the nearest `.git` that has a `HEAD`
+// file again: the readers then open `sub/.orbit`, which has no run.
+const passedOver: ReadonlyArray<readonly [string, (git: string) => Promise<void>]> = [
+  [
+    "a HEAD that starts with a byte order mark",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "﻿ref: refs/heads/main\n")
+    },
+  ],
+  [
+    "a HEAD that names no ref",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "not a ref\n")
+    },
+  ],
+  [
+    "no objects folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+    },
+  ],
+]
+
+test.each(passedOver)(
+  "orb flow ls and show read the run orb flow run wrote, in a folder whose .git git passes over: %s",
+  async (shape, make) => {
+    const repository = path.join(root, `passed-over-${shape.replace(/\W+/g, "-")}`)
+    const sub = path.join(repository, "sub")
+    await fs.mkdir(sub, { recursive: true })
+    expect((await runProgram(["git", "init", "--quiet", repository])).exitCode).toBe(0)
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit"]
+    const committed = await runProgram(["git", "-C", repository, ...commit, "--allow-empty", "--quiet", "-m", "init"])
+    expect(committed.exitCode).toBe(0)
+    await make(path.join(sub, ".git"))
+    await Bun.write(path.join(sub, "w.yaml"), "name: passed-over\nnodes: []\n")
+
+    const succeeded = (result: { code: number; stderr: string }) => ({
+      shape,
+      code: result.code,
+      stderr: result.code === 0 ? "" : result.stderr,
+    })
+    const ran = await orb(sub, ["flow", "run", "--standalone", "--trust", "w.yaml"])
+    expect(succeeded(ran)).toEqual({ shape, code: 0, stderr: "" })
+    const listed = await orb(sub, ["flow", "ls", "--standalone", "--trust", "--format", "json"])
+    expect(succeeded(listed)).toEqual({ shape, code: 0, stderr: "" })
+    const runs: Array<{ id: string; workflow: string; status: string }> = JSON.parse(listed.stdout)
+    const written = runs.find((run) => run.workflow === "passed-over")
+    expect({ shape, status: written?.status }).toEqual({ shape, status: "succeeded" })
+    const shown = await orb(sub, ["flow", "show", written?.id ?? "", "--standalone", "--trust", "--format", "json"])
+    expect(succeeded(shown)).toEqual({ shape, code: 0, stderr: "" })
+    expect(JSON.parse(shown.stdout)).toMatchObject({ run: { id: written?.id, status: "succeeded" } })
+    // The store is the repository's, where git works; `sub` has none of its own.
+    expect({ shape, own: await Bun.file(path.join(sub, ".orbit", "runs.db")).exists() }).toEqual({ shape, own: false })
+    expect({ shape, above: await Bun.file(path.join(repository, ".orbit", "runs.db")).exists() }).toEqual({
+      shape,
+      above: true,
+    })
+  },
+  240_000,
+)
