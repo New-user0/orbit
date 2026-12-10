@@ -3001,8 +3001,9 @@ the service whether the session still runs and updates the spinner from the answ
 "Orbit finished", so a run that ended while the chat was disconnected stops the spinner without that notice.
 
 A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
-and then the whole reply. The chat now takes the draft away when the service's output-escalation notice says the new
-answer replaces it, live and when you open the session again. `orb acp` leaves the draft out when a client loads the
+and then the whole reply. The chat now takes the whole draft away when the service's output-escalation notice says the
+new answer replaces it, live and when you open the session again: its text, its reasoning and its tool cards, such as a
+failed card for a tool call whose input the limit cut off. `orb acp` leaves the draft out when a client loads the
 session; while the reply is being written, a client still sees the streamed draft, because text sent over ACP cannot be
 taken back. A `replaces` in the metadata of any other message, such as one added through the synthetic message route or
 by a plugin, hides nothing.
