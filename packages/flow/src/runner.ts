@@ -260,6 +260,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   ): Promise<AgentResult> => {
     claim(used, node)
     const agentOptions = { ...requested, model: requested.model ?? defaultModel }
+    const permissions = nodePolicy(node, agentOptions.permissions ?? options.permissions ?? "reject")
     const worktree = within.directory === undefined && (agentOptions.worktree ?? repository !== undefined)
     if (worktree && !source && (!repository || !base))
       throw new Error(
@@ -290,7 +291,6 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const place =
       worktree && repository && base ? await Git.worktree(repository, id, within.worktree ?? node, base) : undefined
     const directory = place?.directory ?? within.directory ?? home
-    const permissions = agentOptions.permissions ?? options.permissions ?? "reject"
     const retry = agentOptions.retry ?? {}
     const retryOn = new Set<ErrorClass>(retry.retryOn ?? ["rate-limit", "transient", "timeout"])
     const maxAttempts = Math.max(1, retry.maxAttempts ?? 2)
@@ -521,10 +521,17 @@ export async function run(options: RunOptions): Promise<RunResult> {
       store.append(id, node, "node.reused", { key, result: done.result })
       log(`= ${node} (recorded)`)
       // The member's next turn continues this session (in a trusted folder only), which keeps the policy its first turn
-      // found, so a resumed run takes it from the store instead of from the member's options (class 13).
+      // found, so a resumed run takes it from the store instead of from the member's options (class 13). A run that was
+      // killed can have left an ask of that session pending, which this run's stream never hears, so the run reads the
+      // session's pending asks and rejects each by that policy before the session is prompted again (§2a.4 step 2,
+      // class 7).
       const kept = done.result?.policy
-      if (options.trusted && typeof done.result?.session === "string" && isPolicy(kept))
-        policies.set(done.result.session, kept)
+      if (options.trusted && typeof done.result?.session === "string") {
+        const session = done.result.session
+        const policy = isPolicy(kept) ? kept : (policies.get(session) ?? input.permissions)
+        policies.set(session, policy)
+        if (options.client) await rejectPending(options.client, session, policy, log)
+      }
       return { ...(done.result as unknown as Attempt), reused: true }
     }
     store.append(id, node, "node.started", { key })
@@ -575,6 +582,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
     const lead = teamOptions.lead ?? names[0]
     if (!lead || !teamOptions.members[lead])
       throw new Error(`${node}: the team needs members, and its lead must be one`)
+    const permissions = new Map(
+      names.map(
+        (name) =>
+          [
+            name,
+            nodePolicy(`${node}/${name}`, teamOptions.members[name].permissions ?? options.permissions ?? "reject"),
+          ] as const,
+      ),
+    )
     const worktree = teamOptions.worktree ?? repository !== undefined
     if (worktree && !source && (!repository || !base))
       throw new Error(
@@ -615,7 +631,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
         model: session ? undefined : (member.model ?? defaultModel),
         agent: session ? undefined : member.agent,
         session,
-        permissions: member.permissions ?? options.permissions ?? "reject",
+        permissions: permissions.get(name) ?? "reject",
         timeout: teamOptions.timeout,
       })
       usage.cost += result.usage.cost ?? 0
@@ -902,6 +918,14 @@ async function pool<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency: numb
 
 type Policy = keyof typeof FEEDBACK
 
+// A node's `permissions` can be a template, filled when the node starts, and a workflow can set it to anything, so a
+// value that is not one of the two fails the run with one line before the node opens a session. Kept, it would give the
+// node's asks no feedback, or no answer at all (class 7).
+function nodePolicy(node: string, value: unknown) {
+  if (value === "reject" || value === "auto") return value
+  throw new Error(`${node}: permissions must be "reject" or "auto", not ${JSON.stringify(value)}`)
+}
+
 // A policy read from the run store, a file the repository ships, is one of the runner's own or nothing (class 5).
 const isPolicy = (value: unknown): value is Policy => typeof value === "string" && Object.hasOwn(FEEDBACK, value)
 
@@ -923,14 +947,7 @@ function answerPermissions(client: OrbitClient, policies: Map<string, Policy>, s
       if (event.type !== "permission.asked") continue
       const policy = await owner(event.data.sessionID)
       if (!policy) continue
-      await client.permission
-        .reply({
-          sessionID: event.data.sessionID,
-          requestID: event.data.id,
-          decision: "reject",
-          message: FEEDBACK[policy],
-        })
-        .catch(() => undefined)
+      await refuse(client, event.data.sessionID, event.data.id, policy)
     }
   }
   // A stream that ends or fails once it was live changes nothing here.
@@ -945,4 +962,23 @@ function answerPermissions(client: OrbitClient, policies: Map<string, Policy>, s
       ),
     )
   return connected.promise
+}
+
+// The asks a session the run continues made before the run's stream was live. A read that fails, however it fails (a
+// server or a client without the list), costs only those asks, with one log line.
+async function rejectPending(client: OrbitClient, session: string, policy: Policy, log: (line: string) => void) {
+  const pending = await Promise.try(() => client.permission.list({ sessionID: session })).catch((error: unknown) => {
+    log(
+      `! the pending asks of ${plain(session)} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return []
+  })
+  await Promise.all(pending.map((request) => refuse(client, session, request.id, policy)))
+}
+
+// An answer that fails (the ask was already answered, or its session ended) changes nothing here.
+function refuse(client: OrbitClient, sessionID: string, requestID: string, policy: Policy) {
+  return client.permission
+    .reply({ sessionID, requestID, decision: "reject", message: FEEDBACK[policy] })
+    .catch(() => undefined)
 }

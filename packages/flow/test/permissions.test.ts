@@ -24,13 +24,18 @@ type Reply = {
  * The part of the server a run talks to. A session create that asks for bypass gets `refusal` when one is given, as the
  * client throws a declared error; `stream` replaces the event stream. Every prompt makes the agent's one action ask
  * permission at once (an ask that bypass keeps, in a bypass session), and the session ends once that ask is answered.
- * With `foreign`, each prompt first publishes an ask of that session too, one that is not the run's.
+ * With `foreign`, each prompt first publishes an ask of that session too, one that is not the run's. `pending` holds, by
+ * session, asks that were made before the stream went live, as a run that was killed leaves them: the stream never
+ * sends them, the session's pending list holds each until it is answered, and the run's session ends only once its own
+ * are answered too.
  */
 function server(
   input: {
     readonly refusal?: Error
     readonly stream?: () => AsyncGenerator<unknown>
     readonly foreign?: string
+    readonly pending?: Readonly<Record<string, ReadonlyArray<string>>>
+    readonly listError?: { readonly error: Error; readonly at: "once" | "later" }
   } = {},
 ) {
   const replies: Reply[] = []
@@ -38,6 +43,7 @@ function server(
   const events: unknown[] = []
   const waiters: Array<() => void> = []
   let prompts = 0
+  let released = false
   let wake = () => {}
   const client = {
     event: {
@@ -59,6 +65,16 @@ function server(
         replies.push(reply)
         waiters.splice(0).forEach((resolve) => resolve())
       },
+      // A list that fails `once` throws before it returns a promise, as a client without the method does.
+      list(request: { readonly sessionID: string }) {
+        if (input.listError?.at === "once") throw input.listError.error
+        if (input.listError) return Promise.reject(input.listError.error)
+        return Promise.resolve(
+          (input.pending?.[request.sessionID] ?? [])
+            .filter((id) => !answered(id))
+            .map((id) => ({ id, sessionID: request.sessionID })),
+        )
+      },
     },
     session: {
       async create(body: { readonly permission_mode?: unknown; readonly allow_bypass?: unknown }) {
@@ -76,7 +92,10 @@ function server(
         wake()
       },
       async wait() {
-        while (replies.length < prompts) await new Promise<void>((resolve) => waiters.push(resolve))
+        const blocked = () =>
+          replies.filter((reply) => /^per_\d+$/.test(reply.requestID ?? "")).length < prompts ||
+          (input.pending?.ses_run ?? []).some((id) => !answered(id))
+        while (blocked() && !released) await new Promise<void>((resolve) => waiters.push(resolve))
       },
       async interrupt() {},
     },
@@ -87,7 +106,16 @@ function server(
       },
     },
   } as unknown as OrbitClient
-  return { client, replies, creates }
+  // Ends a session that still waits for an answer, so a test whose run missed an ask can fail instead of hanging.
+  const release = () => {
+    released = true
+    waiters.splice(0).forEach((resolve) => resolve())
+  }
+  return { client, replies, creates, release }
+
+  function answered(id: string) {
+    return replies.some((reply) => reply.requestID === id)
+  }
 }
 
 // A refusal as the client throws it: an Error that carries the server's declared body.
@@ -300,6 +328,241 @@ for (const row of resumeRows)
     ])
   })
 
+// clients-ux-19-p2, §2a.4 step 2 (class 7), forced timing: a run that was killed while a team member's ask was pending
+// leaves that ask on the member's session, made before the resumed run's stream existed, so the stream never sends it.
+// The resumed run reuses the member's first turn and continues its session, which stays blocked on the old ask, so a
+// run that does not read the session's pending asks waits for the continued turn forever; the run has a 10 s deadline,
+// after which the test releases the session and fails. The run rejects the old ask with the feedback of the policy the
+// member's first turn found, for each policy, and a control with no pending ask gets only the continued turn's own ask
+// rejected. Mutations: skip the read, and the three policy rows miss their deadline; reject by the member's own option
+// instead of the policy its first turn found, and the managed row fails.
+const pendingRows = [
+  { name: "a reject member", permissions: "reject" as const, pending: ["old_1"], feedback: /runs unattended/ },
+  { name: "an auto member in bypass", permissions: "auto" as const, pending: ["old_1"], feedback: /nobody is here/ },
+  {
+    name: "an auto member kept out of bypass by policy",
+    permissions: "auto" as const,
+    refusal: refusal("PermissionModeForbiddenError", "managed"),
+    pending: ["old_1"],
+    feedback: /organization's policy/,
+  },
+  { name: "a member with no pending ask", permissions: "auto" as const, pending: [], feedback: /nobody is here/ },
+]
+for (const row of pendingRows)
+  test(`a resumed team run rejects what its killed run left pending for ${row.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+    const first = await run({
+      ...options,
+      client: server({ refusal: row.refusal }).client,
+      workflow: crew(1, row.permissions),
+    })
+
+    const t = server({ refusal: row.refusal, pending: { ses_run: row.pending } })
+    const outcome = await deadline(
+      run({ ...options, client: t.client, workflow: crew(2, row.permissions), resume: first.id }),
+      t,
+    )
+
+    expect(outcome).not.toBe("late")
+    expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+      ...row.pending.map((id) => ["ses_run", id, "reject", expect.stringMatching(row.feedback)]),
+      ["ses_run", "per_1", "reject", expect.stringMatching(row.feedback)],
+    ])
+  }, 30_000)
+
+// In a folder that is not trusted the session the store names, which may be any session, is not continued, so its
+// pending asks are left alone (class 5). Mutation: read them in a folder that is not trusted, and `old_1` is rejected.
+test("a resumed team run in a folder that is not trusted leaves the pending asks of the session the store names", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: false, file: path.join(directory, "workflow.ts") }
+  const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  database
+    .query("UPDATE event SET data = json_set(data, '$.result.session', ?) WHERE node = ? AND type = 'node.succeeded'")
+    .run("ses_other", "crew/lead#1")
+  database.close()
+
+  const t = server({ pending: { ses_other: ["old_1"] } })
+  const outcome = await deadline(run({ ...options, client: t.client, workflow: crew(2, "auto"), resume: first.id }), t)
+
+  expect(outcome).not.toBe("late")
+  expect(t.replies.map((reply) => [reply.sessionID, reply.requestID])).toEqual([["ses_run", "per_1"]])
+}, 30_000)
+
+// A read that fails, whether its promise rejects or the call throws before it returns one, costs only those asks, with
+// one log line (class 7). Mutations: let a rejection through, and both rows fail; catch only a rejection, and the
+// `once` row fails.
+for (const at of ["later", "once"] as const)
+  test(`a resumed team run whose pending list fails ${at} says so in one line and goes on`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+    const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+    const lines: string[] = []
+
+    const t = server({ listError: { error: new Error("list refused"), at } })
+    const outcome = await deadline(
+      run({
+        ...options,
+        client: t.client,
+        workflow: crew(2, "auto"),
+        resume: first.id,
+        log: (line) => lines.push(line),
+      }),
+      t,
+    )
+
+    expect(outcome).not.toBe("late")
+    expect(lines.filter((line) => line.includes("pending asks"))).toEqual([
+      "! the pending asks of ses_run could not be read: list refused",
+    ])
+    expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
+  }, 30_000)
+
+// A node's `permissions` can be a template, filled when the node starts, or any value at all, and one that is neither
+// `reject` nor `auto` fails the run with one line naming the node and the value before the node opens a session. Kept,
+// an empty one left every ask of the node unanswered, and a word the feedback table does not hold (`Auto`, or a key of
+// its prototype) rejected the ask with no feedback (class 7). Each row runs a YAML file through `loadWorkflow`, with
+// the value as the run's input, for an agent node and for a team member. Mutation: take the value as it is, and each
+// row's node opens a session, so its error and its creates fail.
+const malformedRows = [
+  { name: "empty after templating", value: "", shown: '""' },
+  { name: "an unknown word", value: "Auto", shown: '"Auto"' },
+  { name: "a key of the object prototype", value: "constructor", shown: '"constructor"' },
+  {
+    name: "an object, filled in as JSON",
+    value: { mode: "auto" },
+    shown: JSON.stringify(JSON.stringify({ mode: "auto" })),
+  },
+]
+const malformedNodes = [
+  {
+    id: "work",
+    file: [
+      "name: w",
+      "nodes:",
+      "  - id: work",
+      "    prompt: go",
+      "    worktree: false",
+      '    permissions: "{{input.mode}}"',
+    ],
+  },
+  {
+    id: "crew/lead",
+    file: [
+      "name: w",
+      "nodes:",
+      "  - id: crew",
+      "    type: team",
+      "    goal: go",
+      "    worktree: false",
+      "    maxRounds: 1",
+      "    members:",
+      "      lead:",
+      '        permissions: "{{input.mode}}"',
+    ],
+  },
+]
+for (const node of malformedNodes)
+  for (const row of malformedRows)
+    test(`a permissions value ${row.name} fails ${node.id} before it opens a session`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const file = path.join(directory, "workflow.yaml")
+      await Bun.write(file, node.file.join("\n") + "\n")
+      const t = server()
+
+      const outcome = await deadline(
+        run({
+          client: t.client,
+          trusted: true,
+          directory,
+          file,
+          input: { mode: row.value },
+          workflow: await loadWorkflow(file),
+        }),
+        t,
+      )
+
+      expect(outcome).toMatchObject({
+        status: "failed",
+        error: `${node.id}: permissions must be "reject" or "auto", not ${row.shown}`,
+      })
+      expect(t.creates).toEqual([])
+    }, 30_000)
+
+// A value that is not a string, which a workflow written in TypeScript can pass, fails the same way.
+test("a permissions value that is not a string fails the node before it opens a session", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+
+  const outcome = await deadline(
+    run({
+      client: t.client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: {
+        name: "permissions",
+        run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false, permissions: 1 as unknown as "auto" }),
+      },
+    }),
+    t,
+  )
+
+  expect(outcome).toMatchObject({ status: "failed", error: 'work: permissions must be "reject" or "auto", not 1' })
+  expect(t.creates).toEqual([])
+}, 30_000)
+
+// The control: a template that fills to a policy runs the node with it.
+for (const node of malformedNodes)
+  test(`a permissions template that fills to a policy runs ${node.id} with it`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const file = path.join(directory, "workflow.yaml")
+    await Bun.write(file, node.file.join("\n") + "\n")
+    const t = server()
+
+    await deadline(
+      run({
+        client: t.client,
+        trusted: true,
+        directory,
+        file,
+        input: { mode: "auto" },
+        workflow: await loadWorkflow(file),
+      }),
+      t,
+    )
+
+    expect(t.creates[0]).toEqual({ mode: "bypass", allowBypass: true })
+    expect(t.replies[0]?.message).toMatch(/nobody is here/)
+  }, 30_000)
+
+function crew(maxRounds: number, permissions: "reject" | "auto"): Workflow {
+  return {
+    name: "permissions",
+    run: (ctx) =>
+      ctx.team("crew", {
+        goal: "go",
+        worktree: false,
+        maxRounds,
+        onError: "continue",
+        members: { lead: { role: "lead", permissions } },
+      }),
+  }
+}
+
+// The run's result, or `late` after 10 s, once the session the run still waits on has been released.
+async function deadline<T>(running: Promise<T>, t: { readonly release: () => void }) {
+  const late = Promise.withResolvers<"late">()
+  const timer = setTimeout(() => late.resolve("late"), 10_000)
+  const outcome = await Promise.race([running, late.promise])
+  clearTimeout(timer)
+  if (outcome !== "late") return outcome
+  t.release()
+  await running
+  return outcome
+}
+
 // The run hears its nodes' asks only on a live stream, so a stream that stops before its first `server.connected`
 // fails the run with one line that says so, before any node session is opened (class 7). Mutation: start the workflow
 // without waiting for the stream, and the node's session is created and the run hangs on its ask, so the deadline fails.
@@ -468,8 +731,8 @@ function lateStream(fallback: number) {
 // clients-ux-19-p2, P2-T2 (§5.0 row 24, §2a.4, class 7), forced timing: the risky moment is an ask published before the
 // run's event stream is live, which a runner that opens the node's session at once meets every time here, since the
 // stream goes live only after the ask. The runner hears every ask of its sessions all the same, because it creates no
-// node session before the stream's first `server.connected` (step 1 of §2a.4; with that in place no session of the run
-// exists at connect, so it reads no pending list), and it rejects the ask with the unattended feedback, never with
+// node session before the stream's first `server.connected` (step 1 of §2a.4; a session that a resumed run continues
+// exists before then, and the rows above pin the pending list it reads for one), and it rejects the ask with the unattended feedback, never with
 // `once`. A run that misses the ask waits for its answer forever, so the run has a 10 s deadline, after which the test
 // releases it and fails. Mutation: create the session before the stream is connected, and the deadline fails.
 test("an ask published before the subscription is live is still answered", async () => {
