@@ -384,6 +384,23 @@ test("an appended file over the overlay's limit is refused, and one at the limit
   expect(read).toContain("the most one run takes is")
 })
 
+// clients-ux-3-p2 (spec §2a.3): a value that is wrong in itself is a usage error reported before the --server conflict,
+// and both forms of the appended text are one. Mutation: check the conflict first (the --server line is reported).
+test.each([
+  ["an --add-dir name holding *", { addDir: [path.join(root, "a*")] }, "--add-dir:"],
+  [
+    "both forms of the appended text",
+    { appendSystemPrompt: "x", appendSystemPromptFile: "x.txt" },
+    "--append-system-prompt and --append-system-prompt-file cannot be used together",
+  ],
+] as const)("%s is reported before the --server conflict", async (_label, input, expected) => {
+  const error = await Effect.runPromise(
+    ConfigOverlay.apply({ ...input, server: "http://127.0.0.1:1" }).pipe(Effect.scoped, Effect.flip),
+  )
+  expect(error.message).toContain(expected)
+  expect(error.message).not.toContain("--server")
+})
+
 // clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it
 // starts no private server; an empty --append-system-prompt-file is read and adds nothing. Mutation: count the empty
 // text as given (a document is built).
