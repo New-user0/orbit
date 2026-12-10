@@ -19,11 +19,25 @@ describe("createNoticeTracker", () => {
   )
 
   // P4-T5 (FU-M3-093): the tracker takes the status of a chat item, so a status no item carries is a compile error and a
-  // renamed status cannot silence notices unseen. The row is a `@ts-expect-error` on
-  // `tracker.permission({ id: "per_1", status: "approved" })`; while the tracker takes `status: string` that directive is
-  // unused and `bun typecheck` fails (TS2578), which the pre-push check refuses, so the fix adds it with the typed status.
+  // renamed status cannot silence notices unseen. While the tracker took `status: string`, the directive below was unused
+  // and `bun typecheck` failed on it (TS2578).
   // Mutation: type `status` as `string` again, and typecheck fails on the directive.
-  test.todo("a status that no permission item carries does not compile")
+  test("a status that no permission item carries does not compile", () => {
+    const tracker = createNoticeTracker()
+    // @ts-expect-error "approved" is not a status of a permission item
+    expect(tracker.permission({ id: "per_1", status: "approved" })).toBeUndefined()
+  })
+
+  // A reconnect reads whether the session still runs. That read is not the end of a run, so it never notices, while the
+  // event that ends the run after it still does.
+  // Mutation: let a read end a busy period, and the read notices.
+  test("the state read after a reconnect never notices", () => {
+    const tracker = createNoticeTracker()
+    expect(tracker.busy(true)).toBeUndefined()
+    expect(tracker.busy(false, true)).toBeUndefined()
+    expect(tracker.busy(true, true)).toBeUndefined()
+    expect(tracker.busy(false)).toBe("done")
+  })
 
   test("only the end of a busy period notices", () => {
     const tracker = createNoticeTracker()

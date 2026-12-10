@@ -177,6 +177,8 @@ export interface FormField {
 /** From the extension host to the webview. */
 export type ToView =
   | { readonly type: "item"; readonly item: Item }
+  /** Takes away an item drawn earlier: an attempt that a later one replaced. */
+  | { readonly type: "remove"; readonly id: string }
   | { readonly type: "busy"; readonly busy: boolean }
   | { readonly type: "reset" }
   | { readonly type: "models"; readonly models: ReadonlyArray<Model>; readonly selected?: string }

@@ -31,7 +31,15 @@ import { legacyToolName } from "./tool-name.js"
 
 export type Update =
   | { readonly type: "item"; readonly item: Item }
-  | { readonly type: "busy"; readonly busy: boolean }
+  /** An item drawn earlier is taken away: it belonged to an attempt that a later one replaced. */
+  | { readonly type: "remove"; readonly id: string }
+  /**
+   * Whether the session is running. `read`: the state the server gave when the chat connected again, which says nothing
+   * about a run having ended, since that end may have fallen in the gap.
+   */
+  | { readonly type: "busy"; readonly busy: boolean; readonly read?: boolean }
+  /** The event stream dropped. The chat connects again by itself; a run that was busy stays busy. */
+  | { readonly type: "connection"; readonly state: "lost" }
   | { readonly type: "title"; readonly title: string }
   | { readonly type: "plan"; readonly todos: ReadonlyArray<Todo> }
   | { readonly type: "form"; readonly form: FormRequest }
@@ -90,7 +98,17 @@ export class Controller {
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
   // A failed step waits here: a later step of the same run usually recovers from it, and then it is not shown.
-  private held: { readonly id: string; readonly text: string } | undefined
+  private held: { readonly id: string; readonly text: string; readonly message: string } | undefined
+  // The text item drawn last, with the assistant message it came from, while nothing else has been drawn after it.
+  private last: { readonly message: string; readonly id: string } | undefined
+  // A cut-off stream that the runner continues: the item its continuation's first text carries on, and that text so far.
+  private carried: { readonly id: string; readonly text: string } | undefined
+  // The text parts drawn in another part's item, as `carried` set them up.
+  private readonly joined = new Map<string, { readonly id: string; readonly text: string }>()
+  // The event stream: not yet connected, connected, or dropped after it had connected.
+  private stream: "waiting" | "open" | "lost" = "waiting"
+  // Counts the changes of busy, and of the session, so that a read of busy answered after a newer one is not applied.
+  private shifts = 0
   private readonly owned = new Map<string, Promise<boolean>>()
   private readonly abort = new AbortController()
   // The last trust answer. A read that fails leaves it as it was, because a dropped connection says nothing about trust.
@@ -220,7 +238,25 @@ export class Controller {
     }
     const [session, messages] = loaded.found
     if (session.title) this.emit({ type: "title", title: session.title })
+    // An attempt that stopped at the output limit and was asked again at the model's maximum is named by the notice that
+    // replaced it, and only the reply that replaced it is shown.
+    const replaced = new Set(
+      messages.flatMap((message) =>
+        message.type === "synthetic" && typeof message.metadata?.replaces === "string" ? [message.metadata.replaces] : [],
+      ),
+    )
+    // The last text drawn while nothing else has followed it, and the text that a continued stream's reply carries on.
+    let last: { readonly id: string; readonly text: string } | undefined
+    let carried: typeof last
     for (const message of messages) {
+      // The runner continues a cut-off stream after a notice without metadata, and the reply carries on the last text.
+      carried =
+        message.type === "synthetic" && message.metadata === undefined
+          ? last
+          : message.type === "assistant"
+            ? carried
+            : undefined
+      last = undefined
       // A slash command's prompt is shown as the command that was run, `/name arguments`, as the terminal UI shows it;
       // its text is the command's expansion, which only the model reads.
       if (message.type === "user")
@@ -234,9 +270,19 @@ export class Controller {
         const notice = loopNotice(message.metadata, message.description)
         if (notice) this.update({ type: "note", id: `notice:${message.id}`, text: notice, tone: "muted" })
       }
-      if (message.type !== "assistant") continue
+      if (message.type !== "assistant" || replaced.has(message.id)) continue
+      // Only a reply that opens with text carries the text on.
+      const joined = carried
+      carried = undefined
       message.content.forEach((part, index) => {
-        if (part.type === "text") this.update({ type: "text", id: `text:${message.id}:${index}`, text: part.text })
+        last = undefined
+        if (part.type === "text") {
+          last =
+            index === 0 && joined
+              ? { id: joined.id, text: joined.text + part.text }
+              : { id: `text:${message.id}:${index}`, text: part.text }
+          this.update({ type: "text", ...last })
+        }
         if (part.type === "reasoning")
           this.update({
             type: "reasoning",
@@ -325,14 +371,14 @@ export class Controller {
         )
     const user = { type: "user" as const, id: `user:${crypto.randomUUID()}`, text, context: shown }
     this.update(user)
-    this.emit({ type: "busy", busy: true })
+    this.busy(true)
     // The delivered message keeps the ID of the inbox item, so the prompt's changes can be asked for by it. The open file
     // and its selection go as the prompt's editor field, which the server leaves out when the person's read rules or
     // policies refuse the file (classes 3 and 8).
     await this.client.session.prompt({ sessionID, text, delivery: "steer", ...(editor && { editor }) }).then(
       (admitted) => this.update({ ...user, messageID: admitted.id }),
       (error: unknown) => {
-        this.emit({ type: "busy", busy: false })
+        this.busy(false)
         this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: message(error), tone: "error" })
       },
     )
@@ -515,6 +561,10 @@ export class Controller {
   // Forgets the session and everything drawn of it.
   private clear() {
     this.held = undefined
+    this.last = undefined
+    this.carried = undefined
+    this.joined.clear()
+    this.shifts++
     this.session = undefined
     this.chosen = undefined
     this.unloaded = undefined
@@ -910,16 +960,15 @@ export class Controller {
 
   private async listen() {
     while (!this.abort.signal.aborted) {
-      const done = await this.consume().then(
-        () => true,
-        () => false,
-      )
+      await this.consume().catch(() => undefined)
       if (this.abort.signal.aborted) return
       // The stream ended or dropped, so the terminal event of the run may have fallen in the gap: a failure held for it is stale.
       this.held = undefined
-      // The server restarted or the connection dropped: reconnect after a short pause.
-      if (!done) {
-        this.emit({ type: "busy", busy: false })
+      // The server restarted or the connection dropped. That is not the end of a run, which may still be going: the chat
+      // says the connection was lost, reconnects after a short pause, and then reads whether the session still runs.
+      if (this.stream === "open") {
+        this.stream = "lost"
+        this.emit({ type: "connection", state: "lost" })
       }
       await new Promise((resolve) => setTimeout(resolve, 1000))
     }
@@ -931,6 +980,9 @@ export class Controller {
       // when the connection is made again.
       if (event.type === "trust.updated" || event.type === "config.updated" || event.type === "server.connected") {
         this.schedule()
+        // Read once the stream is open again, so that an end of the run after the read arrives as its event.
+        if (event.type === "server.connected" && this.stream === "lost") void this.reread()
+        if (event.type === "server.connected") this.stream = "open"
         continue
       }
       if (!("data" in event) || typeof event.data !== "object" || event.data === null) continue
@@ -963,20 +1015,31 @@ export class Controller {
         this.started.set(`${event.data.assistantMessageID}:${event.data.ordinal}`, event.created)
         return
       case "session.text.delta":
-      case "session.reasoning.delta": {
-        const kind = event.type === "session.text.delta" ? "text" : "reasoning"
-        const id = `${kind}:${event.data.assistantMessageID}:${event.data.ordinal}`
+      case "session.text.ended": {
+        const own = `text:${event.data.assistantMessageID}:${event.data.ordinal}`
+        // The first text of a reply that continues a cut-off stream is drawn on in the item of the text it continues.
+        if (this.carried) this.joined.set(own, this.carried)
+        this.carried = undefined
+        const joined = this.joined.get(own)
+        const id = joined?.id ?? own
         const current = this.items.get(id)
-        this.update({ type: kind, id, text: (current && "text" in current ? current.text : "") + event.data.delta })
-        return
-      }
-      case "session.text.ended":
         this.update({
           type: "text",
-          id: `text:${event.data.assistantMessageID}:${event.data.ordinal}`,
-          text: event.data.text,
+          id,
+          text:
+            event.type === "session.text.delta"
+              ? (current?.type === "text" ? current.text : "") + event.data.delta
+              : (joined?.text ?? "") + event.data.text,
         })
+        this.last = { message: event.data.assistantMessageID, id }
         return
+      }
+      case "session.reasoning.delta": {
+        const id = `reasoning:${event.data.assistantMessageID}:${event.data.ordinal}`
+        const current = this.items.get(id)
+        this.update({ type: "reasoning", id, text: (current?.type === "reasoning" ? current.text : "") + event.data.delta })
+        return
+      }
       case "session.reasoning.ended": {
         const started = this.started.get(`${event.data.assistantMessageID}:${event.data.ordinal}`)
         this.update({
@@ -1046,12 +1109,19 @@ export class Controller {
         return
       }
       case "session.step.failed":
-        this.held = { id: `error:${event.id}`, text: event.data.error.message }
+        this.held = { id: `error:${event.id}`, text: event.data.error.message, message: event.data.assistantMessageID }
         return
       case "session.step.started":
         this.held = undefined
         return
       case "session.synthetic": {
+        // The runner continues a stream that was cut off after the failed step's text with a notice that has no metadata,
+        // and the next reply carries that text on.
+        const cut = this.last && this.held?.message === this.last.message ? this.items.get(this.last.id) : undefined
+        if (event.data.metadata === undefined && cut?.type === "text") this.carried = { id: cut.id, text: cut.text }
+        // An attempt that stopped at the output limit, asked again at the model's maximum, is replaced by the new answer.
+        const replaces = event.data.metadata?.replaces
+        if (typeof replaces === "string") this.forget(replaces)
         const notice = loopNotice(event.data.metadata, event.data.description)
         if (notice) this.update({ type: "note", id: `notice:${event.id}`, text: notice, tone: "muted" })
         return
@@ -1061,7 +1131,7 @@ export class Controller {
           // What ended the run replaces the failure of a step that was held back.
           this.held = undefined
           this.update({ type: "note", id: `error:${event.id}`, text: event.data.error.message, tone: "error" })
-          this.emit({ type: "busy", busy: false })
+          this.busy(false)
         }
         return
       case "session.execution.interrupted":
@@ -1070,12 +1140,12 @@ export class Controller {
         if (event.data.reason === "user") this.held = undefined
         else this.release()
         this.update({ type: "note", id: `stopped:${event.id}`, text: "Stopped.", tone: "muted" })
-        this.emit({ type: "busy", busy: false })
+        this.busy(false)
         return
       case "session.execution.succeeded":
         if (event.data.sessionID !== this.session) return
         this.release()
-        this.emit({ type: "busy", busy: false })
+        this.busy(false)
         return
     }
   }
@@ -1093,8 +1163,45 @@ export class Controller {
   }
 
   private update(item: Item) {
+    // Anything drawn after a text ends what a continued stream may carry on; the text cases set it again.
+    if (item.type !== "text") {
+      this.last = undefined
+      this.carried = undefined
+    }
     this.items.set(item.id, item)
     this.emit({ type: "item", item })
+  }
+
+  // Takes away what was drawn of an assistant message: its text and reasoning, whose IDs name it.
+  private forget(messageID: string) {
+    for (const id of [...this.items.keys()].filter(
+      (id) => id.startsWith(`text:${messageID}:`) || id.startsWith(`reasoning:${messageID}:`),
+    )) {
+      this.items.delete(id)
+      this.emit({ type: "remove", id })
+    }
+  }
+
+  private busy(busy: boolean) {
+    this.shifts++
+    this.emit({ type: "busy", busy })
+  }
+
+  // After the stream connects again, whether the session still runs is read from the server, since the event that ended
+  // its run may have fallen in the gap. A change of busy or of the session made meanwhile is newer than the answer, which
+  // is then dropped.
+  private async reread() {
+    const sessionID = this.session
+    if (!sessionID) return
+    const at = this.shifts
+    const read = await this.client.session.active().then(
+      (active) => ({ busy: sessionID in active }),
+      (error: unknown) => ({ error }),
+    )
+    if ("error" in read)
+      return this.emit({ type: "log", text: `could not read whether the session is running: ${message(read.error)}` })
+    if (at !== this.shifts) return
+    this.emit({ type: "busy", busy: read.busy, read: true })
   }
 }
 

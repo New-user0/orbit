@@ -785,10 +785,16 @@ class Chat implements vscode.WebviewViewProvider {
       return this.post(update)
     }
     if (update.type === "busy") {
-      const done = this.notices.busy(update.busy)
+      const done = this.notices.busy(update.busy, update.read)
       if (done) this.notice(done)
       this.busy = update.busy
       this.paint()
+      return this.post(update)
+    }
+    if (update.type === "connection") return this.log.appendLine("lost the connection to the server; reconnecting")
+    if (update.type === "remove") {
+      const index = this.items.findIndex((item) => item.id === update.id)
+      if (index !== -1) this.items.splice(index, 1)
       return this.post(update)
     }
     if (update.type === "title") {

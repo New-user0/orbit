@@ -192,6 +192,11 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
       return renderPlan(message.todos)
     case "item":
       return render(message.item)
+    case "remove":
+      // Only text and reasoning are removed, which the agent map that reads `items` leaves out.
+      nodes.get(message.id)?.remove()
+      nodes.delete(message.id)
+      return
   }
 })
 
