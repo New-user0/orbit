@@ -14,6 +14,7 @@ import cost from "../src/commands/handlers/flow/cost"
 import { stopAtShare } from "../src/commands/handlers/flow/execute"
 import ls from "../src/commands/handlers/flow/ls"
 import replay from "../src/commands/handlers/flow/replay"
+import flowRun from "../src/commands/handlers/flow/run"
 import resume from "../src/commands/handlers/flow/resume"
 import show from "../src/commands/handlers/flow/show"
 import trace from "../src/commands/handlers/flow/trace"
@@ -209,6 +210,34 @@ test("resume, replay, eval --resume and clean open no run store above the projec
     process.chdir(root)
     await located.stop(true)
   }
+})
+
+// `orb flow run` now drives its run inside the share refusal (`stopAtShare`), so the options it hands the run are pinned
+// in this process as well: the run records the budget that `--max-cost` and `--max-tokens` set, which a resume reads
+// back. The child-process rows of flow.test.ts pin what the budget does. This server has no event stream, so the run
+// fails once it has started, and sets the exit status that this process gives back afterwards. Mutation: leave either
+// flag out of the budget.
+test("orb flow run hands the run the budget its flags set", async () => {
+  const exitCode = process.exitCode
+  const project = path.join(root, "budgeted")
+  await fs.mkdir(project, { recursive: true })
+  expect((await runProgram(["git", "init", "--quiet", project])).exitCode).toBe(0)
+  const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "start"]
+  expect((await runProgram(["git", "-C", project, ...commit])).exitCode).toBe(0)
+  await Bun.write(path.join(project, "empty.yaml"), "name: empty\nnodes: []\n")
+  process.chdir(project)
+  try {
+    const flags = { auto: false, model: Option.none(), maxCost: Option.some(0.5), maxTokens: Option.some(1000) }
+    expect(await failure(flowRun({ ...connection, ...flags, file: "empty.yaml", input: [] }))).toBeUndefined()
+  } finally {
+    process.exitCode = exitCode ?? 0
+    process.chdir(root)
+  }
+  const { Store } = await import("@orbit/flow")
+  const store = Store.at(project)
+  const started = store.runs().flatMap((run) => store.events(run.id).filter((event) => event.type === "run.started"))
+  store.close()
+  expect(started.map((event) => event.data.budget)).toEqual([{ maxCost: 0.5, maxTokens: 1000 }])
 })
 
 // clients-ux-52 T8 (FU-M3-375, FU-M3-376; classes 6, 9, 13, 14). A workflow, a suite or a run store that leads to a
