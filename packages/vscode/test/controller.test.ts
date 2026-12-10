@@ -28,6 +28,28 @@ const cuts: Record<string, (attempt: number) => Response> = {
     attempt === 1
       ? sse([{ delta: { role: "assistant", content: draft } }], "length")
       : sse([{ delta: { content: whole } }], "stop"),
+  // The same draft, then a Write call whose input the output limit cut off mid-stream.
+  "CUT-TOOL": (attempt) =>
+    attempt === 1
+      ? sse(
+          [
+            { delta: { role: "assistant", content: draft } },
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_cut",
+                    type: "function",
+                    function: { name: "Write", arguments: '{"file_path":"cut.txt","content":"a long' },
+                  },
+                ],
+              },
+            },
+          ],
+          "length",
+        )
+      : sse([{ delta: { content: whole } }], "stop"),
   INCOMPLETE: (attempt) =>
     attempt === 1
       ? unfinished([{ delta: { role: "assistant", content: "Hello " } }])
@@ -1230,12 +1252,17 @@ async function recoveryChat() {
 
 // P4-T1, row 27 (FU-M2-024): the first attempt stops at the output limit with a draft, and the runner asks again at the
 // model's maximum with an output-escalation notice that names the draft's message. The draft was drawn while it streamed;
-// the notice takes it away, so the chat shows the whole reply once, live and when the session is opened again.
-// Mutation: ignore `replaces` in the controller, and the draft stays beside the reply.
-test("a replaced attempt is removed live and on open", async () => {
+// the notice takes it away, so the chat shows the whole reply once, live and when the session is opened again. Round 2:
+// the whole attempt goes, also a Write call whose input the limit cut off, which the runner fails without running and
+// whose card the chat drew live. Mutations: ignore `replaces` in the controller, and the draft stays beside the reply;
+// take away only text and reasoning, and the failed card stays in the live chat.
+test.each([
+  ["a text draft", "CUT-OFF", []],
+  ["a draft with a cut-off tool call", "CUT-TOOL", ["tool:call_cut"]],
+])("a replaced attempt with %s is removed live and on open", async (_name, marker, cards) => {
   const chat = await recoveryChat()
   const first = chat.busy().length
-  await chat.controller.send("Write the CUT-OFF reply")
+  await chat.controller.send(`Write the ${marker} reply`)
   await chat.settled(first)
 
   // The server escalated: the draft's message is in the history, and the notice names it.
@@ -1246,15 +1273,27 @@ test("a replaced attempt is removed live and on open", async () => {
   )
   const replaced = notice?.type === "synthetic" ? notice.metadata?.replaces : undefined
   expect(typeof replaced).toBe("string")
-  expect(history.find((message) => message.id === replaced)).toMatchObject({ type: "assistant" })
-  // The draft was drawn live before the notice arrived, so the row below tests a removal, not a draft never drawn.
+  const attempt = history.find((message) => message.id === replaced)
+  expect(attempt).toMatchObject({ type: "assistant" })
+  expect(
+    attempt?.type === "assistant"
+      ? attempt.content.flatMap((part) => (part.type === "tool" ? [`tool:${part.id}`] : []))
+      : [],
+  ).toEqual(cards)
+  // The draft and its cards were drawn live before the notice arrived, so the row below tests a removal, not a draft
+  // never drawn.
   expect(
     chat.updates.some((update) => update.type === "item" && update.item.type === "text" && update.item.text === draft),
   ).toBe(true)
+  expect([
+    ...new Set(
+      chat.updates.flatMap((update) => (update.type === "item" && update.item.type === "tool" ? [update.item.id] : [])),
+    ),
+  ]).toEqual(cards)
 
   // Live: only the whole reply is left, and nothing of the replaced message.
   expect(chat.texts()).toEqual([whole])
-  expect([...chat.items.keys()].filter((id) => id.includes(String(replaced)))).toEqual([])
+  expect([...chat.items.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
 
   // On open: the same.
   const reopened = new Map<string, Item>()
@@ -1270,7 +1309,7 @@ test("a replaced attempt is removed live and on open", async () => {
   )
   await other.open(sessionID)
   expect(chat.texts(reopened)).toEqual([whole])
-  expect([...reopened.keys()].filter((id) => id.includes(String(replaced)))).toEqual([])
+  expect([...reopened.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
   other.dispose()
   chat.controller.dispose()
 }, 60_000)

@@ -108,6 +108,8 @@ export class Controller {
   private carried: { readonly id: string; readonly text: string } | undefined
   // The text parts drawn in another part's item, as `carried` set them up.
   private readonly joined = new Map<string, { readonly id: string; readonly text: string }>()
+  // The assistant message each tool card came from, by the card's item ID, which names only the call.
+  private readonly calls = new Map<string, string>()
   // The event stream: not yet connected, connected, or dropped after it had connected.
   private stream: "waiting" | "open" | "lost" = "waiting"
   // Counts the changes of busy, and of the session, so that a read of busy answered after a newer one is not applied.
@@ -314,6 +316,7 @@ export class Controller {
         // The task tools report the whole task list in their result metadata.
         const plan = legacyToolName(part.name) === "todo" ? todos(input?.todos) : todos(metadata?.todos)
         if (plan) this.emit({ type: "plan", todos: plan })
+        this.calls.set(`tool:${part.id}`, message.id)
         this.update({
           type: "tool",
           id: `tool:${part.id}`,
@@ -583,6 +586,7 @@ export class Controller {
     this.held = undefined
     this.carried = undefined
     this.joined.clear()
+    this.calls.clear()
     this.shifts++
     this.session = undefined
     this.chosen = undefined
@@ -1073,23 +1077,24 @@ export class Controller {
         return
       }
       case "session.tool.input.started":
+        this.calls.set(`tool:${event.data.id}`, event.data.assistantMessageID)
         this.update({ type: "tool", id: `tool:${event.data.id}`, name: event.data.name, status: "running" })
         return
       case "session.tool.called": {
-        const current = this.tool(event.data.id)
+        const current = this.tool(event.data)
         const plan = legacyToolName(current.name) === "todo" ? todos(event.data.input.todos) : undefined
         if (plan) this.emit({ type: "plan", todos: plan })
         this.update({ ...current, input: event.data.input })
         return
       }
       case "session.tool.progress": {
-        const current = this.tool(event.data.id)
+        const current = this.tool(event.data)
         const list = agents(event.data.metadata.agents)
         if (list) this.update({ ...current, agents: list })
         return
       }
       case "session.tool.success": {
-        const current = this.tool(event.data.id)
+        const current = this.tool(event.data)
         const plan = legacyToolName(current.name).startsWith("task_") ? todos(event.data.metadata?.todos) : undefined
         if (plan) this.emit({ type: "plan", todos: plan })
         const output = event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -1105,7 +1110,7 @@ export class Controller {
         return
       }
       case "session.tool.failed": {
-        const current = this.tool(event.data.id)
+        const current = this.tool(event.data)
         this.update({ ...current, status: "error", error: event.data.error.message })
         return
       }
@@ -1180,9 +1185,12 @@ export class Controller {
     this.held = undefined
   }
 
-  private tool(id: string): Extract<Item, { type: "tool" }> {
-    const current = this.items.get(`tool:${id}`)
-    return current?.type === "tool" ? current : { type: "tool", id: `tool:${id}`, name: "tool", status: "running" }
+  // The card of a tool call, with the assistant message it came from written down.
+  private tool(data: { readonly id: string; readonly assistantMessageID: string }): Extract<Item, { type: "tool" }> {
+    const id = `tool:${data.id}`
+    this.calls.set(id, data.assistantMessageID)
+    const current = this.items.get(id)
+    return current?.type === "tool" ? current : { type: "tool", id, name: "tool", status: "running" }
   }
 
   private update(item: Item) {
@@ -1195,8 +1203,9 @@ export class Controller {
     this.emit({ type: "item", item })
   }
 
-  // Takes away what was drawn of an assistant message: its text and reasoning, whose IDs name it. A message that continued
-  // a cut-off stream drew its first text on in the item of the text it continued: that item goes back to the text it had
+  // Takes away what was drawn of an assistant message: its text and reasoning, whose IDs name it, and its tool cards,
+  // such as a call whose input the output limit cut off, whose message `calls` names. A message that continued a
+  // cut-off stream drew its first text on in the item of the text it continued: that item goes back to the text it had
   // before, and the reply that replaces the message carries that text on in turn, as opening the session draws it.
   private forget(messageID: string) {
     for (const [own, joined] of [...this.joined].filter(([own]) => own.startsWith(`text:${messageID}:`))) {
@@ -1205,9 +1214,13 @@ export class Controller {
       this.carried = joined
     }
     for (const id of [...this.items.keys()].filter(
-      (id) => id.startsWith(`text:${messageID}:`) || id.startsWith(`reasoning:${messageID}:`),
+      (id) =>
+        id.startsWith(`text:${messageID}:`) ||
+        id.startsWith(`reasoning:${messageID}:`) ||
+        this.calls.get(id) === messageID,
     )) {
       this.items.delete(id)
+      this.calls.delete(id)
       this.emit({ type: "remove", id })
     }
   }

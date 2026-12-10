@@ -199,9 +199,12 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
     case "item":
       return render(message.item)
     case "remove":
-      // Only text and reasoning are removed, which the agent map that reads `items` leaves out.
+      // A tool card goes from `items` too, so the agent map, its chip and the workflow redraw no longer read it.
       nodes.get(message.id)?.remove()
       nodes.delete(message.id)
+      items.delete(message.id)
+      paint()
+      if (!map.hidden) paintMap()
       return
   }
 })

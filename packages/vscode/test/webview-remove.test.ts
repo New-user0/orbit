@@ -132,6 +132,35 @@ test("a removed item is taken out of the conversation", () => {
   expect(drawn("Drawn again")).toBe(true)
 })
 
+// Round 2: a replaced attempt's tool card is removed too. A subagent call is also an agent of the agent map and its
+// chip, which read the webview's items, so the card leaves those as well, with the map open. Mutations: keep the item
+// in `items`, skip the repaint, or skip the map's repaint, and the chip or the map still shows the agent.
+test("a removed tool card leaves the agent map and its chip", () => {
+  const chip = all(body).find((node) => node.className === "pick agents")
+  const map = all(body).find((node) => node.className === "menu map")
+  if (!chip || !map) throw new Error("The webview drew no agent chip or map")
+  deliver({
+    type: "item",
+    item: {
+      type: "tool",
+      id: "tool:call_9",
+      name: "Agent",
+      status: "running",
+      input: { description: "Look around", agent: "explore" },
+    },
+  })
+  expect(chip.hidden).toBe(false)
+  chip.handlers.get("click")?.({})
+  expect(map.hidden).toBe(false)
+  expect(all(map).some((node) => node.own === "Look around")).toBe(true)
+  deliver({ type: "remove", id: "tool:call_9" })
+  expect(chip.hidden).toBe(true)
+  expect(all(map).some((node) => node.own === "Look around")).toBe(false)
+  expect(drawn("Look around")).toBe(false)
+  chip.handlers.get("click")?.({})
+  expect(map.hidden).toBe(true)
+})
+
 // FU-M3-086: the chat says the connection to Orbit is lost while the extension's event stream is down, also after the
 // chat starts over, and stops saying it when the stream connects again. Mutations: leave the line out of the paint, and
 // the chat says nothing; keep it once the stream is open, and it stays.

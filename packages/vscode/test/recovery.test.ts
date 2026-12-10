@@ -2357,6 +2357,112 @@ test.each([
   expect([...items.keys()]).toEqual(kept)
 })
 
+// clients-ux-21 part 4 (FU-M2-024), round 2: the attempt a notice replaces may hold tool cards, such as a call whose
+// input the output limit cut off, which the runner fails without running. Their item IDs name only the call, so the
+// chat writes down which message each card came from, by every event that draws one, and the notice takes them away
+// with the attempt; a card of another message stays. Mutations: leave cards out of the removal, write down the message
+// only when the input starts or only in the other events, or take away every card that has a message, and a row keeps
+// or loses a card.
+const cutCall = { type: "unknown", message: "The response hit its output limit before this tool call was complete." }
+const agent = { sessionID: "ses_a", description: "Look", agent: "explore", status: "running" }
+test.each<[string, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
+  ["its input starting", [["session.tool.input.started", { id: "call_1", name: "write" }]]],
+  ["its call", [["session.tool.called", { id: "call_1", input: {}, executed: false }]]],
+  ["its progress", [["session.tool.progress", { id: "call_1", metadata: { agents: [agent] } }]]],
+  [
+    "its success",
+    [["session.tool.success", { id: "call_1", content: [{ type: "text", text: "done" }], executed: true }]],
+  ],
+  ["its failure", [["session.tool.failed", { id: "call_1", error: cutCall, executed: false }]]],
+  [
+    "its input starting and failure",
+    [
+      ["session.tool.input.started", { id: "call_1", name: "write" }],
+      ["session.tool.failed", { id: "call_1", error: cutCall, executed: false }],
+    ],
+  ],
+])("a replaced attempt's tool card drawn by %s is taken away", (_name, drawn) => {
+  const { controller, send, items } = chat()
+  send("session.tool.input.started", { assistantMessageID: "msg_0", id: "call_0", name: "read" })
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Let me write it." })
+  for (const [type, data] of drawn) send(type, { assistantMessageID: "msg_1", ...data })
+  expect([...items.keys()]).toEqual(["tool:call_0", "text:msg_1:0", "tool:call_1"])
+  send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "The whole reply." })
+  expect([...items.keys()]).toEqual(["tool:call_0", "text:msg_2:0"])
+  // What the chat wrote down of a card goes with it, and all of it when the chat starts over. Mutations: keep the entry
+  // of a removed card, or keep the entries when starting over, and the controller still holds them.
+  expect([...controller["calls"].keys()]).toEqual(["tool:call_0"])
+  controller.reset()
+  expect([...controller["calls"].keys()]).toEqual([])
+})
+
+// The same attempt, with its text and a tool call cut off at the output limit, drawn live, opened from its history, and
+// opened while the run goes on, before the notice arrives: each chat ends with only the reply that replaced it.
+// Mutations: leave cards out of the removal, and the live chat keeps the failed card; leave out the message the history
+// gives a card, and the chat opened mid-run keeps it.
+test("a replaced attempt's cut-off tool call is gone live and on open", async () => {
+  const escalation = { notice: "output-escalation", replaces: "msg_1" }
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Let me write it." })
+  live.send("session.tool.input.started", { assistantMessageID: "msg_1", id: "call_1", name: "write" })
+  live.send("session.tool.failed", { assistantMessageID: "msg_1", id: "call_1", error: cutCall, executed: false })
+  live.send("session.synthetic", { text: "Again.", metadata: escalation })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "The whole reply." })
+  live.send("session.execution.succeeded")
+  expect([...live.items.keys()]).toEqual(["text:msg_2:0"])
+
+  const attempt = {
+    type: "assistant",
+    id: "msg_1",
+    content: [
+      { type: "text", text: "Let me write it." },
+      { type: "tool", id: "call_1", name: "write", state: { status: "error", input: '{"file_path":', error: cutCall } },
+    ],
+    finish: "length",
+  }
+  const notice = { type: "synthetic", id: "msg_s1", text: "Again.", metadata: escalation }
+  const reply = {
+    type: "assistant",
+    id: "msg_2",
+    content: [{ type: "text", text: "The whole reply." }],
+    finish: "stop",
+  }
+  const histories: Record<string, ReadonlyArray<unknown>> = {
+    ses_done: [attempt, notice, reply],
+    ses_running: [attempt],
+  }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const parts = new URL(request.url).pathname.split("/")
+      const id = parts[3] ?? ""
+      if (parts[4] === "message") return Response.json({ data: histories[id], cursor: {} })
+      if (parts[2] === "session" && id in histories) return Response.json({ data: { id, title: "Earlier" } })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const opened = chat(`http://127.0.0.1:${server.port}`)
+    await opened.controller.open("ses_done")
+    expect([...opened.items.keys()]).toEqual(["text:msg_2:0"])
+
+    const running = chat(`http://127.0.0.1:${server.port}`)
+    await running.controller.open("ses_running")
+    expect([...running.items.keys()]).toEqual(["text:msg_1:0", "tool:call_1"])
+    running.controller["session"] = session
+    running.send("session.synthetic", { text: "Again.", metadata: escalation })
+    running.send("session.step.started")
+    running.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "The whole reply." })
+    expect([...running.items.keys()]).toEqual(["text:msg_2:0"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 // clients-ux-21 part 4 (FU-M2-024 with FU-M2-025): a continuation of a cut-off stream is drawn on in the item of the text
 // it continues. When that continuation stops at the output cap and the runner escalates, the notice names the
 // continuation's message: the draft it drew goes, the item is back to the text it continued, and the escalated reply
