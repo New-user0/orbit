@@ -11,9 +11,11 @@
 // folder.
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { canLinkFile } from "../../core/test/fixture/symlink"
 import { scriptedModel } from "./fixture/scripted-model"
 import { ended, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
@@ -31,9 +33,38 @@ beforeAll(async () => {
   await fs.mkdir(shared, { recursive: true })
   await Bun.write(sharedFile, `${CONTENT}\n`)
   await Bun.write(path.join(home, "outside", "plain.txt"), "a file, not a folder\n")
+  if (windowsLinks) {
+    await fs.symlink(shared, path.join(project, "local-link"), "dir")
+    await fs.symlink(sharedShare, path.join(project, "share-link"), "dir")
+    await fs.symlink(pipeName, path.join(project, "pipe-link"), "dir")
+  }
 })
 
 afterAll(() => removeTree(home))
+
+// A link to a folder needs the privilege a link to a file needs on Windows, and only Windows has links to a share.
+const windowsLinks = windows && canLinkFile
+
+// The shared folder through the admin share of its drive: a stat of it goes through SMB to this machine.
+const sharedShare = `\\\\localhost\\${shared.slice(0, 1)}$\\${shared.slice(3)}`
+
+// A named pipe that records each connection, so the pipe row can say that nothing opened it.
+const pipeName = `\\\\.\\pipe\\orbit-add-dir-${process.pid}-${Date.now()}`
+const connections: string[] = []
+const pipeServer = windows
+  ? await new Promise<net.Server>((resolve) => {
+      const server = net.createServer((socket) => {
+        connections.push("connected")
+        socket.destroy()
+      })
+      server.listen(pipeName, () => resolve(server))
+    })
+  : undefined
+afterAll(() => pipeServer?.close())
+
+// A drive other than the start folder's: `Q:outside` is relative to the working folder Windows keeps for that drive,
+// which a private server cannot read the same way.
+const otherDrive = project.slice(0, 1).toUpperCase() === "Q" ? "R:" : "Q:"
 
 /**
  * Runs `orb -p --standalone --output-format json <args>` in the project folder against a scripted model of its own,
@@ -123,14 +154,18 @@ test("a missing folder is skipped silently and a file is skipped with one line",
 }, 300_000)
 
 // §5.0 row 14 (class 4; permissions-6 D13, carried from permissions-6-p1 round 4). A share or device spelling, and a
-// name holding `*`, `?` or (outside Windows) a backslash, is a usage error before any server starts: exit 1, the flag
-// named, no model request. Mutation: pass the value on to the overlay (the run starts and the model is asked).
+// name holding `*`, `?` or (outside Windows) a backslash, and on Windows a name relative to another drive, is a usage
+// error before any server starts: exit 1, the flag named, no model request. Mutation: pass the value on to the overlay
+// (the run starts and the model is asked). A null byte cannot reach a process in its arguments, so its row runs in
+// process (config-overlay.test.ts).
 test.each([
   ["a share", "\\\\orbit-add-dir.invalid\\share\\x"],
   ["a device", "\\\\.\\pipe\\orbit-add-dir"],
   ["a name holding *", path.join(home, "outside", "sha*")],
   ["a name holding ?", path.join(home, "outside", "sha?ed")],
-  ...(windows ? [] : [["a name holding a backslash", `${home}/outside/a\\b`] as const]),
+  ...(windows
+    ? [["a name relative to another drive", `${otherDrive}outside`] as const]
+    : [["a name holding a backslash", `${home}/outside/a\\b`] as const]),
 ])(
   "%s is a usage error before any server starts",
   async (_label, value) => {
@@ -152,3 +187,49 @@ test("--add-dir with --server is refused before anything is read", async () => {
   expect(result.code).toBe(1)
   expect(result.stdout + result.stderr).toContain("--add-dir cannot be combined with --server")
 }, 300_000)
+
+// §5.0 row 14 (class 4: a local name whose link leads to a share or a device, read before the trust answer). A clone can
+// ship a folder link to the admin share of a host it names, or to a named pipe: the stat that tells a folder from a file
+// follows the link, which connects to that host (sending the person's NTLM hash) or opens the pipe before anything is
+// decided. The links are read part by part and never followed, and the value is a usage error before any server starts:
+// exit 1, the flag named, no model request, no pipe connection. The control, a local link to a local folder, is granted.
+// Mutation: drop the `LinkShare.ofSync` check from addDirError (the share link is granted through SMB and the run
+// starts; the pipe link opens the pipe).
+test.skipIf(!windowsLinks).each([
+  ["the admin share of the shared folder", "share-link"],
+  ["a named pipe", "pipe-link"],
+])(
+  "a local folder link to %s is a usage error before any server starts, and nothing is opened",
+  async (_label, value) => {
+    const opened = connections.length
+    const result = await run(["--add-dir", value, "read the shared notes"])
+    expect(result.code).toBe(1)
+    expect(result.stdout + result.stderr).toContain(`--add-dir: ${value} is a network share or device path`)
+    expect(result.requests).toBe(0)
+    expect(connections.length - opened).toBe(0)
+  },
+  300_000,
+)
+
+test.skipIf(!windowsLinks)(
+  "control: a local folder link to a local folder is granted",
+  async () => {
+    const result = ran(await run(["--add-dir", "local-link", "read the shared notes"]))
+    expect([result.rejected, result.read]).toEqual([[], true])
+  },
+  300_000,
+)
+
+// The flag is taken up to 20 times, as docs/upgrading.md says: a 21st is refused by the parser before anything is read
+// or any server starts, and 20 are taken. Mutation: raise Flag.atMost(20) on --add-dir (the run of 21 starts and asks
+// the model); lower it (the run of 20 is refused).
+test("--add-dir is taken up to 20 times, and a 21st is refused before any server starts", async () => {
+  const flags = (count: number) => Array.from({ length: count }, () => ["--add-dir", shared]).flat()
+  const refused = await run([...flags(21), "read the shared notes"])
+  expect(refused.code).not.toBe(0)
+  expect(refused.stdout + refused.stderr).toContain("add-dir")
+  expect(refused.requests).toBe(0)
+
+  const taken = ran(await run([...flags(20), "read the shared notes"]))
+  expect([taken.rejected, taken.read]).toEqual([[], true])
+}, 600_000)

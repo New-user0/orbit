@@ -462,7 +462,9 @@ function present(values: ReadonlyArray<string> | undefined) {
  * usage error of the first that cannot name one. A share or device spelling connects to what it names when it is read,
  * and the server places an allow for each folder that reads `*` and `?` as wildcards and, outside Windows, a backslash
  * as a separator, so such a name would open the folders beside it. Each is checked as typed and as read, as the server
- * checks it, before anything reads the disk (class 4).
+ * checks it, before anything follows a link or a server starts (class 4). On Windows a local name whose links lead to a
+ * share or a device is refused as one: the links are read one part at a time and never followed, since the stat that
+ * follows would connect to the host a clone's link names before the folder's trust is decided.
  */
 function addDirFolders(values: ReadonlyArray<string>, cwd: string) {
   const read = values.map((value) => ({ value, folder: FSUtil.resolveNamed(cwd, value, Global.Path.home) }))
@@ -473,7 +475,7 @@ function addDirFolders(values: ReadonlyArray<string>, cwd: string) {
 
 function addDirError(value: string, folder: string | undefined) {
   if (folder === undefined) return `--add-dir: ${shown(value)} holds a null byte or is relative to another drive`
-  if (process.platform === "win32" && (LinkShare.isShare(value) || LinkShare.isShare(folder)))
+  if (process.platform === "win32" && (LinkShare.isShare(value) || LinkShare.ofSync(folder) !== undefined))
     return `--add-dir: ${shown(value)} is a network share or device path; give a local folder`
   if ([value, folder].some((name) => /[*?]/.test(name) || (process.platform !== "win32" && name.includes("\\"))))
     return `--add-dir: ${shown(value)} holds "*", "?" or, outside Windows, "\\", which a folder named here cannot`

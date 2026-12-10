@@ -404,11 +404,22 @@ test.each([
 
 // clients-ux-3-p2 (§2a.3 step 2, class 4), in this process: add-dir.test.ts pins these through the real `orb` child; here
 // the test run records which lines ran. A share or a device spelling is refused on Windows as one, and elsewhere for the
-// backslashes it holds; a null byte names no folder. Mutations: pass a share or device on (Windows), or a null byte.
+// backslashes it holds; a null byte names no folder, nor does, on Windows, a name relative to a drive other than the
+// start folder's (its working folder there is the process's own). Mutations: pass a share or device on (Windows), a
+// null byte, or a drive-relative name.
 test.each([
   ["a share", "\\\\orbit-add-dir.invalid\\share\\x", "is a network share or device path"],
   ["a device", "\\\\.\\pipe\\orbit-add-dir", "is a network share or device path"],
   ["a name holding a null byte", "folder\0name", "holds a null byte or is relative to another drive"],
+  ...(process.platform === "win32"
+    ? [
+        [
+          "a name relative to another drive",
+          `${process.cwd().slice(0, 1).toUpperCase() === "Q" ? "R" : "Q"}:outside`,
+          "holds a null byte or is relative to another drive",
+        ] as const,
+      ]
+    : []),
 ] as const)("--add-dir %s is a usage error before anything is read", async (_label, value, windowsMessage) => {
   const error = await Effect.runPromise(
     ConfigOverlay.apply({ addDir: [value], server: undefined }).pipe(Effect.scoped, Effect.flip),

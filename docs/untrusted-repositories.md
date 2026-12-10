@@ -1646,10 +1646,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   about) a folder that is not trusted before any model is asked (class 12). An `--add-dir` value is read from the folder
   the person typed it in (`~` from the home folder) and refused as a usage error before any server starts when it is a
   share or device spelling, or holds `*`, `?` or, outside Windows, `\`, as typed or as read, because the server places
-  an allow for each folder that would read those as wildcards or a separator (class 4); a folder that is not there is
+  an allow for each folder that would read those as wildcards or a separator (class 4). The value is read before the
+  trust answer, so on Windows a local name whose links lead to a share or a device (a clone's folder link to a host it
+  names, or to a named pipe) is refused the same way: its links are read with `LinkShare.ofSync`, part by part, before
+  the stat that tells a folder from a file would follow them and connect (class 4). A folder that is not there is
   skipped, and a file is skipped with one line. Proof: `packages/cli/test/trust-doors.test.ts` (the `--add-dir` and
   `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted folder before anything
-  runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` and
+  runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder link to … is a usage error
+  before any server starts, and nothing is opened", with a local link as the control) and
   `packages/cli/test/append-system-prompt.test.ts`.
 - A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
   `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
