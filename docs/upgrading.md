@@ -4187,8 +4187,8 @@ is rejected with feedback that tells the agent so. A judge of a verify node is n
 node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
 
 When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
-it would have had without the request, and each of its asks is rejected with feedback that names that policy. Flow and
-eval no longer ask `config.effective` before the run. The managed notice is printed by the run instead, once, the first
+it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
+managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
 time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
 and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
 other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the

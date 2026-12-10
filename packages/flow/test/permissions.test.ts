@@ -4,6 +4,7 @@ import type { OrbitClient } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { evaluate } from "../src/eval"
 import { loadWorkflow, workflowApprovals } from "../src/load"
 import { run } from "../src/runner"
 import type { Context, Workflow } from "../src/workflow"
@@ -139,6 +140,8 @@ function server(
       async interrupt() {},
     },
     shell: { list: async () => ({ data: [] }) },
+    // The one model an eval of these tests names.
+    model: { list: async () => ({ data: [{ providerID: "ollama", id: "a" }] }) },
     message: {
       async list() {
         return { data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "done" }], tokens: {} }] }
@@ -252,78 +255,163 @@ for (const item of cases) {
 }
 
 // clients-ux-19-p2 (class 13, the coordinator decision of 10 Dec): the person running the workflow learns that policy
-// turned bypass off from one line of the run's log, the first time a node is kept out of it, however many are: here two
-// agent nodes and a team member. Each other answer prints nothing about it. Mutations: print nothing, and the first row
-// fails; print it for each node kept out, and it fails as well; print it for a refusal that fails the node, and the last
-// row fails. Each row runs with `auto` as the run's default (`--auto`) and with `auto` only on the nodes and the member;
-// print it only for the run's default, and the nodes' first row fails.
-const noticeRows = [
+// turned bypass off from one line of the run's log, the first time a node is kept out of it, however many are. The notice
+// is decided in one place, where the runner adopts a node's session (`adopt` in runner.ts), from the create's answer
+// alone, so where a node's `auto` came from cannot change it. This table pins that for every source of `auto` and every
+// entry that opens sessions: the run's default (`--auto`) on agent nodes, `auto` on the agent nodes alone, on team
+// members alone and on verify nodes alone, `--auto` on an eval's tasks, and `--auto` on a resumed run. Each source opens
+// two sessions that ask for bypass, so "once" is tested, against every answer the server can give: a 403 `managed`
+// prints one line, and bypass granted, a 403 `not_allowed`, the root guard's 400 and a 400 whose reason reads `managed`
+// print none. Mutations: print nothing, and every `managed` row fails; print it for each node kept out, and they fail as
+// well; print it only when `auto` is the run's default (`options.permissions === "auto"`), and the `managed` rows of the
+// agent nodes, team members and verify nodes fail; adopt a node's or a member's session without the notice, and the
+// `managed` rows of the sources that open it fail; take any 403, or any reason `managed`, as policy, and the
+// `not_allowed` or the 400 `managed` column fails.
+const noticeAnswers = [
+  { name: "policy keeps every auto node out of bypass", refusal: refusal("PermissionModeForbiddenError", "managed") },
+  { name: "every auto node runs in bypass" },
+  { name: "the session was not given bypass", refusal: refusal("PermissionModeForbiddenError", "not_allowed") },
+  { name: "the root guard refuses bypass", refusal: refusal("PermissionModeUnavailableError", "environment") },
   {
-    name: "policy keeps every auto node out of bypass",
-    refusal: refusal("PermissionModeForbiddenError", "managed"),
-    lines: 1,
-  },
-  { name: "every auto node runs in bypass", lines: 0 },
-  {
-    name: "the root guard refuses bypass",
-    refusal: refusal("PermissionModeUnavailableError", "environment"),
-    lines: 0,
+    name: "a refusal that is not the 403 names managed",
+    refusal: refusal("PermissionModeUnavailableError", "managed"),
   },
 ]
-for (const row of noticeRows)
-  for (const where of ["the run's default", "the nodes"] as const)
-    test(`a run says once that policy turned bypass off, and only then: ${row.name}, auto from ${where}`, async () => {
-      const directory = await fs.mkdtemp(path.join(root, "run-"))
-      const t = server({ refusal: row.refusal })
-      const lines: string[] = []
-      const node = where === "the nodes" ? { permissions: "auto" as const } : {}
-      await deadline(
-        run({
-          client: t.client,
-          directory,
-          trusted: true,
-          file: path.join(directory, "workflow.ts"),
-          ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
-          log: (line) => lines.push(line),
-          workflow: {
-            name: "permissions",
-            run: (ctx) =>
-              ctx.parallel([
-                () =>
-                  ctx.agent("one", {
-                    prompt: "go",
-                    worktree: false,
-                    retry: { maxAttempts: 1 },
-                    onError: "continue",
-                    ...node,
-                  }),
-                () =>
-                  ctx.agent("two", {
-                    prompt: "go",
-                    worktree: false,
-                    retry: { maxAttempts: 1 },
-                    onError: "continue",
-                    ...node,
-                  }),
-                () =>
-                  ctx.team("crew", {
+const agentNode = (ctx: Context, id: string, permissions?: "auto") =>
+  ctx.agent(id, {
+    prompt: "go",
+    worktree: false,
+    retry: { maxAttempts: 1 },
+    onError: "continue",
+    ...(permissions ? { permissions } : {}),
+  })
+const twice = (make: (id: string) => () => Promise<unknown>) => ["one", "two"].map(make)
+const noticeSources: ReadonlyArray<{
+  readonly name: string
+  readonly start: (entry: { client: OrbitClient; directory: string; log: (line: string) => void }) => Promise<unknown>
+}> = [
+  {
+    name: "--auto on agent nodes",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        permissions: "auto",
+        workflow: { name: "permissions", run: (ctx) => ctx.parallel(twice((id) => () => agentNode(ctx, id))) },
+      }),
+  },
+  {
+    name: "auto on the agent nodes alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: { name: "permissions", run: (ctx) => ctx.parallel(twice((id) => () => agentNode(ctx, id, "auto"))) },
+      }),
+  },
+  {
+    name: "auto on team members alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.parallel(
+              twice(
+                (id) => () =>
+                  ctx.team(id, {
                     goal: "go",
                     worktree: false,
                     maxRounds: 1,
                     onError: "continue",
-                    members: { lead: { role: "lead", ...node } },
+                    members: { lead: { role: "lead", permissions: "auto" } },
                   }),
-              ]),
-          },
-        }),
-        t,
-      )
+              ),
+            ),
+        },
+      }),
+  },
+  {
+    name: "auto on verify nodes alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.parallel(
+              twice(
+                (id) => () =>
+                  ctx.verify(id, {
+                    prompt: "go",
+                    worktree: false,
+                    checks: [],
+                    maxIterations: 1,
+                    retry: { maxAttempts: 1 },
+                    onError: "continue",
+                    permissions: "auto",
+                  }),
+              ),
+            ),
+        },
+      }),
+  },
+  {
+    name: "--auto on an eval's tasks",
+    start: (entry) =>
+      evaluate({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "suite.json"),
+        models: ["ollama/a"],
+        permissions: "auto",
+        suite: { name: "s", tasks: ["one", "two"].map((id) => ({ id, prompt: "go", checks: [] })) },
+      }),
+  },
+  {
+    name: "--auto on a resumed run",
+    // The first run stops before its first node, so only the resume opens sessions, with the resume's own `--auto`.
+    start: async (entry) => {
+      const resumed = { now: false }
+      const workflow: Workflow = {
+        name: "permissions",
+        run: (ctx) => {
+          if (!resumed.now) throw new Error("stopped before the first node")
+          return ctx.parallel(twice((id) => () => agentNode(ctx, id)))
+        },
+      }
+      const file = path.join(entry.directory, "workflow.ts")
+      const first = await run({ ...entry, trusted: true, file, workflow })
+      expect(first.status).toBe("failed")
+      resumed.now = true
+      return run({ ...entry, trusted: true, file, workflow, resume: first.id, permissions: "auto" })
+    },
+  },
+]
+for (const source of noticeSources)
+  for (const answer of noticeAnswers)
+    test(`a run says once that policy turned bypass off, and only then: ${answer.name}, auto from ${source.name}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const t = server({ refusal: answer.refusal })
+      const lines: string[] = []
+      await deadline(source.start({ client: t.client, directory, log: (line) => lines.push(line) }), t)
 
-      expect(t.creates.filter((create) => create.mode === "bypass")).toHaveLength(3)
-      expect(lines.filter((line) => line.includes("does not allow skipping permission prompts"))).toEqual(
-        Array.from({ length: row.lines }, () => expect.stringContaining("its organization's policy turn it off")),
+      expect(t.creates.filter((create) => create.mode === "bypass")).toHaveLength(2)
+      expect(lines.filter((line) => line.includes("skipping permission prompts"))).toEqual(
+        answer === noticeAnswers[0] ? [MANAGED_NOTICE] : [],
       )
     }, 30_000)
+
+// The notice as the person reads it: `orb flow run`, `orb flow resume` and `orb eval` print the run's log on stderr.
+const MANAGED_NOTICE =
+  "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 
 test("leaves a reject node as it was: no mode at create, and the unattended feedback", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))

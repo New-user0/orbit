@@ -218,7 +218,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   // The run hears an ask only once its event stream is live, so the workflow, and with it every node session, starts
   // only after the stream's first `server.connected` (class 7).
   const answers = options.client && !source ? answerPermissions(options.client, listener.signal, log) : undefined
-  // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run.
+  // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run. Every
+  // session a node, member or turn opens is adopted here, and the notice follows the create's answer alone, so it does
+  // not matter whether the node's `auto` came from `--auto` or from the file (the notice table in permissions.test.ts).
   let warned = false
   const adopt = (session: string, policy: Policy, managed: boolean, directory: string) => {
     if (managed && !warned) log(MANAGED_NOTICE)

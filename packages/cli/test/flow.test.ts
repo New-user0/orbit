@@ -1039,6 +1039,45 @@ test("orb flow resume and replay print the failure for a workflow file that the 
   }
 }, 180_000)
 
+// clients-ux-19-p2 (class 7): a `permissions` without a template that is not exactly `reject` or `auto` fails `orb flow
+// run`, and `orb flow resume` of a run whose store row names the file, at the trust check, with one line that names the
+// node and the value, before the run starts. Mutation: drop the check from `validate` in yaml.ts, and both start the run.
+test("orb flow run and resume refuse a workflow whose permissions is not a policy before the run starts", async () => {
+  const repository = await repo("permissions-maybe")
+  const file = path.join(repository, "maybe.yaml")
+  await Bun.write(
+    file,
+    [
+      "name: maybe",
+      "nodes:",
+      "  - id: a",
+      "    prompt: say ok",
+      "    worktree: false",
+      "  - id: b",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: maybe",
+      "",
+    ].join("\n"),
+  )
+  const id = "run_20260101000011_0a1b2c"
+  const { Store } = await import("@orbit/flow")
+  const store = Store.at(repository)
+  store.create({ id, workflow: "maybe", file, directory: repository, input: {} })
+  store.status(id, "failed")
+  store.close()
+
+  for (const args of [
+    ["flow", "run", "--standalone", file],
+    ["flow", "resume", "--standalone", id],
+  ]) {
+    const result = await orb(repository, args)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(`- b: permissions must be "reject" or "auto", not "maybe"`)
+    expect(result.stderr).not.toMatch(/^(started|resuming) run_/m)
+  }
+}, 180_000)
+
 // The runner titles each session `<workflow name> · <node>`. The title stays in the server's database after the clone is
 // gone, and `orb session list` and the terminal UI show it, so it is what a person reads later.
 test("orb flow run titles the sessions it opens without the characters that act on a terminal", async () => {
@@ -1286,19 +1325,25 @@ test("P2-T1 control: orb flow run rejects the ask of a reject node, and its edit
 // 403. The runner creates the node's session again in default, the ask is published, and the runner rejects it with the
 // managed feedback, which names policy and not the unattended run; the file is not written. The person running the
 // workflow is told once, on stderr, that policy turned bypass off (class 13, the coordinator decision of 10 Dec).
-// Control: without the managed switch the same node writes the file with no ask, and nothing is printed about it.
-// Mutations: stop the run on the 403, or reject with the unattended feedback, or print no notice, and the managed row
-// fails.
+// The node's `auto` is written on it, and the run passes `--auto` too or does not, so both ways a node's `auto` reaches
+// it are run against the real server. Control: without the managed switch the same node writes the file with no ask, and
+// nothing is printed about it. Mutations: stop the run on the 403, or reject with the unattended feedback, or print no
+// notice, and the managed rows fail; print it only for `--auto` (`options.permissions === "auto"` in the runner), and the
+// managed row without `--auto` fails.
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
-for (const managed of [true, false])
-  test(`P2-T4 orb flow run: an auto node ${managed ? "under managed settings that turn bypass off rejects with the managed feedback" : "without the managed switch writes the file"}`, async () => {
+for (const [managed, args] of [
+  [true, ["--auto"]],
+  [true, []],
+  [false, ["--auto"]],
+] as const)
+  test(`P2-T4 orb flow run${args.length ? " --auto" : ""}: an auto node ${managed ? "under managed settings that turn bypass off rejects with the managed feedback" : "without the managed switch writes the file"}`, async () => {
     await using t = await modeFlow(managed ? { managed: { disable_bypass_permissions: true } } : {})
     const feed = await t.server.feed()
     t.steps.push(t.write("marker.txt"))
     const file = await t.workflow(modeNodes.agent(true))
 
-    const done = await t.flow(["--auto", file])
+    const done = await t.flow([...args, file])
 
     expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
     const notices = done.stderr.split(/\r?\n/).filter((line) => line.includes("skipping permission prompts"))
