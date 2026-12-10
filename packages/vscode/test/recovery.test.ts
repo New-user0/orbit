@@ -42,7 +42,7 @@ function chat(baseUrl = "http://127.0.0.1:9") {
       data: { sessionID: session, ...data },
     } as unknown as OrbitEvent)
   const notes = () => [...items.values()].filter((item) => item.type === "note")
-  return { controller, send, notes }
+  return { controller, send, notes, items }
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
@@ -69,6 +69,28 @@ test("a step failure that ends the run shows once, and the run's own failure rep
   failed.send("session.execution.failed", { error: { type: "unknown", message: "Out of retries." } })
   expect(failed.notes()).toMatchObject([{ tone: "error", text: "Out of retries." }])
   failed.controller.dispose()
+})
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): a provider's sentence about a step that failed is held until the run ends,
+// and then drawn on one line, written out. Mutation: drop `plain` where the step's failure is held, and this row fails.
+test("a held step failure is drawn written out", () => {
+  const { controller, send, notes } = chat()
+  send("session.step.failed", { error: { type: "unknown", message: "Cut ‮\x9b off" } })
+  send("session.execution.succeeded")
+  expect(notes()).toMatchObject([{ tone: "error", text: "Cut \\u{202e}\\x9b off" }])
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): the model's text and thinking are drawn written out while they stream, before the end of the
+// part replaces them; line breaks stay. Mutation: drop `body` from the delta, and the raw characters are drawn while
+// the part streams.
+test.each(["text", "reasoning"] as const)("streamed %s is written out as it arrives", (kind) => {
+  const { controller, send, items } = chat()
+  const part = { assistantMessageID: "msg_stream", ordinal: 0 }
+  send(`session.${kind}.delta`, { ...part, delta: "one\nx‮" })
+  send(`session.${kind}.delta`, { ...part, delta: "\x9by" })
+  expect(items.get(`${kind}:msg_stream:0`)).toMatchObject({ type: kind, text: "one\nx\\u{202e}\\x9by" })
+  controller.dispose()
 })
 
 test("a loop notice with a description is one muted note, escaped", () => {

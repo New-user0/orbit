@@ -1,5 +1,6 @@
 import { plain } from "@orbit/flow/plain"
 import vscode from "vscode"
+import { noticeText } from "./notify.js"
 import { find, missing } from "./program.js"
 import { decide, decisionText, nodeItem, nodes, orb, runItem, runs, type Item } from "./runs.js"
 
@@ -106,7 +107,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     }).catch((error: Error) => error)
     if (result instanceof Error) return this.fail(text.failure, result)
     this.refresh()
-    const choice = await vscode.window.showInformationMessage(text.done, "Resume")
+    const choice = await vscode.window.showInformationMessage(noticeText(text.done), "Resume")
     if (choice === "Resume") this.terminal(["flow", "resume", entry.run])
   }
 
@@ -127,7 +128,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
 
   private fail(message: string, error: Error) {
     this.log.appendLine(plain(`${message}: ${error.message}`))
-    vscode.window.showErrorMessage(plain(`${message}: ${error.message.split("\n")[0]}`))
+    vscode.window.showErrorMessage(noticeText(`${message}: ${error.message.split("\n")[0]}`))
     return undefined
   }
 }

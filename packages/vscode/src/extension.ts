@@ -1,4 +1,5 @@
 import { Orbit, type PromptEditorContext } from "@orbit/client"
+import { plain } from "@orbit/flow/plain"
 import { IdeLock } from "@orbit/util/ide-lock"
 import path from "node:path"
 import vscode from "vscode"
@@ -19,7 +20,7 @@ import { Controller, limits, type TrustAnswer, type Update } from "./controller.
 import { askForm } from "./forms.js"
 import { headers, start, version } from "./endpoint.js"
 import { startBridge, type Bridge } from "./ide-bridge.js"
-import { createNoticeTracker, notice } from "./notify.js"
+import { createNoticeTracker, notice, noticeText } from "./notify.js"
 import { configured, find, missing } from "./program.js"
 import type { Check, FromView, Item, ModeView, Model, ToView, TrustView, Workspace } from "./protocol.js"
 import { restoreQuestion, Review, type Side } from "./review.js"
@@ -584,7 +585,7 @@ class Chat implements vscode.WebviewViewProvider {
     if (sessions.length === 0) return void vscode.window.showInformationMessage("Orbit: no sessions in this folder yet")
     const picked = await vscode.window.showQuickPick(
       sessions.map((session) => ({
-        label: session.title || "Untitled session",
+        label: plain(session.title ?? "") || "Untitled session",
         description: ago(session.time.updated),
         id: session.id,
       })),
@@ -685,11 +686,11 @@ class Chat implements vscode.WebviewViewProvider {
     if (!controller) return
     const grant = await controller.review().catch((error: unknown) => {
       void vscode.window.showErrorMessage(
-        `Orbit: could not trust the folder: ${error instanceof Error ? error.message : String(error)}`,
+        `Orbit: could not trust the folder: ${noticeText(error instanceof Error ? error.message : String(error))}`,
       )
       return undefined
     })
-    if (grant) return void vscode.window.showInformationMessage(`Orbit: ${trusted(grant)}`)
+    if (grant) return void vscode.window.showInformationMessage(`Orbit: ${noticeText(trusted(grant))}`)
     if (!this.trust) void vscode.window.showInformationMessage("Orbit: nothing in this folder needs a decision.")
   }
 

@@ -1,14 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createNoticeTracker, notice } from "../src/notify"
-
-// `noticeText` is what clients-ux-21 part 2 adds to `src/notify`. It is read by name until it is built, so the tree
-// type-checks before it exists; at runtime the rows below still fail for that reason. Once it is built, import it.
-const notify: Record<string, unknown> = await import("../src/notify")
-const noticeText = (text: string) => {
-  const built = notify.noticeText
-  if (typeof built !== "function") throw new Error("noticeText is not built")
-  return String(built(text))
-}
+import { createNoticeTracker, notice, noticeText } from "../src/notify"
 
 // P2-T2, matrix row 16, FU-M2-065 (class 9): VS Code draws `[text](command:…)` in a notification as a link that runs the
 // command, so text from a server, a run store or a file never forms one: brackets, parentheses and backticks are escaped,

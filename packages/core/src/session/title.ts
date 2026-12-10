@@ -8,6 +8,7 @@ import { Context, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { plain } from "@orbit/util/plain"
 import { isExactRootFallback } from "@orbit/util/session-title-fallback"
 import { llmClient } from "../effect/app-node-platform.js"
 import { SessionCall } from "./call.js"
@@ -160,21 +161,24 @@ export const layer = Layer.effect(
         : firstUser.text
       const selection = yield* context.selectAuxiliary(session, Agent.ID.make("title"))
       if (!selection) return
-      const title =
+      const generated =
         (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
+      // A model or a plugin wrote the title, and every client and the session list show it, so it is stored on one line
+      // with its control and format characters written out, as `plain` writes them (class 9).
+      const title = truncate(plain(generated ?? ""))
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || current.title !== session.title || current.title === title) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
           {
             sessionID: session.id,
-            title: truncate(title),
+            title,
           },
           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.die(titleChanged)) },
         )

@@ -1029,3 +1029,40 @@ test("the problems rows are outside the envelope", async () => {
   expect(after).toContain("Problems in glue.txt")
   for (const part of ["Type mismatch here", "Unused name"]) expect(after).toContain(part)
 })
+
+// FU-M2-065 (class 9): the Runs view's notices name a run and a node from the run store, which a clone ships, and
+// repeat what `orb` wrote when it failed; neither renders a link. The `orb` here takes a decision, or refuses one for
+// the node named `refused` with a link in its error. Control: a plain name is shown as it is. Mutation: show the
+// decision or the failure without `noticeText`, and its notice forms the link.
+test("the Runs view's notices never render a link", async () => {
+  const previous = program.path
+  const bin = path.join(folder, "runs-orb")
+  await fs.mkdir(bin, { recursive: true })
+  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
+  const refusal = JSON.stringify(`orb says ${link}\n`)
+  const built = await Bun.build({
+    entrypoints: ["/orb.ts"],
+    files: {
+      "/orb.ts": `if (process.argv.includes("refused")) { process.stderr.write(${refusal}); process.exit(1) }`,
+    },
+    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
+  })
+  expect(built.success).toBe(true)
+  typed.question = ""
+  const before = { informations: informations.length, errors: errors.length }
+  try {
+    await commands.get("orbit.runs.approve")!({ kind: "node", run: `run-${link}`, node: `gate-${link}` })
+    await commands.get("orbit.runs.reject")!({ kind: "node", run: "run-plain", node: "gate-plain" })
+    await commands.get("orbit.runs.approve")!({ kind: "node", run: "run-plain", node: "refused" })
+  } finally {
+    program.path = previous
+    typed.question = undefined
+  }
+  expect(informations.slice(before.informations).map((notice) => notice[0])).toEqual([
+    `Approved gate-${escapedLink}. Resume run-${escapedLink} now?`,
+    "Rejected gate-plain. Resume run-plain now?",
+  ])
+  expect(errors.slice(before.errors).map((notice) => notice[0])).toEqual([
+    `Could not decide refused: orb says ${escapedLink}`,
+  ])
+})

@@ -19,7 +19,7 @@ const steps: unknown[] = []
 const hostileBody = "First line\nx‮y\x9bz"
 const hostileFile = "gone-‮\x9b.txt"
 const hostileLine = "refused ‮\x9b here"
-const holds =new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
+const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
 const llm = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -41,6 +41,10 @@ const llm = Bun.serve({
     // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
     if (asked.includes("BIDI-TEXT")) return sse([{ delta: { content: hostileBody } }], "stop")
     if (asked.includes("BIDI-TOOL")) return sse([call("Read", { file_path: hostileFile })], "tool_calls")
+    // The model's thinking, and a file whose text a tool reads back, carry the same characters.
+    if (asked.includes("BIDI-THINK"))
+      return sse([{ delta: { reasoning_content: hostileBody } }, { delta: { content: "Thought." } }], "stop")
+    if (asked.includes("BIDI-READ")) return sse([call("Read", { file_path: "bidi-read.txt" })], "tool_calls")
     if (asked.includes("BIDI-FAIL"))
       return Response.json({ error: { message: hostileLine, type: "invalid_request_error" } }, { status: 400 })
     const named = /Create (OUT:)?([\w-]+\.txt)/.exec(asked)
@@ -1211,15 +1215,19 @@ test("titles are written out", async () => {
 // P2-T3, matrix row 17, FU-M2-083: text a model wrote keeps its line breaks and is written out; a tool's failure and a
 // provider's refusal are written out. The live chat and a chat that opens the session later draw the same. Control: the
 // model's line break stays a line break. Mutation: drop `body` where the controller builds a text item, or `plain` where it
-// builds a tool's error or the run's failure note, and that row fails.
+// builds a tool's error or the run's failure note, and that row fails. The thinking and output rows close the other
+// members of the class: drop `body` where the controller builds a reasoning item or a tool's output, and its row fails.
 test.each([
   ["the model's text", "BIDI-TEXT"],
+  ["the model's thinking", "BIDI-THINK"],
+  ["a tool's output", "BIDI-READ"],
   ["a tool's failure", "BIDI-TOOL"],
   ["a provider's refusal", "BIDI-FAIL"],
 ] as const)(
   "notes, tool errors and model text are written out (%s)",
   async (name, marker) => {
     const chat = await watched()
+    if (name === "a tool's output") await Bun.write(path.join(workspace, "bidi-read.txt"), hostileBody)
     const first = steps.length
     await chat.controller.send(`${marker} please`)
     await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
@@ -1227,6 +1235,10 @@ test.each([
     const drawn = (items: ReadonlyMap<string, Item>) => {
       const all = [...items.values()]
       if (name === "the model's text") return all.flatMap((item) => (item.type === "text" ? [item.text] : [])).at(-1)
+      if (name === "the model's thinking")
+        return all.flatMap((item) => (item.type === "reasoning" ? [item.text] : [])).at(-1)
+      if (name === "a tool's output")
+        return all.flatMap((item) => (item.type === "tool" && item.output ? [item.output] : [])).at(-1)
       if (name === "a tool's failure")
         return all.flatMap((item) => (item.type === "tool" ? [item.error ?? ""] : [])).at(-1)
       return all.flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : [])).at(-1)
@@ -1234,7 +1246,10 @@ test.each([
     const live = await until(() => drawn(chat.items))
     writtenOut(live)
     expect(live).toContain("\\x9b")
-    if (name === "the model's text") expect(live).toBe("First line\nx\\u{202e}y\\x9bz")
+    if (name === "the model's text" || name === "the model's thinking")
+      expect(live).toBe("First line\nx\\u{202e}y\\x9bz")
+    // The file's two lines stay two lines.
+    if (name === "a tool's output") expect(live).toMatch(/First line\n.*x\\u\{202e\}y\\x9bz/)
 
     // A run's failure is not part of the transcript a later chat replays.
     if (name === "a provider's refusal") return chat.controller.dispose()

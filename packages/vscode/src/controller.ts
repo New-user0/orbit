@@ -10,7 +10,7 @@ import {
   type SessionRewindFiles,
   type TrustStatus,
 } from "@orbit/client"
-import { plain } from "@orbit/flow/plain"
+import { body, plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
 import { trustCommand } from "@orbit/util/trust-advice"
 import path from "node:path"
@@ -219,7 +219,8 @@ export class Controller {
       throw loaded.error
     }
     const [session, messages] = loaded.found
-    if (session.title) this.emit({ type: "title", title: session.title })
+    // A title is the model's, a plugin's or a client's: it is drawn on one line, written out (class 9).
+    if (session.title) this.emit({ type: "title", title: plain(session.title) })
     for (const message of messages) {
       // A slash command's prompt is shown as the command that was run, `/name arguments`, as the terminal UI shows it;
       // its text is the command's expansion, which only the model reads.
@@ -236,12 +237,13 @@ export class Controller {
       }
       if (message.type !== "assistant") continue
       message.content.forEach((part, index) => {
-        if (part.type === "text") this.update({ type: "text", id: `text:${message.id}:${index}`, text: part.text })
+        if (part.type === "text")
+          this.update({ type: "text", id: `text:${message.id}:${index}`, text: body(part.text) })
         if (part.type === "reasoning")
           this.update({
             type: "reasoning",
             id: `reasoning:${message.id}:${index}`,
-            text: part.text,
+            text: body(part.text),
             seconds: part.time?.completed ? Math.round((part.time.completed - part.time.created) / 1000) : undefined,
           })
         if (part.type !== "tool") return
@@ -260,9 +262,9 @@ export class Controller {
           input,
           output:
             "content" in state && state.content
-              ? state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+              ? body(state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n"))
               : undefined,
-          error: state.status === "error" ? state.error.message : undefined,
+          error: state.status === "error" ? plain(state.error.message) : undefined,
           files: changes(metadata),
           exit: typeof metadata?.exit === "number" ? metadata.exit : undefined,
           agents: agents(metadata?.agents),
@@ -333,7 +335,7 @@ export class Controller {
       (admitted) => this.update({ ...user, messageID: admitted.id }),
       (error: unknown) => {
         this.emit({ type: "busy", busy: false })
-        this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: message(error), tone: "error" })
+        this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: plain(message(error)), tone: "error" })
       },
     )
   }
@@ -539,7 +541,7 @@ export class Controller {
       this.update({
         type: "note",
         id: `trust:${crypto.randomUUID()}`,
-        text: `Could not trust the folder: ${message(error)}`,
+        text: `Could not trust the folder: ${plain(message(error))}`,
         tone: "error",
       })
       return undefined
@@ -952,7 +954,7 @@ export class Controller {
   handle(event: OrbitEvent) {
     switch (event.type) {
       case "session.renamed":
-        if (event.data.sessionID === this.session) this.emit({ type: "title", title: event.data.title })
+        if (event.data.sessionID === this.session) this.emit({ type: "title", title: plain(event.data.title) })
         return
       // The mode changed, here, in another client, or by entering or leaving plan: the server says what it is now.
       case "session.permission.mode.selected":
@@ -967,14 +969,15 @@ export class Controller {
         const kind = event.type === "session.text.delta" ? "text" : "reasoning"
         const id = `${kind}:${event.data.assistantMessageID}:${event.data.ordinal}`
         const current = this.items.get(id)
-        this.update({ type: kind, id, text: (current && "text" in current ? current.text : "") + event.data.delta })
+        const text = (current && "text" in current ? current.text : "") + body(event.data.delta)
+        this.update({ type: kind, id, text })
         return
       }
       case "session.text.ended":
         this.update({
           type: "text",
           id: `text:${event.data.assistantMessageID}:${event.data.ordinal}`,
-          text: event.data.text,
+          text: body(event.data.text),
         })
         return
       case "session.reasoning.ended": {
@@ -982,7 +985,7 @@ export class Controller {
         this.update({
           type: "reasoning",
           id: `reasoning:${event.data.assistantMessageID}:${event.data.ordinal}`,
-          text: event.data.text,
+          text: body(event.data.text),
           seconds: started === undefined ? undefined : Math.round((event.created - started) / 1000),
         })
         return
@@ -1007,7 +1010,7 @@ export class Controller {
         const current = this.tool(event.data.id)
         const plan = legacyToolName(current.name).startsWith("task_") ? todos(event.data.metadata?.todos) : undefined
         if (plan) this.emit({ type: "plan", todos: plan })
-        const output = event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+        const output = body(event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"))
         const exit = event.data.metadata?.exit
         this.update({
           ...current,
@@ -1021,7 +1024,7 @@ export class Controller {
       }
       case "session.tool.failed": {
         const current = this.tool(event.data.id)
-        this.update({ ...current, status: "error", error: event.data.error.message })
+        this.update({ ...current, status: "error", error: plain(event.data.error.message) })
         return
       }
       case "permission.asked":
@@ -1046,7 +1049,7 @@ export class Controller {
         return
       }
       case "session.step.failed":
-        this.held = { id: `error:${event.id}`, text: event.data.error.message }
+        this.held = { id: `error:${event.id}`, text: plain(event.data.error.message) }
         return
       case "session.step.started":
         this.held = undefined
@@ -1060,7 +1063,7 @@ export class Controller {
         if (event.data.sessionID === this.session) {
           // What ended the run replaces the failure of a step that was held back.
           this.held = undefined
-          this.update({ type: "note", id: `error:${event.id}`, text: event.data.error.message, tone: "error" })
+          this.update({ type: "note", id: `error:${event.id}`, text: plain(event.data.error.message), tone: "error" })
           this.emit({ type: "busy", busy: false })
         }
         return
