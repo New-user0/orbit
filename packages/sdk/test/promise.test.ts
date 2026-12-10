@@ -67,7 +67,7 @@ test("closing cancels active Promise event streams", async () => {
 // clients-ux-3-p2 C10 (§5.0 row 31): the generated client carries `session.create`'s `directories` and
 // `PUT /api/session/:sessionID/directories`, so an SDK host sets a session's own working directories as HTTP does, and
 // gets the server's typed refusal for an entry that is not a folder. Mutation: leave the route out of the generated
-// client (`orbit.sessions.directories` is missing).
+// client (`orbit.sessions.directories` is missing, so the type check and the run both fail).
 test("session directories round-trip through the client", async () => {
   await using directory = await tmpdir("orbit-promise-directories-")
   const config = join(directory.path, "config")
@@ -79,22 +79,15 @@ test("session directories round-trip through the client", async () => {
     config: { directory: config, project: false, content: "{}" },
     trust: { implicit: true },
   })
-  // Typed as the generated client will be once the route is generated; before that the call fails at run time.
-  const sessions = orbit.sessions as typeof orbit.sessions & {
-    readonly directories: {
-      readonly set: (input: { sessionID: string; directories: ReadonlyArray<string> }) => Promise<unknown>
-    }
-  }
-  const fields = { location: { directory: project }, directories: [shared] }
-  const created = await sessions.create(fields)
-  expect((await sessions.get({ sessionID: created.id })).directories).toEqual([shared])
+  const created = await orbit.sessions.create({ location: { directory: project }, directories: [shared] })
+  expect((await orbit.sessions.get({ sessionID: created.id })).directories).toEqual([shared])
 
-  await sessions.directories.set({ sessionID: created.id, directories: [docs] })
-  expect((await sessions.get({ sessionID: created.id })).directories).toEqual([docs])
+  await orbit.sessions.directories.set({ sessionID: created.id, directories: [docs] })
+  expect((await orbit.sessions.get({ sessionID: created.id })).directories).toEqual([docs])
 
-  const refused = await sessions.directories
+  const refused = await orbit.sessions.directories
     .set({ sessionID: created.id, directories: [join(directory.path, "missing")] })
     .catch((error: unknown) => error)
   expect(refused).toMatchObject({ _tag: "InvalidRequestError", field: "directories" })
-  expect((await sessions.get({ sessionID: created.id })).directories).toEqual([docs])
+  expect((await orbit.sessions.get({ sessionID: created.id })).directories).toEqual([docs])
 })
