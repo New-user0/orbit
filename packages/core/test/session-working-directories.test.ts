@@ -522,4 +522,23 @@ describe("permissions-6-p2: a root session's own working directories", () => {
       expect(settled).toEqual([expect.objectContaining({ requestID: question, reply: "once" })])
     }),
   )
+
+  // clients-ux-3-p2 (§2.6) and the durable-event rule (AGENTS.md, V2 Session Core): `Session.create` records the
+  // directories event only when it is given directories, with the list it checked, so a session made without them carries
+  // no event that says nothing. Mutation: publish the event for every create (the plain session records an empty list).
+  it.live("a create records a directories event only when it is given directories", () =>
+    Effect.gen(function* () {
+      const f = yield* family()
+      expect(yield* f.events(f.sessionID, DIRECTORIES_EVENT)).toEqual([])
+
+      const listed = yield* f.sessions().create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(f.repo) }),
+        title: "clients-ux-3-p2",
+        directories: [f.working],
+      })
+      expect(yield* f.events(listed.id, DIRECTORIES_EVENT)).toEqual([
+        expect.objectContaining({ sessionID: listed.id, directories: [f.working] }),
+      ])
+    }),
+  )
 })
