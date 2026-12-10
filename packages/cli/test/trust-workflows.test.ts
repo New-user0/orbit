@@ -97,8 +97,20 @@ test("a YAML workflow that sets permissions to auto is not run in an untrusted f
   expect(runs).toBe(before)
 
   // --trust is the explicit grant for one run: each file runs.
-  for (const [name] of files)
+  for (const [name] of files.filter(([name]) => name !== "template.yaml"))
     succeeded(await orb(repository, ["flow", "run", "--trust", "--standalone", path.join(repository, name)]))
+  // The template runs too, but `plan` replies "ran fine" here, which is not a policy, so the run stops with one line
+  // naming the node and the value before `work` opens a session (class 7).
+  const templated = await orb(repository, [
+    "flow",
+    "run",
+    "--trust",
+    "--standalone",
+    path.join(repository, "template.yaml"),
+  ])
+  expect({ code: templated.code, planned: templated.stderr.includes("✓ plan") }).toEqual({ code: 1, planned: true })
+  expect(templated.stderr).toContain(`work: permissions must be "reject" or "auto", not "ran fine"`)
+  expect(templated.stderr).not.toContain("> work")
   expect(runs).toBeGreaterThan(before)
 
   // A workflow whose nodes reject, or set nothing, approves nothing, but it still stops in a folder that is not trusted,

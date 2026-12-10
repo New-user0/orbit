@@ -227,7 +227,9 @@ test("leaves a reject node as it was: no mode at create, and the unattended feed
 // A team member keeps on its later turns, which continue its session, what its first turn's create found: in bypass,
 // each of its asks gets the bypass feedback; kept out of bypass by policy, each gets the policy feedback. Mutations: give
 // a continued turn the member's own `auto` again, and the policy row's second reply fails; count a continued session as
-// kept out by policy, and the bypass row's second reply fails.
+// kept out by policy, and the bypass row's second reply fails. Each row runs with `auto` set on the member and, as
+// `--auto` sets it, as the run's default for a member that sets nothing. Mutation: take a member's policy without the
+// run's default, and the default rows create no bypass session.
 const teamRows = [
   { name: "in bypass", creates: [{ mode: "bypass", allowBypass: true }], feedback: /nobody is here/ },
   {
@@ -241,33 +243,37 @@ const teamRows = [
   },
 ]
 for (const row of teamRows)
-  test(`a team member ${row.name} keeps its feedback on its later turns`, async () => {
-    const directory = await fs.mkdtemp(path.join(root, "run-"))
-    const t = server({ refusal: row.refusal })
-    await run({
-      client: t.client,
-      directory,
-      trusted: true,
-      file: path.join(directory, "workflow.ts"),
-      workflow: {
-        name: "permissions",
-        run: (ctx) =>
-          ctx.team("crew", {
-            goal: "go",
-            worktree: false,
-            maxRounds: 2,
-            onError: "continue",
-            members: { lead: { role: "lead", permissions: "auto" } },
-          }),
-      },
-    })
+  for (const where of ["the member", "the run's default"] as const)
+    test(`a team member ${row.name} keeps its feedback on its later turns when auto comes from ${where}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const t = server({ refusal: row.refusal })
+      await run({
+        client: t.client,
+        directory,
+        trusted: true,
+        file: path.join(directory, "workflow.ts"),
+        ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.team("crew", {
+              goal: "go",
+              worktree: false,
+              maxRounds: 2,
+              onError: "continue",
+              members: {
+                lead: where === "the member" ? { role: "lead", permissions: "auto" } : { role: "lead" },
+              },
+            }),
+        },
+      })
 
-    expect(t.creates).toEqual(row.creates)
-    expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
-      ["per_1", "reject", expect.stringMatching(row.feedback)],
-      ["per_2", "reject", expect.stringMatching(row.feedback)],
-    ])
-  })
+      expect(t.creates).toEqual(row.creates)
+      expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
+        ["per_1", "reject", expect.stringMatching(row.feedback)],
+        ["per_2", "reject", expect.stringMatching(row.feedback)],
+      ])
+    })
 
 // A resumed team run reuses a member's first turn from the run store and, in a trusted folder, continues the session it
 // names, which keeps the policy that turn's create found: kept out of bypass by policy, the continued turn's ask gets the
@@ -599,6 +605,33 @@ for (const item of stopped)
     })
     expect(t.creates).toEqual([])
   }, 30_000)
+
+// A replay answers every node from the recording and opens no session, so it neither opens the event stream nor waits
+// for it to go live, even when it is given a client. Mutation: open the stream on a replay as well, and the stream here,
+// which ends before it is live, fails the replay.
+test("a replay opens no event stream", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const workflow: Workflow = {
+    name: "permissions",
+    run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }),
+  }
+  const first = await run({ ...options, client: server().client, workflow })
+  const opened: string[] = []
+
+  const result = await run({
+    ...options,
+    client: server({
+      stream: async function* () {
+        opened.push("stream")
+      },
+    }).client,
+    workflow,
+    replay: first.id,
+  })
+
+  expect({ status: result.status, opened }).toEqual({ status: "succeeded", opened: [] })
+})
 
 // Every node that `workflowApprovals` lists for a YAML file is one whose session the runner asks to create in bypass, so
 // each of them gets the policy feedback when policy turns bypass off. A node the list misses would run in bypass without
