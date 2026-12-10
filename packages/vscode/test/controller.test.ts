@@ -1278,7 +1278,7 @@ test("a replaced attempt is removed live and on open", async () => {
 // P4-T3, row 29 (FU-M3-086), forced: the run is held at the model, so it is busy, when the event stream drops. A drop says
 // the connection was lost, never that the run finished: no busy false and no "Orbit finished" notice. On reconnect the
 // chat reads the session's real state (`session.active`), still busy, and the one notice comes when the run really ends.
-// Mutation: emit busy false on the drop, and the drop gives a notice.
+// Mutations: emit busy false on the drop, and the drop gives a notice; read nothing on reconnect, and no read answers.
 test("a dropped stream never says finished", async () => {
   const chat = await recoveryChat()
   const held = hold("STREAM-DROP")
@@ -1291,22 +1291,33 @@ test("a dropped stream never says finished", async () => {
   // The controller connects again after a pause, and then reads whether the session is still running.
   if ((await until(() => (chat.connected() >= 2 ? true : undefined))) !== true)
     throw new Error("The chat did not connect again")
-  await until(
-    () => chat.requests.slice(asked).some((request) => request.path === "/api/session/active") || undefined,
-    5_000,
-  )
+  expect(
+    await until(
+      () => chat.requests.slice(asked).some((request) => request.path === "/api/session/active") || undefined,
+    ),
+  ).toBe(true)
+  // The read answers that the run still goes on.
+  expect(
+    await until(() => chat.updates.slice(cut).find((update) => update.type === "busy" && update.read === true)),
+  ).toEqual({ type: "busy", busy: true, read: true })
 
   const during = chat.updates.slice(cut)
   // No busy false, so nothing that reads as the end of the run, while it is still held at the model.
   expect(during.filter((update) => update.type === "busy" && !update.busy)).toEqual([])
-  expect(during.map(kind)).toContainEqual({ type: "connection", state: "lost" })
+  expect(during.map(kind).filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
   expect(chat.busy().at(-1)).toBe(true)
+  // The notices the extension's chat would show for these updates: it gives the tracker each busy update's `read`.
   const tracker = createNoticeTracker()
-  const notices = (busy: ReadonlyArray<boolean>) => busy.map((next) => tracker.busy(next)).filter((done) => done)
-  expect(notices(chat.busy())).toEqual([])
+  const notices = (updates: ReadonlyArray<Update>) =>
+    updates.flatMap((update) => (update.type === "busy" ? [tracker.busy(update.busy, update.read)] : [])).filter(Boolean)
+  expect(notices(chat.updates)).toEqual([])
 
   // The run ends after the reconnect: one busy false, and one notice.
   const mark = chat.busy().length
+  const marked = chat.updates.length
   held.release.resolve()
   await chat.settled(0)
   expect(
@@ -1315,7 +1326,7 @@ test("a dropped stream never says finished", async () => {
       .slice(mark)
       .filter((busy) => !busy),
   ).toEqual([false])
-  expect(notices(chat.busy().slice(mark))).toEqual(["done"])
+  expect(notices(chat.updates.slice(marked))).toEqual(["done"])
   expect(chat.texts()).toEqual(["Wrote hello.txt."])
   chat.controller.dispose()
 }, 60_000)
