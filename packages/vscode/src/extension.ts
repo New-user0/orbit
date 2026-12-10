@@ -669,6 +669,8 @@ class Chat implements vscode.WebviewViewProvider {
       // Nothing is drawn here: the button changes when the controller reports what the server answered (class 8).
       case "mode":
         return (await this.controller)?.setMode(message.mode)
+      case "modeRetry":
+        return (await this.controller)?.retryMode()
       case "trust":
         return this.review()
     }

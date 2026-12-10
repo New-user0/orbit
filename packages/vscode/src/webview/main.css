@@ -648,9 +648,11 @@ button.chip {
   background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
-/* A permission mode that runs or refuses without asking: bypass and don't-ask. */
+/* A permission mode that runs or refuses without asking: bypass and don't-ask. And a mode that could not be read. */
 .pick.danger,
-.pick.danger:hover {
+.pick.danger:hover,
+.pick.failed,
+.pick.failed:hover {
   color: var(--err);
 }
 

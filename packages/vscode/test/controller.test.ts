@@ -596,7 +596,7 @@ async function modeChat(
   }
 }
 
-const modeOf = (view: ModeView | undefined) => (view === undefined || view === "unknown" ? view : view.mode)
+const modeOf = (view: ModeView | undefined) => (typeof view === "object" ? view.mode : view)
 const exists = (file: string) => Bun.file(file).exists()
 const posted = (requests: ReadonlyArray<Logged>, ending: string) =>
   requests.filter((request) => request.method === "POST" && request.path.endsWith(ending))
@@ -652,22 +652,37 @@ test.each([
   90_000,
 )
 
-// T10, row 14: a mode picked before the chat has a session goes with the create, and no separate `set` is made.
-test("a mode chosen before the first session is sent on create", async () => {
-  const chat = await modeChat()
-  await chat.controller.setMode("accept-edits")
-  const first = chat.mark()
-  await chat.controller.send("Say hello for T10")
-  await chat.settled(first)
+// T10, row 14: a mode picked before the chat has a session goes with the create, and no separate `set` is made. A create
+// that asks for Plan names the plan agent too, which a server older than the permission modes needs (class 7); on this
+// current server it starts in plan as before, and Ask first leaves it for build. Mutation: name build whatever the mode,
+// and the plan row's create names build.
+test.each([
+  ["accept-edits", "build"],
+  ["plan", "plan"],
+] as const)(
+  "a mode chosen before the first session is sent on create (%s)",
+  async (mode, agent) => {
+    const chat = await modeChat()
+    await chat.controller.setMode(mode)
+    const first = chat.mark()
+    await chat.controller.send("Say hello for T10")
+    await chat.settled(first)
 
-  const created = posted(chat.requests, "/api/session")
-  expect(created).toHaveLength(1)
-  expect(JSON.parse(created[0]?.body ?? "{}")).toMatchObject({ permission_mode: "accept-edits" })
-  expect(posted(chat.requests, "/permission-mode")).toEqual([])
-  expect((await chat.state()).mode).toBe("accept-edits")
-  expect(modeOf(await until(() => chat.last()))).toBe("accept-edits")
-  chat.controller.dispose()
-}, 60_000)
+    const created = posted(chat.requests, "/api/session")
+    expect(created).toHaveLength(1)
+    expect(JSON.parse(created[0]?.body ?? "{}")).toMatchObject({ permission_mode: mode, agent })
+    expect(posted(chat.requests, "/permission-mode")).toEqual([])
+    expect((await chat.state()).mode).toBe(mode)
+    expect(modeOf(await until(() => chat.last()))).toBe(mode)
+    const sessionID = await chat.session()
+    expect((await chat.client.session.get({ sessionID })).agent).toBe(agent)
+    await chat.controller.setMode("default")
+    expect((await chat.client.session.get({ sessionID })).agent).toBe("build")
+    expect(modeOf(chat.last())).toBe("default")
+    chat.controller.dispose()
+  },
+  60_000,
+)
 
 // T1, row 3: Plan is a mode like the others. Choosing it puts the root in plan on the server, as the plan agent, and Ask
 // first leaves it for build. A change made elsewhere (here, straight through the API) reaches the view through
@@ -884,7 +899,7 @@ test.each([
     await chat.settled(first)
 
     const view = await until(() => chat.last())
-    if (view === undefined || view === "unknown") throw new Error("Expected the chat's view of the mode")
+    if (typeof view !== "object") throw new Error("Expected the chat's view of the mode")
     expect(view.mode).toBe("default")
     expect(view.allowBypass).toBe(allow)
     expect(view.available.includes("bypass")).toBe(allow)

@@ -2864,15 +2864,22 @@ session. Choosing one asks the server, and the button changes only when the serv
 leaves the button where it was and adds one note to the chat with the server's reason. A mode chosen before the chat has
 a session goes with the request that creates it; if the server refuses it there, that message is not sent, the note
 says why and repeats the message so you can send it again, and the menu goes back to Ask first. A mode chosen while that
-request is on its way is set once the session exists. If your config's `permission_mode` could not be used, so the new
-session started in Ask first, the chat says why once. The button follows a change of mode made anywhere, such as in the
-terminal UI or by entering plan. Skip all prompts and Don't ask are drawn in the error colour while they are on. Against
-an Orbit service too old to report modes, the button is disabled and says so; there, a mode other than Ask first chosen
-before the first message cannot take effect, so that message is not sent and the note repeats it, and sending it again
-runs it in the service's own mode. A session opened from history shows no mode until the server names its mode. A
-mode change the server does not answer in time is one note saying so, and the button shows the mode the server reports
+request is on its way is set once the session exists. If the new session does not run in the mode you chose, and that
+mode is not Ask first, the message is not sent: one note says why and repeats the message, with the mode that sending it
+again runs it in when the server named one. If your config's `permission_mode` could not be used, so the new session started in Ask first, the chat says
+why once. The button follows a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all
+prompts and Don't ask are drawn in the error colour while they are on. A session opened from history shows "Reading
+mode…" until the server names its mode. If that read, a later read or the session's history fails, the button says the
+mode was not read, and clicking it reads the mode again, and loads the history again when that is what failed. A mode
+change the server does not answer in time is one note saying so, and the button shows the mode the server reports
 afterwards. A permission card asked in a mode other than Ask first names that mode on a muted line ("Asked in Plan").
 Plan is a mode now: choosing it switches the session to the plan agent, and leaving it switches back to build.
+
+Against an Orbit service older than the permission modes, the menu offers Ask first and Plan, as the Build/Plan button
+did: Plan switches the session to the plan agent and Ask first to build, whether you choose it before the first message
+or later. Any other mode is one note saying the service does not support permission modes, and nothing changes; a first
+message that waited on such a mode is not sent, and sending it again runs it in Ask first. Against a service older than
+workspace trust the button is disabled and says that the server cannot change permission modes.
 
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
 the chat starts, and is sent when you choose it. Sessions the chat starts while it is off are not offered that mode; a

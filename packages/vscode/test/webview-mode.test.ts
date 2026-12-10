@@ -183,18 +183,57 @@ test.each<[string, Shown, ReadonlyArray<Shown>]>([
   expect(button().textContent.startsWith(labels[mode][0])).toBe(true)
 })
 
-// T4's webview half, row 6: a server that cannot say the mode leaves the button disabled, with the reason as its tooltip.
-test("a server that cannot change modes disables the button", () => {
+// Matrix rows 8.14-8.16 (class 8), and T4's webview half: without a state the button claims no mode. While the mode is
+// read it is disabled and neutral; on a server older than workspace trust it is disabled with the reason as its tooltip;
+// when the read failed it is an error, and a click asks the extension to read the mode again. None opens the menu or
+// keeps the warning style of the mode drawn before. Mutations: open the menu in every state, and the failed row opens it
+// and posts nothing; leave the button enabled while reading, and the first row fails.
+test.each([
+  ["reading", "Reading mode…", "Reading this session's permission mode", true, false, undefined],
+  [
+    "failed",
+    "Mode not read ↻",
+    "Could not read this session's permission mode. Click to read it again.",
+    false,
+    true,
+    { type: "modeRetry" },
+  ],
+  ["unsupported", "Mode", "This server cannot change permission modes", true, false, undefined],
+] as const)("without a state the button claims no mode: %s", (kind, text, title, disabled, failed, retry) => {
   deliver({ type: "mode", view: view("bypass", ring) })
   const shown = button()
   expect(has(shown, "danger")).toBe(true)
-  deliver({ type: "mode", view: "unknown" })
-  expect(shown.disabled).toBe(true)
+  deliver({ type: "mode", view: kind })
+  expect(shown.textContent).toBe(text)
+  expect(shown.title).toBe(title)
+  expect(shown.disabled).toBe(disabled)
   // A mode the server no longer confirms is not drawn as on.
   expect(has(shown, "danger")).toBe(false)
-  expect(shown.title).toBe("This server cannot change permission modes")
+  expect(has(shown, "failed")).toBe(failed)
+  posted.length = 0
+  click(shown)
+  expect(posted).toEqual(retry ? [retry] : [])
+  const menu = all(body).find((node) => node.children.some((child) => has(child, "mode-option")))
+  expect(menu?.hidden).toBe(true)
   deliver({ type: "mode", view: view("default", ring) })
   expect(shown.disabled).toBe(false)
+})
+
+// Matrix row 7.16 (class 7): a server older than the permission modes offers Ask first and Plan, which its agents stand
+// in for, and the tooltip says why there are no others. Choosing one asks the extension as any choice does.
+test("an older server's menu offers Ask first and Plan only", () => {
+  deliver({ type: "mode", view: { mode: "plan", available: ["default", "plan"], allowBypass: false, older: true } })
+  const shown = button()
+  expect(shown.textContent.startsWith(labels.plan[0])).toBe(true)
+  expect(shown.title).toBe(
+    `${labels.plan[1]}. This Orbit service is older than the permission modes, so it offers Ask first and Plan only.`,
+  )
+  expect(shown.disabled).toBe(false)
+  click(shown)
+  expect(entries().map(label)).toEqual(["default", "plan"])
+  posted.length = 0
+  click(entries().find((node) => label(node) === "default")!)
+  expect(posted).toEqual([{ type: "mode", mode: "default" }])
 })
 
 // T8, row 13: a card asked in a mode other than default names it on one muted line; one asked in default, or by a

@@ -14,7 +14,17 @@ import { plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
 import { trustCommand } from "@orbit/util/trust-advice"
 import path from "node:path"
-import type { FileChange, FormRequest, Item, ModeView, Model, Todo, TrustView, WorkflowAgent } from "./protocol.js"
+import {
+  modeNames,
+  type FileChange,
+  type FormRequest,
+  type Item,
+  type ModeView,
+  type Model,
+  type Todo,
+  type TrustView,
+  type WorkflowAgent,
+} from "./protocol.js"
 import type { Folders, Outcome } from "./review.js"
 import { asksTrust, readStatus, trusted, view, type TrustGrant } from "./trust.js"
 import { legacyToolName } from "./tool-name.js"
@@ -64,6 +74,8 @@ export class Controller {
   // Every read and change of the mode waits for the one before it, so a slow read never shows a mode older than the
   // answer of a change that came after it.
   private modeQueue: Promise<unknown> = Promise.resolve()
+  // The session that `open` could not load, whose button keeps the error until a retry opens it again.
+  private unloaded: string | undefined
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
   // A failed step waits here: a later step of the same run usually recovers from it, and then it is not shown.
@@ -132,24 +144,24 @@ export class Controller {
       this.showPending()
       return undefined
     }
-    // On a server that has not said it is new enough nothing goes out, as for every call that names the session.
-    if (!(await this.usable())) return (await this.readMode())?.view
-    const allowBypass = mode === "bypass" && this.options.allowBypass()
-    const answer = await this.queueMode(() =>
-      this.client.session.permissionMode.set(
-        { sessionID, mode, ...(allowBypass && { allow_bypass: true }) },
-        { signal: AbortSignal.timeout(this.wait.grant) },
-      ),
-    )
-    if ("state" in answer) return this.showMode(sessionID, modeView(answer.state)).view
-    // Giving up on a late answer does not stop the server, which may still change the mode; the read after it says.
-    this.note(
-      late(answer.error)
-        ? "The Orbit service did not answer in time; the button shows the mode it reports."
-        : `The permission mode was not changed: ${plain(message(answer.error))}`,
-      "error",
-    )
-    return (await this.readMode())?.view
+    const changed = await this.change(sessionID, mode)
+    if (changed.why !== undefined) this.note(unchanged(changed.why), "error")
+    return changed.view
+  }
+
+  /**
+   * Reads the session's mode again, from the button's error state. A session whose history did not load is opened again,
+   * which reads both.
+   */
+  async retryMode() {
+    const sessionID = this.session
+    if (!sessionID) return
+    if (this.unloaded === sessionID)
+      return this.open(sessionID).catch((error: unknown) =>
+        this.emit({ type: "log", text: `could not open the session: ${message(error)}` }),
+      )
+    this.showMode(sessionID, "reading")
+    await this.readMode(sessionID)
   }
 
   /**
@@ -174,15 +186,22 @@ export class Controller {
     this.clear()
     this.session = sessionID
     this.owned.set(sessionID, Promise.resolve(true))
-    // The button shows no mode until the server names the opened session's, which is read alongside the history: the
-    // chat's own menu before a session is not this session's, and a history that fails to load must not leave it drawn
-    // (class 8).
-    this.emit({ type: "mode", view: "unknown" })
-    const reading = this.readMode()
-    const [session, messages] = await Promise.all([
-      this.client.session.get({ sessionID }),
-      this.history(sessionID),
-    ]).finally(() => reading)
+    // The button makes no claim until the server names the opened session's mode, which is read beside the history: the
+    // chat's own menu before a session is not this session's (class 8).
+    this.emit({ type: "mode", view: "reading" })
+    const reading = this.readMode(sessionID)
+    const loaded = await Promise.all([this.client.session.get({ sessionID }), this.history(sessionID)]).then(
+      (found) => ({ found }),
+      (error: unknown) => ({ error }),
+    )
+    await reading
+    // A session whose history did not load is not open: the button shows the error, and its retry opens it again.
+    if ("error" in loaded) {
+      this.unloaded = sessionID
+      this.showMode(sessionID, "failed")
+      throw loaded.error
+    }
+    const [session, messages] = loaded.found
     if (session.title) this.emit({ type: "title", title: session.title })
     for (const message of messages) {
       // A slash command's prompt is shown as the command that was run, `/name arguments`, as the terminal UI shows it;
@@ -479,6 +498,7 @@ export class Controller {
     this.held = undefined
     this.session = undefined
     this.chosen = undefined
+    this.unloaded = undefined
     this.items.clear()
     this.owned.clear()
     this.started.clear()
@@ -605,7 +625,7 @@ export class Controller {
     clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       void this.read()
-      void this.readMode()
+      if (this.session) void this.readMode(this.session)
     }, 150)
   }
 
@@ -618,8 +638,9 @@ export class Controller {
     const session = await this.client.session
       .create({
         location: { directory: this.directory },
-        // Plan starts the session as the plan agent, whatever agent the create names.
-        agent: "build",
+        // A current server starts Plan as the plan agent whatever agent the create names. A server older than the
+        // permission modes ignores `permission_mode`, and its plan agent is its Plan, as the Build/Plan toggle was (class 7).
+        agent: asked === "plan" ? "plan" : "build",
         ...(asked && { permission_mode: asked }),
         ...(this.options.allowBypass() && { allow_bypass: true }),
         ...(this.model ? { model: { providerID: this.model.providerID, id: this.model.id } } : {}),
@@ -637,62 +658,132 @@ export class Controller {
     if (!session) return undefined
     this.session = session.id
     this.owned.set(session.id, Promise.resolve(true))
-    // A mode chosen while the create was on its way is set now. Its set queues right behind the first read without
-    // waiting for it, so a choice made once the session exists queues behind it and is the one that stays.
+    // A mode chosen while the create was on its way is changed now. Its change queues right behind the first read
+    // without waiting for it, so a choice made once the session exists queues behind it and is the one that stays.
     const chosen = this.pending()
-    const reading = this.readMode()
-    const setting = chosen !== undefined && chosen !== asked ? this.setMode(chosen) : undefined
+    const reading = this.readMode(session.id)
+    const changing = chosen !== undefined && chosen !== asked ? this.change(session.id, chosen) : undefined
     const read = await reading
-    const shown = setting ? await setting : read?.view
-    if (read?.notice !== undefined) this.note(plain(read.notice), "muted")
-    // A server older than the mode routes ignores the mode the create asked for and runs the session in Ask first, and a
-    // mode the server does not confirm may not be the one chosen: the prompt waits for the person rather than run in it.
+    const changed = await changing
+    const view = changed?.view ?? read.view
+    if (read.notice !== undefined) this.note(plain(read.notice), "muted")
+    // The prompt runs only in the mode the person chose, as the server confirms it, or in Ask first. Otherwise it waits
+    // for the person, with one note that says why and what sending it again runs it in (classes 7 and 8).
     const wanted = chosen ?? asked
-    if (shown === "unknown" && wanted !== undefined && wanted !== "default") {
-      this.note(
-        `The message was not sent: the Orbit service did not confirm the permission mode you chose, and a service too old to report modes runs the session in Ask first. Send it again to run it all the same: ${JSON.stringify(text)}`,
-        "error",
-      )
-      return undefined
+    if (wanted === undefined || wanted === "default" || (typeof view === "object" && view.mode === wanted)) {
+      if (changed?.why !== undefined) this.note(unchanged(changed.why), "error")
+      return session.id
     }
-    return session.id
+    const why = changed?.why ?? (typeof view === "object" && view.older ? "older" : undefined)
+    const where = typeof view === "object" ? `in ${modeNames[view.mode].label}` : "all the same"
+    this.note(
+      `The message was not sent: ${why === undefined ? "The Orbit service did not confirm the permission mode you chose." : unsent(why)} Send it again to run it ${where}: ${JSON.stringify(text)}`,
+      "error",
+    )
+    return undefined
   }
 
-  // Reads the mode of the chat's session, shows it, and returns it with the state's notice: why the configured starting
-  // mode could not be used. A server older than the mode routes, a read that fails and an answer that is no mode state
-  // each show `unknown`, with one line in the log (class 7).
-  private async readMode(): Promise<{ readonly view: ModeView; readonly notice?: string } | undefined> {
-    const sessionID = this.session
-    if (!sessionID) return undefined
-    if (!(await this.usable())) return this.showMode(sessionID, "unknown")
+  // Changes the mode of a session and shows the view that stands afterwards. It returns why the mode was not changed
+  // instead of saying it, so that the create can fold it into its own note. A server older than the permission modes
+  // answers the change with 404: Ask first and Plan switch its agent, as the Build/Plan toggle did, and any other mode
+  // sends nothing (class 7).
+  private async change(
+    sessionID: string,
+    mode: PermissionMode,
+  ): Promise<{ readonly view: ModeView; readonly why?: Why }> {
+    // On a server that has not said it is new enough nothing goes out, as for every call that names the session.
+    if (!(await this.usable())) return { view: (await this.readMode(sessionID)).view }
+    const allowBypass = mode === "bypass" && this.options.allowBypass()
+    const answer = await this.queueMode(() =>
+      this.client.session.permissionMode
+        .set({ sessionID, mode, ...(allowBypass && { allow_bypass: true }) }, this.limit("grant"))
+        .then(
+          (state): Changed => ({ state }),
+          async (error: unknown): Promise<Changed> => {
+            if (!modeless(error)) throw error
+            if (mode !== "default" && mode !== "plan") return { why: "older" }
+            await this.client.session.switchAgent(
+              { sessionID, agent: mode === "plan" ? "plan" : "build" },
+              this.limit("grant"),
+            )
+            return { switched: true }
+          },
+        ),
+    )
+    const view = "ok" in answer && "state" in answer.ok ? modeView(answer.ok.state) : undefined
+    if (view) return { view: this.showMode(sessionID, view) }
+    // Giving up on a late answer does not stop the server, which may still change the mode; the read after it says.
+    const why: Why | undefined =
+      "error" in answer
+        ? late(answer.error)
+          ? "late"
+          : { refused: message(answer.error) }
+        : "why" in answer.ok
+          ? answer.ok.why
+          : undefined
+    return { view: (await this.readMode(sessionID)).view, ...(why !== undefined && { why }) }
+  }
+
+  // Reads the mode of a session, shows it, and returns it with the state's notice: why the configured starting mode could
+  // not be used. A server older than the permission modes answers 404, and the session's agent stands in for its mode.
+  // A read that fails, answers late or answers with no mode state is `failed`, with one line in the log, and a server
+  // older than workspace trust is asked nothing and is `unsupported` (class 7). Every request is bounded, so the queue of
+  // mode requests always moves on.
+  private async readMode(sessionID: string): Promise<{ readonly view: ModeView; readonly notice?: string }> {
+    if (!(await this.usable())) return { view: this.showMode(sessionID, this.unchecked ? "unsupported" : "failed") }
     const read = await this.queueMode(() =>
-      this.client.session.permissionMode.get({ sessionID }, { signal: AbortSignal.timeout(this.wait.read) }),
+      this.client.session.permissionMode.get({ sessionID }, this.limit("read")).then(
+        (state) => ({ state }),
+        (error: unknown) => {
+          if (!modeless(error)) throw error
+          return this.client.session
+            .get({ sessionID }, this.limit("read"))
+            .then((session) => ({ agent: session.agent }))
+        },
+      ),
     )
     if ("error" in read) {
       this.emit({ type: "log", text: `could not read the permission mode: ${message(read.error)}` })
-      return this.showMode(sessionID, "unknown")
+      return { view: this.showMode(sessionID, "failed") }
     }
-    const view = modeView(read.state)
-    if (view === "unknown")
+    if ("agent" in read.ok)
+      return {
+        view: this.showMode(sessionID, {
+          mode: read.ok.agent === "plan" ? "plan" : "default",
+          available: ["default", "plan"],
+          allowBypass: false,
+          older: true,
+        }),
+      }
+    const view = modeView(read.ok.state)
+    if (!view) {
       this.emit({ type: "log", text: "could not read the permission mode: the answer is not a permission mode state" })
-    return { ...this.showMode(sessionID, view), notice: noticeOf(read.state) }
+      return { view: this.showMode(sessionID, "failed") }
+    }
+    return { view: this.showMode(sessionID, view), notice: noticeOf(read.ok.state) }
   }
 
-  // Runs a mode request after the one before it, and answers with its state or its error, so the queue never rejects.
+  private limit(wait: keyof typeof limits) {
+    return { signal: AbortSignal.timeout(this.wait[wait]) }
+  }
+
+  // Runs a mode request after the one before it, and answers with its result or its error, so the queue never rejects.
   private queueMode<T>(request: () => Promise<T>) {
     const next = this.modeQueue.then(request).then(
-      (state) => ({ state }),
+      (ok) => ({ ok }),
       (error: unknown) => ({ error }),
     )
     this.modeQueue = next
     return next
   }
 
-  // An answer about a session the chat has left since says nothing about the chat. Returns the view, for the caller that
-  // asked about that session.
-  private showMode(sessionID: string, view: ModeView) {
-    if (this.session === sessionID) this.emit({ type: "mode", view })
-    return { view }
+  // An answer about a session the chat has left since says nothing about the chat. A session whose history did not load
+  // keeps the error, whose retry opens it again. Returns the view, for the caller that asked about that session.
+  private showMode(sessionID: string, view: ModeView): ModeView {
+    if (this.session !== sessionID) return view
+    const shown = this.unloaded === sessionID ? "failed" : view
+    this.emit({ type: "mode", view: shown })
+    return shown
   }
 
   // Before the chat has a session: the mode its create will ask for, among the modes the chat can ask for. Bypass is one
@@ -778,7 +869,8 @@ export class Controller {
       // The mode changed, here, in another client, or by entering or leaving plan: the server says what it is now.
       case "session.permission.mode.selected":
       case "session.agent.selected":
-        return void this.readMode()
+        if (this.session) void this.readMode(this.session)
+        return
       case "session.reasoning.started":
         this.started.set(`${event.data.assistantMessageID}:${event.data.ordinal}`, event.created)
         return
@@ -1029,14 +1121,35 @@ function late(error: unknown) {
   return typeof cause === "object" && cause !== null && "name" in cause && cause.name === "TimeoutError"
 }
 
-// The server's state of a session's mode, checked where it enters. Anything that is not one is `unknown`, never a mode that
+// Why a change of mode did not take: a server older than the permission modes, no answer in time, or the server's refusal.
+type Why = "older" | "late" | { readonly refused: string }
+
+// What a change of mode came to: the server's state, a mode a server older than the permission modes cannot run, or the
+// agent that stands in for the mode on such a server, switched.
+type Changed = { readonly state: unknown } | { readonly why: "older" } | { readonly switched: true }
+
+// The note for a change of mode that did not take.
+function unchanged(why: Why) {
+  if (why === "older") return "This Orbit service does not support permission modes, so the mode was not changed."
+  if (why === "late") return "The Orbit service did not answer in time; the button shows the mode it reports."
+  return `The permission mode was not changed: ${plain(why.refused)}`
+}
+
+// The same, as the reason a first message was not sent.
+function unsent(why: Why) {
+  if (why === "older") return "This Orbit service does not support permission modes."
+  if (why === "late") return "The Orbit service did not answer the change of mode in time."
+  return `The permission mode was not changed: ${plain(why.refused).replace(/\.?$/, ".")}`
+}
+
+// The server's state of a session's mode, checked where it enters. Anything that is not one is no state, never a mode that
 // reads as default (class 7); a mode the chat does not know is left out of the menu.
-function modeView(state: unknown): ModeView {
-  if (typeof state !== "object" || state === null) return "unknown"
+function modeView(state: unknown): Exclude<ModeView, string> | undefined {
+  if (typeof state !== "object" || state === null) return undefined
   const value = state as Record<string, unknown>
   const available = value.available
   const mode = modes.find((known) => known === value.mode)
-  if (!mode || typeof value.allow_bypass !== "boolean" || !Array.isArray(available)) return "unknown"
+  if (!mode || typeof value.allow_bypass !== "boolean" || !Array.isArray(available)) return undefined
   return { mode, available: modes.filter((known) => available.includes(known)), allowBypass: value.allow_bypass }
 }
 
@@ -1044,6 +1157,17 @@ function modeView(state: unknown): ModeView {
 function noticeOf(state: unknown) {
   const notice = typeof state === "object" && state !== null ? (state as Record<string, unknown>).notice : undefined
   return typeof notice === "string" ? notice : undefined
+}
+
+// A server older than the permission modes has no mode routes. It answers them 404 with no body, and as the routes declare
+// 404, the client reads that body as a typed error and finds no content type (as `orb run` and the terminal UI read it).
+// A session the server does not know is a 404 with a body, and is no such answer.
+function modeless(error: unknown) {
+  return (
+    error instanceof ClientError &&
+    error.reason === "UnsupportedContentType" &&
+    error.message === "UnsupportedContentType"
+  )
 }
 
 // A server older than workspace trust has no trust route, and answers 404.

@@ -46,6 +46,7 @@ type Chat = {
 const chat = () => providers.get("orbit.chat") as Chat
 const posted: ToView[] = []
 const chosen: unknown[] = []
+const retries = { count: 0 }
 const held = Promise.withResolvers<void>()
 
 const available = ["default", "accept-edits", "plan", "dont-ask"] as const
@@ -55,7 +56,7 @@ const drawn = () =>
   posted.flatMap((message) => {
     if (message.type !== "mode") return []
     const shown = message as { view?: ModeView; mode?: string }
-    if (shown.view === "unknown") return ["unknown"]
+    if (typeof shown.view === "string") return [shown.view]
     return [shown.view?.mode ?? shown.mode]
   })
 
@@ -77,6 +78,7 @@ beforeAll(async () => {
       chosen.push(mode)
       await held.promise
     },
+    retryMode: async () => void retries.count++,
     models: async () => [{ providerID: "test", id: "model", name: "Model" }],
   })
 })
@@ -110,4 +112,13 @@ test("the button shows only confirmed modes", async () => {
   // The server's answer is what the controller reports, and that is drawn.
   chat().apply({ type: "mode", view: view("accept-edits") })
   expect(drawn().at(-1)).toBe("accept-edits")
+})
+
+// Matrix row 8.17: the button's error state posts `modeRetry`, and the extension asks the controller to read the mode
+// again; it draws nothing itself. Mutation: drop the extension's `modeRetry` case, and no read is asked for.
+test("a retry from the button reads the mode again", async () => {
+  posted.length = 0
+  await chat().receive({ type: "modeRetry" })
+  expect(retries.count).toBe(1)
+  expect(drawn()).toEqual([])
 })

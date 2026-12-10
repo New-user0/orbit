@@ -1,16 +1,16 @@
-import type { PermissionMode } from "@orbit/client"
-import type {
-  Check,
-  FileChange,
-  FromView,
-  Item,
-  ModeView,
-  Model,
-  Todo,
-  ToView,
-  TrustView,
-  WorkflowAgent,
-  Workspace,
+import {
+  modeNames,
+  type Check,
+  type FileChange,
+  type FromView,
+  type Item,
+  type ModeView,
+  type Model,
+  type Todo,
+  type ToView,
+  type TrustView,
+  type WorkflowAgent,
+  type Workspace,
 } from "../protocol.js"
 import { answeredLabel, approvalCard } from "./approval.js"
 import { agentsOf, chips, describe, duration, phases, rearms, segments, tokens } from "./present.js"
@@ -21,16 +21,6 @@ declare function acquireVsCodeApi(): { postMessage(message: FromView): void }
 
 const vscode = acquireVsCodeApi()
 const SPIN = ["◜", "◝", "◞", "◟"]
-
-// How the menu, the button and a card name each permission mode.
-const modes: Record<PermissionMode, { readonly label: string; readonly tooltip: string }> = {
-  default: { label: "Ask first", tooltip: "Asks before edits and commands" },
-  "accept-edits": { label: "Accept edits", tooltip: "Edits files without asking; asks for commands" },
-  plan: { label: "Plan", tooltip: "Plans first; asks before edits and commands" },
-  bypass: { label: "Skip all prompts", tooltip: "Runs every tool without asking" },
-  auto: { label: "Auto", tooltip: "Lets the server decide each request without asking" },
-  "dont-ask": { label: "Don't ask", tooltip: "Refuses whatever would ask" },
-}
 
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
   const node = document.createElement(tag)
@@ -128,9 +118,12 @@ input.addEventListener("keydown", (event) => {
 sendButton.addEventListener("click", submit)
 stopButton.addEventListener("click", () => vscode.postMessage({ type: "stop" }))
 modeButton.addEventListener("click", () => {
+  // In its error state the button reads the mode again, and there is no menu to open.
+  if (state.mode === "failed") return vscode.postMessage({ type: "modeRetry" })
+  if (typeof state.mode !== "object") return
   modeMenu.hidden = !modeMenu.hidden
   menu.hidden = true
-  if (typeof state.mode === "object") paintModes(state.mode)
+  paintModes(state.mode)
 })
 modelButton.addEventListener("click", () => {
   menu.hidden = !menu.hidden
@@ -448,7 +441,8 @@ function permission(item: Extract<Item, { type: "permission" }>) {
   if (totals.additions) head.append(element("span", "add", `+${totals.additions}`))
   if (totals.deletions) head.append(element("span", "del", `−${totals.deletions}`))
   card.append(head)
-  if (item.mode && item.mode !== "default") card.append(element("div", "muted", `Asked in ${modes[item.mode].label}`))
+  if (item.mode && item.mode !== "default")
+    card.append(element("div", "muted", `Asked in ${modeNames[item.mode].label}`))
   // Above the diff and outside the resources, so a long list of either leaves them in view.
   shown.warnings.forEach((warning) => card.append(element("div", "perm-warning", warning)))
   if (shown.changes.length > 0) {
@@ -647,29 +641,45 @@ function paintMenu() {
 }
 
 // The button shows the mode the server confirmed. A mode that runs or refuses without asking is drawn as a warning, so a
-// person sees it is on. A server that cannot say leaves the button disabled.
+// person sees it is on. Without a mode the button says why and claims none: it is disabled while the mode is read and on a
+// server that cannot say, and in its error state a click reads the mode again.
 function paintModeButton() {
   const view = state.mode
   modeButton.hidden = view === undefined
-  modeButton.disabled = view === "unknown"
-  if (view === undefined || view === "unknown") {
-    modeButton.textContent = "Mode ▾"
-    modeButton.title = "This server cannot change permission modes"
-    modeButton.className = "pick"
+  modeButton.disabled = view === undefined || view === "reading" || view === "unsupported"
+  if (typeof view === "object") {
+    modeButton.textContent = `${modeNames[view.mode].label} ▾`
+    modeButton.title = view.older
+      ? `${modeNames[view.mode].tooltip}. This Orbit service is older than the permission modes, so it offers Ask first and Plan only.`
+      : modeNames[view.mode].tooltip
+    modeButton.className = view.mode === "bypass" || view.mode === "dont-ask" ? "pick danger" : "pick"
     return
   }
-  modeButton.textContent = `${modes[view.mode].label} ▾`
-  modeButton.title = modes[view.mode].tooltip
-  modeButton.className = view.mode === "bypass" || view.mode === "dont-ask" ? "pick danger" : "pick"
+  const shown = {
+    waiting: ["Mode ▾", "", "pick"],
+    reading: ["Reading mode…", "Reading this session's permission mode", "pick"],
+    failed: [
+      "Mode not read ↻",
+      "Could not read this session's permission mode. Click to read it again.",
+      "pick failed",
+    ],
+    unsupported: ["Mode", "This server cannot change permission modes", "pick"],
+  }[view ?? "waiting"]
+  modeButton.textContent = shown[0]
+  modeButton.title = shown[1]
+  modeButton.className = shown[2]
 }
 
 // The modes the server offers, in its order. A choice is only asked for: the button changes when the server answers.
-function paintModes(view: Exclude<ModeView, "unknown">) {
+function paintModes(view: Exclude<ModeView, string>) {
   modeMenu.replaceChildren(
     ...view.available.map((mode) => {
       const row = element("div", mode === view.mode ? "option mode-option checked" : "option mode-option")
-      row.title = modes[mode].tooltip
-      row.append(element("span", "check", mode === view.mode ? "✓" : ""), element("span", "grow", modes[mode].label))
+      row.title = modeNames[mode].tooltip
+      row.append(
+        element("span", "check", mode === view.mode ? "✓" : ""),
+        element("span", "grow", modeNames[mode].label),
+      )
       row.addEventListener("click", () => {
         modeMenu.hidden = true
         vscode.postMessage({ type: "mode", mode })

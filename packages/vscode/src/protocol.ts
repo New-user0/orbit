@@ -109,16 +109,33 @@ export interface Check {
 }
 
 /**
- * The permission mode the chat shows: the server's state for the session's root (before the chat has a session, the mode
- * its create will ask for), or `unknown` when the server cannot say. `available` is in the order the menu lists it.
+ * The permission mode the chat shows. A state is the server's for the session's root (before the chat has a session, the
+ * mode its create will ask for); `available` is in the order the menu lists it. `older` marks a server older than the
+ * permission modes, whose session's agent stands in for them: Plan is the plan agent and Ask first the build agent, as
+ * the Build/Plan toggle was, and nothing else is offered. The other views say why there is no state: `reading` while the
+ * session's mode is read, `failed` when it could not be read (the button reads it again), and `unsupported` for a server
+ * older than workspace trust, which the chat asks nothing that names a session.
  */
 export type ModeView =
   | {
       readonly mode: PermissionMode
       readonly available: ReadonlyArray<PermissionMode>
       readonly allowBypass: boolean
+      readonly older?: true
     }
-  | "unknown"
+  | "reading"
+  | "failed"
+  | "unsupported"
+
+/** How the menu, the button, a card and the chat's notes name each permission mode. */
+export const modeNames: Readonly<Record<PermissionMode, { readonly label: string; readonly tooltip: string }>> = {
+  default: { label: "Ask first", tooltip: "Asks before edits and commands" },
+  "accept-edits": { label: "Accept edits", tooltip: "Edits files without asking; asks for commands" },
+  plan: { label: "Plan", tooltip: "Plans first; asks before edits and commands" },
+  bypass: { label: "Skip all prompts", tooltip: "Runs every tool without asking" },
+  auto: { label: "Auto", tooltip: "Lets the server decide each request without asking" },
+  "dont-ask": { label: "Don't ask", tooltip: "Refuses whatever would ask" },
+}
 
 /**
  * What the chat shows about a folder that is not trusted yet and holds something back. Every string came from the
@@ -184,5 +201,7 @@ export type FromView =
   | { readonly type: "model"; readonly model: string }
   /** The mode the person chose; nothing changes until the server answers. */
   | { readonly type: "mode"; readonly mode: PermissionMode }
+  /** Reads the session's mode again, from the button's error state. */
+  | { readonly type: "modeRetry" }
   /** Asks whether to trust the folder; the extension host shows the question, so a click here never trusts by itself. */
   | { readonly type: "trust" }

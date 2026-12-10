@@ -1948,14 +1948,22 @@ every other extension):
   chat starts while it is off is not offered bypass; a session started while it was on keeps the server's offer, as the
   allowance is fixed per session. A create names bypass only while the setting is on, since a create that names it
   starts the session in it even without `allow_bypass`, so a bypass chosen before the setting was turned off never goes.
-  The button shows only a mode the server answered: a session opened from history shows none until its mode is read,
-  and a server that cannot say leaves it disabled. A mode other than Ask first chosen before the first message that the
-  server does not confirm costs that message, which is not sent. A refusal's sentence is written out with `plain`. Proof:
-  `test/manifest.test.ts` ("has application scope"), `test/extension-review.test.ts` ("only the person's own setting
-  offers bypass", "draws the menu before the first session again"), `test/controller.test.ts` ("bypass is offered only
-  with the setting", "a refused %s is a note"), `test/extension-mode.test.ts`, `test/recovery.test.ts` ("leaves the mode
-  view as the server says", "a bypass chosen before the first session", "opening a session shows no mode until the
-  server names it", "a mode chosen before the first session on a server without the mode routes").
+  The button shows only a mode the server answered (class 8). A session opened from history shows a reading state until
+  its mode is read. A read or a history load that fails shows an error, whose click reads the mode again. A server older
+  than the permission modes answers their routes with 404 and no body (class 7). There the session's agent stands in for
+  the mode: Ask first and Plan switch it, as the Build/Plan button did, and any other mode is a note that sends nothing.
+  A server older than workspace trust is asked nothing and leaves the button disabled. A first message whose session
+  does not run in the mode chosen for it, other than Ask first, is not sent. Every request about the mode is bounded,
+  the agent read and switch included. A refusal's sentence is written out with `plain`. Proof:
+  - `test/manifest.test.ts` ("has application scope");
+  - `test/extension-review.test.ts` ("only the person's own setting offers bypass", "draws the menu before the first
+    session again");
+  - `test/controller.test.ts` ("bypass is offered only with the setting", "a refused %s is a note", "a mode chosen
+    before the first session is sent on create");
+  - `test/extension-mode.test.ts`;
+  - `test/webview-mode.test.ts` ("without a state the button claims no mode", "an older server's menu");
+  - `test/recovery.test.ts` ("leaves the mode view as the server says", "a bypass chosen before the first session",
+    "opening a session: %s", "an older server and the mode: %s", "a mode %s the server holds ends at its time limit").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 
