@@ -625,6 +625,31 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
     }).toEqual({ first: 1_615, again: 1_305, fold: 200, literal: 341 })
   })
 
+  // Letting every pattern's states go when the kept units pass `HELD` is a step for each pattern let go. A check of `*`
+  // against an empty subject keeps one state, the first, so its one `hold` is where the cap is passed. Patterns of `*` are each checked so: first until the cap is passed, so that only they are kept, then until
+  // one more would pass it, and the next check lets them all go before it lists its own pattern. Its state is new, so it
+  // works as a check of the same pattern from nothing kept, but for the patterns it lets go. Mutation: count nothing when
+  // the cap lets the states go (`room.work += held.caches.length` in `hold`).
+  test("letting the kept states go at the cap is a step for each pattern let go", () => {
+    const check = () => {
+      const before = Gitignore.work()
+      Gitignore.hits(Gitignore.compile("*")!, "")
+      return Gitignore.work() - before
+    }
+    const grow = () => {
+      const before = Gitignore.cached()
+      check()
+      return Gitignore.cached() - before
+    }
+    while (grow() > 0);
+    const units = grow()
+    while (Gitignore.cached() + units <= Gitignore.HELD) check()
+    const listed = Gitignore.holders()
+    const passing = check()
+    const fresh = check()
+    expect({ units, many: listed > 1_000, extra: passing - fresh }).toEqual({ units: 6, many: true, extra: listed })
+  })
+
   // A check keeps at most `FRESH` (16) new states, and a pattern at most `STATES` (128), however many states its
   // subjects pass through. Mutations: keep every new state of a check (the forty row then keeps about 120); keep every state
   // (the pattern then keeps 300 or more).

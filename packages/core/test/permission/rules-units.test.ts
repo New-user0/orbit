@@ -938,4 +938,20 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
       command: PermissionMatch.last("Bash", ["a\\\\|b"], [command], folders)?.effect,
     }).toEqual({ legacy: false, native: true, command: "deny" })
   })
+
+  // A pattern past a cap keeps its anchor, so a `!` allow past one takes back what the allows of its own anchor matched,
+  // and nothing an allow of another anchor matched. `~/` and nine `?` is past the wildcard cap. Mutation: give a pattern
+  // past a cap the session's anchor (`{ ...placed, over: "cap" }` without `placed`); the home allow then still applies,
+  // and the session's allow is taken back.
+  test("a ! allow past a cap takes back the allows of its own anchor and of no other", () => {
+    const capped = native("Read", `!~/${"?".repeat(9)}`, "allow", session)
+    const decided = (allow: string, subject: string) =>
+      PermissionMatch.last("Read", [subject], [native("Read", allow, "allow", session), capped], folders)?.effect ??
+      "none"
+    expect({
+      over: PathRules.over(capped),
+      home: decided("~/src/**", at("home", "src", "a.txt")),
+      session: decided("src/**", path.join(folders.directory, "src", "a.txt")),
+    }).toEqual({ over: true, home: "none", session: "allow" })
+  })
 })
