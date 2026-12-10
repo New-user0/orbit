@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Fiber, Schema, Stream } from "effect"
 import { Database } from "@orbit/core/database/database"
 import { Agent } from "@orbit/core/agent"
@@ -17,6 +17,9 @@ import { SessionStore } from "@orbit/core/session/store"
 import { SessionTable } from "@orbit/core/session/sql"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

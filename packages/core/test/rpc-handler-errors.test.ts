@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Location } from "@orbit/core/location"
 import { Rpc } from "@orbit/core/rpc"
@@ -6,6 +6,9 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { Effect, Layer, Logger, Schema } from "effect"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(Rpc.node, [

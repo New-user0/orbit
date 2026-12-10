@@ -1,5 +1,5 @@
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Money } from "@orbit/schema/money"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { HttpClient } from "effect/unstable/http"
@@ -23,6 +23,9 @@ import { location } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { providerHost, host, integrationHost } from "./host"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const locationLayer = Layer.succeed(
   Location.Service,

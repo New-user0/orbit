@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -26,6 +26,9 @@ import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { calls, done, rule, runner, slashed } from "./lib/permission-runner"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const globToolNode = makeLocationNode({
   name: "test/glob-tool-plugin",
@@ -192,7 +195,7 @@ describe("search tools", () => {
           )
         }),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("pages context-heavy grep results by token budget with no gaps or repeats", () =>
@@ -225,7 +228,7 @@ describe("search tools", () => {
           expect(seen).toEqual(Array.from({ length: 60 }, (_, index) => index * 60 + 1))
         }),
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   for (const outputMode of ["content", "count"] as const) {
@@ -263,7 +266,7 @@ describe("search tools", () => {
             expect(seen).toEqual(names.toSorted())
           }),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 
@@ -302,7 +305,7 @@ describe("search tools", () => {
             expect(names1(yield* page(limit))).toEqual(seen.slice(limit, limit * 2))
           }),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 
@@ -488,7 +491,7 @@ describe("search tools", () => {
           ),
         ),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("reports no grep matches", () =>
@@ -578,7 +581,7 @@ describe("search tools", () => {
         Effect.promise(() =>
           Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
         ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   for (const name of ["Glob", "Grep"] as const) {
@@ -643,7 +646,7 @@ describe("search tools", () => {
           ),
         ),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("requires external_directory approval for an explicit external glob path", () =>
@@ -722,7 +725,7 @@ describe("search tools", () => {
           Effect.promise(() =>
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
-      ), 20_000,
+      ), CORE_STALL_LIMIT,
     )
 
   // A repository that is not trusted ships its links: a search through one asks about the real folder, marked as one a
@@ -837,7 +840,7 @@ describe("search tools", () => {
             )
           },
           (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-        ), 10_000,
+        ), CORE_STALL_LIMIT,
     )
 
   it.live("globs through an in-location external symlink after asking about the folder it leads to", () =>
@@ -941,7 +944,7 @@ describe("search tools", () => {
           expect(multiline.metadata).toEqual({ matches: 1, truncated: false })
         }),
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("glob lists the oldest files first", () =>

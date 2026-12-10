@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { Provider } from "@orbit/core/provider"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("Provider", () => {
   test("loads bundled native provider entrypoints", async () => {

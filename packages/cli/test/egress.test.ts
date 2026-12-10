@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, test, setDefaultTimeout } from "bun:test"
 import { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
@@ -9,6 +9,9 @@ import { runProgram } from "../../core/test/fixture/run-program"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot, takeStartSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // Orbit must only talk to the model provider it is configured with. Every proxy variable points at a trap that
 // records each connection attempt; only loopback (the configured mock model and the local server) is exempt.
@@ -199,7 +202,7 @@ test(
     await child.exited
     expect(attempts).toEqual([])
   },
-  idle + 60_000,
+  idle + CLI_STALL_LIMIT,
 )
 
 // A git repository of its own, with the given project config, which the source run works in (ORBIT_DEV_DIRECTORY).

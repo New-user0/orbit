@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
@@ -31,6 +31,9 @@ import { location } from "./fixture/location"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Classes 1 and 3: git passes over a `.git` directory that it does not take for a repository and uses the repository
 // above, with that repository's config. A clone ships `sub/.git` in such a shape, and its own config names programs for

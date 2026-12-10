@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const status = () => Response.json({ version: ORBIT_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/orbit" } })
 
@@ -50,24 +51,32 @@ async function list(...args: string[]) {
 // No character of category C but the line breaks that the output puts between its lines.
 const expectNoControl = (text: string) => expect(text.replace(/\r?\n/g, "")).not.toMatch(/\p{C}/u)
 
-test("session list writes out the control characters of a title instead of printing them", async () => {
-  const [stdout, stderr, exitCode] = await list()
+test(
+  "session list writes out the control characters of a title instead of printing them",
+  async () => {
+    const [stdout, stderr, exitCode] = await list()
 
-  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
-  // A tab still becomes a space, because the columns are separated by tabs.
-  expect(stdout).toContain(`ses_hostile\todd${shown} end\t`)
-  expect(stdout).toContain("ses_plain\tFix the build\t")
-  // The tabs are the ones between the columns.
-  expectNoControl(stdout.replaceAll("\t", ""))
-}, 30_000)
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
+    // A tab still becomes a space, because the columns are separated by tabs.
+    expect(stdout).toContain(`ses_hostile\todd${shown} end\t`)
+    expect(stdout).toContain("ses_plain\tFix the build\t")
+    // The tabs are the ones between the columns.
+    expectNoControl(stdout.replaceAll("\t", ""))
+  },
+  CLI_STALL_LIMIT,
+)
 
-test("session list --format json writes the control characters of a title as \\u escapes that parse back", async () => {
-  const [stdout, stderr, exitCode] = await list("--format", "json")
+test(
+  "session list --format json writes the control characters of a title as \\u escapes that parse back",
+  async () => {
+    const [stdout, stderr, exitCode] = await list("--format", "json")
 
-  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
-  expectNoControl(stdout)
-  expect(JSON.parse(stdout).map((session: { id: string; title: string }) => [session.id, session.title])).toEqual([
-    ["ses_hostile", `odd${evil}\tend`],
-    ["ses_plain", "Fix the build"],
-  ])
-}, 30_000)
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
+    expectNoControl(stdout)
+    expect(JSON.parse(stdout).map((session: { id: string; title: string }) => [session.id, session.title])).toEqual([
+      ["ses_hostile", `odd${evil}\tend`],
+      ["ses_plain", "Fix the build"],
+    ])
+  },
+  CLI_STALL_LIMIT,
+)

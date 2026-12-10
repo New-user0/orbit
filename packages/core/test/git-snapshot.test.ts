@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
@@ -9,6 +9,9 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { traced } from "./fixture/git-trace"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The read-only queries that the git snapshot of a session is made from.
 const it = testEffect(LayerNode.compile(Git.node))

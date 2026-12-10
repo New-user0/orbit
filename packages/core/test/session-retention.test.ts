@@ -7,7 +7,7 @@
 // databases share. A folder is named by a session ID, so the name is shape-checked, a link is removed as a link, a root
 // that is a link is left alone, and a folder that a live ID names in another letter case stays (classes 4 and 5). A row
 // whose ID or clock does not decode, or whose stats cannot be folded, keeps its family (class 7).
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { DateTime, Effect, Layer, Logger, LogLevel, Schema, Scope } from "effect"
@@ -43,6 +43,9 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const DAY = 86_400_000
 const linkType = process.platform === "win32" ? "junction" : "dir"

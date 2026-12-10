@@ -3,13 +3,16 @@
 // answer is drawn as dimmed text in the empty prompt. Tab or Right takes it into the input, and Enter sends it. The
 // suggestion is model text, so what is drawn, taken and sent is its escaped form (class 9), and a key never takes a
 // suggestion that is not on screen at that moment (class 8).
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { TextareaRenderable, type Renderable } from "@opentui/core"
 import type { OrbitEvent } from "@orbit/client"
 import { plain } from "@orbit/util/plain"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const sessionID = "ses_suggest"
 const childID = "ses_suggest_child"

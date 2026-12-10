@@ -1,9 +1,12 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // A project with one plugin that leaves a trace when its module is evaluated, when its setup runs and when it unloads.
 async function project() {

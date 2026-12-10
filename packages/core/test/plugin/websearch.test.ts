@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect } from "bun:test"
+import { beforeEach, describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { Integration } from "@orbit/core/integration"
 import { WebSearch } from "@orbit/core/websearch"
@@ -9,6 +9,9 @@ import { WebSearchTavily } from "@orbit/core/plugin/websearch/tavily"
 import { WebSearchTinyFish } from "@orbit/core/plugin/websearch/tinyfish"
 import { host, integrationHost, webSearchHost } from "./host"
 import { requests, signals, resetWebSearchFixture, webSearchIntegrationTest } from "./websearch-fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 beforeEach(() => {
   resetWebSearchFixture(

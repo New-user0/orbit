@@ -4,7 +4,7 @@
 // local, flag and managed scopes (class 4, 8); the env switch and `--bare` decide whether memory is on; the scan of the
 // folder skips the index and anything a link carries out of the folder (class 4); a memory read more than a day old
 // gets a staleness note.
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import net from "net"
 import os from "os"
@@ -19,6 +19,9 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer)))
 const decode = Schema.decodeUnknownSync(Info)
@@ -473,7 +476,7 @@ describe("MemoryStore.scan", () => {
           const control = yield* MemoryStore.scan(path.join(root, "plain")).pipe(Effect.provide(recorded.layer))
           expect(control.map((item) => item.file)).toEqual(["kept.md"])
         }),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // Class 4: the file read is the real path that was checked, so a link changed after the check cannot point the read

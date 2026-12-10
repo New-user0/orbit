@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
 import { SessionMessage } from "@orbit/core/session/message"
@@ -8,6 +8,9 @@ import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@orbit
 import { Skill } from "@orbit/schema/skill"
 import { ShellResult } from "@orbit/core/shell/result"
 import { DateTime } from "effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const created = DateTime.makeUnsafe(0)
 const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)

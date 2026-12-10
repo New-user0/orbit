@@ -1,11 +1,14 @@
 import { createEffect } from "solid-js"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import path from "node:path"
 import { Plugin } from "@orbit/plugin/tui"
 import { builtins } from "../src/plugin/builtins"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { listedNames, problems, slashParity, type Registered } from "./fixture/slash-parity"
 import { directory, json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // Every slash command that the TUI registers is on the list of built-ins, and every built-in the list says is present is
 // registered. The commands come from two places: the keymap of the running app at a session route, which holds what is
@@ -115,7 +118,7 @@ test("the commands the running app reaches, and the ones the source declares, ag
   expect(problems(source)).toEqual([])
   // Whatever is reachable is declared, so nothing is registered that the source scan cannot see.
   for (const name of liveNames) expect(source.names.has(name)).toBe(true)
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("the aliases this task adds open the same commands as the longer names", async () => {
   // One scan of the source serves every lookup.
@@ -159,7 +162,7 @@ test("the aliases this task adds open the same commands as the longer names", as
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Configuration reloaded"))
   expect(reloads).toEqual(["POST"])
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("every command the reference has a name for is on the list", () => {
   const names = new Set(slashParity.map((entry) => entry.name))

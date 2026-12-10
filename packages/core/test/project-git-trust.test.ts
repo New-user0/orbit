@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { eq } from "drizzle-orm"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
@@ -27,6 +27,9 @@ import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
 import { removeTree } from "./fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Class 1 (register FU-M1-022): `Project.resolve` ran `git rev-parse`, `git remote get-url`, `git rev-list` and
 // `git worktree list` in any folder that holds `.git`, when a client opened it and before anyone was asked, and git applies

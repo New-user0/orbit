@@ -1,9 +1,12 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { ModalModels } from "@orbit/core/modal/models"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
 import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { Money } from "@orbit/schema/money"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const providerID = Provider.ID.make("modal")
 

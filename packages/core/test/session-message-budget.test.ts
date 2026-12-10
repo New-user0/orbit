@@ -2,11 +2,14 @@
 // `session-runner.test.ts` drive the whole pass; these pin the choice itself on histories the runner rarely makes: hosted
 // results, file parts, overrides already in the history (an import or a fork), a marker that does not decode, and an
 // attempt that an output-escalation notice replaced.
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionMessageBudget } from "@orbit/core/session/runner/message-budget"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decode = Schema.decodeUnknownSync(SessionMessage.Info)
 const user = (id: string) => decode({ id, type: "user", text: "Search", time: { created: 0 } })

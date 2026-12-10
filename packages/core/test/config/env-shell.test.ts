@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Config } from "@orbit/core/config"
@@ -17,6 +17,9 @@ import { tempGlobalLayer } from "../fixture/global"
 import { location } from "../fixture/location"
 import { withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { it } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const settings = (env: Record<string, string>, scope: Document["scope"]) =>
   new Document({ type: "document", scope, info: new Info({ env }) })

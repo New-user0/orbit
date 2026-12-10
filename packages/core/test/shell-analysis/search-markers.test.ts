@@ -1,10 +1,13 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { which } from "@orbit/util/which"
 import { runProgram } from "../fixture/run-program"
 import { bash, pwsh, powershell, SHELL_START } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Each attack plants a marker outside a temporary project and a control run shows that the attack really reads it. The
 // verdict then has to refuse the attack and allow the safe form (class 14: a negative test must not pass vacuously).

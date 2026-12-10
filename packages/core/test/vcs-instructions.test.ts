@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { VcsInstructions } from "@orbit/core/vcs/instructions"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const snapshot = (overrides: Partial<VcsInstructions.Snapshot> = {}): VcsInstructions.Snapshot => ({
   branch: "feature",

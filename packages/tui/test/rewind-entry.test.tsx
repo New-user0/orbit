@@ -1,5 +1,5 @@
 import { SessionMessage } from "@orbit/schema/session-message"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import {
@@ -12,6 +12,9 @@ import {
   until,
   withShell,
 } from "./fixture/rewind"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // clients-ux-5 part 2: every way into the rewind picker (class 12). `/rewind` and its alias `/checkpoint`, Esc pressed
 // twice on an empty prompt of an idle session, and the message dialog's Rewind, which opens step 2 for that prompt or,

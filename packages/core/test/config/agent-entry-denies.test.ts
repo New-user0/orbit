@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fsp from "fs/promises"
 import path from "path"
 import { Effect, Layer, Logger } from "effect"
@@ -24,6 +24,9 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { trustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   Layer.merge(

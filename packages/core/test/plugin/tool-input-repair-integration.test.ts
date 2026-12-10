@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Effect, Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Plugin } from "@orbit/core/plugin"
@@ -8,6 +8,9 @@ import { SessionMessage } from "@orbit/core/session/message"
 import { Tool } from "@orbit/core/tool"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const identity = {

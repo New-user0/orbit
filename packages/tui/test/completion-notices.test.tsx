@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { type Renderable, ScrollBoxRenderable } from "@opentui/core"
 import { createTestRendererTimed } from "./fixture/render"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 test.each([40, 120])("shell completion notices do not navigate at width %s", async (width) => {
   await using state = await tmpdir()

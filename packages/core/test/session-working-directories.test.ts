@@ -23,6 +23,7 @@ import {
   slashed,
   spawn,
 } from "./lib/session-working-directories"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // permissions-6-p2 (§2a A, §4.0 D1, D2, D9 to D11): a root session's own working directories, set through
 // `WorkingDirectories.set` and observed through the runner. Each row that expects no question has an oracle in the same
@@ -31,7 +32,7 @@ import {
 const it = testEffect(Layer.empty)
 
 // Each row starts one or two servers over a new git repository and runs a few scripted steps.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** The text of each System message a model request carried, in order. */
 const systemMessages = (request: LLMRequest | undefined) =>

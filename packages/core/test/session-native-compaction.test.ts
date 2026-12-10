@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import { FileLedger } from "@orbit/core/file-ledger"
 import { LLMClient, LanguageModel, Message, ToolDefinition } from "@orbit/ai"
@@ -32,6 +32,9 @@ import { eq } from "drizzle-orm"
 import { DateTime, Deferred, Effect, Fiber, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -380,7 +383,7 @@ it.live(
         SessionProviderContext.decode(yield* fixture.checkpoint).filter((message) => message.role === "user"),
       ).toHaveLength(3)
     }),
-  15000,
+  CORE_STALL_LIMIT,
 )
 
 it.live("manual and automatic endpoint compaction keep the provider replacement unchanged", () =>

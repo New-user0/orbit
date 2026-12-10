@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer, Logger } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Bus } from "@orbit/core/bus"
@@ -21,6 +21,9 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 

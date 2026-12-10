@@ -1,9 +1,12 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import { chmod, mkdir, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
 import { editFile, openFile, runProgram } from "../src/editor"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // `/ide open` starts the editor's command-line program, and `/agents` opens a file and waits for the editor to close it.
 // Both look the program up on PATH alone and start it by the path that was found (class 10).

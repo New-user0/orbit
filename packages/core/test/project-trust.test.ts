@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Logger, Schedule, Stream } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Event } from "@orbit/schema/config"
@@ -31,6 +31,9 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 
@@ -840,7 +843,7 @@ describe("an agent the person defines in a scope above the project, over the rea
             ])
           }).pipe(Effect.provide(pluginLoader(folders, extra)))
         }),
-        30_000,
+        CORE_STALL_LIMIT,
       )
     }
   }

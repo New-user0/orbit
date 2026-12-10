@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { Context, Page } from "@orbit/plugin/tui/context"
 import { testRenderTimed } from "../../fixture/render"
-import { expect, spyOn, test } from "bun:test"
+import { expect, spyOn, test, setDefaultTimeout } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider, useThemes } from "../../../src/context/theme"
@@ -13,6 +13,9 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { until } from "../../fixture/rewind"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // m5-quality: the storybook's index opens each story with a key of its own. It bound the digits 1 to 14 in one layer,
 // where "10" to "14" are two strokes that start with "1", so the keymap refused those bindings with a

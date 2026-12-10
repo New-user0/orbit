@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Money } from "@orbit/schema/money"
 import { Document, Info, type Entry } from "@orbit/schema/config"
 import { Effect, Schema } from "effect"
@@ -16,6 +16,9 @@ import { Provider } from "@orbit/core/provider"
 import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

@@ -1,10 +1,13 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Config } from "@orbit/core/config"
 import { Document, Info, type Entry } from "@orbit/schema/config"
 import { Event } from "@orbit/schema/event"
 import { Deferred, Effect, PubSub, Ref, Stream } from "effect"
 import { ConfigEntryObserver } from "../../src/config/plugin/entry-observer"
 import { it } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("ConfigEntryObserver", () => {
   it.effect("closes the startup race and reloads later updates", () =>

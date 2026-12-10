@@ -5,7 +5,7 @@
 // person's version, with `replace_all` false. A reply that keeps the proposal leaves the model's input as it was.
 // Through the real Permission service, the real file tools and the real lifecycle hooks plugin running a command hook
 // that saves its payload.
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Exit, Layer, Schema } from "effect"
@@ -53,6 +53,9 @@ import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_revise_hook")
 const identity = { agent: Agent.ID.make("test"), messageID: SessionMessage.ID.make("msg_revise_hook") }

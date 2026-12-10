@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { EventEmitter } from "node:events"
 import Notifications from "../../../../src/feature-plugins/system/notifications"
 import { createTuiAttention } from "../../../../src/attention"
 import type { OrbitEvent, PermissionAsked } from "@orbit/client"
 import type { AttentionNotifyOptions, Context, Route, ToastOptions } from "@orbit/plugin/tui/context"
+import { TUI_STALL_LIMIT } from "../../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 type Session = { id: string; title: string; parentID?: string }
 

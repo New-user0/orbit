@@ -1,6 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Schema, Context, Deferred, Duration, Effect, Layer, LayerMap, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { define } from "@orbit/plugin/effect/plugin"
@@ -27,6 +27,9 @@ import { shortName } from "../fixture/short-name"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const id = Plugin.ID.make("account-prompts")
 
@@ -514,7 +517,7 @@ describe("PluginSupervisor", () => {
           const list = yield* inventory({ plugins: { allow: [allow] } }, [add(target)])
           expect(state(list, "corp.real")).toEqual({ status: "active" })
         }
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
     // Classes 3 and 4: the same folder spelled with its Windows 8.3 short name. The TUI resolves with the native realpath, which
@@ -538,7 +541,7 @@ describe("PluginSupervisor", () => {
         // The controls: an allow list on the long path admits the short spelling, and nothing blocks it without the block.
         const allowed = yield* inventory({ plugins: { allow: [long] } }, [add])
         expect(state(allowed, "corp.long")).toEqual({ status: "active" })
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
     // A path realpath cannot resolve is one entry's problem: the built-in, host and allowed plugins stay active.

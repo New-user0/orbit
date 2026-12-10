@@ -33,6 +33,7 @@ import {
   policyCells,
   refusalCells,
 } from "../lib/permission-run"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5b T11, forced timing (D8): the mode is a durable fact of the session, so an execution that a restart
 // recovers runs in the mode the session was left in. Each row holds the model's step on a Deferred that is never
@@ -169,7 +170,7 @@ describe("PermissionMode across a restart", () => {
             ),
           ).toBe(false)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -315,7 +316,7 @@ describe("a run's selection across a restart", () => {
             ),
           ).toBe(false)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -385,7 +386,7 @@ describe("a run's re-send that entered plan, across a restart", () => {
         expect(revert?.seq).toBeLessThan(resumed?.seq ?? -1)
         expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -488,7 +489,7 @@ describe("a run's undo across a restart, after policy turned bypass off", () => 
             .pipe(Effect.flip)
           expect(refused).toBeInstanceOf(PermissionMode.UnavailableError)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -602,7 +603,7 @@ describe("every reason the server refuses the restore target, at startup recover
           expect([lifted.mode, lifted.allow_bypass]).toEqual([row.revert.mode, row.revert.allow_bypass])
           expect(yield* reverts()).toHaveLength(1)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -664,7 +665,7 @@ describe("an arming this build cannot read, across a restart", () => {
             .at(-1),
         ).toEqual({ sessionID: claimed.id, mode: "default", allow_bypass: false, source: "revert" })
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -730,7 +731,7 @@ describe("a folder whose config never answers, at startup recovery", () => {
           mode: "default",
         })
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -822,7 +823,7 @@ describe("work admitted at boot, before startup recovery resumes anything", () =
           const started = events.find((event) => event.type === STARTED_EVENT)
           expect(revert?.seq).toBeLessThan(started?.seq ?? -1)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1020,7 +1021,7 @@ describe("two servers over one database file", () => {
           if (!row.foreign) expect(reverts[0]?.order).toBeGreaterThan(started?.order ?? Number.MAX_SAFE_INTEGER)
           expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1085,7 +1086,7 @@ describe("a subagent session whose parent chain is broken", () => {
 
           expect(observed).toEqual(["default"])
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1191,6 +1192,6 @@ describe("a private server in a process of its own", () => {
         expect(reverts[0]?.seq).toBeLessThan(events.find((event) => event.type === STARTED_EVENT)?.seq ?? -1)
         expect(yield* armed(db, created.id)).toEqual({ run: null, mode: "default" })
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

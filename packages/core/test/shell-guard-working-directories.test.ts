@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
@@ -7,6 +7,9 @@ import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { ShellGuard } from "@orbit/core/shell/guard"
 import { it } from "./lib/effect"
 import { agent, ask, directoriesDocument, layout, provide, seed, sessionID, slash } from "./lib/working-directories"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // permissions-6-p1 (T11): the shell's folder question meets the working directories as the file tools' does. The reference
 // checks the path arguments of a command against its working set and lets `cd` into one, so a command that runs in a

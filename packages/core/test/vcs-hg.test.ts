@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -18,6 +18,9 @@ import { trustedProject } from "./fixture/project-trust"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
@@ -238,6 +241,6 @@ describeHg("Vcs mercurial", () => {
           expect(diff[0].patch).toContain("+two")
         }),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 })

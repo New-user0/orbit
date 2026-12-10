@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // A project of its own, with a plugin whose setup and cleanup leave a trace the test can read. The trace is kept in the
 // project unless a folder is named for it: a write into a folder the plugin loader watches reconciles the plugins by itself.
@@ -174,7 +177,7 @@ test("a server that takes the first read and never answers does not hold the ter
     await setup.waitFor(async () => (await fixture.marks()).length > 0, { maxPasses: 200 })
     expect(await fixture.marks()).toEqual(["loaded"])
   })
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 // D7 and class 3: the terminal UI looks for the project's root on its own and finds the repository around `sub`. The
 // server, which could not open that repository, takes `sub` as its project. Nothing above the server's project is read,
@@ -206,7 +209,7 @@ test("a plugin in a folder above the folder the server calls its project never l
     await Bun.sleep(500)
     expect(await fixture.marks()).toEqual([])
   })
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 // Class 3: the folder the server decides trust for can change while the folder stays trusted, such as when the server
 // stops taking the repository around `sub` as its project. The plugins are reconciled again with the new answer, so the
@@ -251,7 +254,7 @@ test("a project's plugins are reconciled again when the folder the server decide
     while ((await fixture.marks()).length < 2 && Date.now() < deadline) await Bun.sleep(50)
     expect(await fixture.marks()).toEqual(["loaded", "unloaded"])
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test.each([
   ["has no trust route", () => new Response("not found", { status: 404 })],
@@ -306,7 +309,7 @@ test("a plugin planted while the server cannot answer is not imported on the ans
     await setup.waitFor(async () => (await fixture.marks()).includes("unloaded"), { maxPasses: 400 })
     expect(await fixture.marks()).toEqual(["loaded", "unloaded"])
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // D8: a server older than this client can still list a trusted project's plugins as changed since the grant; they load
 // all the same.
@@ -329,7 +332,7 @@ test("a project's tui-only plugin is imported even while an older server reports
     await setup.waitFor(async () => (await fixture.marks()).length > 0, { maxPasses: 200 })
     expect(await fixture.marks()).toEqual(["loaded"])
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a project's tui entry that links out of its folder is not imported", async () => {
   await using fixture = await project()
@@ -360,7 +363,7 @@ test("a project's tui entry that links out of its folder is not imported", async
     expect(await fixture.marks()).toEqual([])
   })
   await rm(outside)
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // Classes 3, 4, 7 and 12: Bun's resolver passes over a link that loops as if the entry were not there, so the terminal
 // UI could import another entry of a folder that the server leaves out. Its loader asks `EntryLinks.escapes`, as the
@@ -471,7 +474,7 @@ describe("a plugin folder with a looping link named like a tui entry", () => {
           if (!linked) await setup.waitFor(async () => (await read()).includes("loaded"), { maxPasses: 200 })
           expect((await read()).toSorted()).toEqual(linked ? ["good"] : ["good", "loaded"])
         })
-      }, 30_000)
+      }, TUI_STALL_LIMIT)
     }
 })
 
@@ -542,6 +545,6 @@ describe("a plugin folder whose package.json main climbs out with ..", () => {
           if (!climbs) await setup.waitFor(async () => (await read()).includes("loaded"), { maxPasses: 200 })
           expect((await read()).toSorted()).toEqual(climbs ? ["good"] : ["good", "loaded"])
         })
-      }, 30_000)
+      }, TUI_STALL_LIMIT)
     }
 })

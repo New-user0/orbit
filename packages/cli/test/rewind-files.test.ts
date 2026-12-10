@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
 import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-5: `orb run --rewind-files <prompt id>` and `orb -p --rewind-files <prompt id>` put back the files that the
 // session's own file tools changed since that prompt's work began, through the server's code-only rewind, and exit. It

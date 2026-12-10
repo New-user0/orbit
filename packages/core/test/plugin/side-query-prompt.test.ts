@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { SystemPart } from "@orbit/ai"
 import { Document, Info } from "@orbit/schema/config"
 import { Agent } from "@orbit/core/agent"
@@ -16,6 +16,9 @@ import { Model } from "@orbit/schema/model"
 import { Effect, Layer, Schema } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A side query (WebFetch's extraction request) carries its caller's whole system text. The three plugins that rewrite
 // `system[0]` (the subagent template, the prompt keys, the model overlays) must leave it as written; the same sessions

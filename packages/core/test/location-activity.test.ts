@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Context, Deferred, Duration, Effect, Fiber, Layer, LayerMap, RcMap, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -22,6 +22,9 @@ import { SessionStore } from "@orbit/core/session/store"
 import { Workspace } from "@orbit/core/workspace"
 import { testEffect } from "./lib/effect"
 import { trustedProject } from "./fixture/project-trust"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Keep real execution ownership, location caching, forms, and eviction. The fixture
 // runner waits on a form instead of making a model request before asking a question.

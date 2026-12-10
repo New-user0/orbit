@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -14,6 +14,9 @@ import { locationSpellings, tagOf } from "../fixture/location-spellings"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { pluginTestNodes, pluginTestReplacements } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A plugin names a Location in this process, past every server route, so its doors refuse the names a route refuses: a
 // folder that is not absolute would be read from this process's working folder, and a name no file system takes cannot

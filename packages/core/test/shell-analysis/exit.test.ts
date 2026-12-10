@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { ShellExit } from "../../src/shell/exit"
 import { bash, linux, windows } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Class 14: a clean PATH and `local: () => false` keep the rows from depending on this machine. The analysis is real
 // tree-sitter output; only the context is injected.

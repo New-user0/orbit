@@ -3,7 +3,7 @@
 // The rows are estimates and the total is the newest measured prompt, so the two need not agree; the rows, the reserve
 // and the free space add up to the window instead.
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { TestLLM } from "@orbit/ai/testing"
 import { Agent } from "@orbit/core/agent"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
@@ -94,6 +94,9 @@ import {
 import { stubSnapshot } from "./lib/tool"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Helpers

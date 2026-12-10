@@ -1,7 +1,10 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import { classify, type Classified } from "../src/framework/argv"
 import { runOrb } from "./fixture/orb"
 import { PrintBooleanFlags, RootValueFlags, Subcommands } from "../src/commands/commands"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // The words of the message are exactly the tokens that follow the flags: the parser sees each boolean flag in its inline
 // form, so a word such as yes or run can never be taken for a value or a subcommand.
@@ -110,7 +113,7 @@ test("the flag tables match the flags that orb --help and orb -p --help print", 
     expect(Object.keys(PrintBooleanFlags)).toContain(flag.long)
     expect(PrintBooleanFlags[flag.long]).toBe(flag.short)
   }
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 // The parser has no optional values, so a -r or --resume with nothing after it is rewritten to an empty value, which is
 // how a line asks for the session list. It is rewritten on the interface, on `orb run` and on a print line, and nowhere else.
@@ -312,7 +315,7 @@ describe("print takes no value", () => {
       })
       expect(reached.length - before).toBe(0)
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 
   // Each usage error a line can give, in each format that reports a run as JSON: exactly one result line on stdout that
@@ -341,7 +344,7 @@ describe("print takes no value", () => {
     })
     expect(JSON.parse(lines[0] ?? "")).toMatchObject({ type: "result", is_error: true, error: message })
     expect(reached.length - before).toBe(0)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test.each([[["-p", "hi"]], [["--print", "hi"]], [["-cp", "hi"]]])(
     "control: orb %j is a print line that reaches the server",
@@ -351,6 +354,6 @@ describe("print takes no value", () => {
       expect(result.stderr).not.toContain("--print takes no value")
       expect(reached.length - before).toBeGreaterThan(0)
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })

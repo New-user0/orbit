@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { Context } from "@orbit/plugin/tui/context"
 import { testRenderTimed } from "../../fixture/render"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider, useThemes } from "../../../src/context/theme"
@@ -12,6 +12,9 @@ import { ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The untrusted indicator's story activates the indicator the way the app does: the question opens for every folder the
 // indicator is shown for, which under trust-first is every folder that is not trusted, whatever it holds, and nothing

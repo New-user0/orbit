@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -11,6 +11,9 @@ import { Snapshot } from "@orbit/core/snapshot"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // clients-ux-5: a code restore writes and deletes files in the project from a checkpoint taken earlier. Between the
 // checkpoint and the restore, a folder on the way to a file can have become a link (a junction on Windows, which needs no

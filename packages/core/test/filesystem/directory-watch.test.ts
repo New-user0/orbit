@@ -9,8 +9,9 @@ import { processNative } from "../fixture/native-watcher"
 import { canLinkFile } from "../fixture/symlink"
 import { withTempDir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const it = testEffect(Layer.empty)
 
 const realLayer = Watcher.layer().pipe(

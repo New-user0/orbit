@@ -1,7 +1,7 @@
 // A path that names the project through another spelling of its own folder is decided where it really is: a link in the
 // repository below it is followed, the rules see the project's own name, and a share or device spelling is refused before
 // any disk is read (class 3, class 4, class 8; task permissions-23).
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { runProgram } from "./fixture/run-program"
@@ -22,6 +22,9 @@ import { junctionSpellings, junctionTemporary } from "./fixture/legacy-junction"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const provideProject = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(
@@ -78,10 +81,10 @@ const layout = (spelled = false) => Effect.gen(function* () {
 })
 
 // The rows that build their project with `layout(true)` keep it where the legacy junctions lead, which on Windows CI is
-// the runner's C: disk (fixture/legacy-junction.ts). That disk stops answering for up to 7 s at a time (check.yml), so
-// each such row has a measured limit: the slowest, 'decides every spelling ...', took at most 2.70 s in 51 loaded runs
-// (4 CPUs, 2 workers, coverage on), and twice the sum of that and a 7 s stall, rounded up to 5 s, is 20 s.
-const JUNCTION_ROW_LIMIT = 20_000
+// the runner's C: disk (fixture/legacy-junction.ts). That disk stops answering for up to 23 s at a time, so each such row
+// takes the stall limit of fixture/runner-stall.ts; the slowest, 'decides every spelling ...', took at most 2.70 s in 51
+// loaded runs (4 CPUs, 2 workers, coverage on).
+const JUNCTION_ROW_LIMIT = CORE_STALL_LIMIT
 
 describe("FileAccess for another spelling of the project's folder", () => {
   it.live("decides every spelling as the project's own name, and follows a repository link below it", () =>

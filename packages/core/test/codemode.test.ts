@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -34,6 +34,9 @@ import { it, testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { allowAllPermission } from "./lib/permission"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const registry = AppNodeBuilder.build(Tool.node, [
   Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
@@ -1179,7 +1182,7 @@ describe("CodeMode fetch connections", () => {
         )
         expect(hits).toEqual([])
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   web.live("tries the next address when nothing listens at the one before, and sends the request once", () =>

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { Model } from "@orbit/core/model"
 import { Plugin } from "@orbit/core/plugin"
@@ -8,6 +8,9 @@ import { OpenRouterPlugin } from "@orbit/core/plugin/provider/openrouter"
 import { Provider } from "@orbit/core/provider"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { LLM } from "@orbit/ai"
 import { compileRequest } from "@orbit/ai/route/client"
 import { Anthropic, Google, OpenAI } from "@orbit/ai/providers"
@@ -8,6 +8,9 @@ import { Provider } from "@orbit/core/provider"
 import { ID } from "@orbit/core/model"
 import { Effect } from "effect"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A text file in a tool result (an MCP resource, a Code Mode copy) reaches the model as a document. Its text is data,
 // so a reminder look-alike in it is escaped; images and other binary types are left byte for byte.

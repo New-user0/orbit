@@ -1,6 +1,6 @@
 import path from "path"
 import matter from "gray-matter"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { ConfigMarkdown } from "@orbit/core/config/markdown"
 import { AgentFile } from "@orbit/core/config/plugin/agent-file"
@@ -12,6 +12,9 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { scriptedMarkdown } from "../fixture/front-matter"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 
@@ -96,7 +99,7 @@ describe("ConfigMarkdown", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)

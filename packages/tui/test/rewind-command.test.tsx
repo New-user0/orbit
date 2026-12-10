@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { projectedPromptInput } from "../src/prompt/codec"
 import { tmpdir } from "./fixture/fixture"
 import { conversation, linesWith, listHeading, rewindApp, session, sessionID, until } from "./fixture/rewind"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // m5-quality, FU-M5-002: a prompt the person gave as a slash command is shown and given back as they typed it,
 // `/name args`, as the reference shows it, while the model got the command's expansion. The server records the command

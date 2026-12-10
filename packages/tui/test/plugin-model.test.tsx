@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { createPluginContext, type Registry, type usePluginHost } from "../src/plugin/api"
 import { model, renderLocal } from "./fixture/local"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // Eagerly read host services need a shape; model access goes through the real LocalProvider.
 function pluginModel(local: ReturnType<typeof usePluginHost>["local"]) {

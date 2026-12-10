@@ -6,7 +6,7 @@
 // today's. The team folder is in the repository, so it is read only once the project is trusted (class 1), only while
 // it stays inside the project (class 4), never through a link to a share (class 6), and its front matter is only split,
 // never run (class 11). Every row that expects nothing has a control in the same test that loads.
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Schema } from "effect"
@@ -33,6 +33,9 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
 import COMBINED_GUIDE from "./fixture/prompt-text/memory-guide-team.txt"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 const first = SessionSchema.ID.make("ses_team_first")

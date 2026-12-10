@@ -2,13 +2,16 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Flock } from "@orbit/util/flock"
 import { Global } from "@orbit/util/global"
 import { Effect, FileSystem, Option, Schema } from "effect"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { parse } from "jsonc-parser"
 import { existsSync } from "node:fs"
 import path from "path"
 import { Config } from "../src/config"
 import { sharedTranspilerCache } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 function run<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
   return Effect.runPromise(

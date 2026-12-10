@@ -1,5 +1,5 @@
 import { AISDK } from "@orbit/core/aisdk"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { Model } from "@orbit/core/model"
 import { Plugin } from "@orbit/core/plugin"
@@ -9,6 +9,9 @@ import { Provider } from "@orbit/core/provider"
 import { fakeSelectorSdk } from "../fixture/selector"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

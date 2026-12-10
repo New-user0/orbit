@@ -1,5 +1,5 @@
 import path from "path"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Schema } from "effect"
 import { Config } from "@orbit/core/config"
 import { ConfigInstructionFile } from "@orbit/core/config/instruction-file"
@@ -11,6 +11,9 @@ import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigToolExecution } from "@orbit/schema/config/tool-execution"
 import { ConfigCommand } from "@orbit/schema/config/command"
 import { Trust } from "@orbit/schema/trust"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The repository the documents below belong to.
 const repo = path.resolve("/trust-fixture/repo")

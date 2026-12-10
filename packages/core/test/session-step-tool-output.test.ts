@@ -3,7 +3,7 @@
 // a `persisted` marker; an empty result becomes the empty marker; a failure above 10,000 characters is cut in the middle.
 // The file name and the folder come from IDs a provider, a model or an imported session chose, so every spelling of an
 // escape stays inside the session's folder or writes nothing (classes 4, 5 and 7).
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { createHash } from "crypto"
 import fs from "fs/promises"
 import path from "path"
@@ -38,6 +38,9 @@ import { asc, eq } from "drizzle-orm"
 import { Effect, Layer, Schema } from "effect"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const SESSION = "ses_tool_output_step"

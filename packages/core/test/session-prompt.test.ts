@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { DateTime, Effect, Fiber, Layer, LayerMap, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -39,6 +39,9 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { trustedProject } from "./fixture/project-trust"
 import { processNativeLayer } from "./fixture/native-watcher"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const executionCalls: Session.ID[] = []
 const interruptCalls: Session.ID[] = []

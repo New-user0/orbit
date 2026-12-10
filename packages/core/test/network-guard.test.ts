@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect, Layer } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@orbit/util/effect/app-node-platform"
 import { it, refuseNetwork } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("test harness network guard", () => {
   test("refuses requests to hosts other than loopback", async () => {

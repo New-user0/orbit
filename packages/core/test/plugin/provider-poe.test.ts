@@ -9,12 +9,15 @@ import { PluginHost } from "@orbit/core/plugin/host"
 import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { PoePlugin } from "@orbit/core/plugin/provider/poe"
 import { Provider } from "@orbit/core/provider"
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Clock, Deferred, Effect, Fiber, Layer, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const integrationID = Integration.ID.make("poe")

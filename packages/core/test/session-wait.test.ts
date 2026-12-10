@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -13,6 +13,9 @@ import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionStore } from "@orbit/core/session/store"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const awaited: Session.ID[] = []

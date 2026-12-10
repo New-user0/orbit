@@ -3,7 +3,7 @@
 // compaction is due and the clearing frees enough to spare it. The clearing is one durable `session.context.cleared`
 // event of facts (message and call IDs, a trigger); lowering renders the placeholder, so the stored results, an export
 // and every client's view keep the full output. Every client sends its requests through `runStep` (class 12).
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { LLMEvent, LanguageModel, type LLMRequest } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { TestLLM } from "@orbit/ai/testing"
@@ -64,6 +64,9 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { fakeModel, seedStep, type SeededCall } from "./lib/context-history"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const CLEARED = "session.context.cleared.1"
 const ENDED = "session.compaction.ended.1"

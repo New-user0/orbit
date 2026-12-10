@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
@@ -11,14 +11,18 @@ import { branch, commit, initRepo, read, withRemote } from "./fixture/git"
 import { keys, live, planted } from "./fixture/git-keys"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(Git.node))
 
 // The rows that build a remote start about 30 programs from the disk git is installed on, which on a Windows runner is
 // its C: disk. When something else keeps that disk busy each start waits on it: in run 47323726818 the clone row was
 // stopped at its 5 s limit, and the fetch row, which does all of the clone row's work and more, took 6.63 s in the same
-// busy minute, against medians of 0.94 s and 1.98 s over 28 Windows runs. Twice 6.63 s, rounded up to 5 s, is 15 s.
-const REMOTE_ROW_LIMIT = 15_000
+// busy minute, against medians of 0.94 s and 1.98 s over 28 Windows runs. A stall of that disk lasts up to 23 s, so
+// these rows take the stall limit of fixture/runner-stall.ts.
+const REMOTE_ROW_LIMIT = CORE_STALL_LIMIT
 
 describe("Git", () => {
   it.live("discovers repository metadata without a work tree", () =>
@@ -356,7 +360,7 @@ describe("the read-only calls of Git and the config of the repository", () => {
         yield* git.worktree.list(repository!)
 
         expect(yield* found.ran()).toEqual([])
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 })
 
@@ -379,6 +383,6 @@ describe("Git.index.ignored and the config of the repository", () => {
 
         expect([...ignored]).toEqual([])
         expect(yield* found.ran()).toEqual([])
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 })

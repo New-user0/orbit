@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { CompatNames } from "@orbit/compat/names"
 import { OutputStylePlugin } from "@orbit/core/plugin/output-style"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
@@ -11,6 +11,9 @@ import PROMPT_TRINITY from "../../src/plugin/system-prompt/trinity.txt"
 import PROMPT_LOCAL from "../../src/plugin/system-prompt/local.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
 import CORE_RULES from "../../src/plugin/system-prompt/core-rules.txt"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const overrides = {
   gpt: PROMPT_GPT,

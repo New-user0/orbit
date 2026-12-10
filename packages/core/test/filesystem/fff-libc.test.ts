@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import path from "path"
 import { tmpdir } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The file finder's library (@ff-labs/fff-bun) picks its native binary by the C library, and on Linux it found that by
 // running `ldd --version` through a synchronous spawn when it first loads its library. In Bun a synchronous spawn on
@@ -32,7 +35,7 @@ console.log("available", Fff.available())
     stdout: "pipe",
     stderr: "pipe",
   })
-  const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000)
+  const deadline = setTimeout(() => child.kill("SIGKILL"), CORE_STALL_LIMIT - 10_000)
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

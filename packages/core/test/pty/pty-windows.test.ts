@@ -3,6 +3,7 @@ import { spawn } from "node:child_process"
 import path from "node:path"
 import { Effect } from "effect"
 import { it } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const windowsTest = process.platform === "win32" ? it.live : it.live.skip
 
@@ -36,6 +37,6 @@ Array.of("interrupt", "raw").forEach((scenario) => {
       const code = yield* Effect.promise(() => worker.exited)
       expect({ code, output: worker.output.join("") }).toEqual({ code: 0, output: "" })
     }),
-    35_000,
+    CORE_STALL_LIMIT,
   )
 })

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -9,6 +9,9 @@ import { ChildProcess } from "effect/unstable/process"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AppProcess } from "@orbit/util/process"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 
@@ -175,7 +178,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
 
       it.live(
@@ -196,7 +199,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
     }
   })

@@ -1,8 +1,11 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 describe("debug paths command", () => {
   test("is included in troubleshooting help", async () => {

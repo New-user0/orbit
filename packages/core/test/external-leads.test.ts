@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -27,6 +27,9 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { junctionSpellings, junctionTemporary } from "./fixture/legacy-junction"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A deny written for a folder outside the project (`external_directory <folder>/*`) also meets that folder when a file
 // tool reaches it by another spelling: a link outside the project, a Windows system junction, or /proc/self/root. The
@@ -164,7 +167,7 @@ describe("external_directory rules meet the real folder behind another spelling"
             ["trusted control", "allowed", "allowed", false],
           ])
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -253,7 +256,7 @@ describe("an external_directory rule meets the real folder behind a link inside 
               }).pipe(provideWith(project, untrusted))
               expect(results).toEqual(["blocked", "blocked", true])
             }),
-          60_000,
+          CORE_STALL_LIMIT,
         )
 
   // Under the built-in defaults the folder is asked about, not allowed, whatever the trust.
@@ -377,7 +380,7 @@ describe("a managed allow for a link's folder and its real place", () => {
         }).pipe(provideWith(project, row.untrusted))
         expect(decision).toMatchObject({ effect: row.effect })
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -519,6 +522,6 @@ describe("an allow in one list for a link's folder does not lift another list's 
           }).pipe(provideWith(project))
           expect(effect).toBe(cell.effect)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })

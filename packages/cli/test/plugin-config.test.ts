@@ -4,6 +4,7 @@ import path from "node:path"
 import { writePluginConfig } from "../src/commands/handlers/plugin/add"
 import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb plugin add` and `orb plugin remove` write the global config whole, through a temporary file renamed over it. A
 // server or TUI that reloads the config holds it open for a moment, and on Windows a rename over an open file fails, so
@@ -28,4 +29,4 @@ test("plugin add and remove write the config whole while a reader still has it o
   expect(await fs.readFile(file, "utf8")).toBe('{\n  // kept\n  "shell": "bash",\n  "plugins": []\n}\n')
   expect(await removePluginConfig(file, "orbit-plugin-demo")).toBe(false)
   expect(await fs.readdir(path.dirname(file))).toEqual(["orbit.jsonc"])
-}, 30_000)
+}, CLI_STALL_LIMIT)

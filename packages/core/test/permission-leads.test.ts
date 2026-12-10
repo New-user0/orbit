@@ -1,7 +1,7 @@
 // A link in a trusted project is followed, but the person's deny and ask rules and the managed ones are written against
 // the place a file really is, so they decide the link as they decide the folder it leads to. An allow written for the real
 // place never lifts the link (class 3 and 4, task permissions-23).
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -27,6 +27,9 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_leads")
 

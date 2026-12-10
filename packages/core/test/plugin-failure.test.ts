@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { Bus } from "@orbit/core/bus"
 import { Command } from "@orbit/core/command"
@@ -7,6 +7,9 @@ import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Rpc } from "@orbit/core/rpc"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

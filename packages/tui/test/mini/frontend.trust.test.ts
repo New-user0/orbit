@@ -1,10 +1,13 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test, setDefaultTimeout } from "bun:test"
 import { Orbit } from "@orbit/client/promise"
 import { runMiniFrontend } from "../../src/mini/index"
 import type { MiniHost } from "../../src/mini/types"
 import { createApi, json } from "../fixture/tui-client"
 import { createFooterApiFixture } from "./fixture/footer-api"
 import { stubCatalogLists } from "./fixture/catalog"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 afterEach(() => {
   mock.restore()

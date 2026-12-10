@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { expect, spyOn, test } from "bun:test"
+import { expect, spyOn, test, setDefaultTimeout } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
 import os from "node:os"
 import path from "node:path"
@@ -8,6 +8,9 @@ import importSession from "../src/commands/handlers/session/import"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
 import { tmpdir } from "./fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 const session = (id: string, directory: string) => ({
   info: {
@@ -28,31 +31,35 @@ const session = (id: string, directory: string) => ({
 // Limit 75 s: two starts of `orb` with a private server. Under four busy loops with import-export.test.ts beside it, six
 // runs took at most 12.6 s (Windows). Two plain starts took at most 35.1 s over 50 loaded runs (import-export.test.ts),
 // and twice the larger, rounded up to 5 s, is 75 s.
-test("orb session import prints the server's reason when it refuses a malformed session ID", async () => {
-  await using home = await tmpdir()
-  const folder = path.join(home.path, "work")
-  // The `ses` prefix with a path in it: the old check took any ID that began with `ses`.
-  await Bun.write(path.join(folder, "forged.json"), JSON.stringify(session("ses_../../escape", folder)))
-  await Bun.write(path.join(folder, "valid.json"), JSON.stringify(session("ses_0123456789abImportRefusals", folder)))
-  const run = (file: string) =>
-    runOrb(["session", "import", path.join(folder, file), "--directory", folder, "--standalone", "--trust"], {
-      home: home.path,
+test(
+  "orb session import prints the server's reason when it refuses a malformed session ID",
+  async () => {
+    await using home = await tmpdir()
+    const folder = path.join(home.path, "work")
+    // The `ses` prefix with a path in it: the old check took any ID that began with `ses`.
+    await Bun.write(path.join(folder, "forged.json"), JSON.stringify(session("ses_../../escape", folder)))
+    await Bun.write(path.join(folder, "valid.json"), JSON.stringify(session("ses_0123456789abImportRefusals", folder)))
+    const run = (file: string) =>
+      runOrb(["session", "import", path.join(folder, file), "--directory", folder, "--standalone", "--trust"], {
+        home: home.path,
+      })
+
+    const refused = await run("forged.json")
+    expect({ code: refused.exitCode, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `Failed to import session: The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID, and first remove the session it was exported from if that is still stored here, since the file's messages keep their IDs (info.id)${os.EOL}`,
     })
 
-  const refused = await run("forged.json")
-  expect({ code: refused.exitCode, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: `Failed to import session: The imported session ID does not have the shape of a generated session ID, as one chosen when the session was created may not. Give the file a new generated session ID, and first remove the session it was exported from if that is still stored here, since the file's messages keep their IDs (info.id)${os.EOL}`,
-  })
-
-  // Control: an ID of the generated shape imports through the same door.
-  const imported = await run("valid.json")
-  expect({ code: imported.exitCode, stdout: imported.stdout }).toEqual({
-    code: 0,
-    stdout: `Imported session: ses_0123456789abImportRefusals${os.EOL}`,
-  })
-}, 75_000)
+    // Control: an ID of the generated shape imports through the same door.
+    const imported = await run("valid.json")
+    expect({ code: imported.exitCode, stdout: imported.stdout }).toEqual({
+      code: 0,
+      stdout: `Imported session: ses_0123456789abImportRefusals${os.EOL}`,
+    })
+  },
+  CLI_STALL_LIMIT,
+)
 
 // What another server, or one behind a proxy, might answer instead. A reason without a field prints alone, a body that
 // is not an error document falls back to the status text, and the server's text cannot act on the terminal (class 9).

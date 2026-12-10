@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { AIError, ProviderInternalError, RateLimitError, TransportError } from "@orbit/ai"
 import { Agent } from "@orbit/schema/agent"
 import { Model } from "@orbit/schema/model"
@@ -9,6 +9,9 @@ import { toSessionError } from "@orbit/core/session/to-session-error"
 import { Effect, Random } from "effect"
 import { it } from "./lib/effect"
 import { overloaded } from "./lib/provider-failure"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const timeout = new AIError({
   reason: new TransportError({ message: "Timed out", transport: "http", operation: "request", code: "Timeout" }),

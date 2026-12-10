@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -22,6 +22,9 @@ import { promptLocationNode } from "./fixture/prompt-location"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const plan = Agent.ID.make("plan")

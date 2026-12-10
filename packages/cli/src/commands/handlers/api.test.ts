@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { rawRequest, render, resolveOperation } from "./api"
+import { CLI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 describe("api response printing", () => {
   const response = (file: string) => JSON.stringify({ data: { status: { files: [{ path: file, kind: "project" }] } } })

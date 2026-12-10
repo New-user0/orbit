@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { PASTE_NOT_SAVED } from "../../src/prompt/history"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -6,6 +6,9 @@ import { takeDraft } from "../../src/component/prompt/draft-stash"
 import { createAppFixture, promptReady } from "../fixture/app"
 import { tmpdir } from "../fixture/fixture"
 import { directory, json, type FetchHandler } from "../fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const line = (value: Record<string, unknown>) =>
   JSON.stringify({ files: [], agents: [], skills: [], pasted: [], ...value }) + "\n"

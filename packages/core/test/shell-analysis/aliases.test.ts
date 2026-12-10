@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { PowerShellParse } from "../../src/shell/powershell-parse"
 import { which } from "@orbit/util/which"
@@ -7,6 +7,9 @@ import win7 from "./aliases-win7.json"
 import linux7 from "./aliases-linux7.json"
 import rows from "./powershell.json"
 import { pwsh, pwshLinux, SHELL_START, windows } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The alias table is checked against what real hosts say: the recorded ones (record-aliases.ts) on every platform, and
 // each PowerShell installed on this machine. Two rules hold for every host:

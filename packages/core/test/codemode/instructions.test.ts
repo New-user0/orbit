@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { CodeModeCatalog } from "@orbit/core/codemode/catalog"
 import { CodeModeInstructions } from "@orbit/core/codemode/instructions"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -10,6 +10,9 @@ import { Effect, Schema } from "effect"
 import { it } from "../lib/effect"
 import { readInitial, readUpdate } from "../lib/instructions"
 import { allowAllPermission } from "../lib/permission"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const echo: CodeModeCatalog.Tool = {
   type: "tool",

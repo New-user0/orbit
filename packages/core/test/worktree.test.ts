@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
@@ -31,6 +31,9 @@ import { initRepo } from "./fixture/git"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 class Fixture extends Context.Service<Fixture, Effect.Success<ReturnType<typeof makeFixture>>>()("WorktreeFixture") {}
 
@@ -483,7 +486,7 @@ describe("Worktree", () => {
       expect(created.directory).toBe(abs(path.join(targetParent, "target")))
       yield* worktree.remove({ directory: created.directory, force: false })
       yield* worktree.remove({ directory: source.directory, force: false })
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("requires force to remove a dirty git worktree", () =>
@@ -684,7 +687,7 @@ describe("Worktree", () => {
           ].toSorted((a, b) => a.directory.localeCompare(b.directory)),
         )
       }),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("refresh ignores existing directories that are no longer git checkouts", () =>

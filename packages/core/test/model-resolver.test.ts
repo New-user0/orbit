@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { LLM, LanguageModel, Message, mergeHttpOptions } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { compileRequest } from "@orbit/ai/route/client"
@@ -14,6 +14,9 @@ import { ModelResolver } from "@orbit/core/model-resolver"
 import { AISDK } from "@orbit/core/aisdk"
 import { Npm } from "@orbit/util/npm"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 interface ModelOptions {
   readonly providerID?: Provider.ID

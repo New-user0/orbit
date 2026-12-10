@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Orbit } from "@orbit/client"
 import fs from "node:fs/promises"
@@ -6,6 +6,9 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-23 part 2: `orb run "/cost"` prints the whole session's cost block and sends nothing to the model. The
 // route reads database rows only (class 12), and each failure is one line and exit 1 (classes 7 and 13). A real private

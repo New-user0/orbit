@@ -1,12 +1,15 @@
 // clients-ux-37 part 2: Mini asks its server for a next-prompt suggestion when a turn of its own session ends well, and
 // only while prompt.suggestions is on in the person's cli.json (class 8). A refusal, a failure or an answer of another
 // shape draws nothing and leaves Mini running (classes 7 and 13).
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { createTestRendererTimed } from "../fixture/render"
 import type { CliRenderer } from "@opentui/core"
 import { createRuntimeLifecycle } from "../../src/mini/runtime.lifecycle"
 import type { MiniHost } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const noop = () => () => {}
 const suggestion = "run the tests"

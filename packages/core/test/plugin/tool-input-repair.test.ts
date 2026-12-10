@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Agent } from "@orbit/core/agent"
 import { ToolInputRepairPlugin } from "@orbit/core/plugin/tool-input-repair"
 import { Session } from "@orbit/core/session"
@@ -8,6 +8,9 @@ import { Tool } from "@orbit/schema/tool"
 import { Effect, type JsonSchema } from "effect"
 import { it } from "../lib/effect"
 import { host } from "./host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 function run(input: unknown, inputSchema: JsonSchema.JsonSchema) {
   const event: ToolHooks["execute.before"] = {

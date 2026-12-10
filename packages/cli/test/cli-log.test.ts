@@ -1,13 +1,16 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { NodeServices } from "@effect/platform-node"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect, Logger, References } from "effect"
 import { Argument } from "effect/unstable/cli"
 import { Runtime } from "../src/framework/runtime"
 import { Spec } from "../src/framework/spec"
 import { runOrb } from "./fixture/orb"
 import { tmpdir } from "./fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // Class 8: orb's own arguments can be a message or the text of a command, and ORBIT_LOG_LEVEL defaults to INFO, whose
 // lines also reach a configured OTLP endpoint. So the lines orb writes when it starts and when it fails carry no `args`

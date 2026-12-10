@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs"
 import os from "node:os"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { ShellSandbox } from "@orbit/core/shell/sandbox"
 import { which } from "@orbit/util/which"
 import { runProgram } from "./fixture/run-program"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const base = {
   shell: "/bin/sh",

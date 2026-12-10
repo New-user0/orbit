@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { testRenderTimed } from "../../fixture/render"
 import type { JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -14,6 +14,9 @@ import type { SessionEntry, SessionGroup } from "../../../src/routes/session/gro
 import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 test("retains nested expansion state and registers exact headers and parts", async () => {
   addDefaultParsers(parsers.parsers)

@@ -4,7 +4,7 @@
 // folders, decided by real path on the server, so every client shows the server's value and never works it out from the
 // tool's input (class 8). `outside` compares real paths, never strings (class 4): a sibling folder whose name begins with
 // the session folder's name is outside. Everything runs through the real Permission service and the real file tools.
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Effect, Exit, Layer } from "effect"
@@ -49,6 +49,9 @@ import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 import { installPolicy } from "./fixture/policy"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_link")
 const identity = { agent: Agent.ID.make("test"), messageID: SessionMessage.ID.make("msg_link") }
@@ -346,7 +349,7 @@ describe("an Edit or Write through a link names where it leads, and says whether
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -396,7 +399,7 @@ describe("an Edit or Write in a project folder that is itself reached through a 
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -567,7 +570,7 @@ describe("every kind of file change names the link it is reached through, by eve
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -719,7 +722,7 @@ describe("a Patch or NotebookEdit at the edges of what a link is", () => {
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 

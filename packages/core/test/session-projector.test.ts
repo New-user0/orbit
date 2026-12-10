@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { DateTime, Effect, Fiber, Logger, Option, Schema, Stream } from "effect"
 import { and, asc, eq, sql } from "drizzle-orm"
 import { Database } from "@orbit/core/database/database"
@@ -32,6 +32,9 @@ import {
 import { testEffect } from "./lib/effect"
 import { seedStep } from "./lib/context-history"
 import { Snapshot } from "@orbit/core/snapshot"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import type { Route } from "@orbit/plugin/tui/context"
 import { createPluginContext, type Registry, type usePluginHost } from "../src/plugin/api"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 type Host = ReturnType<typeof usePluginHost>
 type Shown = Parameters<Host["toast"]["show"]>[0]

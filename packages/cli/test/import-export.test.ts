@@ -1,9 +1,12 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 const info = {
   id: "ses_export_test",
@@ -63,74 +66,82 @@ async function run(args: string[], stdin?: string) {
 // Two `orb` starts one after the other. Limit 70 s: over 50 loaded runs (4 cores, busy loops, three files at once, cold
 // transpiler cache) the row took p50 15.4 s, p95 26.4 s and at most 35.1 s, and a start of `orb` from source cannot be
 // made faster than that on a loaded runner. The earlier 15 s failed on a runner (45902385785).
-test("export is raw by default and supports explicit sanitization", async () => {
-  const sanitization: string[] = []
-  const server = Bun.serve({
-    port: 0,
-    fetch(request) {
-      const url = new URL(request.url)
-      if (url.pathname === "/api/info") return status()
-      if (url.pathname === `/api/session/${info.id}`) return Response.json({ data: info })
-      if (url.pathname === `/api/experimental/session/${info.id}/export`) {
-        sanitization.push(url.searchParams.get("sanitize") ?? "")
-        return Response.json({ data: url.searchParams.get("sanitize") === "true" ? sanitizedTransfer : transfer })
-      }
-      return new Response("Not found", { status: 404 })
-    },
-  })
+test(
+  "export is raw by default and supports explicit sanitization",
+  async () => {
+    const sanitization: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/api/info") return status()
+        if (url.pathname === `/api/session/${info.id}`) return Response.json({ data: info })
+        if (url.pathname === `/api/experimental/session/${info.id}/export`) {
+          sanitization.push(url.searchParams.get("sanitize") ?? "")
+          return Response.json({ data: url.searchParams.get("sanitize") === "true" ? sanitizedTransfer : transfer })
+        }
+        return new Response("Not found", { status: 404 })
+      },
+    })
 
-  try {
-    const [stdout, , exitCode] = await run(["session", "export", info.id, "--server", server.url.toString()])
-    const exported = JSON.parse(stdout)
+    try {
+      const [stdout, , exitCode] = await run(["session", "export", info.id, "--server", server.url.toString()])
+      const exported = JSON.parse(stdout)
 
-    expect(exitCode).toBe(0)
-    expect(exported).toEqual(transfer)
+      expect(exitCode).toBe(0)
+      expect(exported).toEqual(transfer)
 
-    const [sanitized, , sanitizedExitCode] = await run([
-      "session",
-      "export",
-      info.id,
-      "--sanitize",
-      "--server",
-      server.url.toString(),
-    ])
-    expect(sanitizedExitCode).toBe(0)
-    expect(JSON.parse(sanitized)).toEqual(sanitizedTransfer)
-    expect(sanitization).toEqual(["false", "true"])
-  } finally {
-    await server.stop(true)
-  }
-}, 70_000)
+      const [sanitized, , sanitizedExitCode] = await run([
+        "session",
+        "export",
+        info.id,
+        "--sanitize",
+        "--server",
+        server.url.toString(),
+      ])
+      expect(sanitizedExitCode).toBe(0)
+      expect(JSON.parse(sanitized)).toEqual(sanitizedTransfer)
+      expect(sanitization).toEqual(["false", "true"])
+    } finally {
+      await server.stop(true)
+    }
+  },
+  CLI_STALL_LIMIT,
+)
 
 // Limit 30 s: at most 13.4 s over 50 loaded runs (4 cores, busy loops, three files at once, cold transpiler cache; p50
 // 6.0 s, p95 11.6 s): one start of `orb`.
-test("export requires a session outside an interactive terminal", async () => {
-  const server = Bun.serve({
-    port: 0,
-    fetch(request) {
-      const url = new URL(request.url)
-      if (url.pathname === "/api/info") return status()
-      if (url.pathname === "/api/location") {
-        return Response.json({
-          directory: "/project",
-          project: { id: "global", directory: "/project", canonical: "/project" },
-        })
-      }
-      if (url.pathname === "/api/session") return Response.json({ data: [], cursor: {} })
-      return new Response("Not found", { status: 404 })
-    },
-  })
+test(
+  "export requires a session outside an interactive terminal",
+  async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/api/info") return status()
+        if (url.pathname === "/api/location") {
+          return Response.json({
+            directory: "/project",
+            project: { id: "global", directory: "/project", canonical: "/project" },
+          })
+        }
+        if (url.pathname === "/api/session") return Response.json({ data: [], cursor: {} })
+        return new Response("Not found", { status: 404 })
+      },
+    })
 
-  try {
-    const [stdout, stderr, exitCode] = await run(["session", "export", "--server", server.url.toString()])
+    try {
+      const [stdout, stderr, exitCode] = await run(["session", "export", "--server", server.url.toString()])
 
-    expect(exitCode).toBe(1)
-    expect(stdout).toBe("")
-    expect(stderr).toBe(`Pass a session ID when running without an interactive terminal${os.EOL}`)
-  } finally {
-    await server.stop(true)
-  }
-}, 30_000)
+      expect(exitCode).toBe(1)
+      expect(stdout).toBe("")
+      expect(stderr).toBe(`Pass a session ID when running without an interactive terminal${os.EOL}`)
+    } finally {
+      await server.stop(true)
+    }
+  },
+  CLI_STALL_LIMIT,
+)
 
 test("export reports a missing session without a stack trace", async () => {
   const sessionID = "ses_missing"

@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/unstable/process"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -11,6 +11,9 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { tempLocationLayer } from "./fixture/location"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // FU-M2-040: the fiber that spawns the command can end with a defect before it registers the command. `create` and its
 // interrupt cleanup must still return.

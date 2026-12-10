@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Config } from "@orbit/core/config"
 import { Document, Info } from "@orbit/schema/config"
@@ -7,6 +7,9 @@ import { SkillPlugin } from "@orbit/core/plugin/skill"
 import { Skill } from "@orbit/core/skill"
 import { testEffect } from "../lib/effect"
 import { host } from "./host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(AppNodeBuilder.build(Skill.node))
 const config = (plugins: Info["plugins"] = []) =>

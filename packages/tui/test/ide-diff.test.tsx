@@ -5,7 +5,7 @@
 // fixture, so a test sees every frame the terminal UI sends and every reply it makes. What the editor is told comes from
 // the request alone, never the tool's input (class 8); its answers become the reply they stand for, sent to the server
 // (class 12); and whatever does not fit keeps the question in the terminal (class 7).
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { PermissionRequest } from "@orbit/client"
@@ -34,6 +34,9 @@ import { emptyThemeSource, tmpdir } from "./fixture/fixture"
 import { createApi, createEventStream, createFetch, directory, json, worktree } from "./fixture/tui-client"
 import { TestTuiContexts } from "./fixture/tui-environment"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const environment = { port: process.env.ORBIT_EDITOR_SSE_PORT, program: process.env.TERM_PROGRAM }
 afterEach(() => {

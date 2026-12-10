@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Bus } from "@orbit/core/bus"
@@ -17,6 +17,9 @@ import { Effect } from "effect"
 import { tmpdir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("ConfigSnapshotPlugin.Plugin", () => {
   it.live("applies availability and reloads changed config", () =>

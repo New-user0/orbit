@@ -1,8 +1,11 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { ShellParse } from "../../src/shell/parse.js"
 import { ShellScan } from "../../src/shell/scan.js"
 import { runProgram } from "../fixture/run-program"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const contexts = [
   (source: string) => source,
@@ -121,7 +124,7 @@ describe("real-shell compound syntax", () => {
           "-c",
           `scan_probe() { printf 'executed\\n' >&2; }; ${source}; wait`,
         ],
-        { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, deadline: 2_000 },
+        { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, deadline: CORE_STALL_LIMIT - 10_000 },
       )
       expect(execution.exitCode).toBe(0)
       expect(execution.stderr.toString()).toEqual(

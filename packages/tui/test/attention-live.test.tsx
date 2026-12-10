@@ -1,9 +1,12 @@
 /** @jsxImportSource @opentui/solid */
 import { RGBA } from "@opentui/core"
 import { testRenderTimed } from "./fixture/render"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { createSignal } from "solid-js"
 import { createTuiAttention } from "../src/attention"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const config = {
   attention: {

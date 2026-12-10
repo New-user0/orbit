@@ -20,6 +20,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -99,7 +100,7 @@ describe("config of a trusted folder that changes after the grant", () => {
         expect(Object.keys(status)).not.toContain("changed")
       }).pipe(Effect.provide(loader(layout)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // FU-M4-379: a project that a grant for a folder above covers had its own hooks read as changed since that grant.
@@ -119,7 +120,7 @@ describe("config of a trusted folder that changes after the grant", () => {
         expect(yield* project.status()).toMatchObject({ trusted: true, granted: layout.parent, withheld: [] })
       }).pipe(Effect.provide(loader(layout)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("offers a plugin added to a trusted folder after the grant, as the reference loads what is there", () =>
@@ -144,6 +145,6 @@ describe("config of a trusted folder that changes after the grant", () => {
         expect((yield* targets).toSorted()).toEqual([path.join(plugins, "one.ts"), path.join(plugins, "two.ts")])
       }).pipe(Effect.provide(loader(layout)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })

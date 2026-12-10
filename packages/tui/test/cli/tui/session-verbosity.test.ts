@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@orbit/client"
 import { activitySummary, busyLabel, summarizeActivity } from "../../../src/routes/session/activity-summary"
 import {
@@ -11,6 +11,9 @@ import {
 } from "../../../src/routes/session/grouping/session"
 import { latestTodos } from "../../../src/util/tool-display"
 import { reduceSessionRows } from "../../../src/routes/session/rows"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const model = { id: "model", providerID: "provider" }
 const tool = (

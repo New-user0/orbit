@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import path from "path"
 import { Cause, Deferred, Effect, Fiber, Layer } from "effect"
 import { Global } from "@orbit/util/global"
@@ -28,6 +28,9 @@ import { ShellParse } from "@orbit/core/shell/parse"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const current = Layer.succeed(
   Location.Service,

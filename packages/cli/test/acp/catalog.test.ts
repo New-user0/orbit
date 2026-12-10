@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import type { NewSessionResponse, SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -16,6 +16,9 @@ import {
   testModel,
   type Wire,
 } from "./wire-fixture"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 describe("acp catalog and config options over the wire", () => {
   test("creates sessions from a catalog shared by concurrent callers in the same cwd", async () => {

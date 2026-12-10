@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Directory, type Entry } from "@orbit/schema/config"
 import { Config } from "@orbit/core/config"
@@ -14,6 +14,9 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A plugin runs in the server process, so the plugins a config directory keeps are offered only while the folder that
 // holds it is trusted. The loader reads no directory of an untrusted folder at all; this pins the second gate, in the

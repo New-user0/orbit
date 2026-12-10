@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { LanguageModel, LLMClient } from "@orbit/ai"
 import { RequestExecutor } from "@orbit/ai/route"
 import { OpenAIChat } from "@orbit/ai/protocols"
@@ -13,6 +13,9 @@ import { Npm } from "@orbit/util/npm"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),

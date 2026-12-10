@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -19,6 +19,9 @@ import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { readInitial, readUpdate } from "../lib/instructions"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const directory = AbsolutePath.make(FSUtil.resolve("/repo/packages/core"))
 const projectDirectory = AbsolutePath.make(FSUtil.resolve("/repo"))
@@ -437,5 +440,5 @@ describe("the default InstructionBuiltIns.node", () => {
     })
     const [out, err, code] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited])
     expect({ code, log: code === 0 ? "" : out + err }).toEqual({ code: 0, log: "" })
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 })

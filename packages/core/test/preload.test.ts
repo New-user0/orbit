@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import os from "os"
 import path from "path"
 import { Global } from "@orbit/util/global"
@@ -6,6 +6,9 @@ import { NpmConfig } from "@orbit/util/npm-config"
 import { Effect } from "effect"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Bun reads HOME once at startup on Linux and macOS, so a worker that sets HOME afterwards still sees the shared root
 // from os.homedir(); on Windows os.homedir() follows USERPROFILE as it changes. Either way it is never the real home.

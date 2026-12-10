@@ -1,6 +1,6 @@
 // Which sessions carry the reply language in their baseline, and where it sits among the other sources, on the real
 // session context. The built-in sources are replaced by one source each, so the test sees the order and nothing else.
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { Agent } from "@orbit/core/agent"
@@ -36,6 +36,9 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { insertSession } from "./lib/session-row"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const directory = AbsolutePath.make(FSUtil.resolve("/repo"))
 const ids = {

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
@@ -6,6 +6,9 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Permission } from "@orbit/core/permission"
 import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const agent = (id: string, input: Partial<Agent.Info> = {}) =>
   Agent.Info.make({ ...Agent.Info.default(Agent.ID.make(id)), mode: "subagent", ...input })

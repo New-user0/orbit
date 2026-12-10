@@ -1,8 +1,11 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Message, ToolResultPart, Media } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
 import { baseTranscript, boundImages, unsupportedParts } from "@orbit/core/session/model-request"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 

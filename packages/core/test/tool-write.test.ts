@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { FileMutation } from "@orbit/core/file-mutation"
 import { FileLedger } from "@orbit/core/file-ledger"
@@ -24,6 +24,9 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const writeToolNode = makeLocationNode({
   name: "test/write-tool-plugin",

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import launch from "cross-spawn"
 import fs from "fs/promises"
 import os from "os"
@@ -9,6 +9,9 @@ import { which } from "@orbit/util/which"
 import { plant } from "../fixture/decoy"
 import { tmpdir } from "../fixture/tmpdir"
 import { removeTree } from "../fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("Git executable", () => {
   test("uses an absolute executable on Windows", () => {
@@ -176,7 +179,7 @@ describe.skipIf(!windows)("the git that Windows falls back to, with a program na
           expect(path.basename(result.gitExecutable)).toBe("git-is-not-on-path")
           expect(result).toMatchObject({ code: 0, found: false })
         },
-        60_000,
+        CORE_STALL_LIMIT,
       )
 
   for (const host of ["bun", "node"] as const)
@@ -198,7 +201,7 @@ describe.skipIf(!windows)("the git that Windows falls back to, with a program na
         ])
         expect(await inFolder()).toEqual([])
       },
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   // The rows above pass whatever the program is, unless it can run. These start each kind the way that finds it.
@@ -215,7 +218,7 @@ describe.skipIf(!windows)("the git that Windows falls back to, with a program na
       else await Bun.spawn(["cmd", "/c", "git"], { cwd: directory, env: without(), stdout: "ignore", stderr: "ignore" }).exited
       expect({ kind, ran: (await ran()).length > 0 }).toEqual({ kind, ran: true })
     }
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe.skipIf(windows)("the git that POSIX falls back to, with a program named git in the folder", () => {
@@ -242,7 +245,7 @@ describe.skipIf(windows)("the git that POSIX falls back to, with a program named
         expect(await ran()).toEqual([])
         expect(result).toMatchObject({ code: 0, gitExecutable: "git", found: false })
       },
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   for (const host of ["bun", "node"] as const)
@@ -261,7 +264,7 @@ describe.skipIf(windows)("the git that POSIX falls back to, with a program named
         expect(await onPath()).toEqual(["ran"])
         expect(await inFolder()).toEqual([])
       },
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   test("the folder's program runs when it is started by its path (control)", async () => {

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -7,6 +7,8 @@ import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { createStatusLine, firstLine } from "../../src/util/status-line"
 import { statusLinePayload } from "../../src/util/status-line-payload"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -96,16 +98,20 @@ test("a trigger during an in-flight run gives exactly one trailing refresh", asy
   test.dispose()
 })
 
-test("steady triggers against a slow run still give at most about three runs per second", async () => {
-  const test = harness({ delay: 50 })
-  const ticker = setInterval(() => test.status.trigger(), 10)
-  await wait(2_000)
-  clearInterval(ticker)
-  test.dispose()
-  // Without the throttle on the trailing run this was 40 runs; one per 300 ms is 7.
-  expect(test.calls.length).toBeLessThanOrEqual(9)
-  expect(test.calls.length).toBeGreaterThanOrEqual(4)
-}, 10_000)
+test(
+  "steady triggers against a slow run still give at most about three runs per second",
+  async () => {
+    const test = harness({ delay: 50 })
+    const ticker = setInterval(() => test.status.trigger(), 10)
+    await wait(2_000)
+    clearInterval(ticker)
+    test.dispose()
+    // Without the throttle on the trailing run this was 40 runs; one per 300 ms is 7.
+    expect(test.calls.length).toBeLessThanOrEqual(9)
+    expect(test.calls.length).toBeGreaterThanOrEqual(4)
+  },
+  TUI_STALL_LIMIT,
+)
 
 test("a trigger during a run does not start another run after the status line is disposed", async () => {
   const test = harness({ delay: -1 })
@@ -226,43 +232,47 @@ test.each([
 
 // The limit is cut down from ten minutes to two seconds. Each run's own timer must stop only that run: the first run's
 // timer is due while the third run is going (it ended), and so is the second's (a trigger replaced it).
-test("a run is stopped at its time limit, and an earlier run's limit leaves a later run alone", async () => {
-  const runs: AbortSignal[] = []
-  const dispose = { current: () => {} }
-  const status = createRoot((stop) => {
-    dispose.current = stop
-    return createStatusLine({
-      command: () => "line",
-      interval: () => 60_000,
-      payload: () => ({}),
-      limit: 2_000,
-      run: (_command, _stdin, signal) => {
-        runs.push(signal)
-        return runs.length === 1 ? Promise.resolve("one\n") : new Promise<string>(() => {})
-      },
+test(
+  "a run is stopped at its time limit, and an earlier run's limit leaves a later run alone",
+  async () => {
+    const runs: AbortSignal[] = []
+    const dispose = { current: () => {} }
+    const status = createRoot((stop) => {
+      dispose.current = stop
+      return createStatusLine({
+        command: () => "line",
+        interval: () => 60_000,
+        payload: () => ({}),
+        limit: 2_000,
+        run: (_command, _stdin, signal) => {
+          runs.push(signal)
+          return runs.length === 1 ? Promise.resolve("one\n") : new Promise<string>(() => {})
+        },
+      })
     })
-  })
-  await wait(20)
-  status.trigger()
-  await wait(700)
-  status.trigger()
-  // Past the first run's limit (2.0 s) and the second's (2.3 s); the third's is due at 3.0 s.
-  await wait(1_900)
-  const early = runs.map((signal) => signal.aborted)
-  await wait(800)
-  const late = runs.map((signal) => signal.aborted)
-  // A run stopped at its limit leaves the way open: the next trigger starts another run.
-  status.trigger()
-  await wait(400)
-  const count = runs.length
-  dispose.current()
-  expect({ early, late, count, line: status.line() }).toEqual({
-    early: [false, true, false],
-    late: [false, true, true],
-    count: 4,
-    line: "one",
-  })
-}, 10_000)
+    await wait(20)
+    status.trigger()
+    await wait(700)
+    status.trigger()
+    // Past the first run's limit (2.0 s) and the second's (2.3 s); the third's is due at 3.0 s.
+    await wait(1_900)
+    const early = runs.map((signal) => signal.aborted)
+    await wait(800)
+    const late = runs.map((signal) => signal.aborted)
+    // A run stopped at its limit leaves the way open: the next trigger starts another run.
+    status.trigger()
+    await wait(400)
+    const count = runs.length
+    dispose.current()
+    expect({ early, late, count, line: status.line() }).toEqual({
+      early: [false, true, false],
+      late: [false, true, true],
+      count: 4,
+      line: "one",
+    })
+  },
+  TUI_STALL_LIMIT,
+)
 
 test("the interval starts a new run once a hanging run was stopped at its limit", async () => {
   const runs: AbortSignal[] = []

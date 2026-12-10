@@ -1,7 +1,7 @@
 // The scratchpad of a session lineage: where its folder is, what the baseline says of it, how the folder is made, and
 // how it goes with its session. A client chooses the ID of a session it creates, and the ID becomes the name of a
 // folder here, so the hostile IDs are tried as each of the three places that name one (class 5).
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -34,6 +34,9 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { globalProjectNode } from "./lib/project"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const timeout = { timeout: 120_000 }

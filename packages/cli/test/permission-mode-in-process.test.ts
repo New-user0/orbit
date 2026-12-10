@@ -26,6 +26,7 @@ import { classify } from "../src/framework/argv"
 import { Runtime } from "../src/framework/runtime"
 import { requested } from "../src/permission-flags"
 import { ORBIT_VERSION } from "../src/version"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 setDefaultTimeout(120_000)
 
@@ -42,7 +43,7 @@ mock.module("@orbit/tui/mini", () => ({
     settles.push(input.settle !== undefined)
     await input.settle?.()
     for (const _ of [1, 2]) {
-      const target = await input.target(input.sdk, AbortSignal.timeout(60_000))
+      const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
       opened.push({ sessionID: target.sessionID, resume: target.resume })
     }
     return { exitCode: 0 }

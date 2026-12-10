@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import { isBuiltin } from "node:module"
 import os from "node:os"
@@ -19,6 +19,9 @@ import {
 import { inertObjects } from "../script/runtime-surface-inert"
 import { leftToRuntime, verifyExternals } from "../script/verify-artifact"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // A name that the bundle does not hold is left to the runtime of the compiled binary, which starts in a folder that can
 // be a repository that is not trusted yet (class 10). A caught `import()` of such a name loads it from that folder. A
@@ -1678,11 +1681,15 @@ test("passes imports and exports of a module the check follows that take nothing
 // runtime that the table does not classify. So a Bun that adds a member that the walk reaches fails here until the
 // table says what it does ("the walk of the runtime reports %s" plants one at each kind of place). Windows has no
 // member of `posixMembers`, and Linux has each of them.
-test("classifies every member of the runtime", async () => {
-  expect(unclassified(await walkRuntime(runtimeSurface), runtimeSurface)).toEqual([])
-  const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules), ...Object.keys(bannedModules)]
-  expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
-}, 60_000)
+test(
+  "classifies every member of the runtime",
+  async () => {
+    expect(unclassified(await walkRuntime(runtimeSurface), runtimeSurface)).toEqual([])
+    const modules = [...Object.keys(runtimeModules), ...Object.keys(inertModules), ...Object.keys(bannedModules)]
+    expect(modules.filter((name) => !isBuiltin(name.startsWith("bun") ? name : `node:${name}`))).toEqual([])
+  },
+  CLI_STALL_LIMIT,
+)
 
 // Each row changes the table as a Bun that adds a member, or a table that misses one, would, and the walk of the same
 // runtime by that table fails (round 8). The first is the table of round 7, which classified `ModuleGraph` as inert.
@@ -1753,7 +1760,7 @@ test.each(changedTables)(
     change(table)
     expect(unclassified(await walkRuntime(table), table)).toContainEqual(expect.stringMatching(problem))
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )
 
 // Each row plants a member in the runtime where the walk of round 8 did not look, as a Bun that adds one there would,
@@ -1831,7 +1838,7 @@ test.each(planted)(
     change(table)
     expect(unclassified(await walkRuntime(table, plant), table)).toContainEqual(expect.stringMatching(problem))
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )
 
 // Each row changes `requireSurface` as a Bun that adds a member to the runtime's `require`, or a table that misses one,
@@ -1882,7 +1889,7 @@ test.each(changedRequire)(
       expect.stringMatching(problem),
     )
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )
 
 type Surface = typeof runtimeSurface

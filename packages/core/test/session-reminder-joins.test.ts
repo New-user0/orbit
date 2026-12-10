@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { LanguageModel, LLM } from "@orbit/ai"
 import { Auth } from "@orbit/ai/route"
 import { compileRequest } from "@orbit/ai/route/client"
@@ -11,6 +11,9 @@ import { Provider } from "@orbit/core/provider"
 import { ID } from "@orbit/core/model"
 import { Effect } from "effect"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A provider adapter joins the text parts of one tool result into a single string, with nothing (Mistral) or with a
 // line break (OpenAI Chat). A tag cut across parts reads as a tag after the join, so it must be escaped before.

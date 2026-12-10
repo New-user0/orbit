@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import path from "path"
 import { Clock, Deferred, Effect } from "effect"
 import { TestClock } from "effect/testing"
@@ -14,6 +14,9 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { fromPromise } from "@orbit/plugin/promise/adapter"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

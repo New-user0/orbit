@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import {
   AuthenticationError,
   ContentPolicyError,
@@ -24,6 +24,9 @@ import { Provider } from "@orbit/core/provider"
 import { Tool } from "@orbit/schema/tool"
 import { toSessionError } from "@orbit/core/session/to-session-error"
 import { SessionRunnerRetry } from "@orbit/core/session/runner/retry"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const llm = (reason: AIError["reason"]) => new AIError({ reason })
 

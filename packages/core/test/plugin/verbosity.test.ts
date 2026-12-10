@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Model } from "@orbit/core/model"
@@ -11,6 +11,9 @@ import { Session } from "@orbit/core/session"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const ref = (providerID: string, id: string, variant?: string) =>

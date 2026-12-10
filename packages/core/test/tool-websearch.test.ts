@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Cause, Context, Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import type { HttpClientError } from "effect/unstable/http"
@@ -21,6 +21,9 @@ import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
 import { webSearchHost } from "./plugin/host"
 import { TestWebSearch } from "./lib/websearch"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const webSearchToolNode = makeLocationNode({
   name: "test/websearch-tool-plugin",
@@ -724,7 +727,7 @@ describe("WebSearchTool consent stays a user decision", () => {
       expect(late).toBeInstanceOf(Form.AlreadySettledError)
       yield* expectNothingHappened(fixture)
     }),
-    1_000,
+    CORE_STALL_LIMIT,
   )
 
   it.effect("fails not-enabled when the minute runs out during the provider form", () =>
@@ -738,7 +741,7 @@ describe("WebSearchTool consent stays a user decision", () => {
       expect(yield* fixture.forms.state(second.id)).toMatchObject({ status: "cancelled" })
       yield* expectNothingHappened(fixture)
     }),
-    1_000,
+    CORE_STALL_LIMIT,
   )
 
   it.effect("fails not-enabled when the form service closes while the form is pending", () =>

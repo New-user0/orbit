@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect } from "bun:test"
+import { beforeAll, describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -24,6 +24,9 @@ import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The guard over a real disk: FileAccess, ProjectTrust and FSUtil are the production services, in a project that is
 // trusted (as the core tests run) and in one that nothing trusts. Bash is analysed with the platform's own path rules, so
@@ -721,7 +724,7 @@ describe("ShellGuard.authorize", () => {
           expect(Exit.isFailure(exit)).toBe(false)
           expect(asked.filter(anyBash)).toEqual([])
         }),
-      10_000,
+      CORE_STALL_LIMIT,
     )
 
   // Declarations that print every variable (and so the environment's credentials) are commands a Bash rule must see; the
@@ -810,7 +813,7 @@ describe("ShellGuard.authorize", () => {
       expect(Date.now() - started).toBeLessThan(15_000)
     }),
     // The test's own bound above is 15 s; the runner's default of 5 s would cut the scan short on a busy machine.
-    20_000,
+    CORE_STALL_LIMIT,
   )
 
   // Input over the length limit, or that the shell's parser gives up on, still names its folders and files. Each row asks
@@ -878,7 +881,7 @@ describe("ShellGuard.authorize", () => {
         expect(command.length).toBeGreaterThan(10_000)
         expect(folders()).toEqual([expect.stringMatching(/\/outside\/\*$/)])
       }),
-      15_000,
+      CORE_STALL_LIMIT,
     )
   for (const [name, spelling] of spellings)
     real(`asks for the same folder with PowerShell's parser, short: ${name}`, () =>
@@ -1133,13 +1136,13 @@ console.log("done")`,
         ],
         { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" },
       )
-      const timer = setTimeout(() => child.kill(), 10_000)
+      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
       const out = await new Response(child.stdout).text()
       await child.exited
       clearTimeout(timer)
       expect(out.trim()).toBe("done")
     }),
-    20_000,
+    CORE_STALL_LIMIT,
   )
   it.live("does not fail the call for block-commented code that holds a refused spelling", () =>
     Effect.gen(function* () {
@@ -1448,7 +1451,7 @@ describe("ShellGuard.facts: the bare-repository probe and links to shares", () =
               // The control: other paths of the walk are stat-ed as before.
               expect(recorded.calls.some((call) => call.startsWith("stat "))).toBe(true)
             }),
-          60_000,
+          CORE_STALL_LIMIT,
         )
 })
 

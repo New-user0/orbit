@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/scripted-model"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const model = scriptedModel(["ok"])
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-managed-bypass-"))
@@ -53,7 +54,7 @@ async function orb(args: string[], managed: string, extra: Record<string, string
     stdout: "pipe",
     stderr: "pipe",
   })
-  const timer = setTimeout(() => child.kill(), 60_000)
+  const timer = setTimeout(() => child.kill(), CLI_STALL_LIMIT - 10_000)
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),

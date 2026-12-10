@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -26,6 +26,9 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

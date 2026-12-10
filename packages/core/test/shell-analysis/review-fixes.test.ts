@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { bash, linux, powershell, pwsh, windows } from "./helper"
 import { arrayAndNetwork, arrayAndNetworkOk, chain } from "./powershell-cases"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Class 10 matrix: every way a statement can make later heads or helper programs come from somewhere else.
 // Surfaces: an assignment, a `for` variable, a declaration, a prefix. Names: PATH in each case, PAGER, CDPATH, LD_*.

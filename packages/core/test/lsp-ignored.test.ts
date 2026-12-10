@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Context, Effect, Layer } from "effect"
@@ -14,6 +14,9 @@ import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Lsp.ignored: which of these absolute paths does git ignore in the Location's repository?
 // The matrix: Location spelling (the real folder, a junction to it) x path (ignored, tracked despite a pattern, plain,
@@ -90,7 +93,7 @@ describe("Lsp.ignored", () => {
         const hidden = yield* service.ignored(Object.values(file))
         // The outside file is not asked about, so it cannot fail the batch and hide the others.
         expect([...hidden].sort()).toEqual([file.dots, file.ignored].sort())
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
   it.live("a path in the real spelling is handled when the Location is the junction", () =>
@@ -99,7 +102,7 @@ describe("Lsp.ignored", () => {
       const service = yield* lsp(link)
       const hidden = yield* service.ignored([names(real, root).ignored, names(link, root).ignored])
       expect([...hidden].sort()).toEqual([names(real, root).ignored, names(link, root).ignored].sort())
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // The Location is a subfolder, so the ignored file at the repository root is outside the Location.
@@ -116,7 +119,7 @@ describe("Lsp.ignored", () => {
         expect([...(yield* service.ignored([file, other, path.join(base, "src", "b.fake")]))].sort()).toEqual(
           [...new Set([file, other])].sort(),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
   // A folder in an ignored folder can be a link (a pnpm `node_modules` entry, a linked workspace package). Git will not

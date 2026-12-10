@@ -6,7 +6,7 @@
 //
 // Every row runs the real `orb -p` from source, started in the folder (fixture/source-run.ts), against a scripted model
 // that records what it is asked.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
@@ -16,6 +16,9 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel, type ScriptedReply } from "./fixture/scripted-model"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 const windows = process.platform === "win32"
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-input-file-")))

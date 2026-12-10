@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
@@ -26,6 +26,9 @@ import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { until } from "../lib/permission-mode-transform"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // permissions-7-p1: what the mode transform reads besides the mode. The session is in the mode the stand-in reader gives
 // (`PermissionMode.Reader` is what the mode service installs), so each row decides one thing on Permission alone: which

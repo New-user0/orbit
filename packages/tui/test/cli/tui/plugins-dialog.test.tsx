@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { testRenderTimed } from "../../fixture/render"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -24,6 +24,9 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { createApi, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const target = "git+ssh://git@github.com/example/team-plugins.git"
 

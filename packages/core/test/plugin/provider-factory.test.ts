@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { AISDK } from "@orbit/core/aisdk"
 import { Model } from "@orbit/core/model"
@@ -11,6 +11,9 @@ import { VenicePlugin } from "@orbit/core/plugin/provider/venice"
 import { Provider } from "@orbit/core/provider"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const modelID = Model.ID.make("test-model")
 const options = { name: "custom-provider", apiKey: "test", baseURL: "https://example.test" }

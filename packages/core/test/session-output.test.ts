@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { eq, sql } from "drizzle-orm"
@@ -9,6 +9,9 @@ import { SessionMessageTable } from "@orbit/core/session/sql"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { scenario, sessionID } from "./lib/runner"
+import { CORE_STALL_LIMIT, runnerStall } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)
@@ -269,7 +272,7 @@ describe("SessionOutput.compile", () => {
 
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
   // process under a deadline, because a synchronous loop would also stop this runner's own timeout.
-  const inChild = async (script: string, deadline = 15_000) => {
+  const inChild = async (script: string, deadline = CORE_STALL_LIMIT - 10_000) => {
     const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => child.kill(), deadline)
     const code = await child.exited
@@ -278,8 +281,10 @@ describe("SessionOutput.compile", () => {
   }
   // Limits for the chain test below, each twice the worst value measured with Bun 1.4.5 for 60 runs of its child, two at a
   // time beside two busy loops: on Windows with the machine already busy (ratio 1.87, 10.5 s) and in Docker on Linux
-  // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number.
-  const CHAIN_DEADLINE = 25_000
+  // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number. The child's start can
+  // wait out a stall of the runner's C: disk first (fixture/runner-stall.ts), so the stall is added to its deadline,
+  // which stays below the 50 s a chain walked again for every item takes.
+  const CHAIN_DEADLINE = 25_000 + runnerStall.seconds * 1_000
   const CHAIN_RATIO = 5
   const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))
 
@@ -304,7 +309,7 @@ describe("SessionOutput.compile", () => {
       expect(result.code).toBe(0)
       expect(JSON.parse(result.out)).toEqual([0, ["/children/0/children/0/name"]])
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // A hop from one schema to the one it refers to reads none of the answer, so it must not spend the depth that bounds
@@ -364,7 +369,7 @@ describe("SessionOutput.compile", () => {
         deep: ["is nested too deeply to check"],
       })
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Nodes that hold only a reference and annotations are followed in a loop, so their number is bounded by the schema
@@ -402,7 +407,7 @@ describe("SessionOutput.compile", () => {
         cycle: ["is checked by a schema that refers to itself without reading any of the answer"],
       })
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // The answer is checked on the server's event loop, so a hop must cost the same however far along its chain it is, and
@@ -456,7 +461,7 @@ describe("SessionOutput.compile", () => {
       // The plain chain is as long as the schema cap lets it be.
       expect(measured.size).toBeGreaterThan(SessionOutput.MAX_SCHEMA_BYTES - 1_024)
     },
-    CHAIN_DEADLINE + 15_000,
+    CORE_STALL_LIMIT,
   )
 
   test("counts only the references on the path being checked against the reference cap", () => {
@@ -552,7 +557,7 @@ describe("SessionOutput.compile", () => {
       console.log(JSON.stringify(result.validator.validate({ a: 1 }).map((failure) => failure.reason)))
     `
       const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
-      const timer = setTimeout(() => child.kill(), 15_000)
+      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
       const code = await child.exited
       clearTimeout(timer)
 
@@ -561,7 +566,7 @@ describe("SessionOutput.compile", () => {
         /refers to itself without reading any of the answer|refused/,
       )
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 

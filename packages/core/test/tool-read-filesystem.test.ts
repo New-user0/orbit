@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Environment } from "@orbit/core/environment/index"
@@ -15,6 +15,9 @@ import { ChildProcessSpawner } from "effect/unstable/process"
 import { testEffect } from "./lib/effect"
 import { makePdf } from "./lib/pdf"
 import { frame, gif, jfif, jpeg, png, webpLossless } from "./lib/image-bytes"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem])))
 const fixture = Effect.gen(function* () {
@@ -619,7 +622,7 @@ describe("ReadTool directory budget", () => {
         if (pages !== undefined) expect(count).toBe(pages)
         else expect(count).toBeGreaterThan(1)
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   it.effect("keeps one entry on a page even when the heading alone passes the budget", () =>
@@ -690,7 +693,7 @@ describe("ReadTool a file with very long lines", () => {
         // Unfixed, 64 MiB took 30 s and 1 GiB; kept lines are bounded now.
         expect(result.maxRssMb).toBeLessThan(450)
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   it.effect("measures the child's own memory, not the peak of the process that started it", () =>
@@ -706,6 +709,6 @@ describe("ReadTool a file with very long lines", () => {
       expect(parentPeak.length).toBeGreaterThan(0)
       expect(result.maxRssMb).toBeLessThan(450)
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

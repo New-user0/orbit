@@ -1,7 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { CopilotModels } from "@orbit/core/github-copilot/models"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 test("defensively syncs advertised Copilot models", async () => {
   const server = Bun.serve({

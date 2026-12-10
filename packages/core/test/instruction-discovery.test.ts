@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Logger, References, Stream } from "effect"
 import fs from "fs/promises"
 import { writeFileSync } from "fs"
@@ -34,6 +34,9 @@ import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 
@@ -1586,7 +1589,7 @@ describe("ConfigInstructionPlugin.Plugin reads the list of the documents that th
           }).pipe(Effect.provide(stamped(where, false)))
         }),
       // Each wait ends on the first read that has changed, and gives up after five seconds.
-      30_000,
+      CORE_STALL_LIMIT,
     )
   }
 
@@ -4141,7 +4144,7 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
           Effect.provide(layerFor(where)),
         )
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // What is written while the folder's watch is being made is read by the scan that follows it: a scan made before the
@@ -4220,7 +4223,7 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
           while (!(yield* readBody(yield* discovery.load())).text.includes("B RULE")) yield* Effect.sleep("20 millis")
         }).pipe(Effect.provide(layerFor(where)))
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 6: a rules folder of the project, Orbit's own or the other product's, that is a link to a network share is never
@@ -4433,7 +4436,7 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
         expect(looked).toHaveLength(ConfigInstructionFile.MAX_IMPORTS)
         expect(warnings).toHaveLength(1)
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
     it.live("still loads the person's rules and the administrator's", () =>

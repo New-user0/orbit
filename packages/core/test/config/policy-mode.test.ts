@@ -1,5 +1,5 @@
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Logger, References, Schedule, Schema } from "effect"
 import { Document, Event, Info, type Entry, type Scope } from "@orbit/schema/config"
 import { ConfigPolicy } from "@orbit/schema/config/policy"
@@ -14,6 +14,9 @@ import { PluginHost } from "@orbit/core/plugin/host"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // permissions-5c T4: the policy action `permission.mode`. A statement `{ action: "permission.mode", resource: "<mode>",
 // effect: "deny" }` refuses that mode, ranked by scope as the configuration policy plugin ranks every statement, with the

@@ -1,5 +1,5 @@
 import path from "path"
-import { beforeEach, describe, expect } from "bun:test"
+import { beforeEach, describe, expect, setDefaultTimeout } from "bun:test"
 import { DateTime, Effect, Fiber, Layer, Queue, Schema, Stream } from "effect"
 import { Directory, Document, Info, type Entry } from "@orbit/schema/config"
 import { SessionInbox } from "@orbit/schema/session-inbox"
@@ -41,6 +41,9 @@ import { withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { testEffect } from "../lib/effect"
 import { permissionLayer } from "../lib/permission"
 import { host } from "../plugin/host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_command_shell")
 const decode = Schema.decodeUnknownSync(Info)

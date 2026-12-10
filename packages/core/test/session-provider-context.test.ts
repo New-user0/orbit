@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { CompactionPart, LanguageModel, Message, ToolCallPart, Media } from "@orbit/ai"
 import { OpenAIResponses } from "@orbit/ai/protocols"
 import { Bus } from "@orbit/core/bus"
@@ -27,6 +27,9 @@ import { asc, eq } from "drizzle-orm"
 import { Effect, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 import legacyMedia from "./fixture/provider-context/2.0.14-media.json"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const model = SessionRunnerModel.resolved(
   LanguageModel.make({ id: "deployment", provider: "openai", route: OpenAIResponses.route }),

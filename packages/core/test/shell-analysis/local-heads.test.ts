@@ -1,6 +1,6 @@
 import fs from "node:fs/promises"
 import path from "node:path"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { PowerShellParse } from "../../src/shell/powershell-parse"
@@ -8,6 +8,9 @@ import { currentDirectoryOnPath, plant } from "../fixture/decoy"
 import { runProgram } from "../fixture/run-program"
 import { tmpdir } from "../fixture/tmpdir"
 import { linux, SHELL_START, windows } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A program the shell would find in the working folder is project code, so a command that starts it is never read-only
 // (class 10). These rows run the real locator (`inspect` supplies it), not a stub.

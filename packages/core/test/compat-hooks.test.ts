@@ -1,5 +1,5 @@
 import { ToolNames } from "@orbit/core/tool/names"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { CompatAliases } from "@orbit/compat/aliases"
@@ -39,6 +39,9 @@ import { withEnv } from "./fixture/env"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The shared plugin fixture has no shell selection; hooks need it to pick the shell their commands run in.
 const layer = (compat: Config.Compat = Config.defaultCompat) =>

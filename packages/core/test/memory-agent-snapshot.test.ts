@@ -7,7 +7,7 @@
 // `MemoryAgent`'s rules (links, shares, real paths: classes 4 and 6), names are plain (class 5), and one bad entry costs
 // only itself (class 7). Every row that expects nothing has a control in the same test that copies (class 14).
 import { NodeFileSystem } from "@effect/platform-node"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer, Logger, Schema } from "effect"
@@ -31,6 +31,9 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const decodeInfo = Schema.decodeUnknownSync(Info)
@@ -514,7 +517,7 @@ describe("agent memory snapshots", () => {
         }).pipe(provide(plain))
         expect(yield* exists(path.join(plain.user, "reviewer", "MEMORY.md"))).toBe(true)
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 4, T1: inside the accepted root, an agent's snapshot folder (or a nested id's first segment) that is a link
@@ -679,7 +682,7 @@ describe("agent memory snapshots", () => {
           expect(yield* exists(path.join(plain.user, "reviewer", "MEMORY.md"))).toBe(true)
         }),
       // Room for the 15 s bound above to be the check that fails when a share is resolved.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // Class 7, T4: a file that cannot be written (its name is taken by a folder in the user-scope folder) costs only
@@ -840,7 +843,7 @@ describe("agent memory snapshots", () => {
       expect(JSON.parse(yield* text(path.join(folder, ".snapshot-synced.json")))).toEqual({ syncedFrom: UPDATED })
     }),
     // Writing the snapshot and copying it twice took more than the default 5 s on a loaded Windows runner.
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 7: stopping a session must not wait for a large snapshot to be copied. The interrupt returns in well under the
@@ -866,7 +869,7 @@ describe("agent memory snapshots", () => {
       expect(out.next).toBe(201)
       expect(out.stopped).toBeLessThan(out.whole / 2)
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 7: into a folder that is already there (it holds no Markdown file yet) the files are moved one by one, and
@@ -1020,7 +1023,7 @@ describe("agent memory snapshots", () => {
         "agent memory snapshot of reviewer: 4 files copied",
       ])
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // m5-quality, FU-M5-004 (class 7): at most 200 files are copied, the most of a memory folder the reference ever reads
@@ -1047,7 +1050,7 @@ describe("agent memory snapshots", () => {
         logs.filter((line) => line.includes("agent memory snapshot of reviewer") && !line.includes("files copied")),
       ).toHaveLength(1)
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // FU-M5-004: "by name" is by code point, the same order on every machine, not the order a listing comes in. NTFS lists
@@ -1073,6 +1076,6 @@ describe("agent memory snapshots", () => {
       expect(copied).not.toContain("b-199.md")
       expect(copied).toHaveLength(201)
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

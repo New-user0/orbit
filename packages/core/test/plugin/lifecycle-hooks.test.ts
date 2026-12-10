@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { CompatNames } from "@orbit/compat/names"
@@ -33,6 +33,9 @@ import { fakePwsh, withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { ProjectTrust } from "@orbit/core/project-trust"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The shared plugin fixture has no shell selection; hooks need it to pick the shell their commands run in.
 const it = testEffect(
@@ -498,7 +501,7 @@ describe("LifecycleHooksPlugin under workspace trust", () => {
         yield* Fiber.join(revoked)
         expect(yield* everything).toEqual({ read: true, shell: false, grep: false })
       }).pipe(Effect.provide(projectConfig(home, project)))
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // The attack as a marker file: the person's own hook runs a program in the clone's folder, and the clone's file is
@@ -539,7 +542,7 @@ describe("LifecycleHooksPlugin under workspace trust", () => {
         yield* fire
         expect([yield* ran("marker.txt"), yield* ran("prompt-marker.txt")]).toEqual([true, true])
       }).pipe(Effect.provide(projectConfig(home, project)))
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
   )
 })
 

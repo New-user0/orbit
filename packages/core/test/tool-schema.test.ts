@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { Effect, Schema } from "effect"
 import { z } from "zod"
 import { Agent } from "@orbit/schema/agent"
@@ -9,6 +9,9 @@ import { Tool } from "../src/tool"
 import { definition } from "../src/tool/runtime"
 import { runTool } from "./lib/tool"
 import { ToolTraits } from "../src/tool/traits"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const context = {
   sessionID: Session.ID.make("ses_tool_schema"),

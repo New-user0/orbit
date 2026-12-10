@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { runOrb } from "../fixture/orb"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 describe("acp command", () => {
   test("is registered", async () => {

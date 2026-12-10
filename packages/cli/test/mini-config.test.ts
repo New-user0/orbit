@@ -1,12 +1,15 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
 import { Effect, Option } from "effect"
-import { expect, mock, spyOn, test } from "bun:test"
+import { expect, mock, spyOn, test, setDefaultTimeout } from "bun:test"
 import { mkdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { Config } from "../src/config"
 import type { MiniCommandInput } from "../src/mini"
 import { ORBIT_VERSION } from "../src/version"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // Runs the mini handler against a config folder that holds `files`, and returns what it handed to the runtime and what it
 // printed to stderr on the way.

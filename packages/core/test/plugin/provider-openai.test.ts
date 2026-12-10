@@ -2,7 +2,7 @@ import { Money } from "@orbit/schema/money"
 import { Agent } from "@orbit/schema/agent"
 import { Session } from "@orbit/core/session"
 import { OpenAIResponses } from "@orbit/ai/protocols/openai-responses"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { ConfigProvider, DateTime, Effect } from "effect"
 import { Credential } from "@orbit/core/credential"
 import { Integration } from "@orbit/core/integration"
@@ -22,6 +22,9 @@ import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { testEffect } from "../lib/effect"
 import { stubSnapshot } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

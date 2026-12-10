@@ -7,7 +7,7 @@
 //
 // Mutation: name a document only by its path (two remote documents then share one list, and the later `Bash * allow`
 // lifts the earlier deny and ask).
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
@@ -26,6 +26,9 @@ import { Global } from "@orbit/util/global"
 import { trustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   Layer.merge(

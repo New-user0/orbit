@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Permission } from "@orbit/core/permission"
 import { PermissionWeb } from "@orbit/core/permission/web"
 import { Wildcard } from "@orbit/core/util/wildcard"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("PermissionWeb.request", () => {
   const url = "https://example.com/a/b?x=1"

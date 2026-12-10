@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
 import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { RGBA, type CliRenderer, type TerminalColors } from "@opentui/core"
@@ -11,6 +11,9 @@ import type { MiniHost } from "../../src/mini/types"
 import { DEFAULT_THEMES } from "../../src/theme"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // trust-first part 2, D7 (owner, 2026-10-21: "match refrence"): Mini starts only in a trusted folder (part 1), and then
 // reads themes from the project's own folders, as it reads plugins, and never from a folder above the project. A theme

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
@@ -12,6 +12,9 @@ import { Global } from "@orbit/util/global"
 import { it } from "./lib/effect"
 import { agent, answer, ask, layout, provide, seed, sessionID, type Layout } from "./lib/working-directories"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Added by re-plan round 3 of permissions-6-p1 (class 4, the place side). Every allow Orbit writes for a folder is a
 // wildcard, `<folder>/*`, and a wildcard reads a `\` as a separator. Outside Windows `<folder>\x` is a folder beside the

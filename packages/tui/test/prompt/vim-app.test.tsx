@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { type Renderable, TextareaRenderable } from "@opentui/core"
 import { clearDrafts, takeDraft } from "../../src/component/prompt/draft-stash"
 import { createAppFixture, promptReady } from "../fixture/app"
 import { tmpdir } from "../fixture/fixture"
 import { until } from "../fixture/rewind"
 import { directory, json, type FetchHandler } from "../fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The prompt with prompt.vim on, drawn in the whole app.
 const sessionID = "ses_vim"
@@ -281,7 +284,7 @@ test('"+yy writes the line to the clipboard, "+p pastes what it reads, and a rea
     expect(late.state.reads).toBe(1)
     expect(stale.textarea().plainText).toBe("b")
   }
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 test("the register survives a submit in the same prompt and is never written to the state folder", async () => {
   const prompts: string[] = []
@@ -640,7 +643,7 @@ test("what was typed is repeated by . and a submit restarts the record; the last
   )
   // The last change is in memory only, and the sent prompt is in the history file at most.
   expect(holders).toEqual([])
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 // --- visual routing: the keys the managed text-area layer would take ---
 
@@ -765,7 +768,7 @@ test("recalling a history entry restarts the typed record, so . does not re-type
   await app.normal()
   await app.press(".")
   expect(app.textarea().plainText).toBe("deploy it")
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 // --- visual routing, round two: Up and Down, and every key the text area binds ---
 

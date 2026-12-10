@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import path from "node:path"
 import { SedScript } from "../../src/shell/sed"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const line = (n: number) => ({ kind: "line", line: n }) as const
 const last = { kind: "last" } as const
@@ -116,10 +119,10 @@ describe("sed tokenizer", () => {
       stderr: "pipe",
       cwd: path.join(import.meta.dir, "..", ".."),
     })
-    const timer = setTimeout(() => child.kill(), 10_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const output = await new Response(child.stdout).text()
     clearTimeout(timer)
     expect(await child.exited).toBe(0)
     expect(JSON.parse(output)).toHaveLength(7)
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 })

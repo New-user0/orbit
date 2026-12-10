@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -12,6 +12,9 @@ import {
   systemCommand,
   type SystemCommand,
 } from "../../src/util/os-notify"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const hostile = [
   `say "hi"`,
@@ -167,7 +170,7 @@ describe("live programs", () => {
     }
     expect(await Bun.file(marker).exists()).toBe(false)
     expect(await Bun.file(marker2).exists()).toBe(false)
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   test.skipIf(process.platform === "win32")("linux hands exactly the built arguments to notify-send", async () => {
     const bin = path.join(dir, "bin")
@@ -212,7 +215,7 @@ describe("live programs", () => {
         timeoutMs: 500,
       }),
     ).toBe(false)
-  }, 30_000)
+  }, TUI_STALL_LIMIT)
 })
 
 describe("decoys in the working folder", () => {
@@ -268,7 +271,7 @@ describe("decoys in the working folder", () => {
     expect(findProgram(program)).toBeNull()
     expect(await notifySystem(benign)).toBe(false)
     expect(await ran()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   test("a relative PATH entry is not searched", async () => {
     using _ = currentDirectoryOnPath()
@@ -280,7 +283,7 @@ describe("decoys in the working folder", () => {
       expect(await notifySystem(benign)).toBe(false)
     }
     expect(await ran()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   // The rows above empty PATH, so they never reach the start. This one lets the real program be found and started while
   // decoys of every kind sit in the working folder: only the program on PATH may run, never the folder's.
@@ -293,7 +296,7 @@ describe("decoys in the working folder", () => {
     await notifySystem(benign)
     expect((await binRan()).length).toBeGreaterThan(0)
     expect(await folderRan()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   test("control: the same decoy in a PATH directory is found and started", async () => {
     using _ = currentDirectoryOnPath()
@@ -303,5 +306,5 @@ describe("decoys in the working folder", () => {
     expect(findProgram(program)).not.toBeNull()
     await notifySystem(benign)
     expect((await ran()).length).toBeGreaterThan(0)
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 })

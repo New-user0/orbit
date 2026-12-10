@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Agent } from "@orbit/core/agent"
 import { Model } from "@orbit/core/model"
 import { PlanReminders } from "@orbit/core/plan/reminders"
@@ -11,6 +11,9 @@ import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import type { Message } from "@orbit/ai"
 import path from "path"
 import { History } from "../lib/reminder-history"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_plan_reminders")
 const home = "/home/plan-test"

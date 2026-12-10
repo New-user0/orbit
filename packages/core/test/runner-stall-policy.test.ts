@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
 import path from "path"
+import { programRows, testFiles } from "./fixture/program-rows"
 import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from "./fixture/runner-stall"
 
-// The rows that start a process or a server under a fixed limit, and met a stall of a Windows runner's C: disk or share
-// a file with one that did, take their package's measured limit (fixture/runner-stall.ts). Each row here is pinned to
-// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. A
-// status-line row that runs a real command fails here when it sleeps or sets a timer for a number of milliseconds
-// written in the row (docs/known-failures.md, server-load-timeouts).
+// A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts), so every row of core, cli and
+// tui that can start a program has its package's measured limit: its own, or its file's `setDefaultTimeout`, at least
+// the stall limit. Which rows can start one is read from the source (fixture/program-rows.ts), so a new row, a new file,
+// or a new import that leads to a program is held to the limit without being named here. The rows that met a stall
+// before the scan was written are also pinned one by one below, with the deadlines inside them that rose with their
+// limit. A status-line row that runs a real command fails here when it sleeps or sets a timer for a number of
+// milliseconds written in the row (docs/known-failures.md, server-load-timeouts).
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
@@ -14,8 +17,7 @@ const rows = [
   {
     file: "packages/core/test/command-text-log.test.ts",
     title: "command text in the log",
-    // Every row of the table but the four refused before any program starts.
-    end: "row.starts===false?undefined:CORE_STALL_LIMIT)))})",
+    end: "CORE_STALL_LIMIT)))})",
     inside: [],
   },
   {
@@ -122,28 +124,37 @@ test("the status-line rows wait until 5 s before their limit, and watch a line t
   expect(text).toContain("constEXIT_WINDOW=500")
 })
 
-test("the rows of the command text table that keep the default limit are the four refused before a start", async () => {
-  const text = await Bun.file(path.join(repo, "packages/core/test/command-text-log.test.ts")).text()
-  const table = text.slice(
-    text.indexOf("const rows: ReadonlyArray<Row> = ["),
-    text.indexOf('describe("command text in the log"'),
+// The default limit of a package's rows: the `--timeout` its test script passes, or bun's 5 s.
+const packageDefault = async (pkg: string) => {
+  const script: string = (await Bun.file(path.join(repo, "packages", pkg, "package.json")).json()).scripts.test
+  return Number(/--timeout[ =](\d+)/.exec(script)?.[1] ?? 5_000)
+}
+
+test("every row of core, cli and tui that can start a program has its package's stall limit", async () => {
+  const limits = { core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }
+  const short = await Promise.all(
+    (["core", "cli", "tui"] as const).map(async (pkg) => {
+      const fallback = await packageDefault(pkg)
+      return programRows(testFiles(pkg))
+        .filter((row) => row.starts && !((row.limit ?? fallback) >= limits[pkg]))
+        .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
+    }),
   )
-  // Each row of the table starts on a line of its own at two spaces, and its name is its first string.
-  const named = table
-    .split(/\r?\n(?= {2}(?:\{|processRow\(|shellRow\())/)
-    .slice(1)
-    .map((row) => ({
-      name: row
-        .match(/name: "([^"]+)"|Row\(\s*"([^"]+)"/)
-        ?.slice(1)
-        .find(Boolean),
-      starts: !/starts: false/.test(row),
-    }))
-  expect(named.length).toBe(16)
-  expect(named.filter((row) => !row.starts).map((row) => row.name)).toEqual([
-    "AppProcess.run: input for a piped command",
-    "shell: a sandbox whose tool is missing",
-    "shell: a sandbox the machine cannot give",
-    "commands: a shell span of a command template that never runs",
+  expect(short.flat()).toEqual([])
+}, // The scan reads every test file of the three packages and the modules they import.
+30_000)
+
+test("the scan finds a program however a row starts it, and the limit it has", () => {
+  const sample = path.join(import.meta.dir, "fixture", "program-rows", "sample.ts")
+  expect(programRows([sample]).map((row) => ({ title: row.title, limit: row.limit, starts: row.starts }))).toEqual([
+    { title: "starts nothing", limit: undefined, starts: false },
+    { title: "starts a program itself", limit: 5_000, starts: true },
+    { title: "starts one through child_process", limit: CORE_STALL_LIMIT, starts: true },
+    { title: "starts one through a function of a test module", limit: CORE_STALL_LIMIT, starts: true },
+    { title: "starts one through the product", limit: CORE_STALL_LIMIT, starts: true },
+    { title: "row.name", limit: CORE_STALL_LIMIT, starts: true },
+    // `removeTree` starts PowerShell only to name what holds a folder once its removal has failed.
+    { title: "only makes and removes a folder", limit: CORE_STALL_LIMIT, starts: false },
+    { title: "has a limit that is not a number written in the file", limit: NaN, starts: true },
   ])
 })

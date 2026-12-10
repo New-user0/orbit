@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import { FileLedger } from "@orbit/core/file-ledger"
 import { LanguageModel, LLMClient, LLMEvent } from "@orbit/ai"
@@ -23,6 +23,9 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // context-memory-1: automatic compaction starts at the effective window (the window less the summary's output room,
 // the smaller of the output cap and 20,000) less the buffer (13,000 unless configured), and never below half the window.

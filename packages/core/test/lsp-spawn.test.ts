@@ -13,6 +13,7 @@ import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 
@@ -133,7 +134,7 @@ describe("starting a language server", () => {
         expect(yield* Effect.promise(ran)).toEqual([])
       }),
     // The test compiles its decoy program, which takes longer on a slow disk.
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 10, one spelling. A server never sees a lookup variable the config blanked, and it gets one PATH: the config's
@@ -163,7 +164,7 @@ describe("starting a language server", () => {
             expectOneSpelling(JSON.parse(yield* Effect.promise(() => Bun.file(seen).text())))
           }),
         ),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   it.live(
@@ -196,7 +197,7 @@ process.exit(0)
         })
         expect(yield* Effect.promise(() => Bun.file(seen).text())).toBe("from-settings|server")
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -217,6 +218,6 @@ process.exit(0)
         )
         expect(yield* Effect.promise(ran)).toEqual([])
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })

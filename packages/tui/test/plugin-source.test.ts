@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import path from "node:path"
 import { mkdir, rename, symlink } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -9,6 +9,9 @@ import { createSourceWatcher } from "../src/plugin/watch"
 import { createSignal } from "solid-js"
 import { Plugin } from "@orbit/plugin/tui"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 test("a fresh local plugin generation observes edited helper exports", async () => {
   await using sources = await fixture()

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { ShellPaths } from "../../src/shell/paths"
@@ -7,6 +7,9 @@ import { bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { pathCases } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // What a command does to which files, as data (src/shell/paths.ts). Each cell is `role candidates [flags] (form)`; a
 // dynamic operand has no candidates and shows its spelling. The platform is injected, so the Windows rows run on every

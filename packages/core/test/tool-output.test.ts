@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
@@ -11,6 +11,9 @@ import { Identifier } from "@orbit/core/id/id"
 import { tmpdir } from "./fixture/tmpdir"
 import { canLinkFile } from "./fixture/symlink"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const big = [{ type: "text" as const, text: "b".repeat(200) }]

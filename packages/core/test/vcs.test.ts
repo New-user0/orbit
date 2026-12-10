@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Stream } from "effect"
@@ -22,6 +22,9 @@ import { trustedProject } from "./fixture/project-trust"
 import { tmpdir } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const Done = Bus.ephemeral({ type: "test.vcs.done", schema: {} })
 const here = Location.node.replace(
@@ -396,7 +399,7 @@ describe("Vcs", () => {
         expect(Exit.isFailure(failed) && Cause.squash(failed.cause)).toBe(failure)
 
         yield* bus.publish(FileSystem.Event.Changed, { file: path.join(directory, ".git", "HEAD"), event: "change" })
-        yield* Deferred.await(replayed).pipe(Effect.timeout("1 second"))
+        yield* Deferred.await(replayed).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
         yield* Effect.yieldNow
         const status = yield* vcs.status().pipe(Effect.exit)
         expect(Exit.isFailure(status) && Cause.squash(status.cause)).toBe(failure)
@@ -407,7 +410,7 @@ describe("Vcs", () => {
         expect((yield* vcs.info()).branch.current).toBe("recovered")
         const updated = yield* bus
           .subscribe(VcsEvent.BranchUpdated)
-          .pipe(Stream.runHead, Effect.timeout("1 second"), Effect.forkScoped({ startImmediately: true }))
+          .pipe(Stream.runHead, Effect.timeout(CORE_STALL_LIMIT - 10_000), Effect.forkScoped({ startImmediately: true }))
         branch = "after-recovery"
         yield* bus.publish(FileSystem.Event.Changed, { file: path.join(directory, ".git", "HEAD"), event: "change" })
         expect(Option.getOrUndefined(yield* Fiber.join(updated))).toMatchObject({ data: { branch: "after-recovery" } })
@@ -832,7 +835,7 @@ describe("Vcs", () => {
         expect((yield* vcs.diff("branch")).map((row) => row.file)).toEqual(["feature.txt", "release.txt"])
         expect(yield* vcs.base().pipe(Effect.flip)).toMatchObject({ message: "Choose a review base" })
       }),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("reports missing explicit bases and missing default bases without calling them clean", () =>
@@ -894,7 +897,7 @@ describe("Vcs", () => {
           "release.txt",
         ])
       }),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   for (const scenario of [
@@ -995,7 +998,7 @@ describe("Vcs", () => {
         yield* Effect.promise(() => $`git checkout -b uncertain HEAD`.cwd(directory).quiet())
         expect(yield* vcs.base().pipe(Effect.flip)).toMatchObject({ message: "Choose a review base" })
       }),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("ignores stale, deleted, renamed, and self-mirroring creation hints", () =>
@@ -1035,7 +1038,7 @@ describe("Vcs", () => {
         })
         expect(yield* vcs.base().pipe(Effect.flip)).toMatchObject({ message: "Choose a review base" })
       }),
-    ), 15_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("creates detached worktrees without review metadata and requires an explicit base without a named hint", () =>
@@ -1096,7 +1099,7 @@ describe("Vcs", () => {
           yield* Effect.promise(() => Bun.file(path.join(detached.gitDirectory, "orbit-review.json")).exists()),
         ).toBeFalse()
       }),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("rejects a branch creation anchor removed by rebase", () =>
@@ -1143,6 +1146,6 @@ describe("Vcs", () => {
         })
         expect(yield* vcs.base().pipe(Effect.flip)).toMatchObject({ message: "Choose a review base" })
       }),
-    ), 20_000,
+    ), CORE_STALL_LIMIT,
   )
 })

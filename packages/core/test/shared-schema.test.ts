@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { Session } from "@orbit/core/session"
@@ -23,6 +23,9 @@ import { Pty } from "@orbit/schema/pty"
 import { Reference } from "@orbit/schema/reference"
 import { Skill } from "@orbit/schema/skill"
 import { AbsolutePath, optional, statics } from "@orbit/schema/schema"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 test("Core reuses the canonical shared schemas", async () => {
   const schemaAgent = await import("@orbit/schema/agent")

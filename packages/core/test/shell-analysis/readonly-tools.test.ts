@@ -1,5 +1,5 @@
 import path from "node:path"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { ShellReadOnly } from "../../src/shell/readonly"
@@ -9,6 +9,9 @@ import { runProgram } from "../fixture/run-program"
 import { tmpdir } from "../fixture/tmpdir"
 import { bash, linux, powershell, pwsh, pwshLinux, SHELL_START, windows } from "./helper"
 import { toolNotReadOnly as psNotReadOnly, toolPlatform, toolReadOnly as psReadOnly } from "./powershell-cases"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // git, gh, docker and dotnet (shell-safety-5). Every row is pure: no program is started. A false read-only verdict is a
 // security bug, so the "no" rows are the ones that matter.
@@ -372,7 +375,7 @@ describe("read paths", () => {
   ]
   test.each(paths)("%s", (text, expected) => {
     expect(bash(text).readPaths).toEqual(expected)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
   test("a share on Windows refuses", () => {
     expect(bash("git diff --no-index //host/share/a b", windows()).readOnly).toBe(false)
     expect(bash("git blame --ignore-revs-file \\\\\\\\host\\\\s\\\\f x", windows()).readOnly).toBe(false)

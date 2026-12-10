@@ -1,7 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
 import { Variant } from "@orbit/core/variant"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const model = (packageName: string, modelID: string, output?: number, providerID = "test") => {
   const result = Model.Info.default(Provider.ID.make(providerID), Model.ID.make(modelID)) as Model.MutableInfo

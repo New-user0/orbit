@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { Context, Page } from "@orbit/plugin/tui/context"
 import { testRenderTimed } from "../../fixture/render"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider, useThemes } from "../../../src/context/theme"
@@ -14,6 +14,9 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { controlFree } from "../../fixture/rewind"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // clients-ux-23: the `/context` view's story draws the real view from fixtures and asks no server. Its fixtures cover a
 // usual session, one near full with suggestions, automatic compaction off, a million-token window, an unknown window

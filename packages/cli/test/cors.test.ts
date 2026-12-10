@@ -1,12 +1,15 @@
 import { NodeServices } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { Effect, Exit, FileSystem } from "effect"
 import { Command } from "effect/unstable/cli"
 import path from "node:path"
 import { Commands } from "../src/commands/commands"
 import { ServiceConfig } from "../src/services/service-config"
 import { it } from "../../core/test/lib/effect"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 it.live("service CORS config persists multiple origins and preserves other settings on set and unset", () =>
   Effect.gen(function* () {

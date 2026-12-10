@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -12,6 +12,8 @@ import { it } from "../../core/test/lib/effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { ServerProcess } from "../src/server-process"
 import { bareEnvironment, headlessInput } from "../src/commands/handlers/run"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 test("a private or foreground server trusts folders only when its environment asks it to", () => {
   for (const mode of ["default", "stdio"] as const) {

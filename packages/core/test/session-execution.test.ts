@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { AIError, TransportError } from "@orbit/ai"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -29,6 +29,9 @@ import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Scope }
 import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { trustedProject, untrustedProject } from "./fixture/project-trust"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

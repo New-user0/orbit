@@ -1,7 +1,7 @@
 // The scratchpad in the baseline of a session: where it stands among the sources, and who shares it. The sources are the
 // real ones for the date, the environment, the scratchpad and the entries of the API, on the real session context.
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { LanguageModel } from "@orbit/ai"
@@ -38,6 +38,9 @@ import { noMemory } from "./lib/memory"
 import { testEffect } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const directory = "/project"
 const ids = {

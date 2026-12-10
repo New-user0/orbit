@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Location } from "@orbit/core/location"
 import { Plugin } from "@orbit/core/plugin"
@@ -11,6 +11,9 @@ import { Effect } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { pluginTestNodes, pluginTestReplacements } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The real ProjectTrust over a store that trusts no folder by itself, instead of the trusted mock of PluginTestLayer.
 // This host has no session Instance, so a session's folder is asked through its Location's own services.

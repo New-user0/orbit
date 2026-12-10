@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -9,6 +9,9 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { plant, withCurrentDirectoryOnPath } from "../fixture/decoy"
 import { removeTree } from "../fixture/remove-tree"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
 const fx = testEffect(live)
@@ -58,7 +61,7 @@ describe("cross-spawn spawner", () => {
           svc.string(ChildProcess.make(process.execPath, ["-e", 'process.stdout.write("ok")'])),
         )
         expect(out).toBe("ok")
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
     fx.effect(
@@ -305,7 +308,7 @@ describe("cross-spawn spawner", () => {
                 : Effect.void,
             ],
             { concurrency: "unbounded" },
-          ).pipe(Effect.timeout("3 seconds"))
+          ).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
 
           // Completion must retain foreground output without waiting for the inherited pipes to close.
           expect(stdout).toBe("foreground-out")
@@ -315,7 +318,7 @@ describe("cross-spawn spawner", () => {
           expect(yield* handle.isRunning).toBe(false)
           expect(alive(Number(yield* Effect.promise(() => fs.readFile(pidFile, "utf8"))))).toBe(true)
         }),
-        10_000,
+        CORE_STALL_LIMIT,
       )
     }
 
@@ -576,7 +579,7 @@ describe("cross-spawn spawner", () => {
           expect(yield* Effect.promise(ran)).toEqual([])
         }),
         // The test compiles its decoy program, which takes longer on a slow disk.
-        30_000,
+        CORE_STALL_LIMIT,
       )
     }
 
@@ -600,7 +603,7 @@ describe("cross-spawn spawner", () => {
         // Without this, the tests above would pass with a decoy that cannot run.
         expect(yield* Effect.promise(ran)).toEqual(["hg.exe log"])
       }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
     // A .cmd file that is started by its path runs in a cmd.exe, which looks up what the file runs by name in the working

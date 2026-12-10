@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import os from "node:os"
 import path from "node:path"
 import { Duration, Effect, Layer, PlatformError, Sink, Stream } from "effect"
@@ -6,6 +6,9 @@ import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner, ExitCode, make, makeHandle, ProcessId } from "effect/unstable/process/ChildProcessSpawner"
 import { SedScript } from "../../src/shell/sed"
 import { bash } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // plan() decides which in-place sed commands Orbit computes itself; apply() computes one file's new text. Every refusal
 // is a fixed reason code. The differential test against real GNU sed is test/shell-sed-gnu.test.ts.
@@ -485,12 +488,12 @@ describe("SedScript.apply limits", () => {
       stderr: "pipe",
       cwd: path.join(import.meta.dir, "..", ".."),
     })
-    const timer = setTimeout(() => child.kill(), 10_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const output = await new Response(child.stdout).text()
     clearTimeout(timer)
     expect(await child.exited).toBe(0)
     expect(JSON.parse(output)).toEqual(Array(6).fill("sed-edit:limit"))
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe("SedScript.classify", () => {
@@ -592,5 +595,5 @@ describe("SedScript.flavor", () => {
     const started = performance.now()
     expect(await host.probe("/fake/bash-hang", { PATH: "/a" })).toBe(process.platform === "darwin" ? "bsd" : "unknown")
     expect(performance.now() - started).toBeLessThan(Duration.toMillis(Duration.seconds(8)))
-  }, 10_000)
+  }, CORE_STALL_LIMIT)
 })

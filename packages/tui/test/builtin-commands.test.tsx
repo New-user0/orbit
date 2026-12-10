@@ -1,10 +1,13 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { IdeLock } from "@orbit/util/ide-lock"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The built-in commands that this task registers, run from the prompt of the real app.
 
@@ -235,4 +238,4 @@ test.each([
       else process.env[name] = value
     }
   }
-}, 35_000)
+}, TUI_STALL_LIMIT)

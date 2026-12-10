@@ -6,7 +6,7 @@
 // 6), and only while each really is that folder of the real Location folder (class 4). An id becomes a path only after
 // the plain-name check (class 5). A refused root or id costs only itself, with one line in the log (class 7). Every row
 // that expects nothing has a control in the same test that resolves.
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Logger, Schema } from "effect"
@@ -27,6 +27,9 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const decodeInfo = Schema.decodeUnknownSync(Info)
@@ -311,7 +314,7 @@ describe("agent memory roots in the repository", () => {
       expect(control).toEqual([plain.user, plain.shared, plain.local])
     }),
     // Seventeen Locations, each with its own folders: under a loaded runner they take longer than the default 5 s.
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 4 (S1, S2): an id segment inside a root can be a link too. One that leads out of the root or nowhere gives the
@@ -402,7 +405,7 @@ describe("agent memory roots in the repository", () => {
         expect(control).toEqual([plain.user, plain.shared, plain.local])
       }),
       // Room for the 15 s bound above to be the check that fails when a share is resolved.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // Class 6 (S1, S2): an id segment inside an accepted root can be a link to a share too. The agent gets no folder, and
@@ -436,7 +439,7 @@ describe("agent memory roots in the repository", () => {
         expect(out).toEqual({ linked: undefined, nested: undefined, control: path.join(l.shared, "other") })
       }),
       // Room for the 15 s bound above to be the check that fails when a share is resolved.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // Class 1: nothing of the repository's roots is resolved before the project is trusted: only the user root is there,

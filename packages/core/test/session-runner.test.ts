@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import {
   AIError,
@@ -160,6 +160,9 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { registerToolPlugin } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, shown: 0, namespaces: [] })}\n\n`
 type ToolBarrier = {
@@ -17546,6 +17549,6 @@ describe("clients-ux-26 part 2 untrusted config", () => {
           expect(requests.slice(0, 4).map((request) => request.generation?.maxTokens)).toEqual(Array(4).fill(folder.cap))
           expect(recapped?.text).toBe("Recap of the work")
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 })

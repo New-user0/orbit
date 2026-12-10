@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { KV } from "@orbit/core/kv"
@@ -10,6 +10,9 @@ import { Project } from "@orbit/schema/project"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { testEffect } from "./lib/effect"
 import { TestWebSearch } from "./lib/websearch"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(TestWebSearch.layer)
 const firstSession = Session.ID.make("ses_search_first")

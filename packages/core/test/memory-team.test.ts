@@ -9,7 +9,7 @@
 // Every refused row has a control in the same run that writes, so no row passes because nothing is written.
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import { ToolFailure } from "@orbit/ai"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -38,6 +38,9 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // One node per tool, each registered against the real registry, as the tool suites register theirs.
 const writeNode = makeLocationNode({
@@ -654,7 +657,7 @@ describe("a Patch that takes a key out of team memory", () => {
       expect(yield* read(file)).toBe(`${[...lines.slice(0, -1), "changed"].join("\n")}\n`)
       expect(elapsed).toBeLessThan(8_000)
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 

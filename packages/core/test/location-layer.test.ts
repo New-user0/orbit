@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { Config } from "@orbit/schema/config"
 import { Money } from "@orbit/schema/money"
 import {
@@ -48,6 +48,9 @@ import { Database } from "../src/database/database"
 import { Bus } from "../src/bus"
 import { Reference } from "../src/reference"
 import { Tool } from "../src/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
@@ -131,7 +134,7 @@ describe("LocationServiceMap", () => {
           expect(Exit.isSuccess(repaired)).toBe(true)
           // A successful graph remains cached after its last borrower releases.
           expect(yield* load).toBe(yield* repaired)
-        }), 10_000)
+        }), CORE_STALL_LIMIT)
     }
   }
 
@@ -171,7 +174,7 @@ describe("LocationServiceMap", () => {
         yield* Effect.forEach(scopes, (scope) => Scope.close(scope, Exit.void))
         expect(yield* locations.contextEffect(ref)).toBe(repaired)
         expect(Option.getOrThrow(yield* locations.contextEffectOption(ref))).toBe(repaired)
-      }), 10_000)
+      }), CORE_STALL_LIMIT)
   }
 
   for (const disposition of ["retry", "invalidate", "interrupt"] as const) {
@@ -316,7 +319,7 @@ describe("LocationServiceMap", () => {
           expect(location.directory).toBe(ref.directory)
         }),
       ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("keeps a workspace location admitted when its directory does not exist locally", () =>
@@ -382,7 +385,7 @@ describe("LocationServiceMap", () => {
           }),
         ),
       ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("reuses cached services for constructed and decoded location refs", () =>
@@ -545,7 +548,7 @@ describe("LocationServiceMap", () => {
           ])
         }),
       ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("allows the built-in Plan agent to be disabled", () =>
@@ -567,7 +570,7 @@ describe("LocationServiceMap", () => {
           )
         }),
       ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("rejects an unavailable selected model during location model resolution", () =>

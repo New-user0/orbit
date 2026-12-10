@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -9,6 +9,9 @@ import doctor from "../src/commands/handlers/doctor"
 import importSession from "../src/commands/handlers/session/import"
 import { ORBIT_VERSION } from "../src/version"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // `orb doctor --probe` and `orb session import` start work in a folder, so each asks the server whether that folder is
 // trusted before it starts anything there (trust-first, class 12), and the folder it asks about is the one the work then

@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, spyOn, test, setDefaultTimeout } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -8,6 +8,9 @@ import path from "node:path"
 import { headlessInput } from "../src/commands/handlers/run"
 import { ORBIT_VERSION } from "../src/version"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-5: `--rewind-files` in `orb run` and `orb -p`. `rewind-files.test.ts` runs the whole path against a real
 // server in a separate process; these run the same handler in this process against a server that answers as told, so

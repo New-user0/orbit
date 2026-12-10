@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { InputRenderable } from "@opentui/core"
 import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -7,6 +7,9 @@ import { KeybindingsFile } from "../src/config/keybindings-file"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The whole path from a keybindings file in the config folder to a key press in the running app.
 

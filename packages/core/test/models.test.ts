@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, test, setDefaultTimeout } from "bun:test"
 import { Effect, Fiber, Layer, Ref, Scope, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -11,6 +11,9 @@ import { bodyDigest, ModelsDev } from "@orbit/core/models-dev"
 import { Provider } from "@orbit/core/provider"
 import { Hash } from "@orbit/util/hash"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Remote catalogs are opt-in: every fetching test configures an explicit mirror.
 const source = "https://catalog.test"

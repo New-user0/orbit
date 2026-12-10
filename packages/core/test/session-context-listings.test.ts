@@ -1,7 +1,7 @@
 // The agent and skill listings among the sources of a session's baseline, on the real session context: which tools turn
 // them on, which model's context window budgets the skill listing, and where the agent source sits.
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { describe, expect } from "bun:test"
+import { describe, expect, setDefaultTimeout } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Agent } from "@orbit/core/agent"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
@@ -41,6 +41,9 @@ import { stubSnapshot } from "./lib/tool"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const id = SessionSchema.ID.make("ses_listings")
 const seen = {

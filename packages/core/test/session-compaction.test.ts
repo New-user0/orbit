@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import { FileLedger } from "@orbit/core/file-ledger"
 import {
@@ -47,6 +47,9 @@ import { asc, eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { stubSnapshot } from "./lib/tool"
 import COMPACTION_TEXT from "./fixture/prompt-text/compaction.txt"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 let requests: LLMRequest[] = []
 const model = LanguageModel.make({

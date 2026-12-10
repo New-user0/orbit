@@ -1,9 +1,12 @@
 import { InputRenderable } from "@opentui/core"
-import { expect, test } from "bun:test"
+import { expect, test, setDefaultTimeout } from "bun:test"
 import type { OrbitEvent } from "@orbit/client"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // context-memory-1 part 2: the real terminal UI draws the latest `session.context.updated` of the session in view in the
 // prompt's footer row, as the reference draws its context warning in the prompt's footer, at narrow and wide widths.
