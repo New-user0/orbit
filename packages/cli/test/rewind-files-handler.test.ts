@@ -105,6 +105,8 @@ const input = {
   auto: false,
   yolo: false,
   dangerouslySkipPermissions: false,
+  permissionMode: Option.none(),
+  allowDangerouslySkipPermissions: false,
   rewindFiles: Option.some("msg_prompt"),
 } satisfies Parameters<typeof headlessInput>[0]
 

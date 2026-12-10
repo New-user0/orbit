@@ -4068,6 +4068,62 @@ data or release notice.
 
 **What to do:** Nothing, or set either variable yourself to keep PowerShell's own behaviour.
 
+### `--permission-mode` picks the mode a launch starts in, and the bypass flags ask the server for bypass
+
+`orb -p`, `orb run`, `orb loop` and `orb mini` take `--permission-mode` with one of `default`, `accept-edits`, `plan`,
+`bypass`, `dont-ask` and `auto`. Any other value is a usage error, and nothing starts. The server refuses `auto` in this
+build, and the launch stops with its reason and exit status 1.
+
+`--dangerously-skip-permissions` (now shown in `--help`), `--yolo` and `--auto` ask the server to start the session in
+the bypass mode, and `--allow-dangerously-skip-permissions` makes bypass available to the session without starting in
+it. `--permission-mode bypass` makes bypass available as well, so it selects bypass on a session that exists. Before, these flags made the client answer every ask with "once". The client now answers no ask on your behalf: an
+ask that bypass keeps, such as one an ask rule of yours, a project's or managed settings asks, is rejected by a run that
+prints its answer and exits, and goes to the controller of a `stream-json` input run. When the session starts in
+bypass, `--auto` prints one line saying that it skips every prompt for now and that a later release makes it select auto
+mode; `orb loop` prints it with its first run only.
+
+A launch tries a bypass flag first, then `--permission-mode`, then the configured `permission_mode`, and starts in the
+first one the server accepts. When policy turns bypass off, it prints one notice, which names no flag, and goes on with
+the next one. Every other refusal ends the launch with exit status 1 and the server's reason, and no prompt is sent. A
+server that runs as root without `ORBIT_SANDBOXED=1` names that variable in its reason, and stops `orb -p` and `orb mini`
+whenever the launch makes bypass available, `--allow-dangerously-skip-permissions` alone included (`orb run` and
+`orb loop` start a launch as `orb -p` does). On a session that exists, the launch stops before anything is selected. On
+a new session the server can say so only once the session exists, so the session is created without bypass and stays,
+and the launch stops after that. A server that has no permission mode routes ends the launch with a line saying that the
+mode cannot be confirmed. When the configured mode could not start, the run that creates the session prints the
+server's notice once. `orb mini` with a mode flag opens its first session and applies the mode before it draws anything,
+so whatever stops it is one line on stderr, with any control character in the server's reason written out, and exit
+status 1.
+
+A run that prints its answer and exits (`orb -p`, `orb run` and each run of `orb loop`) on a session that exists selects
+the flag's mode for that run only, and puts back the session's own mode and bypass availability when it ends: on its own
+end, a failure, SIGINT, SIGTERM or the end of `stream-json` input, also when the failure or the signal comes after the
+selection and before the prompt. A signal waits for every selection the run sent that the server has not answered yet,
+within the time limit below, and then puts the mode back, also for a selection whose answer was cut off; once the run
+has ended it sends no selection. A signal that comes while the run is putting the mode back at its own end waits for
+that. A `stream-json` input run selects the mode again before each message it admits. When another client changed the
+mode during the run, the run leaves that change and says so in one line. Putting the mode back has a time limit: when
+the server does not answer in time, the run says so in one line and ends, and the server undoes the run's selection
+itself. A run that is killed is undone by the server when the session's work ends, or when the server next
+starts. A fork keeps the flag's mode, and `orb mini` keeps the mode on the session it opens.
+
+The `stream-json` init line has a `permission_mode` field, and a run that prints `stream-json` lines prints a
+`{"type":"permission_mode","mode":...,"timestamp":...}` line for each mode selection of its session while it reads
+the session's events.
+
+ACP sessions have a `permission_mode` option, "Permissions", beside the agent, model and effort options. It lists the
+mode in force and the modes the server would take now, and follows the server's changes. ACP never makes bypass
+available, so choosing bypass on a session that was not given it is answered with the server's refusal.
+
+The terminal UI (`orb` without `-p`) does not apply `--permission-mode` and `--allow-dangerously-skip-permissions` yet:
+it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-skip-permissions` work as before.
+
+**Affects:** scripts and CI jobs that run `orb -p`, `orb run` or `orb loop` with `--auto`, `--yolo` or
+`--dangerously-skip-permissions`, programs that read the `stream-json` lines, and ACP editors.
+
+**What to do:** A script that relied on these flags to approve what an ask rule asks about now has that ask rejected:
+change the rule to `allow` for the commands the script needs. Otherwise nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

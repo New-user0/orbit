@@ -122,6 +122,8 @@ test("--agents with --continue settles the session in the folder the process was
         auto: false,
         yolo: false,
         dangerouslySkipPermissions: false,
+        permissionMode: Option.none(),
+        allowDangerouslySkipPermissions: false,
         rewindFiles: Option.some("msg_0123456789abNotInTheSessio"),
       }).pipe(
         Effect.scoped,

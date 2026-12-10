@@ -46,16 +46,17 @@ export const bypassDecision = Effect.fn("cli.managedBypass")(function* (
 })
 
 /**
- * Prints the notice once. A run that prints event lines (`--format json` or `stream-json`) gets a `warning` line on
- * stdout, in the same stream as its other lines, written as `jsonLine` writes one: the notice can carry a server's error
- * text, so nothing in it may split the line (class 9). Every other door writes to stderr, and so does a run with the result
- * envelope, so the lines that a script reads from stdout keep their fixed shapes.
+ * Prints a notice about the permission mode of a launch once. A run that prints event lines (`--format json` or
+ * `stream-json`) gets a `warning` line on stdout, in the same stream as its other lines, written as `jsonLine` writes one.
+ * Every other door writes one line to stderr through `plain`, and so does a run with the result envelope, so the lines
+ * that a script reads from stdout keep their fixed shapes. A notice can carry the server's text, so nothing in it may
+ * split the line or act on the terminal (class 9).
  */
-export function printBypassNotice(notice: string | undefined, format?: string, envelope = false) {
+export function printModeNotice(notice: string | undefined, format?: string, envelope = false) {
   if (notice === undefined) return
   if ((format === "json" || format === "stream-json") && !envelope) {
     process.stdout.write(jsonLine({ type: "warning", timestamp: Date.now(), message: notice }) + "\n")
     return
   }
-  process.stderr.write(`${notice}\n`)
+  process.stderr.write(`${plain(notice)}\n`)
 }

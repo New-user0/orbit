@@ -1,6 +1,7 @@
 import type { Endpoint } from "@orbit/client/effect/service"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import path from "node:path"
+import { requested } from "../permission-flags"
 import { Standalone } from "../services/standalone"
 import { errorMessage } from "../util/error"
 import { reportRunError, runNonInteractiveWithOptions, type RunCommandInput } from "./run"
@@ -71,7 +72,13 @@ function nativeInput(input: V1RunCommandInput, endpoint: Endpoint): RunCommandIn
     file: input.file,
     title: input.title,
     thinking: input.thinking,
-    auto: input.dangerouslySkipPermissions,
+    mode: requested({
+      permissionMode: Option.none(),
+      dangerouslySkipPermissions: input.dangerouslySkipPermissions ?? false,
+      yolo: false,
+      auto: false,
+      allowDangerouslySkipPermissions: false,
+    }),
   }
 }
 

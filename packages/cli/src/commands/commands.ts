@@ -1,5 +1,6 @@
 import { Argument, Flag, GlobalFlag } from "effect/unstable/cli"
 import { Schema } from "effect"
+import { Permission } from "@orbit/schema/permission"
 import { Spec } from "../framework/spec"
 
 export const PrintLogs = GlobalFlag.setting("print-logs")({
@@ -34,15 +35,31 @@ const TrustParams = {
   ),
 }
 
+// The flags that choose the permission mode a launch starts in. `requested` (permission-flags.ts) orders them, and the
+// server decides which of them it accepts.
 const PermissionParams = {
-  auto: Flag.boolean("auto").pipe(
-    Flag.withDescription("Auto-approve permissions that are not explicitly denied"),
+  permissionMode: Flag.choice("permission-mode", Permission.Mode.literals).pipe(
+    Flag.withDescription(
+      "Permission mode to start in: default asks before changes, accept-edits allows file edits, plan reads and plans, bypass skips every prompt, dont-ask refuses what would be asked (auto cannot be used yet). A run that prints its answer and exits puts an existing session back in its own mode when it ends",
+    ),
+    Flag.optional,
+  ),
+  dangerouslySkipPermissions: Flag.boolean("dangerously-skip-permissions").pipe(
+    Flag.withDescription(
+      "Skip every permission prompt (the bypass permission mode). Use it only in a sandbox with no network access",
+    ),
     Flag.withDefault(false),
   ),
   yolo: Flag.boolean("yolo").pipe(Flag.withDefault(false), Flag.withHidden),
-  dangerouslySkipPermissions: Flag.boolean("dangerously-skip-permissions").pipe(
+  auto: Flag.boolean("auto").pipe(
+    Flag.withDescription(
+      "Skip every permission prompt for now, as --dangerously-skip-permissions does; a later release makes it select auto mode",
+    ),
     Flag.withDefault(false),
-    Flag.withHidden,
+  ),
+  allowDangerouslySkipPermissions: Flag.boolean("allow-dangerously-skip-permissions").pipe(
+    Flag.withDescription("Make the bypass permission mode available to the session without starting in it"),
+    Flag.withDefault(false),
   ),
 }
 
@@ -715,6 +732,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
         agent: Flag.string("agent").pipe(Flag.withDescription("Agent to use"), Flag.optional),
         prompt: Flag.string("prompt").pipe(Flag.withDescription("Prompt to use"), Flag.optional),
         demo: Flag.boolean("demo").pipe(Flag.withDefault(false), Flag.withHidden),
+        ...PermissionParams,
       },
     }),
     Spec.make("loop", {
@@ -997,6 +1015,7 @@ export const RootValueFlags = {
     "max-tokens",
     "fallback-model",
     "rewind-files",
+    "permission-mode",
     "file",
     "title",
     "completions",
@@ -1006,7 +1025,13 @@ export const RootValueFlags = {
 } as const
 
 /** The boolean flags of `orb -p` that grant trust or approve every ask when they are on. */
-export const WideningFlags: ReadonlyArray<string> = ["trust", "auto", "yolo", "dangerously-skip-permissions"]
+export const WideningFlags: ReadonlyArray<string> = [
+  "trust",
+  "auto",
+  "yolo",
+  "dangerously-skip-permissions",
+  "allow-dangerously-skip-permissions",
+]
 
 /** The boolean flags of `orb -p`, each with the short letter it is also written with, if it has one. */
 export const PrintBooleanFlags: Readonly<Record<string, string | undefined>> = {
@@ -1016,6 +1041,7 @@ export const PrintBooleanFlags: Readonly<Record<string, string | undefined>> = {
   auto: undefined,
   yolo: undefined,
   "dangerously-skip-permissions": undefined,
+  "allow-dangerously-skip-permissions": undefined,
   continue: "c",
   fork: undefined,
   bare: undefined,

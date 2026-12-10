@@ -4,7 +4,7 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
-import { bypassDecision, printBypassNotice } from "../../util/managed-bypass"
+import { bypassDecision, printModeNotice } from "../../util/managed-bypass"
 import { errorMessage } from "../../util/error"
 import { requireTrust, trustedProject, trustRefusal } from "../../util/trust"
 import { connect, directory, trustOptions } from "./flow/execute"
@@ -37,7 +37,7 @@ export default Runtime.handler(
     yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
     const project = yield* trustedProject(client, directory())
     const bypass = yield* bypassDecision(client, directory(), input.auto)
-    printBypassNotice(bypass.notice)
+    printModeNotice(bypass.notice)
     const suite = yield* Effect.tryPromise({ try: () => loadSuite(file), catch: (cause) => cause })
     // A resumed eval compares the models it started with.
     const recorded = resume
