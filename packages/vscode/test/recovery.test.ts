@@ -1054,11 +1054,13 @@ test.each([
 // the session exists, and a mode chosen while the first read of that session is on its way queues behind that set, so the
 // person's last choice is the one that stays. The stub server holds the create until the first choice, and the first read
 // until the second. Mutation: wait for the first read before the create sets its choice, and the server receives the two
-// sets in the other order and ends on the first choice.
+// sets in the other order and ends on the first choice. The setting is on, and a set asks for bypass to be available only
+// when it chooses bypass (step 3 of the rule). Mutation: send `allow_bypass` on every set while the setting is on, and the
+// plan, accept-edits and Ask first sets carry it.
 test.each([
-  ["plan, then accept edits", "plan", "accept-edits"],
-  ["bypass, then Ask first", "bypass", "default"],
-] as const)("a choice made while the create's first read is on its way: %s", async (_name, first, second) => {
+  ["plan, then accept edits", "plan", "accept-edits", ["plan", "accept-edits"]],
+  ["bypass, then Ask first", "bypass", "default", ["bypass allow_bypass", "default"]],
+] as const)("a choice made while the create's first read is on its way: %s", async (_name, first, second, sets) => {
   const leaving = Promise.withResolvers<void>()
   const releaseCreate = Promise.withResolvers<void>()
   const reading = Promise.withResolvers<void>()
@@ -1080,8 +1082,8 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/permission-mode") {
         if (request.method === "POST") {
-          const body = (await request.json()) as { mode: string }
-          posted.push(body.mode)
+          const body = (await request.json()) as { mode: string; allow_bypass?: boolean }
+          posted.push("allow_bypass" in body ? `${body.mode} allow_bypass` : body.mode)
           state.mode = body.mode
         }
         if (request.method === "GET" && state.reads++ === 0) {
@@ -1117,7 +1119,7 @@ test.each([
     const later = controller.setMode(second)
     releaseRead.resolve()
     await Promise.all([sending, later])
-    expect(posted).toEqual([first, second])
+    expect(posted).toEqual([...sets])
     expect(state.mode).toBe(second)
     expect(views.at(-1)).toMatchObject({ mode: second })
   } finally {
