@@ -2991,6 +2991,25 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### VS Code's terminal and Runs view use the chat's folder, and only a workspace's user settings silence notices
+
+In a workspace with more than one folder, **Orbit: Open Terminal** and the Runs view used the folder of the file in the
+editor, which could be another folder than the one the chat works in and whose trust it asked about. They now use the
+chat's folder, and the Runs view names it beside its title. Both connect to the Orbit service first, as the chat does.
+Opening the terminal and every Runs view action (resume, watch, clean, approve and reject) first ask whether to trust
+that folder when it is not trusted and you have not answered "Not now"; if it stays untrusted, nothing opens and a
+message names the folder and how to trust it (`orb trust` and the folder). The Runs view itself asks nothing: in an untrusted folder
+it lists no runs and says why in the view, and it does the same when the service cannot say whether the folder is
+trusted or `orb` does not start. With one folder nothing changes but the trust question.
+
+`orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
+off the notices that say Orbit needs your review or has finished.
+
+**Affects:** VS Code users, most visibly in workspaces of several folders or in folders they have not trusted.
+
+**What to do:** Nothing. If you turned `orbit.notifications` off in a workspace's settings, turn it off in your user
+settings instead.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

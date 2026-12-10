@@ -95,6 +95,8 @@ const vscode = stub({
       if ((args[1] as { modal?: boolean } | undefined)?.modal === true) return void questions.push(args)
       messages.push(String(args[0]))
     },
+    // A gate's decision is made with no note.
+    showInputBox: async () => "",
     showErrorMessage: async (...args: unknown[]) => void messages.push(String(args[0])),
     showInformationMessage: async (...args: unknown[]) => void messages.push(String(args[0])),
   }),
@@ -121,7 +123,7 @@ const vscode = stub({
 
 // The stand-in service: it answers the folder's trust, as the server names it, and the config the menu reads; it knows
 // no other route. Every trust read is written down with the folder it asked about.
-const service = { trusted: true }
+const service = { trusted: true, broken: false }
 const reads: string[] = []
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -131,6 +133,8 @@ const server = Bun.serve({
     if (url.pathname === "/api/location/trust" && request.method === "GET") {
       const directory = url.searchParams.get("location[directory]") ?? ""
       reads.push(directory)
+      // A service that cannot answer the read says nothing about trust.
+      if (service.broken) return new Response("broken", { status: 500 })
       return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
     }
     if (url.pathname === "/api/config/effective")
@@ -322,6 +326,124 @@ test("the chat's untrusted folder is asked about once, and a refusal names it in
   expect(questions.length).toBe(before.questions + 1)
   // Only A's trust was read.
   expect(new Set(reads.slice(read).map(same))).toEqual(new Set([same(chatRoot)]))
+}, 60_000)
+
+// Every other Runs view action takes the same folder: a run's nodes, the watch terminal, clean, and a gate's approve and
+// reject all act in the chat's root A while the editor is in B.
+// Mutation: any of them back to the editor's root, and its row names B.
+test("every Runs view action acts in the chat's folder in a multi-root workspace", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  edit(path.join(editorRoot, "b.ts"))
+  const before = { terminals: terminals.length, flows: (await flows()).length, questions: questions.length }
+
+  await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })
+  await command("orbit.runs.clean")
+  await command("orbit.runs.approve", { kind: "node", run: "run_folders", node: "gate_one" })
+  await command("orbit.runs.reject", { kind: "node", run: "run_folders", node: "gate_one" })
+  await command("orbit.runs.watch", { kind: "run", run: "run_folders" })
+  await until(() => terminals.length > before.terminals)
+
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "show"], same(chatRoot)],
+    [["flow", "clean"], same(chatRoot)],
+    [["flow", "approve"], same(chatRoot)],
+    [["flow", "approve"], same(chatRoot)],
+  ])
+  expect(terminals.slice(before.terminals).map((terminal) => [same(terminal.cwd), same(terminal.env?.PWD)])).toEqual([
+    [same(chatRoot), same(chatRoot)],
+  ])
+  expect(questions.length).toBe(before.questions)
+}, 60_000)
+
+// A listing asks nothing: with A untrusted and not yet asked about, the views list nothing and say why, naming A in the
+// advice form. Each action, in a chat that has not asked yet, asks about A once and then starts nothing, with a message
+// that names A in the advice form.
+// Mutation: ask before a listing too, and the listing's check of the questions fails; take the question or the gate from
+// clean, approve, reject or watch, and its row asks nothing or starts a run or a terminal.
+test("in an untrusted chat folder the Runs view says why it lists nothing, and each action asks and starts nothing", async () => {
+  service.trusted = false
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  edit(path.join(editorRoot, "b.ts"))
+  const advice = `orb trust ${shellArgument(chatRoot)}`
+  const asked = questions.length
+
+  expect(await runs("orbit.runs.explorer").getChildren()).toEqual([])
+  expect(questions.length).toBe(asked)
+  for (const id of ["orbit.runs", "orbit.runs.explorer"]) {
+    const shown = views.filter((view) => view.id === id).map((view) => view.shown.message)
+    expect({ id, message: shown.at(-1) }).toEqual({ id, message: expect.stringContaining(advice) })
+    expect(shown.at(-1)).toContain(plain(chatRoot))
+  }
+
+  const actions: Array<[string, unknown?]> = [
+    ["orbit.runs.clean"],
+    ["orbit.runs.approve", { kind: "node", run: "run_folders", node: "gate_one" }],
+    ["orbit.runs.reject", { kind: "node", run: "run_folders", node: "gate_one" }],
+    ["orbit.runs.watch", { kind: "run", run: "run_folders" }],
+  ]
+  for (const [id, entry] of actions) {
+    edit(path.join(chatRoot, "a.ts"))
+    await connect()
+    edit(path.join(editorRoot, "b.ts"))
+    const before = {
+      terminals: terminals.length,
+      flows: (await flows()).length,
+      questions: questions.length,
+      messages: messages.length,
+    }
+    await command(id, entry)
+    await Bun.sleep(50)
+    expect({ id, asked: questions.slice(before.questions).map((question) => String(question[0])) }).toEqual({
+      id,
+      asked: [`Trust ${plain(chatRoot)}?`],
+    })
+    expect({ id, refused: messages.slice(before.messages).map((text) => text.includes(advice)) }).toEqual({
+      id,
+      refused: [true],
+    })
+    expect({ id, flows: (await flows()).length, terminals: terminals.length }).toEqual({
+      id,
+      flows: before.flows,
+      terminals: before.terminals,
+    })
+  }
+}, 60_000)
+
+// Class 7: a trust read that fails says nothing about trust, so nothing is listed and the view says the service could not
+// answer for A; and when orb does not start, nothing is listed and the view says so.
+// Mutation: treat a failed read as trusted, or list in the folder in view when the chat cannot connect, and a run is
+// listed.
+test("the Runs view lists nothing when the trust read fails or orb does not start", async () => {
+  service.trusted = true
+  service.broken = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  const previous = (await chat().controller) as { dispose(): void } | undefined
+  previous?.dispose()
+  chat().controller = undefined
+  await chat().connect()
+  const before = (await flows()).length
+  const message = () => views.filter((view) => view.id === "orbit.runs").at(-1)?.shown.message
+
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(message()).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+
+  service.broken = false
+  const working = (await chat().controller) as { dispose(): void } | undefined
+  working?.dispose()
+  chat().controller = undefined
+  const chosen = program.path
+  program.path = path.join(temporary, "missing", process.platform === "win32" ? "orb.exe" : "orb")
+  const listed = await runs("orbit.runs").getChildren()
+  program.path = chosen
+  expect(listed).toEqual([])
+  expect(message()).toContain("orb did not start")
+  expect(await flows()).toHaveLength(before)
 }, 60_000)
 
 // A compiled `orb`, so Windows can start it too: it prints a version, the endpoint of the stand-in service as

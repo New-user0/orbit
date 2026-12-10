@@ -111,13 +111,20 @@ test("every command the extension contributes says what stands between it and wo
     "orbit.explainSelection": "sends a prompt: Controller.send asks about trust first",
     "orbit.fixDiagnostics": "sends a prompt: Controller.send asks about trust first",
     "orbit.trust": "asks whether to trust the folder: Controller.review, which is the question itself",
-    "orbit.openTerminal": "starts the terminal UI, which asks about trust in its own process",
-    "orbit.runs.refresh": "starts orb flow ls, which reads the run store as untrusted text",
-    "orbit.runs.clean": "starts orb flow clean, which acts only on run names of one plain shape",
-    "orbit.runs.approve": "starts orb flow approve, which records a decision and runs nothing",
-    "orbit.runs.reject": "starts orb flow approve --reject, which records a decision and runs nothing",
-    "orbit.runs.resume": "starts orb flow resume in a terminal, which refuses an untrusted folder itself",
-    "orbit.runs.watch": "starts orb flow watch in a terminal, which only reads",
+    "orbit.openTerminal":
+      "starts the terminal UI in the chat's folder: Controller.workFolder asks about trust first and opens nothing in an untrusted folder",
+    "orbit.runs.refresh":
+      "starts orb flow ls in the chat's folder only once the server says it is trusted, and reads the run store as untrusted text",
+    "orbit.runs.clean":
+      "starts orb flow clean in the chat's folder after Controller.workFolder asks about trust, and acts only on run names of one plain shape",
+    "orbit.runs.approve":
+      "starts orb flow approve in the chat's folder after Controller.workFolder asks about trust; records a decision and runs nothing",
+    "orbit.runs.reject":
+      "starts orb flow approve --reject in the chat's folder after Controller.workFolder asks about trust; records a decision and runs nothing",
+    "orbit.runs.resume":
+      "starts orb flow resume in a terminal in the chat's folder: Controller.workFolder asks about trust first, and orb refuses an untrusted folder itself",
+    "orbit.runs.watch":
+      "starts orb flow watch in a terminal in the chat's folder after Controller.workFolder asks about trust; it only reads",
     "orbit.mentionSelection":
       "starts nothing: sends a file reference to a connected terminal UI, which only inserts it into the prompt for the person to send",
     "orbit.review.accept":

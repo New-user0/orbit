@@ -12,7 +12,7 @@ import {
 } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
-import { trustCommand } from "@orbit/util/trust-advice"
+import { trustCommand, untrustedMessage } from "@orbit/util/trust-advice"
 import path from "node:path"
 import {
   modeNames,
@@ -466,6 +466,22 @@ export class Controller {
       "error",
     )
     return false
+  }
+
+  /**
+   * The folder that work a command starts outside the chat (a terminal, a workflow run) runs in, which is this chat's, so
+   * one folder is asked about, shown and acted on (class 3). It is given only when the server says now that the folder is
+   * trusted; otherwise the answer is why not, naming the folder with the advice to trust it. `ask` puts the trust
+   * question first, as `send` does; a view that only lists asks nothing.
+   */
+  async workFolder(ask: boolean) {
+    if (ask) await this.gate()
+    const status = await this.read(true)
+    if (status?.trusted === true) return { directory: this.directory }
+    if (status) return { refusal: untrustedMessage(status) }
+    return {
+      refusal: `The server could not say whether ${plain(this.directory)} is trusted, so nothing was started there. Try again in a moment.`,
+    }
   }
 
   /** Answers a form, or dismisses it when there is no answer. */

@@ -23,7 +23,7 @@ import { createNoticeTracker, notice } from "./notify.js"
 import { configured, find, missing } from "./program.js"
 import type { Check, FromView, Item, ModeView, Model, ToView, TrustView, Workspace } from "./protocol.js"
 import { restoreQuestion, Review, type Side } from "./review.js"
-import { RunsView } from "./runs-view.js"
+import { RunsView, type Folder } from "./runs-view.js"
 import { prompt, tooltip, trusted } from "./trust.js"
 
 // The review that is open in this window, so that `deactivate` disposes it before VS Code closes its tabs.
@@ -33,7 +33,7 @@ export function activate(context: vscode.ExtensionContext) {
   const editor = new EditorState()
   const chat = new Chat(context, editor)
   active = chat.diffs
-  new RunsView(executable, () => directory(editor), chat.log).register(context)
+  new RunsView(executable, (ask) => chat.workFolder(ask), chat.log).register(context)
   const review = chat.diffs
   // The terminal UIs linked through the bridge review in the same tabs, so a prompt from the chat closes theirs too.
   ideBridge(context, editor, chat.log, review)
@@ -139,18 +139,19 @@ export function activate(context: vscode.ExtensionContext) {
       await chat.review()
     }),
     // orb is the terminal's own program and not text typed into a shell: `cmd.exe` would look in this folder first for
-    // `orb`, and the folder is the workspace. The terminal UI asks about trusting the folder itself.
-    vscode.commands.registerCommand("orbit.openTerminal", () => {
+    // `orb`, and the folder is the workspace. The terminal opens in the chat's folder, and only once it is trusted.
+    vscode.commands.registerCommand("orbit.openTerminal", async () => {
       const program = find(executable())
       if (!program) return void vscode.window.showErrorMessage(`Orbit: ${missing(executable())}`)
-      const folder = directory(editor)
+      const folder = await chat.workFolder(true)
+      if ("refusal" in folder) return void vscode.window.showWarningMessage(`Orbit: ${folder.refusal}`)
       vscode.window
         .createTerminal({
           name: "Orbit",
           shellPath: program,
-          cwd: folder,
+          cwd: folder.directory,
           // An older orb took its working directory from PWD, which VS Code's own environment would otherwise supply.
-          env: { PWD: folder },
+          env: { PWD: folder.directory },
           location: vscode.TerminalLocation.Editor,
         })
         .show()
@@ -691,6 +692,17 @@ class Chat implements vscode.WebviewViewProvider {
     })
     if (grant) return void vscode.window.showInformationMessage(`Orbit: ${trusted(grant)}`)
     if (!this.trust) void vscode.window.showInformationMessage("Orbit: nothing in this folder needs a decision.")
+  }
+
+  /**
+   * The folder the terminal and the Runs view act in: the chat's (`EditorState.root`), and not the root of the file in
+   * the editor, which in a workspace of several folders can be another one. The chat connects first, so the folder is
+   * read for trust before anything acts in it (`Controller.workFolder`).
+   */
+  async workFolder(ask: boolean): Promise<Folder> {
+    const controller = await this.connect()
+    if (!controller) return { refusal: "orb did not start, so nothing was started. Check the orbit.executable setting." }
+    return controller.workFolder(ask)
   }
 
   // The question before the first message in a folder that holds something back, and every other time the person opens

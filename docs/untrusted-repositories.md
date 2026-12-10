@@ -2004,6 +2004,9 @@ every other extension):
   trust. The terminals start the program that `find` returned as their own process, and type nothing into a shell. Proof:
   `test/program.test.ts` (planted `orb.exe` decoys, with the variable deleted, under Bun and under a real Node process)
   and `test/manifest.test.ts`.
+- The notices: `orbit.notifications` has application scope (FU-M3-087), so a repository's `.vscode/settings.json` cannot
+  turn off the notices that say Orbit needs a review. Proof: `test/manifest.test.ts` ("orbit.notifications has
+  application scope").
 - The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
   session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
   repository's `.vscode/settings.json` cannot turn it on. Without it the chat never asks for bypass: no create or change
@@ -4457,18 +4460,20 @@ The program-wide register of every follow-up, these gaps included, with each one
   `test/editor.test.ts` "starts the prompt editor from PATH and never a code.cmd, code.exe or vim.bat in the folder it
   runs in" (Windows; decoys, a control that runs each decoy by its path, and `NoDefaultCurrentDirectoryInExePath` deleted
   first). A value that needs `cmd.exe` no longer starts (upgrading notes).
-- **VS Code, more than one folder.** The chat works in one folder, the one in view when it first connected, and its
-  trust question and banner are about that folder. The Runs view and the terminals follow the editor in view, so in a
-  workspace of several folders they can act in another one. What they start gates itself in its own process
-  (`orb flow resume` refuses an untrusted folder, `packages/cli/test/trust.test.ts`), but the extension does not ask
-  about that folder. No task yet. The diff review is not one of these: it reads only inside the session's folders as the
-  server names them and inside a window folder (`packages/vscode/test/diff-review.test.ts`, "the session's folders as
-  the server names them").
+- **VS Code, more than one folder** is fixed (FU-M1-015, task `clients-ux-21` part 5). The chat works in one folder,
+  the one in view when it first connected, and its trust question and banner are about that folder. The Runs view and
+  the terminals now take that same folder from `Controller.workFolder`, which is given only when the server says the
+  folder is trusted: an action asks about it first (the chat's gate, once), a listing asks nothing, and a refusal names
+  the folder in the advice form. Proof: `packages/vscode/test/extension-folders.test.ts` (two roots, the chat in one and
+  the editor in the other; the untrusted folder; a failed trust read and an `orb` that does not start). The diff review
+  reads only inside the session's folders as the server names them and inside a window folder
+  (`packages/vscode/test/diff-review.test.ts`, "the session's folders as the server names them").
 - **VS Code, the part that loads `vscode`.** `extension.ts`, `runs-view.ts` and the webview import `vscode` or the DOM.
   `test/extension-trust.test.ts` and `test/extension-review.test.ts` load `extension.ts` with a stand-in `vscode`, and
   the review's glue (the file system it registers, the diff it opens, the tabs it closes, its commands and messages) is
-  pinned there; the real editor is not. What they do with trust (the banner, the status bar item, the dialog, the command and the
-  terminals) is not exercised by any test or by a recorded manual run. The logic behind it is in `Controller`,
+  pinned there; the real editor is not. `test/extension-folders.test.ts` does the same for the terminals and the Runs
+  view, whose folder and trust question it pins. What the rest does with trust (the banner, the status bar item, the
+  dialog and the command) is not exercised by any test or by a recorded manual run. The logic behind it is in `Controller`,
   `trust.ts` and `program.ts`, which are tested. That includes the refetch of the model list when the trust check starts
   to answer after a restart of an old service. No task yet.
 - **Resuming a run in a folder that is not trusted** (M4 round 6, register row FU-M4-r6-resume-store). `orb flow

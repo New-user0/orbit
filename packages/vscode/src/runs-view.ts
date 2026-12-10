@@ -1,4 +1,5 @@
 import { plain } from "@orbit/flow/plain"
+import path from "node:path"
 import vscode from "vscode"
 import { find, missing } from "./program.js"
 import { decide, decisionText, nodeItem, nodes, orb, runItem, runs, type Item } from "./runs.js"
@@ -7,27 +8,34 @@ type Entry =
   | { readonly kind: "run"; readonly run: string }
   | { readonly kind: "node"; readonly run: string; readonly node: string }
 
-// Runs of the open folder and their nodes. It refreshes when the run store changes on disk, which happens on every
-// step of a run, so a running workflow updates live.
+/** The folder the view lists and acts in, or why it may not, which names that folder. */
+export type Folder = { readonly directory: string } | { readonly refusal: string }
+
+// Runs of the chat's folder and their nodes. It refreshes when the run store changes on disk, which happens on every
+// step of a run, so a running workflow updates live. `folder` says which folder that is and whether work may start in
+// it; with `ask` the trust question comes first, which an action asks and a listing does not.
 export class RunsView implements vscode.TreeDataProvider<Entry> {
   private readonly changed = new vscode.EventEmitter<Entry | undefined>()
   readonly onDidChangeTreeData = this.changed.event
   private readonly items = new Map<string, Item>()
   private timer: ReturnType<typeof setTimeout> | undefined
+  private views: vscode.TreeView<Entry>[] = []
 
   constructor(
     private readonly executable: () => string,
-    private readonly directory: () => string,
+    private readonly folder: (ask: boolean) => Promise<Folder>,
     private readonly log: vscode.OutputChannel,
   ) {}
 
   register(context: vscode.ExtensionContext) {
     const watcher = vscode.workspace.createFileSystemWatcher("**/.orbit/runs.db*")
     const refresh = () => this.refresh()
+    // With the chat in an editor tab, runs are listed in the Explorer instead of the Orbit side bar.
+    this.views = ["orbit.runs", "orbit.runs.explorer"].map((id) =>
+      vscode.window.createTreeView(id, { treeDataProvider: this }),
+    )
     context.subscriptions.push(
-      vscode.window.registerTreeDataProvider("orbit.runs", this),
-      // With the chat in an editor tab, runs are listed in the Explorer instead of the Orbit side bar.
-      vscode.window.registerTreeDataProvider("orbit.runs.explorer", this),
+      ...this.views,
       watcher,
       watcher.onDidChange(refresh),
       watcher.onDidCreate(refresh),
@@ -41,7 +49,9 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
         this.terminal(["flow", "watch", entry.run]),
       ),
       vscode.commands.registerCommand("orbit.runs.clean", async () => {
-        const output = await orb(this.executable(), this.directory(), ["flow", "clean"]).catch((error: Error) => error)
+        const folder = await this.folder(true)
+        if ("refusal" in folder) return this.refuse(folder.refusal)
+        const output = await orb(this.executable(), folder.directory, ["flow", "clean"]).catch((error: Error) => error)
         if (output instanceof Error) return this.fail("Could not clean runs", output)
         vscode.window.showInformationMessage(output.trim())
       }),
@@ -70,8 +80,15 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
   }
 
   async getChildren(entry?: Entry): Promise<Entry[]> {
+    const folder = await this.folder(false)
+    // Each view names the folder it lists, or says why it lists nothing.
+    for (const view of this.views) {
+      view.description = "directory" in folder ? plain(path.basename(folder.directory)) : undefined
+      view.message = "refusal" in folder ? folder.refusal : undefined
+    }
+    if ("refusal" in folder) return []
     const executable = this.executable()
-    const directory = this.directory()
+    const directory = folder.directory
     if (!entry) {
       const list = await runs(executable, directory).catch((error: Error) => this.fail("Could not list runs", error))
       return (list ?? []).map((run) => {
@@ -91,6 +108,8 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
 
   private async decide(entry: Entry, approve: boolean) {
     if (entry.kind !== "node") return
+    const folder = await this.folder(true)
+    if ("refusal" in folder) return this.refuse(folder.refusal)
     const text = decisionText(approve, entry.node, entry.run)
     const note = await vscode.window.showInputBox({
       title: text.title,
@@ -98,7 +117,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
       placeHolder: "Note (optional)",
     })
     if (note === undefined) return
-    const result = await decide(this.executable(), this.directory(), {
+    const result = await decide(this.executable(), folder.directory, {
       run: entry.run,
       gate: entry.node,
       approve,
@@ -112,17 +131,23 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
 
   // Long-running commands get a terminal of their own, so their progress stays visible and Ctrl+C works. The program is
   // the one found on PATH, by its full path: a name left to the terminal could be found in the workspace folder first.
-  private terminal(args: string[]) {
+  private async terminal(args: string[]) {
     const program = find(this.executable())
     if (!program) return void this.fail("Could not open a terminal", new Error(missing(this.executable())))
+    const folder = await this.folder(true)
+    if ("refusal" in folder) return this.refuse(folder.refusal)
     const terminal = vscode.window.createTerminal({
       name: `orb ${args.slice(0, 2).join(" ")}`,
       shellPath: program,
       shellArgs: args,
-      cwd: this.directory(),
-      env: { PWD: this.directory() },
+      cwd: folder.directory,
+      env: { PWD: folder.directory },
     })
     terminal.show()
+  }
+
+  private refuse(text: string) {
+    void vscode.window.showWarningMessage(`Orbit: ${text}`)
   }
 
   private fail(message: string, error: Error) {
