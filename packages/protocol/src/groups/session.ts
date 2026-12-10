@@ -80,6 +80,10 @@ const SessionsQueryFields = {
 // A session's own working directories as a request names them; the server reads and checks each one.
 const SessionDirectories = Schema.Array(Schema.String)
 
+// The entries that refuse a whole list, as the server's `WorkingDirectories` checks each one for both doors.
+const directoryRefusals =
+  "an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash"
+
 const SessionsDirectoryQuery = Schema.Struct({
   ...SessionsQueryFields,
   directory: AbsolutePath,
@@ -251,7 +255,7 @@ export const makeSessionGroup = <
           }),
           directories: SessionDirectories.pipe(Schema.optional).annotate({
             description:
-              "The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the create before anything is written (400, field directories).",
+              `The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). The create is refused before anything is written (400, field directories) by ${directoryRefusals}.`,
           }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
@@ -284,7 +288,7 @@ export const makeSessionGroup = <
             identifier: "session.directories.set",
             summary: "Set session directories",
             description:
-              "Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the whole list and writes nothing (400, field directories). An empty list removes them all.",
+              `Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). The whole list is refused and nothing written (400, field directories) by ${directoryRefusals}. An empty list removes them all.`,
           }),
         ),
     )

@@ -1862,7 +1862,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the create before anything is written (400, field directories)."
+                    "description": "The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). The create is refused before anything is written (400, field directories) by an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash."
                   }
                 },
                 "additionalProperties": false
@@ -2081,7 +2081,7 @@
             }
           }
         },
-        "description": "Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the whole list and writes nothing (400, field directories). An empty list removes them all.",
+        "description": "Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). The whole list is refused and nothing written (400, field directories) by an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash. An empty list removes them all.",
         "summary": "Set session directories",
         "requestBody": {
           "content": {
