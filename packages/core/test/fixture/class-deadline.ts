@@ -1,8 +1,9 @@
 // A child process for `test/permission/rules-deadline.test.ts` (review round 7, class 7): for the shape it is given, a
 // deny of `*` and 1,000 lint-clean native denies of `*` then many character classes, checked through
 // `PermissionMatch.last` against six names of 197 characters that no check before met, in a process of its own, so the
-// first check starts from nothing its patterns kept. Each check is timed once, beside the legacy matcher on the same
-// rules, and the heap is weighed after the list is linted and after the six checks. It writes one line of JSON.
+// first check starts from nothing its patterns kept. Each check runs once, timed beside the legacy matcher on the same
+// rules, with its work counted (`Gitignore.work`), and the heap is weighed after the list is linted and after the six
+// checks. It writes one line of JSON.
 import path from "path"
 import type { Permission } from "@orbit/schema/permission"
 import { Gitignore } from "@orbit/core/permission/gitignore"
@@ -126,11 +127,15 @@ const checks = Array.from({ length: 6 }, (_, check) => {
   const subject = path.join(folders.directory, shape.subject(check))
   const earlier = time(() => PermissionMatch.last("Read", [subject], legacy, folders)).ms
   Bun.gc(true)
+  const work = Gitignore.work()
   const checked = time(() => PermissionMatch.last("Read", [subject], rules, folders))
+  const counted = Gitignore.work() - work
   const later = time(() => PermissionMatch.last("Read", [subject], legacy, folders)).ms
   return {
     ms: Math.round(checked.ms * 10) / 10,
     legacy: Math.round(Math.max(earlier, later) * 10) / 10,
+    // The work of the check per character of the subject and per rule of the list (`Gitignore.work`).
+    work: Math.round((counted / subject.length / rules.length) * 100) / 100,
     found: (checked.found as Permission.Rule | undefined)?.resource ?? null,
     length: subject.length,
   }

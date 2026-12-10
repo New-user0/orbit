@@ -8,8 +8,9 @@
 // checks the list through `PermissionMatch.last` for Read and Edit against 14 paths of 200 code units, four of them
 // names of codes drawn from wide ranges, each check timed once, from nothing kept (this process checks nothing before),
 // beside the legacy matcher on the same rules, and writes one line of JSON: the rules over the budget and the `!` rules,
-// the units kept before the first check (`fresh`), the slowest check and the legacy time beside it, how many checks went
-// over max(100 ms, 2x legacy), and how far the heap grew, in MB, from before the list was made to after its checks.
+// the units kept before the first check (`fresh`), the slowest check and the legacy time beside it, the most work a
+// check counted (`Gitignore.work`) per character of its subject and per rule of the list, and how far the heap grew, in
+// MB, from before the list was made to after its checks.
 import path from "path"
 import type { Permission } from "@orbit/schema/permission"
 import { Gitignore } from "@orbit/core/permission/gitignore"
@@ -141,9 +142,16 @@ const checks = made.subjects.flatMap((subject) =>
   ["Read", "Edit"].map((action) => {
     const earlier = time(() => PermissionMatch.last(action, [subject], legacy, folders)).ms
     Bun.gc(true)
+    const work = Gitignore.work()
     const ms = time(() => PermissionMatch.last(action, [subject], made.rules, folders)).ms
+    const counted = Gitignore.work() - work
     const later = time(() => PermissionMatch.last(action, [subject], legacy, folders)).ms
-    return { ms, legacy: Math.max(earlier, later), length: subject.length }
+    return {
+      ms,
+      legacy: Math.max(earlier, later),
+      length: subject.length,
+      work: counted / subject.length / made.rules.length,
+    }
   }),
 )
 const grown = heap() - before
@@ -158,7 +166,7 @@ console.log(
     lengths: [...new Set(checks.map((check) => check.length))],
     checks: checks.length,
     slowest: { ms: round(slowest.ms), legacy: round(slowest.legacy) },
-    beyond: checks.filter((check) => check.ms > Math.max(100, 2 * check.legacy)).length,
+    work: Math.round(Math.max(...checks.map((check) => check.work)) * 1_000) / 1_000,
     heap: round(grown / 1_048_576),
   }),
 )
