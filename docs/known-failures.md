@@ -435,6 +435,13 @@ it:
   team's only updates are the two legitimate kinds (each fails when an environment update is forced: the pid in the
   directory). The file ran 50 times under load on Linux (4 CPUs, 3 busy loops, 2 workers, all
   7 rows each time) without a failure, and six full parallel cli runs passed.
+  The main row 'a team's lead assigns work, members message each other, and the lead finishes' then saw coder#1 twice
+  on Windows (CI run 48433899557, cli 3/6). It ran from 23:59:53 to 00:00:03 UTC, so the server froze "Today's date is
+  now" into the coder's history after its tool result, and the scripted model, which told a tool continuation by the
+  request's last message alone, took that request for a new turn. The model now tells it by the last message that is
+  not an update. The forced row 'a member told of a new date after its tool result still counts one turn' moves the
+  running server to another zone while the coder's first step waits, and fails with coder#1 twice under the old check
+  (Linux and macOS only).
 - util `observability-otlp.test.ts` 'exports a span through the configured OTLP trace endpoint': no cause in the code.
   The row starts no child and nothing in `packages/util` changed; it ran 50 times under load on Windows (4 CPUs,
   coverage on) with no failure, so the row was closed on that count. It then timed out once on a busy Windows runner
