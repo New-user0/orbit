@@ -3542,16 +3542,26 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   it, with a trusted control row.
 - The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
   text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
-  a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. The history
-  picker lists titles through `plain`. A VS Code notification draws `[label](target)` as a link and runs a `command:`
+  a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed
+  delta that ends in the CR of a CRLF holds it for the next delta, so `body` reads the pair as one line break. The
+  controller also writes out a workflow agent's description, agent, phase and model and each to-do with `plain`. The
+  line that says what a tool did is drawn from the model's input, so `describe` (`packages/vscode/src/webview/present.ts`)
+  writes its target (a command, path, pattern, URL, query, description, a patch's file names or an MCP tool's first
+  argument) and its verb (an unknown tool's name, which a tool server chose) out with `plain`; `agentsOf` writes out a
+  subagent's description and agent, and the webview (`webview/main.ts`) writes out a workflow's description and, in a
+  clicked-open tool, its patches with `body`. The history picker lists titles through `plain`. A VS Code notification draws `[label](target)` as a link and runs a `command:`
   target on a click, so a notification that names text from a server, a file or the run store passes `noticeText`
   (`packages/vscode/src/notify.ts`), which is `plain` with a backslash before every bracket, parenthesis and backtick:
   the trust notices of `extension.ts` and the Runs view's decision and failure notices. Ask, Explain and Fix write the
-  file name and a diagnostic's message and source through `plain`. Core stores a generated session title through
-  `plain` (`packages/core/src/session/title.ts`). Pinned by `controller.test.ts` ('titles are written out', 'notes,
-  tool errors and model text are written out', on a real server, live and reopened), `recovery.test.ts`,
-  `trust.test.ts`, `diff-review.test.ts` and `extension-review.test.ts` (the picker, the notices, the commands),
-  `notify.test.ts`, `context.test.ts` and `packages/core/test/session-title.test.ts`. The modal dialogs (the trust
+  file name and a diagnostic's message and source through `plain`. Core stores every session title the model writes
+  through `plain`: a generated one (`packages/core/src/session/title.ts`), the one it gives `session_rename`
+  (`tool/plugin/orbit.ts`), and an Agent call's or a workflow agent's child (`tool/plugin/subagent.ts`,
+  `tool/plugin/workflow.ts`). Pinned by `controller.test.ts` ('titles are written out', 'notes, tool errors and model
+  text are written out' and 'the tool row draws the model's call written out', on a real server, live and reopened),
+  `present.test.ts` (a row per tool kind), `webview-tool.test.ts` (the drawn row, patch and workflow head),
+  `recovery.test.ts`, `trust.test.ts`, `diff-review.test.ts` and `extension-review.test.ts` (the picker, the notices,
+  the commands), `notify.test.ts`, `context.test.ts`, and in core `session-title.test.ts`, `tool-orbit.test.ts` and
+  `tool-subagent.test.ts`. The modal dialogs (the trust
   question and the restore question) are left as they are: a modal draws no link, and the trust question shows the
   folder exactly (class 3).
 - The output of the status line command passes `printable` (`@orbit/util/plain`, used by `ansiSpans` in
