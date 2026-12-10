@@ -3,10 +3,11 @@
 // scripted model, the shared root and the helpers are in fixture/trust-harness.ts; every `orb` here runs without
 // ORBIT_TRUST_PROJECT, so a folder is trusted only when a grant says so, and each test uses a repository of its own.
 import { expect, test } from "bun:test"
+import fs from "node:fs/promises"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
-import { model, runs, root, hooked, bare, orb, succeeded } from "./fixture/trust-harness"
+import { model, runs, root, hooked, bare, orb, succeeded, askedAs } from "./fixture/trust-harness"
 
 // The overlay and schema doors (--settings as a value and as a file, --mcp-config, --agents, --json-schema, and from
 // clients-ux-3-p2 --add-dir and --append-system-prompt, C2) add a private server and a value to a start; they must add no
@@ -111,6 +112,26 @@ test("orb --add-dir asks about an untrusted folder before anything runs, and run
 
   expect(ran.stdout).not.toContain("Trust this folder?")
   expect(runs).toBeGreaterThan(before)
+}, 300_000)
+
+// clients-ux-3-p2 (§2.9: the interface takes both flags through the overlay): in a trusted folder, the interface's private
+// server holds the --add-dir folder, which the model is told about among its working folders, and the appended text,
+// which ends the main thread's system prompt. The model server records the first `AGENT-<name>` a request holds, so the
+// folder and the text each carry one, in a run of their own. Mutation: leave either value out of the interface's
+// overlay (`default.ts`), and that run's request does not name it.
+test("the interface hands --add-dir and --append-system-prompt to its private server", async () => {
+  const folder = await bare("door-tui-overlay-values")
+  succeeded(await orb(folder, ["trust", "--standalone"]))
+  const shared = path.join(root, "AGENT-tuidir")
+  await fs.mkdir(shared, { recursive: true })
+
+  askedAs.clear()
+  await drawn(folder, ["--add-dir", shared, "--prompt", "say ok"], () => askedAs.size > 0)
+  expect([...askedAs]).toEqual(["tuidir"])
+
+  askedAs.clear()
+  await drawn(folder, ["--append-system-prompt", "AGENT-tuiappend", "--prompt", "say ok"], () => askedAs.size > 0)
+  expect([...askedAs]).toEqual(["tuiappend"])
 }, 300_000)
 
 /**
