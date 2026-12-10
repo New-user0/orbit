@@ -114,7 +114,7 @@ test("every command the extension contributes says what stands between it and wo
     "orbit.openTerminal":
       "starts the terminal UI in the chat's folder: Controller.workFolder asks about trust first and opens nothing in an untrusted folder",
     "orbit.runs.refresh":
-      "starts orb flow ls in the chat's folder only once the server says it is trusted, and reads the run store as untrusted text",
+      "before the chat connects, starts orb flow ls in the folder of the file in view, whose own gate refuses an untrusted folder; after that, only in the chat's folder once the server says it is trusted; reads the run store as untrusted text",
     "orbit.runs.clean":
       "starts orb flow clean in the chat's folder after Controller.workFolder asks about trust, and acts only on run names of one plain shape",
     "orbit.runs.approve":

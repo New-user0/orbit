@@ -2991,7 +2991,7 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
-### VS Code's terminal and Runs view use the chat's folder, and only a workspace's user settings silence notices
+### VS Code's terminal and Runs view use the chat's folder, and only your user settings can silence notices
 
 In a workspace with more than one folder, **Orbit: Open Terminal** and the Runs view used the folder of the file in the
 editor, which could be another folder than the one the chat works in and whose trust it asked about. Once the chat has
