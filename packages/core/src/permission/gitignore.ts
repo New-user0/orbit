@@ -1234,6 +1234,9 @@ export const cached = () => held.units
 /** The most units the kept states of every pattern hold together (`cached`). */
 export const HELD = 65_536
 
+/** How many patterns keep states, each listed once until the cap lets them all go (`cached`). */
+export const holders = () => held.caches.length
+
 // The units kept, and the caches that keep them.
 const held = { units: 0, caches: [] as Cache[] }
 

@@ -599,12 +599,19 @@ describe("Gitignore: each set reads what the engine reads (review round 7)", () 
         "\\D",
       ],
       ...["[ǅ]", "[ǆ]", "[\\u1e9e]", "[\\u0345]", "[^\\u0130-\\u0131k]", "́", "[\\u0300-\\u036f]", "[\\ud800-\\udbff]"],
+      // A range inside an earlier one. Mutation: end two ranges that overlap where the later ends (`normalize`); `e` to
+      // `z` then read nothing.
+      "[a-zc-d]",
     ]
-    expect({ sources: sources.length, differ: sources.filter(differs) }).toEqual({ sources: 243, differ: [] })
+    expect({ sources: sources.length, differ: sources.filter(differs) }).toEqual({ sources: 244, differ: [] })
   })
 
+  // `folded` gives a code unit alone in its fold as itself. Mutation: give it as nothing; `alone` then counts it.
   test("each group of code units that fold together is what the engine reads for each of its members", () => {
     const seen = new Uint8Array(65_536)
+    const alone = Array.from({ length: 65_536 }, (_, code) => code).filter(
+      (code) => !Gitignore.folded(code).includes(code),
+    ).length
     const groups = Array.from({ length: 65_536 }, (_, code) => code).flatMap((code) => {
       if (seen[code] === 1) return []
       const group = Gitignore.folded(code)
@@ -619,7 +626,7 @@ describe("Gitignore: each set reads what the engine reads (review round 7)", () 
         group.some((other) => !new RegExp(`^${hex(member)}$`, "i").test(String.fromCharCode(other))),
       )
     })
-    expect({ many: groups.length > 1_000, wrong }).toEqual({ many: true, wrong: [] })
+    expect({ many: groups.length > 1_000, wrong, alone }).toEqual({ many: true, wrong: [], alone: 0 })
   })
 
   test("no two code units outside a group fold together", () => {

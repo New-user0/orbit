@@ -523,6 +523,15 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       again: 80,
     },
     { name: "a literal name, a long name", pattern: longest("a"), subject: "a".repeat(4_096), first: 4, again: 4 },
+    // A character of the class that left the list as it was is skipped (`loose`): 0.6 per character. Mutation: read
+    // each such character again; the row then reads 17.7.
+    {
+      name: "200 [a-z] after a *, a long name of one letter",
+      pattern: `*${"[a-z]".repeat(200)}x`,
+      subject: "q".repeat(4_096),
+      first: 2,
+      again: 2,
+    },
     { name: "? parts, a long name of dots", pattern: longest("?"), subject: ".".repeat(4_096), first: 4, again: 4 },
     // Not run: the first pattern needs 1,024 characters, and the second 204 `/`.
     { name: "a literal name, a path too short for it", pattern: longest("a"), subject: deep(400), first: 0, again: 0 },
@@ -620,18 +629,90 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
 
   // A table holds at most `ENTRIES` (4,096) entries: 170 ranges that end apart, each after a `*` of its own, list about
   // 14,000, so the pattern is over the budget for its table (lint reports it, `rules-lint.test.ts`) and `PathRules` never
-  // runs it; `Gitignore.hits` still builds it when asked, and matches. 88 such ranges list 4,006 and are kept. Mutation:
-  // build every table whatever its size (`tableOf` with no `limit`); the first row is then bounded.
+  // runs it; `Gitignore.hits` still builds it when asked, and matches. 88 such ranges list 4,006 and are kept. At the
+  // edge, 89 ranges then `x` list 4,096 and are kept, and 89 then `xy` list 4,097 and are over. Mutations: build every
+  // table whatever its size (`tableOf` with no `limit`); the first row is then bounded. Cap the table one entry lower, or
+  // one entry higher (`>` for `>=` in `tableOf`); the edge rows then swap.
   test("a pattern whose table would pass 4,096 entries is over the budget", () => {
-    const ranges = (count: number) =>
-      `*${Array.from({ length: count }, (_, k) => `*[一-${char(0x4e00 + k * 100 + 99)}]`).join("")}x`
+    const ranges = (count: number, tail = "x") =>
+      `*${Array.from({ length: count }, (_, k) => `*[一-${char(0x4e00 + k * 100 + 99)}]`).join("")}${tail}`
     const over = Gitignore.compile(ranges(170))!
     const kept = Gitignore.compile(ranges(88))!
+    const edge = Gitignore.compile(ranges(89))!
+    const past = Gitignore.compile(ranges(89, "xy"))!
     expect({
       over: [over.bounded, over.over, over.program.table === undefined],
       matched: Gitignore.hits(over, `${Array.from({ length: 170 }, (_, k) => char(0x4e00 + k * 100)).join("")}x`),
       kept: [kept.bounded, kept.over, kept.program.table!.rowClass.length],
-    }).toEqual({ over: [false, "table", true], matched: [true], kept: [true, undefined, 4_006] })
+      edge: [edge.bounded, edge.over, edge.program.table!.rowClass.length],
+      past: [past.bounded, past.over, past.program.table, past.program.later!().rowClass.length],
+    }).toEqual({
+      over: [false, "table", true],
+      matched: [true],
+      kept: [true, undefined, 4_006],
+      edge: [true, undefined, Gitignore.ENTRIES],
+      past: [false, "table", undefined, Gitignore.ENTRIES + 1],
+    })
+  })
+
+  // What the patterns keep is counted where it is kept: a pattern's `units` are two for each of its states, two for each
+  // run live in one, and two for each way from one state to the next, and `Gitignore.cached()` is the sum over the
+  // patterns listed as keeping any (`Gitignore.holders()`). Passing the cap lets every other pattern's states go and
+  // lists it no more. Mutations: count no way between states (`walk`), or a state as two whatever its runs (`keep`); add
+  // nothing to a pattern's own count (`hold`); leave the sum as it was when a pattern lets its states go at `STATES`
+  // (`keep`); leave another pattern's count of states or of units, or the list, as it was when the cap is passed (`hold`).
+  test("what each pattern keeps is counted once, and passing the cap lets every other pattern's go", () => {
+    const fillers = Array.from({ length: 1_000 }, (_, n) => Gitignore.compile(`${classRows[5]![1]}${n}`)!)
+    const name = (check: number) => Array.from({ length: 197 }, (_, k) => char(0x4e00 + check * 197 + k)).join("")
+    // The fillers are led through new states until the sum falls, which a filler alone does not do before it keeps 128
+    // states: the cap was passed, and from then on only the patterns of this test keep anything.
+    const passed = (() => {
+      for (let check = 0; check < 6; check++)
+        for (const [index, pattern] of fillers.entries()) {
+          const before = Gitignore.cached()
+          Gitignore.hits(pattern, name(check))
+          if (Gitignore.cached() < before) return index
+        }
+      return -1
+    })()
+    const left = fillers.filter(
+      (pattern, index) =>
+        index !== passed &&
+        (pattern.program.cache.kept !== 0 ||
+          pattern.program.cache.units !== 0 ||
+          pattern.program.cache.held ||
+          pattern.program.cache.first !== undefined ||
+          pattern.program.cache.states.size !== 0),
+    ).length
+    // 300 paths lead `**/a/` repeated through more than `STATES` (128) states, so it lets its own go.
+    const own = Gitignore.compile(longest("**/a/"))!
+    const kept = Array.from({ length: 300 }, (_, index) => {
+      Gitignore.hits(own, `${"a/".repeat(index + 210)}zz`)
+      return own.program.cache.kept
+    })
+    const small = Gitignore.compile("*.txt")!
+    Gitignore.hits(small, "a.txt")
+    Gitignore.hits(small, "b/c.txt")
+    const units = (pattern: Gitignore.Pattern) =>
+      [...pattern.program.cache.states.values()]
+        .flat()
+        .reduce((sum, state) => sum + 2 + 2 * state.runs.length + 2 * (state.next?.size ?? 0), 0)
+    const mine = [...fillers, own, small]
+    expect({
+      passed: passed > 0,
+      left,
+      reset: kept.some((count, index) => index > 0 && count < kept[index - 1]!),
+      small: small.program.cache.units,
+      sum: Gitignore.cached(),
+      listed: Gitignore.holders(),
+    }).toEqual({
+      passed: true,
+      left: 0,
+      reset: true,
+      small: units(small),
+      sum: mine.reduce((sum, pattern) => sum + pattern.program.cache.units, 0),
+      listed: mine.filter((pattern) => pattern.program.cache.held).length,
+    })
   })
 
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`

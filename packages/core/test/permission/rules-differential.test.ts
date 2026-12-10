@@ -126,6 +126,9 @@ describe("Gitignore means what the library means", () => {
           patterns: ["x\\\\|y"],
           subject,
         })),
+        // A later choice starts again at each character at its first character only (`restartOf`). Mutation: start it at
+        // its second too; `az` and `zz` then match `yz`.
+        ...["az", "zz", "yz", "a/yz"].map((subject) => ({ patterns: ["x\\\\|yz"], subject })),
         // For `\\(xy\\)` the library writes a group after the escaped backslash, which matches the name `\xy\`.
         ...(process.platform === "win32" ? [] : ["\\xy\\", "a/\\xy\\", "xy", "\\(xy\\)"]).map((subject) => ({
           patterns: ["\\\\(xy\\\\)"],
@@ -282,6 +285,21 @@ describe("Gitignore means what the library means", () => {
     })
     expect(lists.length).toBeGreaterThan(250)
     expect(found.slice(0, 3)).toEqual([])
+  })
+
+  // A character whose class left the loose list as it was is skipped when the next character is of the same class
+  // (`loose`). A character that makes the list longer or shorter changed it, even when the places it keeps first are the
+  // ones it had. Each path here is read on loose and meets such a character. Mutation: take a list whose length changed as
+  // unchanged when its first places are; each row then matches a folder the library does not.
+  test("long paths where a character makes the loose list longer or shorter", () => {
+    expect(
+      differences([
+        { patterns: ["**/[ab][ab]x[^a]"], subject: "b/aa/c/bbb/ax/xcabx/aaxaa" },
+        { patterns: ["**/aab[^a]"], subject: "aab/aaa/ab/aabb/aa/a/ax/x/bcab/aabaa" },
+        { patterns: ["**/?[a-x][a-x]b[a-x][a-x]"], subject: "x/ca/aabbcbaa/bba/axcbbax" },
+        { patterns: ["**/[ab][ab]?ab"], subject: "aa/a/aaa/abaa/xbac/bbbabb" },
+      ]),
+    ).toEqual([])
   })
 
   // Review rounds 6 and 7 (class 7): a character is read by its class, and a class reads what the engine reads for each
