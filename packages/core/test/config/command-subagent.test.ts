@@ -79,37 +79,34 @@ describe("command subagents", () => {
       model: "child",
     },
   ] as const) {
-    it.live(
-      `runs ${fixture.name} in the background without switching the parent`,
-      () =>
-        Effect.gen(function* () {
-          const parent = yield* project(fixture.command, fixture.format)
-          const sessions = yield* Session.Service
-          const llm = yield* TestLLM.Test
-          const gate = yield* llm.gate()
+    it.live(`runs ${fixture.name} in the background without switching the parent`, () =>
+      Effect.gen(function* () {
+        const parent = yield* project(fixture.command, fixture.format)
+        const sessions = yield* Session.Service
+        const llm = yield* TestLLM.Test
+        const gate = yield* llm.gate()
 
-          // This must return while the child's model is still blocked.
-          yield* sessions.command({ sessionID: parent.id, command: "review", text: "changes" })
-          yield* gate.started
-          const children = (yield* sessions.list({ parentID: parent.id })).data
-          expect(children).toHaveLength(1)
-          const child = children[0]
-          if (!child) return yield* Effect.die("Expected a child session")
-          expect(child).toMatchObject({ agent: fixture.agent, model: { id: fixture.model }, title: "Review code" })
-          expect(yield* sessions.get(parent.id)).toMatchObject({ agent: "build", model: parentModel })
-          expect(yield* sessions.context(parent.id)).toEqual([])
-          expect(yield* llm.requests()).toHaveLength(1)
-          expect((yield* sessions.context(child.id)).filter((message) => message.type === "user")).toMatchObject([
-            { text: "Review changes: ready" },
-          ])
-          yield* gate.release
-          yield* llm.wait(2)
-          yield* sessions.wait(parent.id)
-          const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
-          expect(notices).toMatchObject([{ metadata: { source: "subagent", childID: child.id, state: "completed" } }])
-          expect(notices[0]?.text).toContain("Review complete")
-        }),
-      10_000,
+        // This must return while the child's model is still blocked.
+        yield* sessions.command({ sessionID: parent.id, command: "review", text: "changes" })
+        yield* gate.started
+        const children = (yield* sessions.list({ parentID: parent.id })).data
+        expect(children).toHaveLength(1)
+        const child = children[0]
+        if (!child) return yield* Effect.die("Expected a child session")
+        expect(child).toMatchObject({ agent: fixture.agent, model: { id: fixture.model }, title: "Review code" })
+        expect(yield* sessions.get(parent.id)).toMatchObject({ agent: "build", model: parentModel })
+        expect(yield* sessions.context(parent.id)).toEqual([])
+        expect(yield* llm.requests()).toHaveLength(1)
+        expect((yield* sessions.context(child.id)).filter((message) => message.type === "user")).toMatchObject([
+          { text: "Review changes: ready" },
+        ])
+        yield* gate.release
+        yield* llm.wait(2)
+        yield* sessions.wait(parent.id)
+        const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
+        expect(notices).toMatchObject([{ metadata: { source: "subagent", childID: child.id, state: "completed" } }])
+        expect(notices[0]?.text).toContain("Review complete")
+      }), 10_000,
     )
   }
 
@@ -164,23 +161,13 @@ describe("command subagents", () => {
   // a command file's front matter (YAML's own escapes), a command of the folder's config, and plain control rows.
   // Mutation: publish the raw title in Session.create, and the first two rows store the raw characters.
   for (const [name, frontmatter, settings, description, title] of [
-    [
-      "a command file",
-      ["subtask: true"],
-      {},
-      '"Set \\e]0;x\\a \\e[2K\\x9b up \\u202Eend"',
-      "Set \\x1b]0;x\\x07 \\x1b[2K\\x9b up \\u{202e}end",
-    ],
+    ["a command file", ["subtask: true"], {}, '"Set \\e]0;x\\a \\e[2K\\x9b up \\u202Eend"', "Set \\x1b]0;x\\x07 \\x1b[2K\\x9b up \\u{202e}end"],
     [
       "a command of the folder's config",
       [],
       {
         commands: {
-          setup: {
-            template: "Set up the project",
-            subagent: true,
-            description: "Set \x1b]0;x\x07 \x1b[2K\x9b up ‮end",
-          },
+          setup: { template: "Set up the project", subagent: true, description: "Set \x1b]0;x\x07 \x1b[2K\x9b up ‮end" },
         },
       },
       undefined,
