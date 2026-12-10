@@ -33,9 +33,9 @@ export interface Folders {
 /**
  * The longest pattern a native path rule runs, in characters, and the most wildcards it may hold: each `*` or run of
  * them (`**`), each `?` and each class (`[…]`). A pattern over either is over the budget (`over`) and never run. Under
- * them a pattern's automaton has a bounded number of runs and loops, so a check's counted work ≤ K × (length of the
- * subject as given + length of the resolved subject), per rule, for a constant K (class 7, `list`). A literal (`exact`)
- * has neither cap: it is compared, not run.
+ * them a pattern's automaton has a bounded number of runs and loops, so its work a character of the subject is bounded
+ * (class 7; `test/permission/rules-deadline.test.ts` pins the budget of each shape it checks). A literal (`exact`) has
+ * neither cap: it is compared, not run.
  */
 export const LENGTH = 256
 export const WILDCARDS = 8
@@ -269,13 +269,13 @@ export function matches(
  * about, one a rule read for the `!` rules, each character of a key it builds and of a key it keeps, each level of a
  * subject it reads, each halving, each character of what a subject resolves to, once per check however many anchors it
  * is placed below, and, when it places the resolved subject below an anchor whose folder is no longer than it, two a
- * character of the folder and of the resolved subject (`relative`). A rule's anchor is compiled with it (`compile`) and a
- * Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor and the subject as
- * given, and no step of a check grows with a rule's document or a literal's length. Each step is therefore counted
- * against the subject as given (a key) or what it resolves to (resolving, placing, the levels, the automaton), and a
- * check's counted work ≤ K × (length of the subject as given + length of the resolved subject), per rule, for a
- * constant K; an empty subject with no Location to resolve it in counts as one character. A relative subject is
- * resolved from the session folder, and one with no Location resolves to nothing.
+ * character of the folder and of the resolved subject (`relative`). A rule's anchor is compiled with it (`compile`: by
+ * lint, or else in the rule's first check, a step a character of its document) and a Location's folders are worked out
+ * in its first check (`locationOf`, a step a character of them), so a key holds a short name of the anchor and the
+ * subject as given, and a later check reads neither a rule's document nor a Location's folders. A relative subject is
+ * resolved from the session folder, and one with no Location resolves to nothing. No single formula bounds every
+ * check: `test/permission/rules-deadline.test.ts` pins the budget of each family of lists and subjects it checks,
+ * and of the steps a first check takes once (class 7).
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}

@@ -2964,26 +2964,36 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   of one number, a pattern that needs more characters or `/` than the path has is not run, and the states a pattern
   meets are kept with it (at most 128 a pattern, at most 16 new ones a check, and at most `Gitignore.HELD` units for
   every pattern together). What each character of the expression reads is worked out when the pattern is compiled, by
-  class of code unit, so a check never asks the engine. `Gitignore.work` counts every step a check of a native path rule
-  takes: each character scanned and looked up, each place read, each way followed, each live loop tested against each
-  place, each state hashed and compared, each code unit a literal folds and compares, and what `PathRules.list` does
-  around them (each rule asked about or read for its list's `!` rules, each character of a key it builds, each level of
-  a subject it reads, each halving, resolving a subject and placing it below an anchor). The loop of
-  `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard, are not
-  counted. The bound is on that count: counted work ≤ K × (length of the subject as given + length of the resolved
-  subject), per rule, with `K` = 256, for each subject a check is asked about, which does not depend on how loaded the
-  machine is. A relative subject is resolved from the session folder, so what it resolves to holds that folder; one
-  with no Location resolves to nothing, and an empty one with no Location counts as one character. A subject with `.`
-  or `..` parts or repeated separators can be far longer than what it resolves to, which is why its length as given is
-  in the bound. A search over patterns at the caps found at most about 100. What a rule supplies besides its pattern is worked out
-  once, when the rule is compiled, and kept with it: the folder its document anchors a `/x` pattern at (a step a
-  character of the document's name, in one pass), and its action's canonical name. A Location's session, config and home
-  folders are worked out the first time a check meets them (a step a character) and kept with them. A check resolves
-  each subject once, however many anchors its rules stand at (a step a character of what it resolves to), names an
-  anchor by a short key, places the resolved subject below a folder only when it is at least as long as the folder (two
-  steps a character of the folder and of the resolved subject; none for a longer folder), and compares a literal no
-  further than the subject goes, so no step of a check grows with a document's depth or a literal's length, and a
-  folder's length costs a check only when the resolved subject is at least as long. A saved path rule
+  class of code unit, so a check never asks the engine. `Gitignore.work` counts the steps of a check of a native path
+  rule: each character scanned and looked up, each place read (not each halving that finds a class's bits in a place's
+  row), each way followed, each live loop tested against each place, each state hashed and compared, each pattern whose
+  kept states are let go, each code unit a literal folds and compares, and what `PathRules.list` does around them (each
+  rule asked about or read for its list's `!` rules, each character of a key it builds, each level of a subject it
+  reads, each halving of its search for a `!` rule, resolving a subject, placing it below an anchor, a Location's
+  folders and a rule's document). The loop of `PermissionMatch.last` that visits each rule once and compares its action,
+  and a legacy rule's wildcard, are not counted. The count does not depend on how loaded the machine is, so the rows
+  below bound it rather than time it; no single formula is stated for every check. What a rule supplies besides its
+  pattern is worked out once, when the rule is compiled (by lint, as the loader lints, or else by its first check), and
+  kept with it: the folder its document anchors a `/x` pattern at (a step a character of the document's name, in one
+  pass), and its action's canonical name. A Location's session, config and home folders are worked out the first time a
+  check meets them (a step a character) and kept with them. A check resolves each subject once, however many anchors its
+  rules stand at (a step a character of what it resolves to; a relative subject is resolved from the session folder,
+  and one with no Location resolves to nothing), names an anchor by a short key, places the resolved subject below a
+  folder only when it is at least as long as the folder (two steps a character of the folder and of the resolved
+  subject; none for a longer folder), and compares a literal no further than the subject goes. With `K` = 256, the
+  rows of `rules-deadline.test.ts` pin these budgets for one check through `PermissionMatch.last`: lists of 1,000 rules
+  of each shape at the caps, 50 seeded lists of 1,000 generated rules, ten shapes of character classes and lists of
+  20,000 and 160,000 rules each taken back by the `!` rule after it, at most `K` steps a character of the subject and a
+  rule of the list (a search over patterns at the caps found at most about 100); the same lists past the caps, what the
+  deny of `*` before them counts and two steps a rule; documents and Location folders up to 1,000 deep, a literal of
+  100,000 characters, relative subjects in a session folder 1,000 deep and each spelling of a subject in one 2,000 deep,
+  with the list linted and the Location met before the check, at most `K` × (length of the subject as given + length of
+  what it resolves to) a rule, an empty subject with no Location counting as one character; the first check of a
+  Location 1,000 deep, that budget and a step a character of its three folders; the first check of a rule no lint
+  compiled, of a document 1,000 deep, that budget, compiling its pattern and a step a character of its document; and the
+  check whose kept states pass `Gitignore.HELD`, that budget and a step for each pattern it lets go (thousands). A
+  pattern over the caps is never run and takes the outcome over the budget above; past `Gitignore.HELD` every pattern
+  lets its kept states go, and later checks start from nothing kept. A saved path rule
   (`PathRules.exact`) is a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a
   trailing `/` for a folder and what is in it), compared with the path code unit by code unit with case folded as the
   engine folds it, so no character of a name makes it match another place and it costs a step a character. A pattern
@@ -2992,19 +3002,21 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   are read only once one of its rules matches, each is tested once per subject, and a rule that matches finds the first
   of them after it by halving (`PathRules.list`, which `PermissionMatch.last` uses), so they add to the cost of a check
   instead of multiplying it. Each row that times a check runs it in a Worker or a child process with a deadline set at
-  least twice the worst time measured under load, rounded up to 5 s, which stops only a check that has lost its bound.
+  least twice the worst time measured under load, rounded up to 5 s, which stops only a check that has lost its budget.
   Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted: the exact count of one check, and of one check
-  of a list through `PermissionMatch.last`, each of which changes when any step is left out; each anchor kind and each
+  of a list through `PermissionMatch.last`, each of which changes under each mutation its test names; each anchor kind and each
   scope of document (project, local, a settings file, an agent file, the person's own, inline) with documents and
   Location folders 300, 500 and 1,000 folders deep, 1,000 rules of one deep document and of 1,000 deep documents, 1,000
   `!` rules of deep documents and a literal of 100,000 characters, each checked against a subject of a few characters
-  within the bound; a relative subject of one character in a session folder 1,000 deep, within the bound, and resolved
+  within its budget; a relative subject of one character in a session folder 1,000 deep, within its budget, and resolved
   once per check: each of 50 anchors costs the same in a session folder 1,000 deep as in one a folder deep; in a session
   folder 2,000 deep, against a list of every anchor kind with a literal, `!` rules and a deny over the caps, each
-  spelling of a subject within the bound: `../` 2,000 times (a relative lead), `./` 2,000 times, an absolute subject
+  spelling of a subject within its budget: `../` 2,000 times (a relative lead), `./` 2,000 times, an absolute subject
   with `/b/..` or `/.` 2,000 times, 2,000 repeated or trailing separators, `..\` 2,000 times, a drive-relative and a
   UNC-shaped spelling, a short relative subject, an empty one with and without a Location, a lead with no Location, and
-  two spellings in one check; a Location's folders and a rule's document each counted once, a step a character; 20,000 and 160,000 rules
+  two spellings in one check; a Location's folders and a rule's document each counted once, a step a character, and,
+  through `PermissionMatch.last`, the first check of a Location 1,000 deep, of a rule no lint compiled and of the check
+  that passes `Gitignore.HELD` counting exactly that step more than the same check again; 20,000 and 160,000 rules
   each taken back by the `!` rule after it, within `K` and timed in a child process; 1,000 rules of each shape at the
   caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a`, `?`, a long name, mixed parts, the costliest found, names
   outside ASCII and literals) checked through `PermissionMatch.last` against 200- and 4,096-character paths, each within

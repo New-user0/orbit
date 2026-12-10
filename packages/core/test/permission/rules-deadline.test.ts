@@ -114,15 +114,17 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
   }, 90_000)
 })
 
-// The bound on a check (class 7; coordinator decisions of 10 Dec, after review rounds 8, 9 and 13): counted work
-// (`Gitignore.work`, every step a check takes) ≤ K × (length of the subject as given + length of the resolved subject),
-// per rule, for each subject of the check, plus what linting the list compiled once. A pattern over the caps of 256
-// characters and 8 wildcards is never run, so
-// under them the automaton has a bounded number of runs and loops and its work per character is a constant. `K` is that
-// constant, set at about two and a half times the most a search found: a hill climb over patterns at the caps and
-// subjects of `a`, `b`, `c`, `.` and `/` (16 seeds, up to 5,000 steps each) found at most 101 a character, for runs of
-// `**/` against names of many short parts, and the fixed rows below count at most what they print. The bound does not
-// depend on the machine's load, so it holds on a loaded runner; the deadlines below only stop a check that has lost it.
+// The budgets of a check (class 7; coordinator decision of 10 Dec after review round 14: no single formula, each row
+// pins its own). Counted work (`Gitignore.work`) is held to `K` a character of the subject and a rule of the list by the
+// shape, generated, class and `!` rows, and to `K` × (length of the subject as given + length of what it resolves to) a
+// rule by the rows of deep documents, folders and spellings, whose lists are linted and whose Location is met before the
+// check (`bound`); the steps a first check takes once (a Location's folders, a document of a rule no lint compiled, the
+// patterns let go at `HELD`) are pinned on their own. A pattern over the caps of 256 characters and 8 wildcards is never
+// run, so under them the automaton has a bounded number of runs and loops and its work per character is a constant. `K`
+// is set at about two and a half times the most a search found: a hill climb over patterns at the caps and subjects of
+// `a`, `b`, `c`, `.` and `/` (16 seeds, up to 5,000 steps each) found at most 101 a character, for runs of `**/` against
+// names of many short parts, and the fixed rows below count at most what they print. The count does not depend on the
+// machine's load, so it holds on a loaded runner; the deadlines below only stop a check that has lost its budget.
 const K = 256
 
 // What a list of 1,000 rules over the caps counts past the deny of `*` before them: two steps a rule, the one it is asked
@@ -309,7 +311,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
 // units, four of them names of codes drawn from wide ranges. Each of 50 seeds runs in a child process of its own, three at
 // a time, and must finish inside `SEED`; each check runs once, from nothing kept (`fresh`: the units kept before the
 // first check, 0), counts no more than `K` (`Gitignore.work` per character of its subject and per rule of the list) and
-// takes no more than `SANE`, at most a fifth of the rules are over the budget (so the bound is the work of rules that
+// takes no more than `SANE`, at most a fifth of the rules are over the budget (so the budget is the work of rules that
 // run), and the heap grows by no more than 20 MB from before the list is made to after its checks. Mutation: run two
 // seeds in one process, sharing what the first kept (the second's `fresh` is then above 0).
 // `SANE` is the loose wall-clock deadline of one check, a measured limit: twice the worst check measured under load,
@@ -879,7 +881,7 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
 
 // The deadline of a check of the lists in `takers-deadline.ts`, a measured limit (see its row).
 const TAKERS = 10_000
-// Only stops a child that has lost its bound; the row fails on `TAKERS` first.
+// Only stops a child that has lost its budget; the row fails on `TAKERS` first.
 const TAKERS_CHILD = 90_000
 
 // The steps `PathRules.list` takes around the engine (class 7; review round 10). The counter counts every step a check of
@@ -971,14 +973,14 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
 // Review round 11 (class 7): what a rule supplies besides its pattern (the document it came from, at any depth; a
 // literal of any length; how its action is spelled) and the folders of the Location are worked out once, for the rule
 // when it is compiled and for the Location the first time a check meets it, and never again for a check. So the work of
-// a check through `PermissionMatch.last` stays within the bound (`bound`), whatever the depth of the documents: each
+// a later check through `PermissionMatch.last` stays within its budget (`bound`), whatever the depth of the documents: each
 // anchor kind and each scope of document, against a subject of a few characters outside the anchor's folder and one
 // inside it. A relative subject is taken from the session folder, so what it resolves to holds that folder (review
 // round 12). Each list is linted first, as the loader does, and the Location met once before it is counted. Mutations:
 // work out the document's folder again in each check (the round-10 walk in `list`), or name an anchor in a check's keys
-// by its folder (`origin\0${root}`); the deep rows then pass the bound. Count a literal's whole length (`key.length` in
+// by its folder (`origin\0${root}`); the deep rows then pass the budget. Count a literal's whole length (`key.length` in
 // `Gitignore.literal`); the long literal row passes it.
-describe("PathRules.list: the work of a check is bounded by the subject as given and as resolved (class 7)", () => {
+describe("PathRules.list: a check's budget in the subject as given and as resolved, its list linted and its Location met (class 7)", () => {
   const windows = process.platform === "win32"
   const root = path.parse(process.cwd()).root
   const deep = (depth: number, from = root) => path.join(from, ...Array.from({ length: depth }, () => "a"))
@@ -1003,9 +1005,10 @@ describe("PathRules.list: the work of a check is bounded by the subject as given
     home: deep(1_000, path.join(root, "h")),
   }
   const drive = windows ? `//${root[0]!.toLowerCase()}/` : "//"
-  // The stated bound (`K`) of a check of `subjects` against `rules` rules: K × (length of the subject as given + length
-  // of the resolved subject), per rule, for each subject. A subject resolves to nothing when it is relative and there is
-  // no Location; an empty one with no Location counts as one character.
+  // The budget these rows pin for a check of `subjects` against `rules` rules, its list linted and its Location met
+  // before it: K × (length of the subject as given + length of the resolved subject), a rule, for each subject. A
+  // subject resolves to nothing when it is relative and there is no Location; an empty one with no Location counts as
+  // one character.
   const bound = (subjects: ReadonlyArray<string>, folders: PathRules.Folders | undefined, rules: number) =>
     K *
     rules *
@@ -1178,7 +1181,7 @@ describe("PathRules.list: the work of a check is bounded by the subject as given
       }).toEqual({ found: row.found, within: true })
     })
 
-  // Coordinator decision of 10 Dec (after review round 13): the bound holds for a subject as given, whatever its
+  // Coordinator decision of 10 Dec (after review round 13): the budget holds for a subject as given, whatever its
   // spelling, and not only for one already resolved. A subject with `.` or `..` parts, repeated or trailing separators,
   // a drive-relative or UNC-shaped spelling is read as given before it resolves, so it can be far longer than what it
   // resolves to, and a short relative one far shorter. Each spelling is checked through `PermissionMatch.last` in a
@@ -1189,11 +1192,11 @@ describe("PathRules.list: the work of a check is bounded by the subject as given
   // every subject, so every rule is asked about. The second is the first without the `!` literal and the deny over the
   // caps, which shows where the subject resolved: the literal of `<root>/w/x`, the session folder (the `/x` rule of
   // inline config), or neither. Mutations: count the subject as given 512 times for each rule that places it
-  // (`Gitignore.spend(512 * key.length)` in `below` of `PathRules.list`); the rows of a long spelling pass the bound.
+  // (`Gitignore.spend(512 * key.length)` in `below` of `PathRules.list`); the rows of a long spelling pass the budget.
   // Count what it resolves to 512 times for each rule that places it (`relative`); the rows of a short relative
   // subject and of an empty one pass it. Count each rule asked about 300 times; the row of an empty subject with no
   // Location passes it.
-  describe("the bound holds for every spelling of a subject (review round 13)", () => {
+  describe("the budget holds for every spelling of a subject (review round 13)", () => {
     const top = path.join(root, "w")
     const directory = path.join(top, ...Array.from({ length: 2_000 }, () => "a"))
     const folders = { directory, config: path.join(root, "cfg"), home: path.join(root, "home") }
@@ -1334,6 +1337,103 @@ describe("PathRules.list: the work of a check is bounded by the subject as given
     }
     counted(session)
     expect(counted(project(1_000)) - counted(session)).toBe(document.length)
+  })
+
+  // Review round 14 (class 15; coordinator decision of 10 Dec after it: the docs state the budget each row pins, and no
+  // single formula). Three steps a check through `PermissionMatch.last` can take once, on top of the budget the rows
+  // above give a check of its subject (`bound`): the first check of a Location works out its folders, a step a character
+  // (here 1,000 deep, against a subject of two or three characters); the first check of a rule no lint compiled reads its
+  // document, a step a character, beside compiling its pattern (a project document 1,000 deep); and the check whose kept
+  // states pass `HELD` lets every pattern's states go, a step for each (thousands of one-rule lists of `*` against `a`).
+  // Each row counts the first check and the same check again, which takes none of them, and pins that the difference is
+  // that step exactly and the check again stays within `bound`. Mutations: work the Location out for each check (no
+  // `locations` WeakMap in `PathRules`), count nothing for a document (`Gitignore.spend` in `originOf`), count nothing
+  // for the patterns let go (`room.work += held.caches.length` in `hold`); each fails its row.
+  describe("the steps a check takes once, beyond the budget of its subject (review round 14)", () => {
+    const counted = (subject: string, rules: ReadonlyArray<Permission.Rule>, folders: PathRules.Folders) => {
+      const before = Gitignore.work()
+      PermissionMatch.last("Read", [subject], rules, folders)
+      return Gitignore.work() - before
+    }
+    const linted = (resource: string) => {
+      const made = rule(resource, "deny", session)
+      PathRules.lint(made)
+      return [made]
+    }
+    const rows: ReadonlyArray<{
+      readonly name: string
+      readonly subject: string
+      readonly folders: () => PathRules.Folders
+      // Makes the state the first check meets, and returns what makes the rules of a check and, asked right after the
+      // first check, the step it took once.
+      readonly ready: (folders: PathRules.Folders) => {
+        readonly rules: () => ReadonlyArray<Permission.Rule>
+        readonly once: () => number
+      }
+    }> = [
+      {
+        name: "the first check of a Location 1,000 deep: a step a character of its folders",
+        subject: path.join(root, "a"),
+        folders: () => ({ ...far }),
+        ready: (folders) => {
+          const rules = linted(`${drive}a`)
+          // The rule's states are kept in a Location met before, so the first check works out only the Location.
+          counted(path.join(root, "a"), rules, near)
+          return {
+            rules: () => rules,
+            once: () => folders.directory.length + folders.config.length + folders.home.length,
+          }
+        },
+      },
+      {
+        name: "the first check of a rule no lint compiled: a step a character of its document 1,000 deep, and its pattern",
+        subject: short,
+        folders: () => near,
+        ready: (folders) => {
+          counted(short, linted("/x"), folders)
+          // What compiling the pattern `/x` of a rule of the session costs, once one like it was compiled.
+          const pattern = (() => {
+            const before = Gitignore.work()
+            PathRules.compile(rule("/x", "deny", session))
+            return Gitignore.work() - before
+          })()
+          const rules = [rule("/x", "deny", project(1_000))]
+          return { rules: () => rules, once: () => project(1_000).document.length + pattern }
+        },
+      },
+      {
+        name: "the check that passes HELD: a step for each pattern let go",
+        subject: "a",
+        folders: () => near,
+        ready: (folders) => {
+          const grow = () => {
+            const before = Gitignore.cached()
+            counted("a", linted("*"), folders)
+            return Gitignore.cached() - before
+          }
+          // First until the cap is passed, so that only these patterns are kept, then until one more would pass it.
+          while (grow() > 0);
+          const units = grow()
+          while (Gitignore.cached() + units <= Gitignore.HELD) counted("a", linted("*"), folders)
+          const listed = Gitignore.holders()
+          // A check lists its pattern when it first keeps a state of it. When a later state of the same check passes the
+          // cap, the pattern is among those let go, and what is kept after the check is less than a whole check keeps.
+          return { rules: () => linted("*"), once: () => listed + (Gitignore.cached() < units ? 1 : 0) }
+        },
+      },
+    ]
+    for (const row of rows)
+      test(row.name, () => {
+        const folders = row.folders()
+        const ready = row.ready(folders)
+        const first = counted(row.subject, ready.rules(), folders)
+        const once = ready.once()
+        const again = counted(row.subject, ready.rules(), folders)
+        expect({ once: first - again, within: again <= bound([row.subject], folders, 1) }).toEqual({
+          once,
+          within: true,
+        })
+      })
   })
 
   // A subject shorter than an anchor's folder is not below it (`relative`), which holds because the platform's `relative`
