@@ -37,6 +37,8 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
                 PermissionMode.availability("bypass", { process: host, policy, entries, allowBypass: true }) ===
                 undefined,
               always: restrictions.managed_permissions_only !== true,
+              // The mode a create that names none starts in, decided from the same reading as above.
+              mode: yield* PermissionMode.configuredStart({ process: host, policy, entries }),
             },
             hooks: HookSources.limit(entries, restrictions),
             mcp: { managed_only: restrictions.mcp?.managed_only === true },

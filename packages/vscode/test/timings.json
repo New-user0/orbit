@@ -7,6 +7,7 @@
     "test/controller.test.ts": 40085,
     "test/diff-review.test.ts": 73054,
     "test/endpoint.test.ts": 5416,
+    "test/extension-mode.test.ts": 140,
     "test/extension-review.test.ts": 1359,
     "test/extension-trust.test.ts": 41,
     "test/ide-bridge.test.ts": 6505,
@@ -23,6 +24,7 @@
     "test/trust-reference.test.ts": 2857,
     "test/trust-text.test.ts": 3,
     "test/trust.test.ts": 20157,
+    "test/webview-mode.test.ts": 30,
     "test/webview-trust.test.ts": 8
   }
 }
