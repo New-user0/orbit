@@ -245,8 +245,9 @@ export class Controller {
         message.type === "synthetic" && typeof message.metadata?.replaces === "string" ? [message.metadata.replaces] : [],
       ),
     )
-    // The last text drawn while nothing else has followed it, and the text that a continued stream's reply carries on.
-    let last: { readonly id: string; readonly text: string } | undefined
+    // The last text drawn while nothing else has followed it, with its message, and the text that a continued stream's
+    // reply carries on.
+    let last: { readonly message: string; readonly id: string; readonly text: string } | undefined
     let carried: typeof last
     for (const message of messages) {
       // The runner continues a cut-off stream after a notice without metadata, and the reply carries on the last text.
@@ -273,15 +274,18 @@ export class Controller {
       if (message.type !== "assistant" || replaced.has(message.id)) continue
       // Only a reply that opens with text carries the text on.
       const joined = carried
-      carried = undefined
+      // A reply with nothing in it yet is still streaming, and its first text carries the text on, live.
+      if (message.content.length > 0) carried = undefined
       message.content.forEach((part, index) => {
         last = undefined
         if (part.type === "text") {
           last =
             index === 0 && joined
-              ? { id: joined.id, text: joined.text + part.text }
-              : { id: `text:${message.id}:${index}`, text: part.text }
-          this.update({ type: "text", ...last })
+              ? { message: message.id, id: joined.id, text: joined.text + part.text }
+              : { message: message.id, id: `text:${message.id}:${index}`, text: part.text }
+          // A reply still streaming draws the rest of this text where the history drew it.
+          if (index === 0 && joined) this.joined.set(`text:${message.id}:0`, joined)
+          this.update({ type: "text", id: last.id, text: last.text })
         }
         if (part.type === "reasoning")
           this.update({
@@ -315,6 +319,10 @@ export class Controller {
         })
       })
     }
+    // A run still going goes on from where the history ends, as the live chat would have drawn it: a step that fails
+    // after the last text, or a notice that continues it, carries that text on.
+    this.last = last
+    this.carried = carried
   }
 
   // Every message of a session, oldest first, a page at a time.

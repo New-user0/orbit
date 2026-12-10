@@ -3005,7 +3005,8 @@ when you open the session again. `orb acp` leaves the draft out when a client lo
 being written, a client still sees the streamed draft, because text sent over ACP cannot be taken back.
 
 A reply whose stream was cut off and that the service continued in a new message used to show as two pieces of text. The
-chat now draws it as one reply, live and when you open the session again.
+chat now draws it as one reply, live and when you open the session again, also when you open it while the service
+is still continuing the reply.
 
 **Affects:** VS Code users, and ACP clients that load a session.
 
