@@ -33,7 +33,9 @@ export function activate(context: vscode.ExtensionContext) {
   const editor = new EditorState()
   const chat = new Chat(context, editor)
   active = chat.diffs
-  new RunsView(executable, (ask) => chat.workFolder(ask), chat.log).register(context)
+  const runs = new RunsView(executable, (ask) => chat.workFolder(ask), chat.log)
+  runs.register(context)
+  context.subscriptions.push(chat.onDidChangeFolder(() => runs.refresh()))
   const review = chat.diffs
   // The terminal UIs linked through the bridge review in the same tabs, so a prompt from the chat closes theirs too.
   ideBridge(context, editor, chat.log, review)
@@ -467,6 +469,12 @@ class Chat implements vscode.WebviewViewProvider {
   // the chat show it, and the commands and the status item open the question.
   private trust: TrustView | undefined
   private uncheckedShown = false
+  // The Runs view lists again whenever the folder it lists, or that folder's trust, may have changed.
+  private readonly folderChanged = new vscode.EventEmitter<void>()
+  readonly onDidChangeFolder = this.folderChanged.event
+  // The trust answer the Runs view was last refreshed for, and the folder it last listed before the chat connected.
+  private trustShown: string | undefined
+  private listed: string | undefined
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
   private readonly untrusted = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101)
 
@@ -487,7 +495,15 @@ class Chat implements vscode.WebviewViewProvider {
       this.log,
       this.status,
       this.untrusted,
+      this.folderChanged,
       editor.onDidChange(() => this.post({ type: "workspace", workspace: editor.workspace() })),
+      // Until the chat connects, the Runs view lists the root of the file in view, which an action would connect in, so
+      // it follows the editor to another root.
+      editor.onDidChange(() => {
+        if (this.controller || this.listed === undefined || directory(editor) === this.listed) return
+        this.listed = undefined
+        this.folderChanged.fire()
+      }),
       // The file chip's default follows the setting without waiting for the next editor change.
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("orbit.context.includeOpenFile"))
@@ -697,9 +713,14 @@ class Chat implements vscode.WebviewViewProvider {
   /**
    * The folder the terminal and the Runs view act in: the chat's (`EditorState.root`), and not the root of the file in
    * the editor, which in a workspace of several folders can be another one. The chat connects first, so the folder is
-   * read for trust before anything acts in it (`Controller.workFolder`).
+   * read for trust before anything acts in it (`Controller.workFolder`). A listing never connects: until the chat has,
+   * it lists the root of the file in view through `orb flow ls`, whose own gate refuses a folder that is not trusted.
    */
   async workFolder(ask: boolean): Promise<Folder> {
+    if (!ask && !this.controller) {
+      this.listed = directory(this.editor)
+      return { directory: this.listed }
+    }
     const controller = await this.connect()
     if (!controller) return { refusal: "orb did not start, so nothing was started. Check the orbit.executable setting." }
     return controller.workFolder(ask)
@@ -722,6 +743,10 @@ class Chat implements vscode.WebviewViewProvider {
 
   private trusting(update: Extract<Update, { type: "trust" }>) {
     this.trust = update.trust
+    // Every read reports again, so the view lists again only when the answer changes: a listing reads trust too.
+    const shown = update.trust ? "untrusted" : update.unchecked ? "unchecked" : "trusted"
+    if (shown !== this.trustShown) this.folderChanged.fire()
+    this.trustShown = shown
     this.paintTrust()
     this.post({ type: "trust", trust: update.trust })
     if (update.unchecked)
@@ -769,7 +794,7 @@ class Chat implements vscode.WebviewViewProvider {
       const client = Orbit.make({ baseUrl: endpoint.url, headers: headers(endpoint) })
       this.post({ type: "status", text: "" })
       this.editor.root = directory(this.editor)
-      return new Controller(
+      const controller = new Controller(
         client,
         this.editor.root,
         (update) => this.apply(update),
@@ -777,6 +802,9 @@ class Chat implements vscode.WebviewViewProvider {
         limits,
         { allowBypass },
       )
+      // The Runs view now lists the chat's folder, and no longer says that orb did not start.
+      this.folderChanged.fire()
+      return controller
     })()
     return this.controller.catch((error: unknown) => {
       this.controller = undefined

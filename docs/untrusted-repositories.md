@@ -4463,9 +4463,14 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **VS Code, more than one folder** is fixed (FU-M1-015, task `clients-ux-21` part 5). The chat works in one folder,
   the one in view when it first connected, and its trust question and banner are about that folder. The Runs view and
   the terminals now take that same folder from `Controller.workFolder`, which is given only when the server says the
-  folder is trusted: an action asks about it first (the chat's gate, once), a listing asks nothing, and a refusal names
-  the folder in the advice form. Proof: `packages/vscode/test/extension-folders.test.ts` (two roots, the chat in one and
-  the editor in the other; the untrusted folder; a failed trust read and an `orb` that does not start). The diff review
+  folder is trusted: an action connects and asks about it first (the chat's gate, once), a listing asks nothing, and a
+  refusal names the folder in the advice form, or tells a service older than workspace trust to restart. A listing never
+  connects: before the chat has, the Runs view lists the folder of the file in view through `orb flow ls`, whose own
+  gate refuses an untrusted folder, and follows the editor to another root. The views list again when the trust answer
+  changes or the chat connects, and name the folder by its whole path when another root has the same name. Proof:
+  `packages/vscode/test/extension-folders.test.ts` (two roots, the chat in one and the editor in the other; the
+  untrusted folder, trusted later; a failed trust read, an old service and an `orb` that does not start; a listing
+  before the chat connects; two roots of the same name). The diff review
   reads only inside the session's folders as the server names them and inside a window folder
   (`packages/vscode/test/diff-review.test.ts`, "the session's folders as the server names them").
 - **VS Code, the part that loads `vscode`.** `extension.ts`, `runs-view.ts` and the webview import `vscode` or the DOM.

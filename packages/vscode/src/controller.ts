@@ -472,13 +472,19 @@ export class Controller {
    * The folder that work a command starts outside the chat (a terminal, a workflow run) runs in, which is this chat's, so
    * one folder is asked about, shown and acted on (class 3). It is given only when the server says now that the folder is
    * trusted; otherwise the answer is why not, naming the folder with the advice to trust it. `ask` puts the trust
-   * question first, as `send` does; a view that only lists asks nothing.
+   * question first, as `send` does; a view that only lists asks nothing. A service older than workspace trust is refused
+   * with the advice to restart it.
    */
   async workFolder(ask: boolean) {
     if (ask) await this.gate()
     const status = await this.read(true)
     if (status?.trusted === true) return { directory: this.directory }
     if (status) return { refusal: untrustedMessage(status) }
+    // Such a service never answers, so trying again does not help, and restarting it does (class 7).
+    if (this.unchecked)
+      return {
+        refusal: `This Orbit service is older than workspace trust and cannot say whether ${plain(this.directory)} is trusted, so nothing was started there. Run \`orb service restart\`.`,
+      }
     return {
       refusal: `The server could not say whether ${plain(this.directory)} is trusted, so nothing was started there. Try again in a moment.`,
     }

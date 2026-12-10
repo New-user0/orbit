@@ -2994,13 +2994,19 @@ your user settings only if you want to be able to run sessions without any permi
 ### VS Code's terminal and Runs view use the chat's folder, and only a workspace's user settings silence notices
 
 In a workspace with more than one folder, **Orbit: Open Terminal** and the Runs view used the folder of the file in the
-editor, which could be another folder than the one the chat works in and whose trust it asked about. They now use the
-chat's folder, and the Runs view names it beside its title. Both connect to the Orbit service first, as the chat does.
-Opening the terminal and every Runs view action (resume, watch, clean, approve and reject) first ask whether to trust
-that folder when it is not trusted and you have not answered "Not now"; if it stays untrusted, nothing opens and a
-message names the folder and how to trust it (`orb trust` and the folder). The Runs view itself asks nothing: in an untrusted folder
-it lists no runs and says why in the view, and it does the same when the service cannot say whether the folder is
-trusted or `orb` does not start. With one folder nothing changes but the trust question.
+editor, which could be another folder than the one the chat works in and whose trust it asked about. Once the chat has
+connected they now use the chat's folder, and the Runs view names it beside its title, by its whole path when another
+folder of the workspace has the same name. Opening the terminal and every Runs view action (resume, watch, clean,
+approve and reject) connect to the Orbit service first, as the chat does, and ask whether to trust that folder when it
+is not trusted and you have not answered "Not now"; if it stays untrusted, nothing opens and a message names the folder
+and how to trust it (`orb trust` and the folder). A service older than workspace trust is refused with the advice to
+run `orb service restart`.
+
+The Runs view itself asks nothing and starts no connection. Until the chat connects it lists the folder of the file in
+view through `orb flow ls`, as before, and follows you to another folder. Once the chat has connected, it lists no runs
+in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
+folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted or the chat connects.
+With one folder nothing changes but the trust question.
 
 `orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
 off the notices that say Orbit needs your review or has finished.

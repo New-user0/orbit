@@ -11,9 +11,10 @@ type Entry =
 /** The folder the view lists and acts in, or why it may not, which names that folder. */
 export type Folder = { readonly directory: string } | { readonly refusal: string }
 
-// Runs of the chat's folder and their nodes. It refreshes when the run store changes on disk, which happens on every
-// step of a run, so a running workflow updates live. `folder` says which folder that is and whether work may start in
-// it; with `ask` the trust question comes first, which an action asks and a listing does not.
+// Runs of the chat's folder (until the chat connects, of the folder of the file in view) and their nodes. It refreshes
+// when the run store changes on disk, which happens on every step of a run, so a running workflow updates live. `folder`
+// says which folder that is and whether work may start in it; with `ask` the trust question comes first, which an
+// action asks and a listing does not.
 export class RunsView implements vscode.TreeDataProvider<Entry> {
   private readonly changed = new vscode.EventEmitter<Entry | undefined>()
   readonly onDidChangeTreeData = this.changed.event
@@ -83,7 +84,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const folder = await this.folder(false)
     // Each view names the folder it lists, or says why it lists nothing.
     for (const view of this.views) {
-      view.description = "directory" in folder ? plain(path.basename(folder.directory)) : undefined
+      view.description = "directory" in folder ? named(folder.directory) : undefined
       view.message = "refusal" in folder ? folder.refusal : undefined
     }
     if ("refusal" in folder) return []
@@ -155,4 +156,16 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     vscode.window.showErrorMessage(plain(`${message}: ${error.message.split("\n")[0]}`))
     return undefined
   }
+}
+
+// A folder by its name, or by its whole path when another root of the workspace has the same name, so that the folder
+// the view names cannot be taken for another one (class 3).
+function named(directory: string) {
+  const key = (text: string) => (process.platform === "win32" ? text.toLowerCase() : text)
+  const shared = (vscode.workspace.workspaceFolders ?? []).some(
+    (folder) =>
+      key(path.basename(folder.uri.fsPath)) === key(path.basename(directory)) &&
+      key(folder.uri.fsPath) !== key(directory),
+  )
+  return plain(shared ? directory : path.basename(directory))
 }

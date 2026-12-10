@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, mock, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import { plain } from "@orbit/util/plain"
 import { shellArgument } from "@orbit/util/shell-argument"
 import fs from "node:fs/promises"
@@ -21,6 +21,8 @@ const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orb
 const chatRoot = path.join(temporary, "chat-root-a")
 const editorRoot = path.join(temporary, "editor-root-b")
 const flowLog = path.join(temporary, "flow.log")
+// Every command line the stand-in `orb` was started with.
+const callLog = path.join(temporary, "calls.log")
 
 type Uri = { scheme: string; fsPath: string; toString(): string }
 type Folder = { uri: Uri; name: string; index: number }
@@ -39,6 +41,10 @@ const terminals: Array<{ cwd?: string; env?: Record<string, string> }> = []
 const questions: unknown[][] = []
 const messages: string[] = []
 const program: { path?: string } = {}
+// Whether the person trusts the folder when the trust question is asked; closing it is "Not now".
+const answer = { trust: false }
+// How many times the Runs view told VS Code to draw it again.
+const repaint = { count: 0 }
 
 const stub = (overrides: Record<string, unknown> = {}): unknown =>
   new Proxy(function () {}, {
@@ -49,6 +55,21 @@ const stub = (overrides: Record<string, unknown> = {}): unknown =>
     apply: () => stub(),
     construct: () => stub() as object,
   })
+
+// VS Code's event emitter: the extension's events reach the listeners it adds.
+class EventEmitter<T> {
+  private listeners: Array<(value: T) => void> = []
+  event = (listener: (value: T) => void) => {
+    this.listeners.push(listener)
+    return { dispose: () => (this.listeners = this.listeners.filter((item) => item !== listener)) }
+  }
+  fire(value: T) {
+    for (const listener of this.listeners) listener(value)
+  }
+  dispose() {
+    this.listeners = []
+  }
+}
 
 // A tree view keeps what the extension sets on it, and answers anything else with a stand-in.
 const treeView = (id: string, options: unknown) => {
@@ -67,6 +88,7 @@ const treeView = (id: string, options: unknown) => {
 }
 
 const vscode = stub({
+  EventEmitter,
   window: stub({
     activeTextEditor: undefined,
     onDidChangeActiveTextEditor: (listener: (typeof switched)[number]) => {
@@ -90,9 +112,13 @@ const vscode = stub({
       terminals.push(options)
       return { show() {}, dispose() {} }
     },
-    // The modal is the trust question, answered "Not now" by closing it; any other warning is a message.
+    // The modal is the trust question, answered with its first button or "Not now" by closing it; any other warning is
+    // a message.
     showWarningMessage: async (...args: unknown[]) => {
-      if ((args[1] as { modal?: boolean } | undefined)?.modal === true) return void questions.push(args)
+      if ((args[1] as { modal?: boolean } | undefined)?.modal === true) {
+        questions.push(args)
+        return answer.trust ? args[2] : undefined
+      }
       messages.push(String(args[0]))
     },
     // A gate's decision is made with no note.
@@ -121,9 +147,10 @@ const vscode = stub({
   }),
 })
 
-// The stand-in service: it answers the folder's trust, as the server names it, and the config the menu reads; it knows
-// no other route. Every trust read is written down with the folder it asked about.
-const service = { trusted: true, broken: false }
+// The stand-in service: it answers the folder's trust, as the server names it, takes a grant, and answers the config the
+// menu reads; it knows no other route. Every trust read is written down with the folder it asked about. An `old` service
+// is older than workspace trust: it has no trust route.
+const service = { trusted: true, broken: false, old: false }
 const reads: string[] = []
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -135,8 +162,15 @@ const server = Bun.serve({
       reads.push(directory)
       // A service that cannot answer the read says nothing about trust.
       if (service.broken) return new Response("broken", { status: 500 })
+      if (service.old) return new Response("Not Found", { status: 404 })
       return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
     }
+    if (url.pathname === "/api/location/trust" && request.method === "POST")
+      return request.json().then((body: { trust: boolean }) => {
+        service.trusted = body.trust
+        const directory = url.searchParams.get("location[directory]") ?? ""
+        return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
+      })
     if (url.pathname === "/api/config/effective")
       return Response.json({ compatibility: true, permissions: { bypass: false, always: true, mode: "default" } })
     return new Response("Not Found", { status: 404 })
@@ -146,7 +180,10 @@ const server = Bun.serve({
 // The chat's private parts the test goes through.
 type Chat = { controller: Promise<unknown> | undefined; items: Item[]; connect(): Promise<unknown> }
 const chat = () => providers.get("orbit.chat") as Chat
-type Provider = { getChildren(entry?: unknown): Promise<unknown[]> }
+type Provider = {
+  getChildren(entry?: unknown): Promise<unknown[]>
+  onDidChangeTreeData(listener: () => void): unknown
+}
 
 beforeAll(async () => {
   await fs.mkdir(chatRoot, { recursive: true })
@@ -157,7 +194,14 @@ beforeAll(async () => {
   mock.module("vscode", () => ({ default: vscode }))
   const extension = await import("../src/extension")
   extension.activate(stub({ subscriptions: [] }) as Parameters<typeof extension.activate>[0])
+  runs("orbit.runs").onDidChangeTreeData(() => repaint.count++)
 }, 120_000)
+
+beforeEach(() => {
+  service.broken = false
+  service.old = false
+  answer.trust = false
+})
 
 afterAll(async () => {
   await server.stop(true)
@@ -182,13 +226,22 @@ function edit(file: string) {
 // The chat connects as a first prompt connects it, in the folder of the file in the editor then, and the test waits for
 // the trust answer to reach the window.
 async function connect() {
-  const previous = (await chat().controller) as { dispose(): void } | undefined
-  previous?.dispose()
-  chat().controller = undefined
+  await disconnect()
   const painted = executed.length
   await chat().connect()
   await until(() => executed.slice(painted).some((call) => call[0] === "setContext" && call[1] === "orbit.untrusted"))
 }
+
+// The chat as it is before its first prompt: not connected.
+async function disconnect() {
+  const previous = (await chat().controller) as { dispose(): void } | undefined
+  previous?.dispose()
+  chat().controller = undefined
+}
+
+// The Runs view waits 300 ms before it asks to be drawn again, so once this has passed every repaint asked for before
+// it has happened.
+const settled = () => Bun.sleep(350)
 
 async function until(done: () => boolean, deadline = Date.now() + 10_000) {
   while (!done() && Date.now() < deadline) await Bun.sleep(10)
@@ -208,6 +261,13 @@ const flows = async () =>
 // A folder as the host reports it; Windows compares names without case.
 const same = (left: string | undefined) =>
   left === undefined ? undefined : process.platform === "win32" ? path.resolve(left).toLowerCase() : path.resolve(left)
+const calls = async () =>
+  (await Bun.file(callLog).exists())
+    ? (await Bun.file(callLog).text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[])
+    : []
 const runs = (id: string) => trees.get(id) as Provider
 // Every text the extension set on the Runs views with this ID: their titles, descriptions and messages.
 const titled = (id: string) =>
@@ -215,6 +275,8 @@ const titled = (id: string) =>
     .filter((view) => view.id === id)
     .flatMap((view) => [view.shown.title, view.shown.description, view.shown.message])
     .filter((text): text is string => typeof text === "string")
+// What the last Runs view with this ID shows beside its title, and the message it shows instead of runs.
+const shown = (id: string) => views.filter((view) => view.id === id).at(-1)?.shown ?? {}
 const notes = () => [
   ...chat()
     .items.filter((item) => item.type === "note")
@@ -273,8 +335,10 @@ test("Runs view and terminal use the chat's folder in a multi-root workspace", a
   await until(() => terminals.length > before.terminals + 1)
   expect(terminals.slice(before.terminals + 1).map((terminal) => same(terminal.cwd))).toEqual([same(chatRoot)])
 
-  // The views name the folder they list, in either place the Runs view is shown.
+  // The views name the folder they list, in either place the Runs view is shown, by its name alone while no other root
+  // has that name.
   for (const id of ["orbit.runs", "orbit.runs.explorer"]) {
+    expect({ id, description: shown(id).description }).toEqual({ id, description: path.basename(chatRoot) })
     expect({ id, names: titled(id).some((text) => text.includes(path.basename(chatRoot))) }).toEqual({
       id,
       names: true,
@@ -415,35 +479,207 @@ test("in an untrusted chat folder the Runs view says why it lists nothing, and e
 }, 60_000)
 
 // Class 7: a trust read that fails says nothing about trust, so nothing is listed and the view says the service could not
-// answer for A; and when orb does not start, nothing is listed and the view says so.
-// Mutation: treat a failed read as trusted, or list in the folder in view when the chat cannot connect, and a run is
-// listed.
-test("the Runs view lists nothing when the trust read fails or orb does not start", async () => {
+// answer for A.
+// Mutation: treat a failed read as trusted, and a run is listed.
+test("the Runs view lists nothing when the trust read fails", async () => {
   service.trusted = true
   service.broken = true
   workspace([chatRoot, editorRoot])
   edit(path.join(chatRoot, "a.ts"))
-  const previous = (await chat().controller) as { dispose(): void } | undefined
-  previous?.dispose()
-  chat().controller = undefined
+  await disconnect()
   await chat().connect()
   const before = (await flows()).length
-  const message = () => views.filter((view) => view.id === "orbit.runs").at(-1)?.shown.message
 
   expect(await runs("orbit.runs").getChildren()).toEqual([])
-  expect(message()).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  expect(await flows()).toHaveLength(before)
+}, 60_000)
 
-  service.broken = false
-  const working = (await chat().controller) as { dispose(): void } | undefined
-  working?.dispose()
-  chat().controller = undefined
+// Class 7, an old server: a service older than workspace trust never answers the read, so trying again does not help.
+// The view and an action say so and give the advice to restart it, naming A, and nothing is listed, asked or opened.
+// Mutation: drop the `unchecked` refusal from `Controller.workFolder`, and both say to try again in a moment.
+test("a service older than workspace trust is refused with the advice to restart it", async () => {
+  service.trusted = true
+  service.old = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  edit(path.join(editorRoot, "b.ts"))
+  const before = {
+    flows: (await flows()).length,
+    terminals: terminals.length,
+    messages: messages.length,
+    questions: questions.length,
+  }
+  const advice = `older than workspace trust and cannot say whether ${plain(chatRoot)} is trusted`
+
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(advice)
+  expect(shown("orbit.runs").message).toContain("Run `orb service restart`")
+
+  await command("orbit.openTerminal")
+  expect(messages.slice(before.messages)).toEqual([expect.stringContaining(advice)])
+  expect(messages.slice(before.messages)).toEqual([expect.stringContaining("Run `orb service restart`")])
+  expect({ flows: (await flows()).length, terminals: terminals.length, questions: questions.length }).toEqual({
+    flows: before.flows,
+    terminals: before.terminals,
+    questions: before.questions,
+  })
+}, 60_000)
+
+// Class 3, what is shown follows the trust answer: A is not trusted and the views say so. The person then trusts A
+// through the question an action asks, the terminal opens in A, and the views are drawn again: they list A's runs and
+// show no message, without a manual refresh or a write to the run store.
+// Mutation: drop the refresh from `Chat.trusting`, and the views are never drawn again; refresh on every trust read, and
+// a listing draws them again.
+test("the Runs view lists again once the chat's folder is trusted", async () => {
+  service.trusted = false
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  edit(path.join(editorRoot, "b.ts"))
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(`orb trust ${shellArgument(chatRoot)}`)
+  await settled()
+  const before = { repaints: repaint.count, flows: (await flows()).length, terminals: terminals.length }
+
+  answer.trust = true
+  await command("orbit.openTerminal")
+  expect(terminals.slice(before.terminals).map((terminal) => same(terminal.cwd))).toEqual([same(chatRoot)])
+  await until(() => repaint.count > before.repaints)
+  expect(repaint.count).toBeGreaterThan(before.repaints)
+  await settled()
+
+  // A listing reads trust too, and an answer that did not change does not draw the views again, or they would list
+  // forever.
+  const repaints = repaint.count
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
+  await settled()
+  expect(repaint.count).toBe(repaints)
+}, 60_000)
+
+// Class 3: when orb does not start, the view and an action say so and nothing is listed. Once the chat connects, the
+// views are drawn again, though the trust answer is the one they had before, and list A's runs.
+// Mutation: drop the refresh when the chat connects, and the views keep saying that orb did not start.
+test("the Runs view says orb did not start, and lists again once the chat connects", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  await disconnect()
+  const before = { flows: (await flows()).length, messages: messages.length }
   const chosen = program.path
   program.path = path.join(temporary, "missing", process.platform === "win32" ? "orb.exe" : "orb")
+  // The chat is connecting when the view lists, and the connection fails.
+  const failing = chat().connect()
   const listed = await runs("orbit.runs").getChildren()
+  await failing
+  await command("orbit.runs.clean")
   program.path = chosen
   expect(listed).toEqual([])
-  expect(message()).toContain("orb did not start")
-  expect(await flows()).toHaveLength(before)
+  expect(shown("orbit.runs").message).toContain("orb did not start")
+  expect(messages.slice(before.messages)).toEqual([expect.stringContaining("orb did not start")])
+  expect(await flows()).toHaveLength(before.flows)
+  await settled()
+
+  const repaints = repaint.count
+  await connect()
+  await until(() => repaint.count > repaints)
+  expect(repaint.count).toBeGreaterThan(repaints)
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
+}, 60_000)
+
+// Spec 2a.4 step 1: a listing never starts the chat's connection. With two roots, the editor in B and the chat not
+// opened, the views list B through `orb flow ls`, whose own gate checks B, and name B; nothing starts the service, reads
+// trust or builds the chat's controller. When the person moves to a file of A, the views are drawn again and list A,
+// the folder an action would connect in. The chat then opens with A in view and works in A.
+// Mutation: connect from a listing, and `orb service start` runs and the chat is bound to B; drop the refresh on an
+// editor change, and the views are not drawn again; drop any of its three conditions (the chat connected, the views
+// already asked to list again, the same root), and they are drawn again when they should not be.
+test("a listing before the chat connects starts nothing and follows the file in view", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(editorRoot, "b.ts"))
+  await disconnect()
+  await settled()
+  const before = { calls: (await calls()).length, flows: (await flows()).length, reads: reads.length }
+
+  await runs("orbit.runs").getChildren()
+  await runs("orbit.runs.explorer").getChildren()
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(editorRoot)],
+    [["flow", "ls"], same(editorRoot)],
+  ])
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: shown(id).description, message: shown(id).message }).toEqual({
+      id,
+      description: path.basename(editorRoot),
+      message: undefined,
+    })
+  expect(chat().controller).toBeUndefined()
+  expect((await calls()).slice(before.calls).filter((args) => args.includes("service"))).toEqual([])
+  expect(reads.length).toBe(before.reads)
+
+  // Another file of the same root, or the same one again, does not draw the views again; a file of another root does,
+  // once until they list again.
+  const repaints = repaint.count
+  edit(path.join(editorRoot, "b.ts"))
+  await settled()
+  expect(repaint.count).toBe(repaints)
+  edit(path.join(chatRoot, "a.ts"))
+  await until(() => repaint.count > repaints)
+  edit(path.join(chatRoot, "a.ts"))
+  await settled()
+  expect(repaint.count).toBe(repaints + 1)
+  await runs("orbit.runs").getChildren()
+  expect((await flows()).slice(before.flows + 2).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
+  expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
+  expect(chat().controller).toBeUndefined()
+
+  // Once the chat has connected, its folder no longer follows the editor, and neither do the views.
+  await connect()
+  await settled()
+  const connected = repaint.count
+  edit(path.join(editorRoot, "b.ts"))
+  await settled()
+  expect(repaint.count).toBe(connected)
+  const terminal = terminals.length
+  await command("orbit.openTerminal")
+  expect(terminals.slice(terminal).map((entry) => same(entry.cwd))).toEqual([same(chatRoot)])
+  expect(new Set(reads.slice(before.reads).map(same))).toEqual(new Set([same(chatRoot)]))
+}, 60_000)
+
+// Class 3, display: two roots have the same name, `app`. The views name the chat's by its whole path, so it cannot be
+// taken for the other one.
+// Mutation: name the folder by its last part alone, and both roots read `app`.
+test("the Runs view names the chat's folder by its path when another root has the same name", async () => {
+  service.trusted = true
+  const ours = path.join(temporary, "fork", "app")
+  const theirs = path.join(temporary, "work", "app")
+  await fs.mkdir(ours, { recursive: true })
+  await fs.mkdir(theirs, { recursive: true })
+  await Bun.write(path.join(ours, "a.ts"), "export const a = 1\n")
+  await Bun.write(path.join(theirs, "b.ts"), "export const b = 2\n")
+  workspace([theirs, ours])
+  edit(path.join(ours, "a.ts"))
+  await connect()
+  edit(path.join(theirs, "b.ts"))
+
+  await runs("orbit.runs").getChildren()
+  await runs("orbit.runs.explorer").getChildren()
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: same(shown(id).description as string) }).toEqual({ id, description: same(plain(ours)) })
 }, 60_000)
 
 // A compiled `orb`, so Windows can start it too: it prints a version, the endpoint of the stand-in service as
@@ -462,6 +698,7 @@ async function standInOrb() {
       "/orb.ts": [
         `import fs from "node:fs"`,
         `const args = process.argv.slice(process.argv.indexOf("flow"))`,
+        `fs.appendFileSync(${JSON.stringify(callLog)}, JSON.stringify(process.argv.slice(2)) + "\\n")`,
         `if (process.argv.includes("--version")) console.log("orb v0.0.0-folders")`,
         `else if (process.argv.includes("flow")) {`,
         `  fs.appendFileSync(${JSON.stringify(flowLog)}, JSON.stringify({ args, cwd: process.cwd(), pwd: process.env.PWD }) + "\\n")`,
