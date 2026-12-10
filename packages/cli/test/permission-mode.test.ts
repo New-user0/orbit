@@ -1613,8 +1613,9 @@ test("selectLaunchMode stops before it selects when a root server refuses bypass
 // server that stops answering, before or after the answers, costs one line once the limit passes, and the command can
 // end. The rows that wait for the limit get 400 ms and must have waited 350 ms; the others get 10 s, so that load cannot
 // abort their requests. Each row has its own deadline, so a restore that never ends fails the row rather than hanging it.
-// Mutations: read every failure as refused (the cut-off row sends nothing); name the first selection (the managed row
-// names bypass); wait without the limit (the deadline fires); drop the line when the wait passes the limit.
+// Mutations: read every failure as refused (the cut-off row sends nothing); name the first selection (the row with two
+// selections that may have been applied names bypass); wait without the limit (the deadline fires); drop the line when
+// the wait passes the limit.
 test("restoreMode waits for every selection within its limit and puts back any that may have been applied", async () => {
   const before = { mode: "default" as const, root: "ses_wait", allow_bypass: false, available: [], unavailable: [] }
   const refused = () =>
@@ -1641,6 +1642,17 @@ test("restoreMode waits for every selection within its limit and puts back any t
       name: "a managed refusal of bypass, then the next candidate",
       selections: [
         { mode: "bypass" as const, answer: refused() },
+        { mode: "plan" as const, answer: Promise.resolve() },
+      ],
+      server: "answers",
+      requests: ["GET", "POST plan"],
+      line: undefined,
+      waits: false,
+    },
+    {
+      name: "two selections that may have been applied, the last named",
+      selections: [
+        { mode: "bypass" as const, answer: Promise.reject(new Error("socket closed")) },
         { mode: "plan" as const, answer: Promise.resolve() },
       ],
       server: "answers",

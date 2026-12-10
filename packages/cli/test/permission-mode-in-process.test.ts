@@ -33,10 +33,13 @@ setDefaultTimeout(120_000)
 // terminal over, opens the target as it does when it starts (the first session Mini creates or opens), opens it again as
 // it does after a reconnect, and ends.
 const opened: Array<{ readonly sessionID: string; readonly resume: boolean | undefined }> = []
+// Whether each launch gave the frontend something to settle before it hands the terminal over.
+const settles: boolean[] = []
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
+    settles.push(input.settle !== undefined)
     await input.settle?.()
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(60_000))
@@ -345,6 +348,39 @@ test("orb run -s X --input-format stream-json: re-selection, a mid-run line, and
   ])
   expect(linesOf(done.stderr, /Another client changed the permission mode/)).toHaveLength(1)
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "dont-ask" })
+})
+
+// A stream-json run on a fork: the fork is a new session, so its one selection is not run-scoped, nothing undoes it, and
+// the run does not select it again before its message or put it back at the end; X is left alone. Mutation: re-select
+// for a run with nothing to put back (`reselect` without `run.before`: the fork gets a second selection).
+test("orb run -s X --fork --input-format stream-json selects the fork's mode once and puts nothing back", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const done = await t.door([
+    "run",
+    "--session",
+    sessionID,
+    "--fork",
+    "--permission-mode",
+    "accept-edits",
+    "--input-format",
+    "stream-json",
+    "--format",
+    "stream-json",
+    "work",
+  ])
+  expect(failure(done.result)).toBeUndefined()
+  const init = done.lines.find((line) => line.type === "init")
+  expect(init).toMatchObject({ permission_mode: "accept-edits" })
+  const fork = String(init?.sessionID)
+  expect(fork).not.toBe(sessionID)
+  expect(t.selections(sessionID)).toEqual([])
+  expect(t.selections(fork).map((selection) => [selection.body, selection.status])).toEqual([
+    [{ mode: "accept-edits" }, 200],
+  ])
+  expect(t.prompts().filter((request) => request.path.includes(fork))).toHaveLength(1)
+  expect(await modeNow(t, fork)).toMatchObject({ mode: "accept-edits" })
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
 })
 
 // A stream-json run whose input ends before any prompt: no busy period follows the selection, so the server undoes
@@ -981,6 +1017,50 @@ test("orb mini applies the launch's mode to the session it opens", async () => {
   expect(unread.stderr).toBe("")
   expect(reads).toEqual([])
   expect(t.created()[before]?.body?.permission_mode).toBe("accept-edits")
+})
+
+// Control: a Mini launch without mode flags gives the frontend nothing to settle, so the frontend opens its first session
+// itself, as before this unit, and nothing reads or selects a mode. The same holds for flags that name no mode
+// (`requested` with no candidate and bypass not made available). Mutation: settle every launch (`settle` never
+// undefined); settle a launch whose flags name no mode.
+test("control: orb mini without mode flags settles nothing and selects nothing", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
+  const none = requested({
+    permissionMode: Option.none(),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: false,
+  })
+  const outcomes = []
+  for (const mode of [undefined, none]) {
+    const count = settles.length
+    const first = opened.length
+    const result = await captured(() =>
+      runMini({ server: { endpoint: { url: t.url } }, session: sessionID, mode, paths }),
+    )
+    outcomes.push({
+      exitCode: result.exitCode,
+      stderr: result.stderr,
+      settles: settles.slice(count),
+      opened: opened.slice(first),
+    })
+  }
+  expect(outcomes).toEqual(
+    [1, 2].map(() => ({
+      exitCode: 0,
+      stderr: "",
+      settles: [false],
+      opened: [
+        { sessionID, resume: true },
+        { sessionID, resume: true },
+      ],
+    })),
+  )
+  expect(t.seen.filter((request) => request.path.endsWith("/permission-mode"))).toEqual([])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
 })
 
 // Whatever stops a Mini launch because of its mode flags is one line through `plain` and exit 1, before the frontend
