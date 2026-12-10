@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const status = () => Response.json({ version: ORBIT_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/orbit" } })
 
@@ -59,7 +60,7 @@ test("session list writes out the control characters of a title instead of print
   expect(stdout).toContain("ses_plain\tFix the build\t")
   // The tabs are the ones between the columns.
   expectNoControl(stdout.replaceAll("\t", ""))
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("session list --format json writes the control characters of a title as \\u escapes that parse back", async () => {
   const [stdout, stderr, exitCode] = await list("--format", "json")
@@ -70,4 +71,4 @@ test("session list --format json writes the control characters of a title as \\u
     ["ses_hostile", `odd${evil}\tend`],
     ["ses_plain", "Fix the build"],
   ])
-}, 30_000)
+}, CLI_STALL_LIMIT)

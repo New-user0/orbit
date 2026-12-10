@@ -3,6 +3,7 @@ import fs from "fs/promises"
 import path from "path"
 import { currentDirectoryOnPath, plant } from "./fixture/decoy"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The package test runners (tools/test/run.ts, and script/test.ts here in core) stop a run whose test file has run past
 // its deadline, name that file, and fail. Without that, a file that never finishes holds a CI job silently until GitHub
@@ -114,7 +115,7 @@ describe("tools/test/run.ts stops a test file that runs past its deadline", () =
         expect(stuckReport(result.output)).toContain("stuck.test.ts")
         expect(await alive(pidFile)).toBe(false)
       },
-      STUCK_MS + 30_000,
+      CORE_STALL_LIMIT,
     )
   }
 
@@ -143,7 +144,7 @@ describe("tools/test/run.ts stops a test file that runs past its deadline", () =
       expect(await Bun.file(batch).exists()).toBe(false)
       expect(await alive(pidFile)).toBe(false)
     },
-    STUCK_MS + 30_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -160,7 +161,7 @@ describe("tools/test/run.ts stops a test file that runs past its deadline", () =
       expect(result.code).toBe(0)
       expect(result.output).not.toContain("slow.test.ts")
     },
-    STUCK_MS + 30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -183,6 +184,6 @@ describe("core's script/test.ts applies the same deadline", () => {
       expect(stuckReport(result.output)).toContain("stuck-core.test.ts")
       expect(await alive(pidFile)).toBe(false)
     },
-    STUCK_MS + 30_000,
+    CORE_STALL_LIMIT,
   )
 })

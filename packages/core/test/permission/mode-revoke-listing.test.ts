@@ -28,6 +28,7 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5c T2, the revocation pass's listing: on each `config.updated` and at each Location start, the pass reads
 // only the roots kept in bypass or auto, and those whose select holds their lock at that moment (mode-revoke.test.ts pins
@@ -38,7 +39,7 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository and waits on durable rows, as mode-revoke.test.ts does.
-setDefaultTimeout(25_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const MODE_EVENT = Bus.versionedType("session.permission.mode.selected", 1)
 

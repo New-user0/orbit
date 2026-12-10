@@ -95,6 +95,7 @@ import {
   toolTraits,
   waitForTool,
 } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 let assertion: Deferred.Deferred<Permission.AssertInput> | undefined
 let decision: Effect.Effect<void, Permission.Error> = Effect.void
@@ -686,7 +687,7 @@ test("retains output schemas across paginated MCP discovery", async () => {
       },
     },
   ])
-}, 10_000)
+}, CORE_STALL_LIMIT)
 
 test("lists paginated prompts and invokes them through the MCP client", async () => {
   const result = await Effect.runPromise(
@@ -1181,7 +1182,7 @@ testEffect(hostEnvironmentLayer).live(
     yield* mcpDecoyRow({ exe: false })
   }),
   // The test compiles its decoy program, which takes longer on a slow disk.
-  60_000,
+  CORE_STALL_LIMIT,
 )
 
 const testMcpDescendants =
@@ -1222,7 +1223,7 @@ testMcpDescendants(
     )
     expect(Exit.isFailure(stopped)).toBe(true)
   }),
-  15_000,
+  CORE_STALL_LIMIT,
 )
 
 test("closes a stdio process that finishes spawning after close", async () => {
@@ -2076,7 +2077,7 @@ test("adds, disconnects, and reconnects MCP servers at runtime", async () => {
       }),
     ),
   )
-}, 10_000)
+}, CORE_STALL_LIMIT)
 
 testEffect(Layer.empty).live(
   "merges MCP defaults into the winning configured server without changing runtime overrides",
@@ -2231,7 +2232,7 @@ describe("MCP servers from .mcp.json", () => {
         expect(servers).toEqual({ docs: { status: "connected" }, shared: { status: "connected" } })
         // Each registered() call starts real stdio servers, which take seconds with the machine busy: 4.93 s of 10 s with 16
         // busy loops and 8 workers on 16 CPUs, 2.4 s with the same load here.
-      }), 15_000,
+      }), CORE_STALL_LIMIT,
   )
 
   testEffect(Layer.empty).live("are gone once compatibility is off, and the native server stays", () =>
@@ -2244,7 +2245,7 @@ describe("MCP servers from .mcp.json", () => {
 
       expect(servers).toEqual({ shared: { status: "connected" } })
       // One real stdio server: 4.27 s of the 5 s default with 16 busy loops and 8 workers on 16 CPUs.
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   testEffect(Layer.empty).live("register nothing while the folder is untrusted, and start once it is trusted", () =>
@@ -2280,7 +2281,7 @@ describe("MCP servers from .mcp.json", () => {
       }).pipe(Effect.provide(projectConfig(home, project, { implicit: false })))
       // Five real stdio servers over three calls, and no fewer shows the gate both ways: 15.7 s of 20 s with 16 busy loops
       // and 8 workers on 16 CPUs (5.8 s with the same load here), so at least twice that, rounded up to 5 s.
-    }), 35_000,
+    }), CORE_STALL_LIMIT,
   )
 })
 
@@ -2336,7 +2337,7 @@ testEffect(resourceMcpLayer(new ConfigMCP.Local({ type: "local", command: ["unus
 
       expect((yield* service.servers()).map((server) => server.name)).toEqual([Mcp.ServerName.make("resources")])
       expect(yield* service.tools()).toEqual([])
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
 )
 
 test("restores runtime MCP config when a transform is disposed", async () => {
@@ -2699,7 +2700,7 @@ test("serializes concurrent MCP lifecycle operations", async () => {
       }),
     ),
   )
-}, 10_000)
+}, CORE_STALL_LIMIT)
 
 testEffect(Layer.empty).live("isolates invalid MCP tools and preserves plugin transforms through catalog updates", () =>
   Effect.gen(function* () {
@@ -4042,7 +4043,7 @@ describe("MCP servers under the organization's lists", () => {
           { servers: managed },
         )
       }).pipe(Effect.scoped),
-      20_000,
+      CORE_STALL_LIMIT,
     )
 
     testEffect(Layer.empty).live("keeps a server removed at run time out until restart", () =>
@@ -4108,7 +4109,7 @@ describe("MCP servers under the organization's lists", () => {
           { mcp: { managed_only: true } },
           "failed",
         )
-      }).pipe(Effect.scoped), 25_000,
+      }).pipe(Effect.scoped), CORE_STALL_LIMIT,
     )
 
     testEffect(Layer.empty).live("logs each dropped server once, by name and reason, never its URL", () =>

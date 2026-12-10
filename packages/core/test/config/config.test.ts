@@ -33,6 +33,7 @@ import { shortName } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 const selection = Schema.decodeUnknownSync(ConfigModel.Selection)
@@ -761,7 +762,7 @@ describe("Config", () => {
       }),
       { numRuns: 100 },
     )
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("migrates the v1 experimental subagent depth", () => {
     expect(ConfigMigrateV1.migrate({ experimental: { subagent_depth: 2 } }).experimental?.subagent_depth).toBe(2)

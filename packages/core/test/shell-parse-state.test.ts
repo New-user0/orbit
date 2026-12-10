@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The shell readers share one tree-sitter parser per language (ShellParse.parsers). tree-sitter resumes a parse that
 // its progress callback cancelled on the next call to parse unless the parser is reset, and a parse that runs past a
@@ -15,7 +16,7 @@ async function read(before: string, reader: string) {
     [process.execPath, path.join(import.meta.dir, "shell-parse-state-child.ts"), before, reader],
     { stdout: "pipe", stderr: "pipe", cwd: path.join(import.meta.dir, "..") },
   )
-  const timer = setTimeout(() => child.kill(), 60_000)
+  const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
   const [output, error, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

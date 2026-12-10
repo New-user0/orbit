@@ -15,6 +15,7 @@ import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { runOrb } from "../fixture/orb"
 import { type Acp, acpEnv, limits, row, startAcp } from "./acp-row"
 import { createAcpFixture } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // The first completion reads the file outside cwd; the follow-up completion ends the turn.
 function readingModel(file: () => string) {
@@ -188,11 +189,12 @@ const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<str
 
 // A network drive mapped to the admin share of the drive the fixtures' temporary folders are on: possible only where the
 // Server service runs and the account may open it. It is mapped at load, so a row that cannot run is a skip, and
-// unmapped after the file, so no row waits on `net use` (up to 30 s each) before or after its limit.
+// unmapped after the file, so no row waits on `net use` (up to its deadline, 10 s under the stall limit of
+// core/test/fixture/runner-stall.ts) before or after its limit.
 const temporary = await fs.realpath(os.tmpdir())
 const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
 const mapped = windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
-afterAll(() => mapped?.unmap(), 35_000)
+afterAll(() => mapped?.unmap(), CLI_STALL_LIMIT)
 
 // Every row runs through `row` (acp-row.ts), which takes its limit from what the row starts, measured under load, and
 // stops the row's children at that limit. On the Windows CI runner the rows took 3 s to 11 s (run 48533352974).

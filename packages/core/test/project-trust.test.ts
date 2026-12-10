@@ -31,6 +31,7 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -840,7 +841,7 @@ describe("an agent the person defines in a scope above the project, over the rea
             ])
           }).pipe(Effect.provide(pluginLoader(folders, extra)))
         }),
-        30_000,
+        CORE_STALL_LIMIT,
       )
     }
   }

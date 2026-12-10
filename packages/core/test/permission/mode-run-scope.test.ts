@@ -39,6 +39,7 @@ import {
   policyCells,
   refusalCells,
 } from "../lib/permission-run"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5b-p3 (§2.11, owner answer of 29 Nov, clients-ux-18 C9): a selection made with `scope: "run"` is undone
 // by the server when the busy period that follows it ends, inside the step that releases the execution claim, so the
@@ -50,7 +51,7 @@ import {
 
 const it = testEffect(Layer.empty)
 
-const ROW_LIMIT = 60_000
+const ROW_LIMIT = CORE_STALL_LIMIT
 
 /**
  * A server with one top-level session that runs as `agent` (`build` when not given), its own agent unless

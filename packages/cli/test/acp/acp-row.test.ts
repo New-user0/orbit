@@ -11,6 +11,7 @@ import { runOrb } from "../fixture/orb"
 import { takeStartSlot, withGate } from "../fixture/start-gate"
 import { tmpdir } from "../fixture/tmpdir"
 import { CLEANUP, limits, measured, row, startAcp } from "./acp-row"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 const answerInitialize = `if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\\n")`
 
@@ -413,7 +414,7 @@ describe("a subprocess row of additional directories", () => {
     )
     await expect(run()).rejects.toThrow("the row passed its limit of 0.2 s, and its children were stopped")
     expect(Date.now() - started).toBeLessThan(CLEANUP)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // Every wait a row can be in at its limit, or can begin after it, ends at once (matrix in the PR body). On the head
   // before round 7, W1, W1b, W2, W3, W7, W8, W10, W12 and W13 were still waiting at 10 s, and W9 failed as that head
@@ -437,11 +438,12 @@ describe("a subprocess row of additional directories", () => {
       () => "started",
       (error: Error) => error.message,
     )
-    const outcome = await Promise.race([started, Bun.sleep(30_000).then(() => "still waiting")])
+    // The child's start can wait out a stall of the runner's C: disk (core/test/fixture/runner-stall.ts).
+    const outcome = await Promise.race([started, Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => "still waiting")])
     // Under the mutation the child is still running: the abort kills it.
     abort.abort(new Error("the row is over"))
     expect(outcome).toBe("timed out waiting for initialize")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // A row whose start slot came only after its limit starts nothing. Mutation: drop the aborted check at the start of
   // `takeStartSlot` (the child starts and leaves its marker).
@@ -454,7 +456,7 @@ describe("a subprocess row of additional directories", () => {
       "past the limit",
     )
     expect(existsSync(marker)).toBe(false)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // Every row of the subprocess file goes through `row`, so none keeps a limit of its own. On the head before this round
   // the first row kept 60 s, under twice the slowest loaded ACP row. Mutation: give one row a literal limit again.

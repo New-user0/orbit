@@ -5,6 +5,7 @@ import { Agent } from "@orbit/core/agent"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
 import { build, decide, documents, explore, loaded, rule, slashed } from "../lib/permission-floor"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3-p1: what an agent's own rules and a session's rules can still widen under the deny floor, as the `orb
 // flow` trust refusal, the `Session.permissions` description and the ACP grant comment say. An agent's
@@ -16,7 +17,7 @@ import { build, decide, documents, explore, loaded, rule, slashed } from "../lib
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("permissions-3-p1: what an agent's own rules and a session's rules still widen", () => {
   // Mutations: drop the explicit-ask stage of the combine (the top-level ask and the written folder ask then read allow);

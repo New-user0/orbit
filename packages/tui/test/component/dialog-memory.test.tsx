@@ -8,6 +8,7 @@ import type { JSX } from "solid-js"
 import { tmpdir } from "../fixture/fixture"
 import { renderLocal } from "../fixture/local"
 import { json } from "../fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // The real dialog, the real client and a recording server: what the dialog asks the server for, what it starts and what it
 // draws are what is asserted. `/memory` posts a target and opens only the path the server answered (class 3); every
@@ -266,13 +267,13 @@ test(
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 45_000)
+    const timer = setTimeout(() => child.kill(), TUI_STALL_LIMIT - 10_000)
     const output = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
     const code = await child.exited
     clearTimeout(timer)
     expect({ code, output }).toMatchObject({ code: 0, output: expect.stringContaining("1 pass") })
   },
-  60_000,
+  TUI_STALL_LIMIT,
 )
 
 // The editor is given only a file: a file row the server answers with a folder is refused, and nothing is opened.

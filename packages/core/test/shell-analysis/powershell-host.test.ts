@@ -7,6 +7,7 @@ import { PowerShellParse } from "../../src/shell/powershell-parse"
 import { ShellSafety } from "../../src/shell/safety"
 import { which } from "@orbit/util/which"
 import { powershell, pwsh, windows } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // A small subset against a real PowerShell, so the recorded answers cannot drift from what the parser says now.
 // Skipped when no host is installed; the rest of the suite reads the recorded answers.
@@ -36,7 +37,7 @@ test.skipIf(!hasHost).each(rows)(
     expect(ShellAnalysis.analyze(text, pwsh(), result).readOnly).toBe(expected)
     expect(powershell(text, pwsh()).readOnly).toBe(expected)
   },
-  60_000,
+  CORE_STALL_LIMIT,
 )
 
 test.skipIf(!hasHost)(
@@ -48,5 +49,5 @@ test.skipIf(!hasHost)(
     const options = { platform: ctx.platform, path: ctx.path, home: ctx.home, cwd: ctx.cwd, project: ctx.cwd, location: ctx.cwd, env: ctx.env, text }
     expect(ShellSafety.check(found, options).map((item) => `${item.kind}:${item.decision}`)).toContain("critical-removal:deny")
   },
-  60_000,
+  CORE_STALL_LIMIT,
 )

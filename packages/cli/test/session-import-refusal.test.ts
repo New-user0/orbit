@@ -8,6 +8,7 @@ import importSession from "../src/commands/handlers/session/import"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
 import { tmpdir } from "./fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const session = (id: string, directory: string) => ({
   info: {
@@ -52,7 +53,7 @@ test("orb session import prints the server's reason when it refuses a malformed 
     code: 0,
     stdout: `Imported session: ses_0123456789abImportRefusals${os.EOL}`,
   })
-}, 75_000)
+}, CLI_STALL_LIMIT)
 
 // What another server, or one behind a proxy, might answer instead. A reason without a field prints alone, a body that
 // is not an error document falls back to the status text, and the server's text cannot act on the terminal (class 9).

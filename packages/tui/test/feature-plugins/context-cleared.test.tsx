@@ -6,8 +6,9 @@ import { Effect, FileSystem } from "effect"
 import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "../fixture/tui-client"
 import { tmpdir } from "../fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 const session = {
   id: "ses_cleared",
