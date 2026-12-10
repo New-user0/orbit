@@ -4,7 +4,6 @@ import { json, plain, progress } from "@orbit/flow/plain"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { ServerConnection } from "../../../services/server-connection"
-import { bypassDecision, printModeNotice } from "../../../util/managed-bypass"
 import { directory, requireTrust, trustedProject } from "../../../util/trust"
 
 export { directory }
@@ -56,8 +55,6 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
   const trust = yield* trustOptions(file, "workflow")
   yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
   const project = yield* trustedProject(client, directory())
-  const bypass = yield* bypassDecision(client, directory(), input.auto)
-  printModeNotice(bypass.notice)
   const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
   const result = yield* Effect.promise(() =>
     run({
@@ -69,7 +66,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
       project,
       input: input.input,
       resume: input.resume,
-      permissions: bypass.auto ? "auto" : "reject",
+      permissions: input.auto ? "auto" : "reject",
       model: Option.getOrUndefined(input.model),
       budget:
         Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
@@ -103,7 +100,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
  * module is imported, which runs the code in it, so it needs a trusted folder whatever the folder holds back. A YAML or
  * JSON file is only read, which runs nothing, but a run of it carries out three things on the file's own account. It
  * executes the shell commands that its check nodes, verify nodes and suite tasks define, which no permission rule is
- * asked about. It approves what the agents of its nodes ask permission for where they set `permissions` to `auto`. And it
+ * asked about. It runs the agents of its nodes in the bypass permission mode where they set `permissions` to `auto`. And it
  * runs nodes as the agents it names, in the `agent` of a node, of a team member or of a `judge`, whose own rules are added
  * after the user's global rules and win. The last two settle the user's own rules in the file's favour. And it runs the
  * models it picks, in the `model` of a node, of a team member or of a `judge`, in its fallback models and in a suite's

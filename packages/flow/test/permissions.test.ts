@@ -1,10 +1,13 @@
 import { afterAll, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import type { OrbitClient } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { evaluate } from "../src/eval"
 import { loadWorkflow, workflowApprovals } from "../src/load"
 import { run } from "../src/runner"
+import type { Context, Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-permissions-"))
@@ -19,91 +22,205 @@ type Reply = {
 }
 
 /**
- * The part of the server a run talks to. `effective` is what `config.effective` answers; the agent's one action asks
- * permission as soon as its prompt is sent, and the session ends once that ask has been answered.
+ * The part of the server a run talks to. A session create that asks for bypass gets `refusal` when one is given, as the
+ * client throws a declared error; `stream` replaces the event stream. Every prompt makes the agent's one action ask
+ * permission at once (an ask that bypass keeps, in a bypass session), and the session ends once that ask is answered.
+ * With `foreign`, each prompt first publishes an ask of that session too, one that is not the run's. `pending` holds, by
+ * session, asks that were made before the stream went live, as a run that was killed leaves them: the stream never
+ * sends them, the pending list of the folder (`permission.request.list`, every session's) holds each until it is
+ * answered, and the run's session ends only once those of it and of its subagents are answered too. `parents` gives a
+ * session its `parentID`, and `mode` its permission mode, as `session.get` reads them; every session runs in the folder
+ * `LOCATION`. With `drop`, the stream ends as the first prompt asks, so that ask reaches only the pending list, and the
+ * next stream the run opens goes live as the first did. With `askWhileRead`, the first `session.get` makes an ask of
+ * that id for the session it reads, on the stream and in the pending list, and answers only once the run has replied
+ * to that ask or has read a session again.
  */
-function server(effective: () => Promise<unknown>) {
+function server(
+  input: {
+    readonly refusal?: Error
+    readonly stream?: () => AsyncGenerator<unknown>
+    readonly foreign?: string
+    readonly pending?: Readonly<Record<string, ReadonlyArray<string>>>
+    readonly parents?: Readonly<Record<string, string>>
+    readonly mode?: string
+    readonly listError?: { readonly error: Error; readonly at: "once" | "later" }
+    readonly getError?: Error
+    readonly drop?: boolean
+    readonly askWhileRead?: string
+  } = {},
+) {
   const replies: Reply[] = []
+  const creates: Array<{ readonly mode?: unknown; readonly allowBypass?: unknown }> = []
+  const swept: string[] = []
   const events: unknown[] = []
+  const waiters: Array<() => void> = []
+  const readers: Array<() => void> = []
+  const asked = Object.entries(input.pending ?? {}).flatMap(([sessionID, ids]) => ids.map((id) => ({ id, sessionID })))
+  let prompts = 0
+  let reads = 0
+  let released = false
+  let dropping = false
   let wake = () => {}
-  let answered = () => {}
-  const answer = new Promise<void>((resolve) => (answered = resolve))
   const client = {
-    config: { effective },
     event: {
-      async *subscribe(options: { signal: AbortSignal }) {
-        options.signal.addEventListener("abort", () => wake())
-        while (!options.signal.aborted) {
-          const next = events.shift()
-          if (next) yield next
-          else await new Promise<void>((resolve) => (wake = resolve))
-        }
-      },
+      subscribe:
+        input.stream ??
+        async function* (options: { signal: AbortSignal }) {
+          options.signal.addEventListener("abort", () => wake())
+          // The stream opens as the server's does.
+          yield { type: "server.connected", data: {} }
+          while (!options.signal.aborted) {
+            if (dropping) {
+              dropping = false
+              return
+            }
+            const next = events.shift()
+            if (next) yield next
+            else await new Promise<void>((resolve) => (wake = resolve))
+          }
+        },
     },
     permission: {
-      async reply(input: Reply) {
-        replies.push(input)
-        answered()
+      async reply(reply: Reply) {
+        replies.push(reply)
+        waiters.splice(0).forEach((resolve) => resolve())
+        readers.splice(0).forEach((resolve) => resolve())
+      },
+      request: {
+        // A list that fails `once` throws before it returns a promise, as a client without the method does.
+        list(request: { readonly location: { readonly directory: string } }) {
+          if (input.listError?.at === "once") throw input.listError.error
+          if (input.listError) return Promise.reject(input.listError.error)
+          swept.push(request.location.directory)
+          return Promise.resolve({ data: asked.filter((ask) => !answered(ask.id)) })
+        },
       },
     },
     session: {
-      async create() {
+      async create(body: { readonly permission_mode?: unknown; readonly allow_bypass?: unknown }) {
+        creates.push({ mode: body.permission_mode, allowBypass: body.allow_bypass })
+        if (body.permission_mode === "bypass" && input.refusal) throw input.refusal
         return { id: "ses_run" }
       },
-      async get() {
-        return {}
+      async get(request: { readonly sessionID: string }) {
+        reads++
+        readers.splice(0).forEach((resolve) => resolve())
+        if (input.askWhileRead && reads === 1) {
+          const ask = { id: input.askWhileRead, sessionID: request.sessionID }
+          asked.push(ask)
+          events.push({ type: "permission.asked", data: ask })
+          wake()
+          while (!answered(ask.id) && reads === 1 && !released)
+            await new Promise<void>((resolve) => readers.push(resolve))
+        }
+        if (input.getError) throw input.getError
+        return {
+          id: request.sessionID,
+          parentID: input.parents?.[request.sessionID],
+          permissionMode: input.mode,
+          location: { directory: LOCATION },
+        }
       },
       async prompt() {
-        events.push({ type: "permission.asked", data: { id: "per_1", sessionID: "ses_run" } })
+        if (input.foreign)
+          events.push({ type: "permission.asked", data: { id: `per_foreign_${prompts}`, sessionID: input.foreign } })
+        const ask = { id: `per_${++prompts}`, sessionID: "ses_run" }
+        if (input.drop && prompts === 1) {
+          asked.push(ask)
+          dropping = true
+        } else events.push({ type: "permission.asked", data: ask })
         wake()
       },
-      wait: () => answer,
+      async wait() {
+        const blocked = () =>
+          replies.filter((reply) => /^per_\d+$/.test(reply.requestID ?? "")).length < prompts ||
+          asked.some((ask) => owned(ask.sessionID) && !answered(ask.id))
+        while (blocked() && !released) await new Promise<void>((resolve) => waiters.push(resolve))
+      },
       async interrupt() {},
     },
     shell: { list: async () => ({ data: [] }) },
+    // The one model an eval of these tests names.
+    model: { list: async () => ({ data: [{ providerID: "ollama", id: "a" }] }) },
     message: {
       async list() {
         return { data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "done" }], tokens: {} }] }
       },
     },
   } as unknown as OrbitClient
-  return { client, replies }
+  // Ends a session that still waits for an answer, so a test whose run missed an ask can fail instead of hanging.
+  const release = () => {
+    released = true
+    waiters.splice(0).forEach((resolve) => resolve())
+    readers.splice(0).forEach((resolve) => resolve())
+  }
+  return { client, replies, creates, swept, release }
+
+  function answered(id: string) {
+    return replies.some((reply) => reply.requestID === id)
+  }
+
+  // The run's session waits on its own asks and on those of its subagents, at any depth.
+  function owned(session: string | undefined): boolean {
+    if (session === undefined) return false
+    return session === "ses_run" || owned(input.parents?.[session])
+  }
 }
 
-// What an `auto` node's agent is told for each answer the server can give (class 13), as the CLI keeps them apart. Only the
-// server's no names causes, and all of them, since it covers its root guard and a `permission.mode` statement of any
-// scope as well as the managed keys. A server that does not report it, or cannot be asked, is not said to refuse.
-// Mutations: read a missing answer or a failed read as the refusal, and the last two rows fail; blame the organization's
-// managed settings for the refusal, and its row fails; approve on anything but a yes, and every rejecting row fails.
+// The folder every session of `server` runs in, as `session.get` reports it.
+const LOCATION = "session-location"
+
+// A refusal as the client throws it: an Error that carries the server's declared body.
+const refusal = (tag: string, reason: string) =>
+  Object.assign(new Error(`bypass refused: ${reason}`), { _tag: tag, mode: "bypass", reason })
+
+// What an `auto` node gets for each answer the server gives to its bypass create (§2.8, classes 7 and 13). Bypass is
+// granted: the node runs in it, and an ask that bypass keeps is rejected, never approved, with feedback that says the
+// node skips prompts. Policy turns bypass off (403 `managed`): the node is created again without a mode, and its asks are
+// rejected with feedback that names policy, not the unattended run. Any other refusal (403 `not_allowed`, the root guard's
+// 400 `environment`, and a 400 whose reason reads `managed`) is not mapped here: the attempt fails with the server's
+// reason, and no second create is sent. Mutations: answer `once` for an `auto` node, and the first row fails; stop on the
+// 403 `managed`, or reject its asks with the unattended feedback, and the second row fails; create again after any
+// refusal, and the last three rows fail; read the reason without the 403's tag, and the last row fails.
 const cases = [
-  { name: "the server leaves bypass open", effective: async () => ({ permissions: { bypass: true } }) },
   {
-    name: "the server turns bypass off",
-    effective: async () => ({ permissions: { bypass: false } }),
-    rejected:
-      "Skipping permission prompts is not available on this server (its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1), so this request was rejected.",
+    name: "the server starts it in bypass",
+    creates: [{ mode: "bypass", allowBypass: true }],
+    feedback: /skips permission prompts, and nobody is here/,
   },
   {
-    name: "the server does not report it",
-    effective: async () => ({}),
-    rejected:
-      "This run cannot confirm that the server allows skipping permission prompts (the server does not report it), so this request was rejected.",
+    name: "policy turns bypass off",
+    refusal: refusal("PermissionModeForbiddenError", "managed"),
+    creates: [{ mode: "bypass", allowBypass: true }, {}],
+    feedback: /organization's policy, so this node runs without skipping permission prompts and/,
   },
   {
-    name: "the server cannot be asked",
-    effective: () => Promise.reject(new Error("offline")),
-    rejected:
-      "This run cannot confirm that the server allows skipping permission prompts (it could not be asked), so this request was rejected.",
+    name: "the session was not given bypass",
+    refusal: refusal("PermissionModeForbiddenError", "not_allowed"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: not_allowed",
+  },
+  {
+    name: "the server runs as root outside a sandbox",
+    refusal: refusal("PermissionModeUnavailableError", "environment"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: environment",
+  },
+  {
+    name: "a refusal that is not the 403 names managed",
+    refusal: refusal("PermissionModeUnavailableError", "managed"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: managed",
   },
 ]
 
 for (const item of cases) {
   for (const where of ["the node", "the run's default"] as const) {
-    test(`answers an auto request by ${where} when ${item.name}`, async () => {
+    test(`an auto request by ${where} when ${item.name}`, async () => {
       const directory = await fs.mkdtemp(path.join(root, "run-"))
-      const { client, replies } = server(item.effective)
+      const t = server({ refusal: item.refusal })
       const result = await run({
-        client,
+        client: t.client,
         directory,
         trusted: true,
         file: path.join(directory, "workflow.ts"),
@@ -114,41 +231,1011 @@ for (const item of cases) {
             ctx.agent("work", {
               prompt: "go",
               worktree: false,
+              retry: { maxAttempts: 1 },
               ...(where === "the node" ? { permissions: "auto" as const } : {}),
             }),
         },
       })
 
+      expect(t.creates.map((create) => (create.mode === undefined ? {} : create))).toEqual(item.creates)
+      // A create without the request leaves the mode to the server's configuration, so the feedback names no mode.
+      expect(t.replies[0]?.message ?? "").not.toContain("default")
+      if (item.failed !== undefined) {
+        expect(result).toMatchObject({ status: "failed", error: expect.stringContaining(item.failed) })
+        expect(t.replies).toEqual([])
+        return
+      }
       expect(result.status).toBe("succeeded")
-      expect(replies).toEqual([
-        {
-          sessionID: "ses_run",
-          requestID: "per_1",
-          ...(item.rejected === undefined ? { decision: "once" } : { decision: "reject", message: item.rejected }),
-        },
+      expect(t.replies).toEqual([
+        { sessionID: "ses_run", requestID: "per_1", decision: "reject", message: expect.stringMatching(item.feedback) },
       ])
+      expect(t.replies[0]?.message).not.toContain("runs unattended")
     })
   }
 }
 
-test("leaves a reject node as it was, with the unattended feedback and not the refused-bypass one", async () => {
+// clients-ux-19-p2 (class 13, the coordinator decision of 10 Dec): the person running the workflow learns that policy
+// turned bypass off from one line of the run's log, the first time a node is kept out of it, however many are. The notice
+// is decided in one place, where the runner adopts a node's session (`adopt` in runner.ts), from the create's answer
+// alone, so where a node's `auto` came from cannot change it. This table pins that for every source of `auto` and every
+// entry that opens sessions: the run's default (`--auto`) on agent nodes, `auto` on the agent nodes alone, on team
+// members alone and on verify nodes alone, `--auto` on an eval's tasks, and `--auto` on a resumed run. Each source opens
+// two sessions that ask for bypass, so "once" is tested, against every answer the server can give: a 403 `managed`
+// prints one line, and bypass granted, a 403 `not_allowed`, the root guard's 400 and a 400 whose reason reads `managed`
+// print none. Mutations: print nothing, and every `managed` row fails; print it for each node kept out, and they fail as
+// well; print it only when `auto` is the run's default (`options.permissions === "auto"`), and the `managed` rows of the
+// agent nodes, team members and verify nodes fail; adopt a node's or a member's session without the notice, and the
+// `managed` rows of the sources that open it fail; take any 403, or any reason `managed`, as policy, and the
+// `not_allowed` or the 400 `managed` column fails.
+const noticeAnswers = [
+  { name: "policy keeps every auto node out of bypass", refusal: refusal("PermissionModeForbiddenError", "managed") },
+  { name: "every auto node runs in bypass" },
+  { name: "the session was not given bypass", refusal: refusal("PermissionModeForbiddenError", "not_allowed") },
+  { name: "the root guard refuses bypass", refusal: refusal("PermissionModeUnavailableError", "environment") },
+  {
+    name: "a refusal that is not the 403 names managed",
+    refusal: refusal("PermissionModeUnavailableError", "managed"),
+  },
+]
+const agentNode = (ctx: Context, id: string, permissions?: "auto") =>
+  ctx.agent(id, {
+    prompt: "go",
+    worktree: false,
+    retry: { maxAttempts: 1 },
+    onError: "continue",
+    ...(permissions ? { permissions } : {}),
+  })
+const twice = (make: (id: string) => () => Promise<unknown>) => ["one", "two"].map(make)
+const noticeSources: ReadonlyArray<{
+  readonly name: string
+  readonly start: (entry: { client: OrbitClient; directory: string; log: (line: string) => void }) => Promise<unknown>
+}> = [
+  {
+    name: "--auto on agent nodes",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        permissions: "auto",
+        workflow: { name: "permissions", run: (ctx) => ctx.parallel(twice((id) => () => agentNode(ctx, id))) },
+      }),
+  },
+  {
+    name: "auto on the agent nodes alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: { name: "permissions", run: (ctx) => ctx.parallel(twice((id) => () => agentNode(ctx, id, "auto"))) },
+      }),
+  },
+  {
+    name: "auto on team members alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.parallel(
+              twice(
+                (id) => () =>
+                  ctx.team(id, {
+                    goal: "go",
+                    worktree: false,
+                    maxRounds: 1,
+                    onError: "continue",
+                    members: { lead: { role: "lead", permissions: "auto" } },
+                  }),
+              ),
+            ),
+        },
+      }),
+  },
+  {
+    name: "auto on verify nodes alone",
+    start: (entry) =>
+      run({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.parallel(
+              twice(
+                (id) => () =>
+                  ctx.verify(id, {
+                    prompt: "go",
+                    worktree: false,
+                    checks: [],
+                    maxIterations: 1,
+                    retry: { maxAttempts: 1 },
+                    onError: "continue",
+                    permissions: "auto",
+                  }),
+              ),
+            ),
+        },
+      }),
+  },
+  {
+    name: "--auto on an eval's tasks",
+    start: (entry) =>
+      evaluate({
+        ...entry,
+        trusted: true,
+        file: path.join(entry.directory, "suite.json"),
+        models: ["ollama/a"],
+        permissions: "auto",
+        suite: { name: "s", tasks: ["one", "two"].map((id) => ({ id, prompt: "go", checks: [] })) },
+      }),
+  },
+  {
+    name: "--auto on a resumed run",
+    // The first run stops before its first node, so only the resume opens sessions, with the resume's own `--auto`.
+    start: async (entry) => {
+      const resumed = { now: false }
+      const workflow: Workflow = {
+        name: "permissions",
+        run: (ctx) => {
+          if (!resumed.now) throw new Error("stopped before the first node")
+          return ctx.parallel(twice((id) => () => agentNode(ctx, id)))
+        },
+      }
+      const file = path.join(entry.directory, "workflow.ts")
+      const first = await run({ ...entry, trusted: true, file, workflow })
+      expect(first.status).toBe("failed")
+      resumed.now = true
+      return run({ ...entry, trusted: true, file, workflow, resume: first.id, permissions: "auto" })
+    },
+  },
+]
+for (const source of noticeSources)
+  for (const answer of noticeAnswers)
+    test(`a run says once that policy turned bypass off, and only then: ${answer.name}, auto from ${source.name}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const t = server({ refusal: answer.refusal })
+      const lines: string[] = []
+      await deadline(source.start({ client: t.client, directory, log: (line) => lines.push(line) }), t)
+
+      expect(t.creates.filter((create) => create.mode === "bypass")).toHaveLength(2)
+      expect(lines.filter((line) => line.includes("skipping permission prompts"))).toEqual(
+        answer === noticeAnswers[0] ? [MANAGED_NOTICE] : [],
+      )
+    }, 30_000)
+
+// The notice as the person reads it: `orb flow run`, `orb flow resume` and `orb eval` print the run's log on stderr.
+const MANAGED_NOTICE =
+  "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
+
+test("leaves a reject node as it was: no mode at create, and the unattended feedback", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const { client, replies } = server(async () => ({ permissions: { bypass: false } }))
+  const t = server({ refusal: refusal("PermissionModeForbiddenError", "managed") })
   await run({
-    client,
+    client: t.client,
     directory,
     trusted: true,
     file: path.join(directory, "workflow.ts"),
     workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
   })
 
-  expect(replies[0]).toMatchObject({ decision: "reject" })
-  expect(replies[0]?.message).toContain("runs unattended")
-  expect(replies[0]?.message).not.toContain("not available on this server")
+  expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+  expect(t.replies).toEqual([
+    {
+      sessionID: "ses_run",
+      requestID: "per_1",
+      decision: "reject",
+      message: expect.stringContaining("runs unattended"),
+    },
+  ])
 })
 
-// Every node that `workflowApprovals` lists for a YAML file is one that the runner answers with `auto`, so each of them
-// must get the refused-bypass rejection when bypass is off. A node the list misses would be approved without the check.
+// A team member keeps on its later turns, which continue its session, what its first turn's create found: in bypass,
+// each of its asks gets the bypass feedback; kept out of bypass by policy, each gets the policy feedback. Mutations: give
+// a continued turn the member's own `auto` again, and the policy row's second reply fails; count a continued session as
+// kept out by policy, and the bypass row's second reply fails. Each row runs with `auto` set on the member and, as
+// `--auto` sets it, as the run's default for a member that sets nothing. Mutation: take a member's policy without the
+// run's default, and the default rows create no bypass session.
+const teamRows = [
+  { name: "in bypass", creates: [{ mode: "bypass", allowBypass: true }], feedback: /nobody is here/ },
+  {
+    name: "kept out of bypass by policy",
+    refusal: refusal("PermissionModeForbiddenError", "managed"),
+    creates: [
+      { mode: "bypass", allowBypass: true },
+      { mode: undefined, allowBypass: undefined },
+    ],
+    feedback: /organization's policy/,
+  },
+]
+for (const row of teamRows)
+  for (const where of ["the member", "the run's default"] as const)
+    test(`a team member ${row.name} keeps its feedback on its later turns when auto comes from ${where}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const t = server({ refusal: row.refusal })
+      await run({
+        client: t.client,
+        directory,
+        trusted: true,
+        file: path.join(directory, "workflow.ts"),
+        ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
+        workflow: {
+          name: "permissions",
+          run: (ctx) =>
+            ctx.team("crew", {
+              goal: "go",
+              worktree: false,
+              maxRounds: 2,
+              onError: "continue",
+              members: {
+                lead: where === "the member" ? { role: "lead", permissions: "auto" } : { role: "lead" },
+              },
+            }),
+        },
+      })
+
+      expect(t.creates).toEqual(row.creates)
+      expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
+        ["per_1", "reject", expect.stringMatching(row.feedback)],
+        ["per_2", "reject", expect.stringMatching(row.feedback)],
+      ])
+    })
+
+// A resumed team run reuses a member's first turn from the run store and, in a trusted folder, continues the session it
+// names, which keeps the policy that turn's create found: kept out of bypass by policy, the continued turn's ask gets the
+// policy feedback, not the bypass feedback the member's `auto` would give (class 13). The policy comes from the store,
+// a file the repository ships, so only one of the runner's own counts (class 5), and in a folder that is not trusted,
+// where the member opens a new session, the session the store names gets no policy, so the run never answers its asks.
+// A turn stored with no policy of the runner's, as a build that kept none stored every turn and created every `auto`
+// member's session out of bypass, takes its feedback from the mode the server reports for the continued session: the
+// bypass feedback only for a session in bypass, and the unattended feedback otherwise, never the bypass feedback for a
+// session that does not skip prompts (class 13). Mutations: record no policy with the turn, or restore none on reuse,
+// and the first row fails; accept any key of the feedback table (`in`), and the second row fails; give a turn with no
+// policy the member's `auto`, and the second and third rows fail; give it the unattended feedback whatever the mode,
+// and the fourth row fails; restore it in a folder that is not trusted, and the last row fails.
+const resumeRows: ReadonlyArray<{
+  readonly name: string
+  readonly trusted: boolean
+  readonly stored?: Readonly<Record<string, string>>
+  readonly removed?: string
+  readonly mode?: string
+  readonly foreign?: string
+  readonly feedback: RegExp
+}> = [
+  {
+    name: "gives the continued turn the policy its first turn found",
+    trusted: true,
+    feedback: /organization's policy/,
+  },
+  {
+    name: "ignores a stored policy that is not one of the runner's",
+    trusted: true,
+    stored: { policy: "toString" },
+    feedback: /runs unattended/,
+  },
+  {
+    name: "gives a turn stored without a policy, whose session is out of bypass, the unattended feedback",
+    trusted: true,
+    removed: "policy",
+    mode: "default",
+    feedback: /runs unattended/,
+  },
+  {
+    name: "gives a turn stored without a policy, whose session is in bypass, the bypass feedback",
+    trusted: true,
+    removed: "policy",
+    mode: "bypass",
+    feedback: /skips permission prompts, and nobody is here/,
+  },
+  {
+    name: "in a folder that is not trusted gives the session the store names no policy",
+    trusted: false,
+    stored: { session: "ses_other" },
+    foreign: "ses_other",
+    feedback: /organization's policy/,
+  },
+]
+for (const row of resumeRows)
+  test(`a resumed team run ${row.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const workflow = (maxRounds: number): Workflow => ({
+      name: "permissions",
+      run: (ctx) =>
+        ctx.team("crew", {
+          goal: "go",
+          worktree: false,
+          maxRounds,
+          onError: "continue",
+          members: { lead: { role: "lead", permissions: "auto" } },
+        }),
+    })
+    const options = { directory, trusted: row.trusted, file: path.join(directory, "workflow.ts") }
+    const managed = refusal("PermissionModeForbiddenError", "managed")
+    // The first run's create is granted bypass only for a session the resumed run's server reports in bypass.
+    const first = await run({
+      ...options,
+      client: server({ refusal: row.mode === "bypass" ? undefined : managed }).client,
+      workflow: workflow(1),
+    })
+    const database = new Database(path.join(directory, ".orbit", "runs.db"))
+    for (const [key, value] of Object.entries(row.stored ?? {}))
+      database
+        .query("UPDATE event SET data = json_set(data, ?, ?) WHERE node = ? AND type = 'node.succeeded'")
+        .run(`$.result.${key}`, value, "crew/lead#1")
+    if (row.removed)
+      database
+        .query("UPDATE event SET data = json_remove(data, ?) WHERE node = ? AND type = 'node.succeeded'")
+        .run(`$.result.${row.removed}`, "crew/lead#1")
+    database.close()
+
+    const t = server({ refusal: managed, foreign: row.foreign, mode: row.mode })
+    await run({ ...options, client: t.client, workflow: workflow(2), resume: first.id })
+
+    expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+      ["ses_run", "per_1", "reject", expect.stringMatching(row.feedback)],
+    ])
+  })
+
+// A reused turn whose stored policy is not one of the runner's keeps the policy an earlier reused turn of the same
+// session restored, rather than the member's `auto`: the session's first create found it, and the session keeps it
+// (class 5, class 13). Mutation: fall back to the member's options, and the third turn's ask gets the bypass feedback.
+test("a resumed team run keeps the policy an earlier reused turn restored when a later one stores none of the runner's", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const workflow = (maxRounds: number): Workflow => ({
+    name: "permissions",
+    run: (ctx) =>
+      ctx.team("crew", {
+        goal: "go",
+        worktree: false,
+        maxRounds,
+        onError: "continue",
+        members: { lead: { role: "lead", permissions: "auto" } },
+      }),
+  })
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const managed = refusal("PermissionModeForbiddenError", "managed")
+  const first = await run({ ...options, client: replying(server({ refusal: managed })), workflow: workflow(2) })
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  database
+    .query(
+      "UPDATE event SET data = json_set(data, '$.result.policy', 'toString') WHERE node = ? AND type = 'node.succeeded'",
+    )
+    .run("crew/lead#2")
+  database.close()
+
+  const t = server({ refusal: managed })
+  await run({ ...options, client: replying(t), workflow: workflow(3), resume: first.id })
+
+  expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
+    ["per_1", "reject", expect.stringMatching(/organization's policy/)],
+  ])
+})
+
+// clients-ux-19-p2, §2a.4 step 2 (class 7), forced timing: a run that was killed while a team member's ask was pending
+// leaves that ask, made before the resumed run's stream existed, so the stream never sends it. The ask can be the member
+// session's own, or one of a subagent the member started (a child, or a child of that child), which keeps the member busy
+// as well. The resumed run reuses the member's first turn and continues its session, which stays blocked on the old ask,
+// so a run that does not find it waits for the continued turn forever; the run has a 10 s deadline, after which the test
+// releases the session and fails. The run reads the pending asks of the folder the member's session runs in, and rejects
+// each one that the member's session owns with the feedback of the policy the member's first turn found, for each policy;
+// an ask of a session that is not the run's, in the same folder, is left alone. A control with no pending ask gets only
+// the continued turn's own ask rejected. Mutations: skip the read, and every row with a pending ask misses its deadline;
+// read only the asks of the member's own session, and the subagent rows miss it; reject an ask whose owner is unknown,
+// and the unrelated row fails; reject by the member's own option instead of the policy its first turn found, and the
+// managed rows fail.
+const policyRows = [
+  { name: "a reject member", permissions: "reject" as const, feedback: /runs unattended/ },
+  { name: "an auto member in bypass", permissions: "auto" as const, feedback: /nobody is here/ },
+  {
+    name: "an auto member kept out of bypass by policy",
+    permissions: "auto" as const,
+    refusal: refusal("PermissionModeForbiddenError", "managed"),
+    feedback: /organization's policy/,
+  },
+]
+const askers: ReadonlyArray<{
+  readonly name: string
+  readonly pending: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly rejected: ReadonlyArray<readonly [string, string]>
+}> = [
+  { name: "its own session", pending: { ses_run: ["old_1"] }, rejected: [["ses_run", "old_1"]] },
+  { name: "its subagent", pending: { ses_child: ["old_c"] }, rejected: [["ses_child", "old_c"]] },
+  {
+    name: "a subagent of its subagent, beside an unrelated session",
+    pending: { ses_grand: ["old_g"], ses_other: ["old_x"] },
+    rejected: [["ses_grand", "old_g"]],
+  },
+  { name: "nobody", pending: {}, rejected: [] },
+]
+for (const row of policyRows)
+  for (const asker of askers)
+    test(`a resumed team run rejects what its killed run left pending for ${row.name}, asked by ${asker.name}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+      const first = await run({
+        ...options,
+        client: server({ refusal: row.refusal }).client,
+        workflow: crew(1, row.permissions),
+      })
+
+      const t = server({
+        refusal: row.refusal,
+        pending: asker.pending,
+        parents: { ses_child: "ses_run", ses_grand: "ses_child" },
+      })
+      const outcome = await deadline(
+        run({ ...options, client: t.client, workflow: crew(2, row.permissions), resume: first.id }),
+        t,
+      )
+
+      expect(outcome).not.toBe("late")
+      expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+        ...asker.rejected.map(([session, id]) => [session, id, "reject", expect.stringMatching(row.feedback)]),
+        ["ses_run", "per_1", "reject", expect.stringMatching(row.feedback)],
+      ])
+      // The folder read is the one the continued session runs in, as the server reports it.
+      expect(t.swept).toEqual([LOCATION])
+    }, 30_000)
+
+// clients-ux-19-p2 (class 7), forced timing: the run's event stream ends after it was live, at the moment a node's session
+// asks, so the ask reaches only the server's pending list. The run opens the stream again, and its `server.connected`
+// sweeps the folders the run's sessions run in, so the ask is rejected and the node finishes. Mutations: do not open the
+// stream again, or do not sweep at `server.connected`, and the run misses its 10 s deadline.
+test("a run whose event stream ends after it was live opens it again and rejects what was asked meanwhile", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server({ drop: true })
+
+  const outcome = await deadline(
+    run({
+      client: t.client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
+    }),
+    t,
+  )
+
+  expect(outcome).toMatchObject({ status: "succeeded" })
+  expect(t.replies).toEqual([
+    {
+      sessionID: "ses_run",
+      requestID: "per_1",
+      decision: "reject",
+      message: expect.stringContaining("runs unattended"),
+    },
+  ])
+  expect(t.swept).toEqual([path.resolve(directory)])
+}, 30_000)
+
+// A continued session the server cannot report (its `session.get` fails) costs only the asks it left, with one line, and
+// the run goes on (class 7). Mutation: let the failure through, and the run fails.
+test("a resumed team run whose continued session cannot be read says so in one line and goes on", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+  const lines: string[] = []
+
+  const t = server({ getError: new Error("no such session") })
+  const outcome = await deadline(
+    run({ ...options, client: t.client, workflow: crew(2, "auto"), resume: first.id, log: (line) => lines.push(line) }),
+    t,
+  )
+
+  expect(outcome).toMatchObject({ status: "succeeded" })
+  expect(lines.filter((line) => line.includes("pending asks"))).toEqual([
+    "! the pending asks of ses_run could not be read: no such session",
+  ])
+  expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
+}, 30_000)
+
+// Forced timing (class 7): the continued session asks while the resumed run reads it, and that read then fails, so the
+// run never sweeps its folder and hears the ask only on the stream. The policy the store keeps for the session is in
+// force from before the read, so the ask is rejected with it and the run goes on. Mutation: set the stored policy only
+// once the read is done, and the ask finds no owner, stays pending, and the continued turn misses its 10 s deadline.
+test("a resumed team run rejects with the stored policy what the continued session asks while it is read", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+
+  const t = server({ getError: new Error("no such session"), askWhileRead: "old_1" })
+  const outcome = await deadline(run({ ...options, client: t.client, workflow: crew(2, "auto"), resume: first.id }), t)
+
+  expect(outcome).toMatchObject({ status: "succeeded" })
+  expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+    ["ses_run", "old_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
+    ["ses_run", "per_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
+  ])
+}, 30_000)
+
+// In a folder that is not trusted the session the store names, which may be any session, is not continued, so its
+// pending asks are left alone (class 5). Mutation: read them in a folder that is not trusted, and `old_1` is rejected.
+test("a resumed team run in a folder that is not trusted leaves the pending asks of the session the store names", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: false, file: path.join(directory, "workflow.ts") }
+  const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  database
+    .query("UPDATE event SET data = json_set(data, '$.result.session', ?) WHERE node = ? AND type = 'node.succeeded'")
+    .run("ses_other", "crew/lead#1")
+  database.close()
+
+  const t = server({ pending: { ses_other: ["old_1"] } })
+  const outcome = await deadline(run({ ...options, client: t.client, workflow: crew(2, "auto"), resume: first.id }), t)
+
+  expect(outcome).not.toBe("late")
+  expect(t.replies.map((reply) => [reply.sessionID, reply.requestID])).toEqual([["ses_run", "per_1"]])
+}, 30_000)
+
+// A read that fails, whether its promise rejects or the call throws before it returns one, costs only those asks, with
+// one log line (class 7). Mutations: let a rejection through, and both rows fail; catch only a rejection, and the
+// `once` row fails.
+for (const at of ["later", "once"] as const)
+  test(`a resumed team run whose pending list fails ${at} says so in one line and goes on`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+    const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+    const lines: string[] = []
+
+    const t = server({ listError: { error: new Error("list refused"), at } })
+    const outcome = await deadline(
+      run({
+        ...options,
+        client: t.client,
+        workflow: crew(2, "auto"),
+        resume: first.id,
+        log: (line) => lines.push(line),
+      }),
+      t,
+    )
+
+    expect(outcome).not.toBe("late")
+    expect(lines.filter((line) => line.includes("pending asks"))).toEqual([
+      `! the pending asks in ${LOCATION} could not be read: list refused`,
+    ])
+    expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
+  }, 30_000)
+
+// clients-ux-19-p2, the coordinator decision of 10 Dec (class 7): a `permissions` value that is not `reject` or `auto`
+// fails with one line naming the node and the value, as early as the value is known, and nothing runs after it. A value
+// with no template is known at load: `loadWorkflow` and the trust listers fail with the line, and no session is created
+// at all. One whose templates all name the run's input is known when the run starts: the run fails before its first
+// session. One that names a node is known when that node starts: that node opens no session, and neither does any node
+// after it. Kept, an empty one left every ask of the node unanswered, and a word the feedback table does not hold
+// rejected the ask with no feedback. Each row is a YAML workflow whose first node `a` is valid, then the node under test
+// `b` (an agent node, a verify node, or a member of a team) that needs it, run through `loadWorkflow` and `run` as
+// `orb flow run` does. Mutations: drop the load check, and every static row creates `a`'s session; drop the check at the
+// start of the run, and every input row creates it; drop the latch, and every node row creates `c`'s.
+const surfaces = [
+  {
+    name: "an agent node",
+    id: "b",
+    lines: (value: string) => [
+      "  - id: b",
+      "    needs: [a]",
+      "    prompt: go",
+      "    worktree: false",
+      `    permissions: ${value}`,
+    ],
+  },
+  {
+    name: "a verify node",
+    id: "b",
+    lines: (value: string) => [
+      "  - id: b",
+      "    type: verify",
+      "    needs: [a]",
+      "    prompt: go",
+      "    worktree: false",
+      "    checks: []",
+      `    permissions: ${value}`,
+    ],
+  },
+  {
+    name: "a team member",
+    id: "b/lead",
+    lines: (value: string) => [
+      "  - id: b",
+      "    type: team",
+      "    needs: [a]",
+      "    goal: go",
+      "    worktree: false",
+      "    maxRounds: 1",
+      "    members:",
+      "      lead:",
+      `        permissions: ${value}`,
+    ],
+  },
+]
+const later = ["  - id: c", "    needs: [a]", "    prompt: go", "    worktree: false"]
+
+// As written in the file, and as the line shows it.
+const staticRows = [
+  { written: "maybe", shown: '"maybe"' },
+  { written: "Auto", shown: '"Auto"' },
+  { written: "' auto'", shown: '" auto"' },
+  { written: "''", shown: '""' },
+  { written: "constructor", shown: '"constructor"' },
+  { written: "null", shown: "null" },
+  { written: "", shown: "null" },
+  { written: "1", shown: "1" },
+  { written: "true", shown: "true" },
+  { written: "[auto]", shown: '["auto"]' },
+  { written: "{ mode: auto }", shown: '{"mode":"auto"}' },
+]
+for (const surface of surfaces)
+  for (const row of staticRows)
+    test(`a static permissions ${JSON.stringify(row.written)} on ${surface.name} fails the load, and no session opens`, async () => {
+      const t = server()
+      const file = await flowFile([...surface.lines(row.written), ...later])
+      const line = `${surface.id}: permissions must be "reject" or "auto", not ${row.shown}`
+
+      const outcome = await loadAndRun(file, {}, t)
+
+      expect(outcome).toContain(`\n- ${line}`)
+      // The trust listers read the file as the load does, so the run is refused before anything is asked.
+      await expect(workflowApprovals(file)).rejects.toThrow(line)
+      expect(t.creates).toEqual([])
+    }, 30_000)
+
+const inputRows = [
+  { mode: "", shown: '""' },
+  { mode: "maybe", shown: '"maybe"' },
+  { mode: "constructor", shown: '"constructor"' },
+  { mode: { mode: "auto" }, shown: JSON.stringify(JSON.stringify({ mode: "auto" })) },
+]
+for (const surface of surfaces)
+  for (const row of inputRows)
+    test(`a permissions template that fills to ${row.shown} from the input on ${surface.name} fails the run before its first session`, async () => {
+      const t = server()
+      const file = await flowFile([...surface.lines('"{{input.mode}}"'), ...later])
+
+      const outcome = await loadAndRun(file, { mode: row.mode }, t)
+
+      expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not ${row.shown}`)
+      expect(t.creates).toEqual([])
+    }, 30_000)
+
+// `a` replies `done`, so a template that names it fills to a word that is not a policy.
+for (const surface of surfaces)
+  test(`a permissions template that fills to a reply on ${surface.name} fails the run, and no node starts after it`, async () => {
+    const t = server()
+    const file = await flowFile([...surface.lines('"{{a.text}}"'), ...later])
+
+    const outcome = await loadAndRun(file, {}, t)
+
+    expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "done"`)
+    expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+  }, 30_000)
+
+// A template that names a node as well as the input is known only when that node starts, so `a` runs and the line shows
+// the value as `b` filled it. Mutation: check at the start of the run a value whose templates only include the input,
+// and the run fails there on `"x"` before `a` opens a session.
+for (const surface of surfaces)
+  test(`a permissions template that names the input and a reply on ${surface.name} is checked when that node starts`, async () => {
+    const t = server()
+    const file = await flowFile([...surface.lines('"{{input.mode}}{{a.text}}"'), ...later])
+
+    const outcome = await loadAndRun(file, { mode: "x" }, t)
+
+    expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "xdone"`)
+    expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+  }, 30_000)
+
+// The controls: a valid value, written or filled in from the input, runs every node, `b` in bypass.
+for (const surface of surfaces)
+  for (const written of ["auto", '"{{input.mode}}"'])
+    test(`a permissions ${written} that is a policy on ${surface.name} runs every node`, async () => {
+      const t = server()
+      const file = await flowFile([...surface.lines(written), ...later])
+
+      await loadAndRun(file, { mode: "auto" }, t)
+
+      expect(t.creates).toEqual([
+        { mode: undefined, allowBypass: undefined },
+        { mode: "bypass", allowBypass: true },
+        { mode: undefined, allowBypass: undefined },
+      ])
+    }, 30_000)
+
+// A workflow written in TypeScript can pass any value, which is known only when the node starts, and fails the same way.
+for (const value of [1, null, "Auto"])
+  test(`a permissions ${JSON.stringify(value)} that a module passes fails the node before it opens a session`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server()
+
+    const outcome = await deadline(
+      run({
+        client: t.client,
+        directory,
+        trusted: true,
+        file: path.join(directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false, permissions: value as unknown as "auto" }),
+        },
+      }),
+      t,
+    )
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      error: `work: permissions must be "reject" or "auto", not ${JSON.stringify(value)}`,
+    })
+    expect(t.creates).toEqual([])
+  }, 30_000)
+
+// Nothing starts once a node's permissions was not a policy, even when a module catches that node's failure and goes on:
+// each kind of node it then reaches ends the run with the line, records nothing, runs no command and opens no session.
+// Mutations, each `begin` of the runner made a bare claim: the gate pauses the run on `later` instead; the check runs
+// its command; the verify node and the team record that they started; the merge fails for want of a repository instead.
+const after = [
+  { kind: "a gate", start: (ctx: Context) => ctx.gate("later", { message: "Ship it?" }) },
+  { kind: "a check", start: (ctx: Context) => ctx.check("later", { command: "echo ran> marker" }) },
+  {
+    kind: "a verify node",
+    start: (ctx: Context) => ctx.verify("later", { prompt: "go", worktree: false, checks: [] }),
+  },
+  {
+    kind: "a team",
+    start: (ctx: Context) =>
+      ctx.team("later", { goal: "go", worktree: false, maxRounds: 1, members: { lead: { role: "lead" } } }),
+  },
+  { kind: "a merge", start: (ctx: Context) => ctx.merge("later", []) },
+]
+for (const row of after)
+  test(`${row.kind} a module reaches after it caught a node's permissions failure ends the run with that line`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server()
+
+    const outcome = await deadline(
+      run({
+        client: t.client,
+        directory,
+        trusted: true,
+        file: path.join(directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: async (ctx) => {
+            await ctx
+              .agent("work", { prompt: "go", worktree: false, permissions: "Auto" as unknown as "auto" })
+              .catch(() => undefined)
+            return row.start(ctx)
+          },
+        },
+      }),
+      t,
+    )
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      error: `work: permissions must be "reject" or "auto", not "Auto"`,
+    })
+    expect(laterEvents(directory)).toEqual([])
+    expect(await Bun.file(path.join(directory, "marker")).exists()).toBe(false)
+    expect(t.creates).toEqual([])
+  }, 30_000)
+
+// Forced timing: another node's permissions fails while a team member's first turn waits on its prompt, so the team's
+// next turn is the first thing to start after it. It does not start: the team fails with the line, and the member is
+// prompted once. Mutation: the turn's `begin` made a bare claim, and the member's second turn is recorded and prompted.
+test("a team member's next turn after another node's permissions failure does not start", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+  const prompted = Promise.withResolvers<void>()
+  const halted = Promise.withResolvers<void>()
+  let prompts = 0
+  const client = {
+    ...t.client,
+    session: {
+      ...t.client.session,
+      async prompt(...args: Parameters<OrbitClient["session"]["prompt"]>) {
+        prompts++
+        prompted.resolve()
+        await halted.promise
+        return t.client.session.prompt(...args)
+      },
+    },
+  } as unknown as OrbitClient
+
+  const outcome = await deadline(
+    run({
+      client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: {
+        name: "permissions",
+        run: async (ctx) => {
+          const team = ctx.team("later", {
+            goal: "go",
+            worktree: false,
+            maxRounds: 2,
+            onError: "continue",
+            members: { lead: { role: "lead" } },
+          })
+          await prompted.promise
+          await ctx
+            .agent("work", { prompt: "go", worktree: false, permissions: "Auto" as unknown as "auto" })
+            .catch(() => undefined)
+          halted.resolve()
+          return team
+        },
+      },
+    }),
+    t,
+  )
+
+  expect(outcome).toMatchObject({ status: "failed", error: `work: permissions must be "reject" or "auto", not "Auto"` })
+  expect(prompts).toBe(1)
+  expect(laterEvents(directory).filter((event) => event.node === "later/lead#2")).toEqual([])
+}, 30_000)
+
+// The client of `t`, whose sessions answer each prompt with a message of their own, so a continued session's later turn
+// has a reply as well. Each reply is a team message from the lead to itself, so the lead has something pending every
+// round and the team plays every round it is given.
+function replying(t: ReturnType<typeof server>) {
+  let prompts = 0
+  return {
+    ...t.client,
+    session: {
+      ...t.client.session,
+      async prompt(...args: Parameters<OrbitClient["session"]["prompt"]>) {
+        prompts++
+        return t.client.session.prompt(...args)
+      },
+    },
+    message: {
+      async list() {
+        return {
+          data: Array.from({ length: prompts }, (_, index) => ({
+            id: `msg_${prompts - index}`,
+            type: "assistant",
+            content: [{ type: "text", text: '<message to="lead">again</message>' }],
+            tokens: {},
+          })),
+        }
+      },
+    },
+  } as unknown as OrbitClient
+}
+
+// The events the run store of the run in `directory` holds for the node `later` and the turns of its members.
+function laterEvents(directory: string) {
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  const events = database
+    .query<
+      { node: string; type: string },
+      []
+    >("SELECT node, type FROM event WHERE node = 'later' OR node LIKE 'later/%' ORDER BY seq")
+    .all()
+  database.close()
+  return events
+}
+
+// A YAML workflow of node `a`, then `lines`, in a folder of its own.
+async function flowFile(lines: string[]) {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const file = path.join(directory, "workflow.yaml")
+  await Bun.write(
+    file,
+    ["name: w", "nodes:", "  - id: a", "    prompt: go", "    worktree: false", ...lines, ""].join("\n"),
+  )
+  return file
+}
+
+// Loads `file` and runs it as `orb flow run` does: the load's error, or the run's error or status.
+function loadAndRun(file: string, input: Record<string, unknown>, t: ReturnType<typeof server>) {
+  return loadWorkflow(file).then(
+    async (workflow) => {
+      const result = await deadline(
+        run({ client: t.client, trusted: true, directory: path.dirname(file), file, input, workflow }),
+        t,
+      )
+      return result === "late" ? result : (result.error ?? result.status)
+    },
+    (error: Error) => error.message,
+  )
+}
+
+function crew(maxRounds: number, permissions: "reject" | "auto"): Workflow {
+  return {
+    name: "permissions",
+    run: (ctx) =>
+      ctx.team("crew", {
+        goal: "go",
+        worktree: false,
+        maxRounds,
+        onError: "continue",
+        members: { lead: { role: "lead", permissions } },
+      }),
+  }
+}
+
+// The run's result, or `late` after 10 s, once the session the run still waits on has been released.
+async function deadline<T>(running: Promise<T>, t: { readonly release: () => void }) {
+  const late = Promise.withResolvers<"late">()
+  const timer = setTimeout(() => late.resolve("late"), 10_000)
+  const outcome = await Promise.race([running, late.promise])
+  clearTimeout(timer)
+  if (outcome !== "late") return outcome
+  t.release()
+  await running
+  return outcome
+}
+
+// The run hears its nodes' asks only on a live stream, so a stream that stops before its first `server.connected`
+// fails the run with one line that says so, before any node session is opened (class 7). Mutation: start the workflow
+// without waiting for the stream, and the node's session is created and the run hangs on its ask, so the deadline fails.
+const stopped = [
+  { name: "ends", stream: async function* () {}, reason: "it ended" },
+  {
+    name: "fails",
+    stream: async function* () {
+      throw new Error("connection refused")
+    },
+    reason: "connection refused",
+  },
+]
+for (const item of stopped)
+  test(`a run whose event stream ${item.name} before it is live fails without opening a session`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server({ stream: item.stream })
+    const deadline = Promise.withResolvers<"late">()
+    const timer = setTimeout(() => deadline.resolve("late"), 10_000)
+    const running = run({
+      client: t.client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
+    })
+
+    const result = await Promise.race([running, deadline.promise])
+    clearTimeout(timer)
+
+    expect(result).toMatchObject({
+      status: "failed",
+      error: `The server's event stream stopped before it was live (${item.reason}), so no node could be heard asking`,
+    })
+    expect(t.creates).toEqual([])
+  }, 30_000)
+
+// A replay answers every node from the recording and opens no session, so it neither opens the event stream nor waits
+// for it to go live, even when it is given a client. Mutation: open the stream on a replay as well, and the stream here,
+// which ends before it is live, fails the replay.
+test("a replay opens no event stream", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const workflow: Workflow = {
+    name: "permissions",
+    run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }),
+  }
+  const first = await run({ ...options, client: server().client, workflow })
+  const opened: string[] = []
+
+  const result = await run({
+    ...options,
+    client: server({
+      stream: async function* () {
+        opened.push("stream")
+      },
+    }).client,
+    workflow,
+    replay: first.id,
+  })
+
+  expect({ status: result.status, opened }).toEqual({ status: "succeeded", opened: [] })
+})
+
+// Every node that `workflowApprovals` lists for a YAML file is one whose session the runner asks to create in bypass, so
+// each of them gets the policy feedback when policy turns bypass off. A node the list misses would run in bypass without
+// the trust check (class 2; agents.test.ts compares the creates with the list).
 const yamlRows = [
   {
     id: "work",
@@ -185,16 +1272,132 @@ const yamlRows = [
 ]
 
 for (const row of yamlRows) {
-  test(`gives ${row.id} of a YAML file the refused-bypass rejection when workflowApprovals lists it`, async () => {
+  test(`asks bypass for ${row.id} of a YAML file, which workflowApprovals lists, and gives it the policy feedback`, async () => {
     const directory = await fs.mkdtemp(path.join(root, "run-"))
     const file = path.join(directory, "workflow.yaml")
     await Bun.write(file, row.file.join("\n") + "\n")
     expect((await workflowApprovals(file)).map((item) => item.id)).toEqual([row.id])
 
-    const { client, replies } = server(async () => ({ permissions: { bypass: false } }))
-    await run({ client, trusted: true, directory, file, workflow: await loadWorkflow(file) })
+    const t = server({ refusal: refusal("PermissionModeForbiddenError", "managed") })
+    await run({ client: t.client, trusted: true, directory, file, workflow: await loadWorkflow(file) })
 
-    expect(replies[0]).toMatchObject({ decision: "reject" })
-    expect(replies[0]?.message).toContain("not available on this server")
+    expect(t.creates[0]).toEqual({ mode: "bypass", allowBypass: true })
+    expect(t.replies[0]).toMatchObject({ decision: "reject", message: expect.stringMatching(/organization's policy/) })
   })
 }
+
+/**
+ * clients-ux-19-p2: a server whose event stream goes live late. The stream hears only what is published once it is live,
+ * as the server's own does (it subscribes, then sends `server.connected`). It goes live when `connect` resolves: at once
+ * when the node's prompt has published its ask, or after `fallback` ms for a runner that waits for the stream before it
+ * opens a session. The session ends once the ask is answered. `order` records when the stream was opened and went live,
+ * and when the session was created and asked.
+ */
+function lateStream(fallback: number) {
+  const order: string[] = []
+  const replies: Reply[] = []
+  const live = new Set<(event: unknown) => void>()
+  const connect = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const client = {
+    event: {
+      async *subscribe(options: { signal: AbortSignal }) {
+        order.push("subscribe")
+        const timer = setTimeout(() => connect.resolve(), fallback)
+        await connect.promise
+        clearTimeout(timer)
+        const queue: unknown[] = []
+        let wake = () => {}
+        const deliver = (event: unknown) => {
+          queue.push(event)
+          wake()
+        }
+        live.add(deliver)
+        options.signal.addEventListener("abort", () => wake())
+        order.push("connected")
+        yield { type: "server.connected", data: {} }
+        try {
+          while (!options.signal.aborted) {
+            const next = queue.shift()
+            if (next) yield next
+            else await new Promise<void>((resolve) => (wake = resolve))
+          }
+        } finally {
+          live.delete(deliver)
+        }
+      },
+    },
+    permission: {
+      async reply(input: Reply) {
+        replies.push(input)
+        answered.resolve()
+      },
+    },
+    session: {
+      async create() {
+        order.push("create")
+        return { id: "ses_run" }
+      },
+      async get() {
+        return {}
+      },
+      async prompt() {
+        // The agent's one action asks at once, before the prompt call returns, and only a live stream hears it.
+        const ask = { id: "per_1", sessionID: "ses_run" }
+        order.push("asked")
+        live.forEach((deliver) => deliver({ type: "permission.asked", data: ask }))
+        connect.resolve()
+      },
+      wait: () => answered.promise,
+      async interrupt() {},
+    },
+    shell: { list: async () => ({ data: [] }) },
+    message: {
+      async list() {
+        return { data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "done" }], tokens: {} }] }
+      },
+    },
+  } as unknown as OrbitClient
+  return { client, order, replies, release: () => (connect.resolve(), answered.resolve()) }
+}
+
+// clients-ux-19-p2, P2-T2 (§5.0 row 24, §2a.4, class 7), forced timing: the risky moment is an ask published before the
+// run's event stream is live, which a runner that opens the node's session at once meets every time here, since the
+// stream goes live only after the ask. The runner hears every ask of its sessions all the same, because it creates no
+// node session before the stream's first `server.connected` (step 1 of §2a.4; a session that a resumed run continues
+// exists before then, and the rows above pin the pending list it reads for one), and it rejects the ask with the unattended feedback, never with
+// `once`. A run that misses the ask waits for its answer forever, so the run has a 10 s deadline, after which the test
+// releases it and fails. Mutation: create the session before the stream is connected, and the deadline fails.
+test("an ask published before the subscription is live is still answered", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const server = lateStream(1_000)
+  const deadline = Promise.withResolvers<"late">()
+  const timer = setTimeout(() => deadline.resolve("late"), 10_000)
+  const running = run({
+    client: server.client,
+    directory,
+    trusted: true,
+    file: path.join(directory, "workflow.ts"),
+    workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
+  })
+
+  const outcome = await Promise.race([running.then((result) => result.status), deadline.promise])
+  clearTimeout(timer)
+  if (outcome === "late") {
+    server.release()
+    await running
+  }
+
+  expect(outcome).toBe("succeeded")
+  expect(server.replies).toEqual([
+    {
+      sessionID: "ses_run",
+      requestID: "per_1",
+      decision: "reject",
+      message: expect.stringContaining("runs unattended"),
+    },
+  ])
+  // No node session is opened before the stream is live (§2.8, step 1 of §2a.4).
+  expect(server.order.indexOf("connected")).toBeGreaterThanOrEqual(0)
+  expect(server.order.indexOf("connected")).toBeLessThan(server.order.indexOf("create"))
+}, 30_000)

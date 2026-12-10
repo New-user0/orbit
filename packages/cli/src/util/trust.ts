@@ -343,7 +343,7 @@ function lead(
       ? []
       : [
           {
-            says: `approves actions without asking you: ${file} sets \`permissions\` on the nodes below to \`auto\`, or to a template that can fill in as \`auto\`, which makes a run say yes, once, to every action their agents ask permission for, where it rejects them otherwise:`,
+            says: `approves actions without asking you: ${file} sets \`permissions\` on the nodes below to \`auto\`, or to a template that can fill in as \`auto\`, which starts those nodes' sessions in the bypass permission mode, which lets through what their agents would otherwise be asked about:`,
             rows: defines.approvals.map((item) => [item.id, `permissions: ${item.permissions}`] as const),
           },
         ]),
