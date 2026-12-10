@@ -67,12 +67,14 @@ export const acpEnv = (root: string) => ({
 /**
  * An `orb acp` child over `root` that, as an editor would, answers every `session/request_permission` with "reject" and
  * records it. It starts in a start slot, and not at all once `signal` has aborted; when `signal` aborts it is killed and
- * every request still waiting rejects. `command` replaces `orb acp` for the rows that test this function.
+ * every request still waiting rejects. `command` replaces `orb acp`, and `requestLimit` the per-request 60 s, for the
+ * rows that test this function.
  */
 export async function startAcp(input: {
   readonly root: string
   readonly signal: AbortSignal
   readonly command?: readonly string[]
+  readonly requestLimit?: number
 }) {
   const release = await takeStartSlot()
   if (input.signal.aborted) {
@@ -142,7 +144,7 @@ export async function startAcp(input: {
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error(`timed out waiting for ${method}`))
-      }, 60_000)
+      }, input.requestLimit ?? 60_000)
       pending.set(id, {
         resolve: (message) => {
           clearTimeout(timer)

@@ -19,6 +19,9 @@ const silent = [
   }`,
 ]
 
+// A child that reads its input and answers nothing, as an `orb acp` that hangs as it starts.
+const mute = [process.execPath, "-e", `for await (const line of console) {}`]
+
 // A child that leaves a marker as it starts and exits.
 const marking = (marker: string) => [
   process.execPath,
@@ -78,6 +81,22 @@ describe("a subprocess row of additional directories", () => {
     )
     expect(await Promise.race([acp.exited.then(() => "exited"), Bun.sleep(5_000).then(() => "running")])).toBe("exited")
     await acp.close()
+  }, 60_000)
+
+  // Forced: the child never answers `initialize`, so that request times out (here at 0.5 s). The child is killed before
+  // `startAcp` fails, so a row that fails at its start leaves no child running. Mutation: do not stop the child when its
+  // first request fails (`startAcp` waits for an exit that never comes).
+  test("R3c: a child that never answers its first request is stopped when that request times out", async () => {
+    await using tmp = await tmpdir()
+    const abort = new AbortController()
+    const started = startAcp({ root: tmp.path, signal: abort.signal, command: mute, requestLimit: 500 }).then(
+      () => "started",
+      (error: Error) => error.message,
+    )
+    const outcome = await Promise.race([started, Bun.sleep(30_000).then(() => "still waiting")])
+    // Under the mutation the child is still running: the abort kills it.
+    abort.abort(new Error("the row is over"))
+    expect(outcome).toBe("timed out waiting for initialize")
   }, 60_000)
 
   // A row whose start slot came only after its limit starts nothing. Mutation: drop the aborted check after the slot (the
