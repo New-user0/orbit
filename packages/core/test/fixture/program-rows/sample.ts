@@ -1,5 +1,5 @@
 import { setDefaultTimeout, test } from "bun:test"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { AppProcess } from "@orbit/util/process"
 import { CORE_STALL_LIMIT } from "../runner-stall"
 import { tmpdir } from "../tmpdir"
@@ -10,9 +10,9 @@ import { quiet, started } from "./helper"
 
 test("starts nothing", () => quiet())
 
-test("starts a program itself", () => void Bun.spawnSync([process.execPath, "--version"]), 5_000)
+test("starts a program itself", () => void Bun.spawn([process.execPath, "--version"]), 5_000)
 
-test("starts one through child_process", () => void spawnSync(process.execPath, ["--version"]), CORE_STALL_LIMIT)
+test("starts one through child_process", () => void spawn(process.execPath, ["--version"]), CORE_STALL_LIMIT)
 
 setDefaultTimeout(CORE_STALL_LIMIT)
 

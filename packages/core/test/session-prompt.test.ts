@@ -449,7 +449,7 @@ describe("Session.prompt", () => {
         Buffer.from(message.payload.files?.[0]?.data ?? "", "base64")
           .toString("utf8")
           .replace(/\r$/, ""),
-      ).toBe('import { describe, expect } from "bun:test"')
+      ).toBe('import { describe, expect, setDefaultTimeout } from "bun:test"')
     }),
   )
 
