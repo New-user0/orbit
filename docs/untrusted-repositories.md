@@ -1942,6 +1942,48 @@ every other extension):
   trust. The terminals start the program that `find` returned as their own process, and type nothing into a shell. Proof:
   `test/program.test.ts` (planted `orb.exe` decoys, with the variable deleted, under Bun and under a real Node process)
   and `test/manifest.test.ts`.
+- The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
+  session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
+  repository's `.vscode/settings.json` cannot turn it on. Without it the chat never asks for bypass: no create or change
+  carries `allow_bypass`, and a create names bypass only when the server says the chat starts in it (the configured
+  `permission_mode`), which starts that session in bypass whatever the create names; since a create that names bypass
+  starts the session in it even without `allow_bypass`, a bypass chosen before the setting was turned off never goes
+  otherwise ("the bypass door before the first session" in `test/recovery.test.ts`, the rows with the setting off). With
+  it, the chat asks only where the server says bypass is available (`permissions.bypass` of `config.effective`, read with
+  the starting mode): before the first session the menu offers bypass only then, and anything but a true `bypass` is
+  none, so the setting only ever hides bypass and never adds it. A message sent before that read answers asks for no
+  bypass, so its session is never offered it ("with the setting, a message sent before the mode is read starts a session
+  without bypass" in `test/controller.test.ts`). A session still starts in bypass, and
+  is offered it, when the configured `permission_mode` (the person's own config or a trusted project's) names it, as the
+  reference does, unless the organization or the root guard turns bypass off; a session started while the setting was
+  on keeps the server's offer, as the allowance is fixed per session. The button shows only a mode the server answered
+  (class 8). Before the first session that is the mode the server says a create that names none starts in
+  (`permissions.mode` of `config.effective`, decided as creation decides it), or the mode the person chose, whose
+  tooltip says the server has not confirmed it yet; until the server has said, after starting over too, the button claims
+  no mode, and an answer to a read made before starting over is not shown. A session
+  opened from history shows a reading state until its mode is read. A read or a history load that fails shows an error,
+  whose click reads the mode again. A server older than the permission modes answers their routes with 404 and no body,
+  and names no starting mode (class 7). There the session's agent stands in for the mode: Ask first and Plan switch it,
+  as the Build/Plan button did, and any other mode is a note that sends nothing. A server older than workspace trust is
+  asked nothing and leaves the button disabled. A first message whose session does not start in the mode the button
+  showed is not sent, with one note, except an Ask first that the create asked for, which every server starts in. Every
+  request about the mode is bounded, the agent read and switch included. A refusal's sentence is written out with
+  `plain`. Proof:
+  - `test/manifest.test.ts` ("has application scope");
+  - `packages/server/test/config.test.ts` ("reports the mode a session created without one starts in") and
+    `packages/server/test/config-root-guard.test.ts`;
+  - `test/extension-review.test.ts` ("only the person's own setting offers bypass", "draws the menu before the first
+    session again");
+  - `test/controller.test.ts` ("bypass is offered only with the setting", "a refused %s is a note", "a mode chosen
+    before the first session is sent on create", "before the first session the button shows the mode the chat starts
+    in");
+  - `test/extension-mode.test.ts`;
+  - `test/webview-mode.test.ts` ("without a state the button claims no mode", "an older server's menu");
+  - `test/recovery.test.ts` ("leaves the mode view as the server says", "a bypass chosen before the first session",
+    "opening a session: %s", "an older server and the mode: %s", "a mode %s the server holds ends at its time limit",
+    "before the first session the button shows the mode a chat starts in", "a first message when nothing was chosen",
+    "a first message whose chosen mode the server did not set", "the bypass door before the first session", "starting
+    over shows the reading state until the new read answers").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 

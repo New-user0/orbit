@@ -487,6 +487,17 @@ export const starting = Effect.fn("PermissionMode.starting")(function* (
 })
 
 /**
+ * The mode a create that requests none and does not withhold bypass starts in, as `starting` decides it: the configured
+ * `permission_mode` while `availability` allows it, else default. `config.effective` reports it, so a client can show the
+ * mode its first session starts in before it creates one.
+ */
+export const configuredStart = Effect.fnUntraced(function* (inputs: Omit<Inputs, "allowBypass">) {
+  const found = yield* configured(inputs.entries)
+  if (found === undefined || availability(found.mode, { ...inputs, allowBypass: true }) !== undefined) return "default"
+  return found.mode
+})
+
+/**
  * The selection a new top-level session writes for its start, if any. Plan is written as the plan agent instead, so its
  * selection keeps default, and a session in default with bypass unavailable needs none.
  */

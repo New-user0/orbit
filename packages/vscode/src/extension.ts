@@ -15,13 +15,13 @@ import {
   type EditorFile,
   type Selection,
 } from "./context.js"
-import { Controller, type TrustAnswer, type Update } from "./controller.js"
+import { Controller, limits, type TrustAnswer, type Update } from "./controller.js"
 import { askForm } from "./forms.js"
 import { headers, start, version } from "./endpoint.js"
 import { startBridge, type Bridge } from "./ide-bridge.js"
 import { createNoticeTracker, notice } from "./notify.js"
 import { configured, find, missing } from "./program.js"
-import type { Check, FromView, Item, Mode, Model, ToView, TrustView, Workspace } from "./protocol.js"
+import type { Check, FromView, Item, ModeView, Model, ToView, TrustView, Workspace } from "./protocol.js"
 import { restoreQuestion, Review, type Side } from "./review.js"
 import { RunsView } from "./runs-view.js"
 import { prompt, tooltip, trusted } from "./trust.js"
@@ -457,7 +457,8 @@ class Chat implements vscode.WebviewViewProvider {
   private readonly notices = createNoticeTracker()
   private models: ReadonlyArray<Model> = []
   private selected: string | undefined
-  private mode: Mode = "build"
+  // The permission mode the controller last reported, which a webview that loads is given.
+  private mode: ModeView | undefined
   private title = ""
   private plan: ToView | undefined
   private checks: ReadonlyArray<Check> = []
@@ -490,6 +491,12 @@ class Chat implements vscode.WebviewViewProvider {
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("orbit.context.includeOpenFile"))
           this.post({ type: "workspace", workspace: editor.workspace() })
+        // The menu before the first session offers bypass only while the person's own setting allows it.
+        if (event.affectsConfiguration("orbit.allowDangerouslySkipPermissions"))
+          void this.controller?.then(
+            (controller) => controller.refresh(),
+            () => undefined,
+          )
       }),
     )
   }
@@ -586,8 +593,7 @@ class Chat implements vscode.WebviewViewProvider {
     if (!picked) return
     await this.reset()
     await this.reveal()
-    this.mode = await controller.open(picked.id)
-    this.post({ type: "mode", mode: this.mode })
+    await controller.open(picked.id)
   }
 
   private attach(webview: vscode.Webview) {
@@ -603,7 +609,7 @@ class Chat implements vscode.WebviewViewProvider {
         this.post({ type: "reset" })
         this.post({ type: "workspace", workspace: this.editor.workspace() })
         this.post({ type: "trust", trust: this.trust })
-        this.post({ type: "mode", mode: this.mode })
+        if (this.mode) this.post({ type: "mode", view: this.mode })
         if (this.title) this.post({ type: "title", title: this.title })
         if (this.plan) this.post(this.plan)
         this.items.forEach((item) => this.post({ type: "item", item }))
@@ -660,12 +666,11 @@ class Chat implements vscode.WebviewViewProvider {
         await (await this.controller)?.select(model)
         return
       }
-      case "mode": {
-        this.mode = message.mode
-        this.post({ type: "mode", mode: this.mode })
-        await (await this.controller)?.mode(message.mode)
-        return
-      }
+      // Nothing is drawn here: the button changes when the controller reports what the server answered (class 8).
+      case "mode":
+        return (await this.controller)?.setMode(message.mode)
+      case "modeRetry":
+        return (await this.controller)?.retryMode()
       case "trust":
         return this.review()
     }
@@ -757,6 +762,8 @@ class Chat implements vscode.WebviewViewProvider {
         this.editor.root,
         (update) => this.apply(update),
         (trust) => this.askTrust(trust),
+        limits,
+        { allowBypass },
       )
     })()
     return this.controller.catch((error: unknown) => {
@@ -773,6 +780,10 @@ class Chat implements vscode.WebviewViewProvider {
   private apply(update: Update) {
     if (update.type === "log") return this.log.appendLine(update.text)
     if (update.type === "trust") return this.trusting(update)
+    if (update.type === "mode") {
+      this.mode = update.view
+      return this.post(update)
+    }
     if (update.type === "busy") {
       const done = this.notices.busy(update.busy)
       if (done) this.notice(done)
@@ -921,6 +932,13 @@ function ideBridgeEnabled() {
 function includeOpenFile() {
   const setting = vscode.workspace.getConfiguration("orbit").inspect<boolean>("context.includeOpenFile")
   return setting?.globalValue ?? setting?.defaultValue ?? true
+}
+
+// The person's own setting, like `executable`: a repository's settings must not let a session skip every permission
+// prompt (class 8). It is the only door in VS Code that makes bypass available to a session.
+function allowBypass() {
+  const setting = vscode.workspace.getConfiguration("orbit").inspect<boolean>("allowDangerouslySkipPermissions")
+  return setting?.globalValue ?? setting?.defaultValue ?? false
 }
 
 function placement() {

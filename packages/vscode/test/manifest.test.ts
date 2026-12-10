@@ -19,18 +19,45 @@ test("every setting the extension contributes has a decision on who may set it",
   const decisions: Record<string, string> = {
     "orbit.executable": "machine: the program the extension runs and the terminal starts",
     "orbit.placement": "window: where the chat opens, which runs and chooses nothing",
-    "orbit.notifications": "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
+    "orbit.notifications":
+      "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
     "orbit.context.includeOpenFile":
       "application: user settings only, because it decides how much of the editor goes to the model",
     "orbit.ideBridge.enabled": "machine: opens a loopback listener, so only the person's own settings decide",
+    "orbit.allowDangerouslySkipPermissions":
+      "application: user settings only, because it is the one VS Code door that lets a session skip every permission prompt",
   }
   const properties = manifest.contributes.configuration.properties
 
   expect(Object.keys(properties).sort()).toEqual(Object.keys(decisions).sort())
   // Only a setting that chooses nothing to run keeps the scope that a workspace may set.
   for (const [key, setting] of Object.entries<{ scope?: string; default: string }>(properties))
-    if (key !== "orbit.placement" && key !== "orbit.notifications" && key !== "orbit.context.includeOpenFile")
+    if (
+      key !== "orbit.placement" &&
+      key !== "orbit.notifications" &&
+      key !== "orbit.context.includeOpenFile" &&
+      key !== "orbit.allowDangerouslySkipPermissions"
+    )
       expect({ key, scope: setting.scope }).toEqual({ key, scope: "machine" })
+})
+
+// clients-ux-21 T5, row 7 (class 8): the chat asks for bypass only when the person allowed it, and a repository's
+// workspace settings must not be able to allow it for them (the lesson of FU-M3-087). Application scope is user settings
+// only, never a workspace or a folder. With it off a configured permission_mode of bypass still starts a session in bypass
+// and offers it, as the bypass row of "before the first session the button shows the mode the chat starts in" in
+// `controller.test.ts` pins, so the description does not say such a session is not offered it.
+test("orbit.allowDangerouslySkipPermissions has application scope", () => {
+  const setting = manifest.contributes.configuration.properties["orbit.allowDangerouslySkipPermissions"]
+
+  expect(setting.type).toBe("boolean")
+  expect(setting.default).toBe(false)
+  expect(setting.scope).toBe("application")
+  expect(setting.markdownDescription).toContain("a workspace cannot set this")
+  expect(setting.markdownDescription).toContain("While this is off the chat never asks for it to be available")
+  expect(setting.markdownDescription).toContain("only when your config's `permission_mode` starts the chat in it")
+  expect(setting.markdownDescription).not.toContain("are not offered it")
+  // The limit "with the setting, a message sent before the mode is read starts a session without bypass" pins.
+  expect(setting.markdownDescription).toContain('a message sent while the mode button still reads "Reading mode…"')
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {
@@ -119,7 +146,7 @@ test("a program is started in one place, and a session only by Controller.send",
   const controller = sources.get("controller.ts") ?? ""
   const send = controller.slice(controller.indexOf("async send("))
   expect(send.indexOf("await this.gate()")).toBeGreaterThan(-1)
-  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create()"))
+  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create(text)"))
   expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("session.prompt("))
 })
 
