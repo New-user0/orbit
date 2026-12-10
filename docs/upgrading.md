@@ -2995,18 +2995,23 @@ your user settings only if you want to be able to run sessions without any permi
 
 When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
 with notifications on it said "Orbit finished" while the run was still going. Now a dropped connection is a line in the
-Orbit output channel ("lost the connection to the server; reconnecting"), the chat stays busy, and once it is connected
-again it asks the service whether the session still runs. Only the event that ends the run stops the spinner and says
-"Orbit finished", so a run that ended while the chat was disconnected says nothing.
+Orbit output channel ("lost the connection to the server; reconnecting") and a line in the chat ("Lost the connection to
+Orbit. Reconnecting…") until the chat is connected again. The chat stays busy, and once it is connected again it asks
+the service whether the session still runs and updates the spinner from the answer. Only the event that ends a run says
+"Orbit finished", so a run that ended while the chat was disconnected stops the spinner without that notice.
 
 A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
-and then the whole reply. The chat now takes the draft away when the service says the new answer replaces it, live and
-when you open the session again. `orb acp` leaves the draft out when a client loads the session; while the reply is
-being written, a client still sees the streamed draft, because text sent over ACP cannot be taken back.
+and then the whole reply. The chat now takes the draft away when the service's output-escalation notice says the new
+answer replaces it, live and when you open the session again. `orb acp` leaves the draft out when a client loads the
+session; while the reply is being written, a client still sees the streamed draft, because text sent over ACP cannot be
+taken back. A `replaces` in the metadata of any other message, such as one added through the synthetic message route or
+by a plugin, hides nothing.
 
 A reply whose stream was cut off and that the service continued in a new message used to show as two pieces of text. The
 chat now draws it as one reply, live and when you open the session again, also when you open it while the service
-is still continuing the reply.
+is still continuing the reply, and also when that continuation was itself cut off at the output limit and asked again.
+Only a reply whose step failed is continued this way: a message added after a reply that ended starts a new piece of
+text.
 
 **Affects:** VS Code users, and ACP clients that load a session.
 
