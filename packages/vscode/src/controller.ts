@@ -241,20 +241,26 @@ export class Controller {
     // An attempt that stopped at the output limit and was asked again at the model's maximum is named by the notice that
     // replaced it, and only the reply that replaced it is shown.
     const replaced = new Set(
-      messages.flatMap((message) =>
-        message.type === "synthetic" && typeof message.metadata?.replaces === "string" ? [message.metadata.replaces] : [],
-      ),
+      messages.flatMap((message) => {
+        const replaces = message.type === "synthetic" ? replacedBy(message.metadata) : undefined
+        return replaces ? [replaces] : []
+      }),
     )
-    // The last text drawn while nothing else has followed it, with its message, and the text that a continued stream's
-    // reply carries on.
-    let last: { readonly message: string; readonly id: string; readonly text: string } | undefined
-    let carried: typeof last
+    // The last text drawn while nothing else has followed it, with its message and whether that message's step failed,
+    // and the text that a continued stream's reply carries on.
+    let last: { readonly message: string; readonly id: string; readonly text: string; readonly failed: boolean } | undefined
+    let carried: { readonly id: string; readonly text: string } | undefined
     for (const message of messages) {
-      // The runner continues a cut-off stream after a notice without metadata, and the reply carries on the last text.
+      // The runner continues a cut-off stream, whose step failed, after a notice without metadata, and the reply carries
+      // on the last text, as the live chat does with the failure it holds. Other senders add notices without metadata too
+      // (the synthetic route, a plugin, a background task), and after a reply that ended they continue nothing. An
+      // attempt that a notice replaced is left out, and the text it carried on goes on to the reply that replaced it.
       carried =
         message.type === "synthetic" && message.metadata === undefined
-          ? last
-          : message.type === "assistant"
+          ? last?.failed
+            ? last
+            : undefined
+          : message.type === "assistant" || (message.type === "synthetic" && replacedBy(message.metadata))
             ? carried
             : undefined
       last = undefined
@@ -279,10 +285,11 @@ export class Controller {
       message.content.forEach((part, index) => {
         last = undefined
         if (part.type === "text") {
+          const failed = message.error !== undefined
           last =
             index === 0 && joined
-              ? { message: message.id, id: joined.id, text: joined.text + part.text }
-              : { message: message.id, id: `text:${message.id}:${index}`, text: part.text }
+              ? { message: message.id, id: joined.id, text: joined.text + part.text, failed }
+              : { message: message.id, id: `text:${message.id}:${index}`, text: part.text, failed }
           // A reply still streaming draws the rest of this text where the history drew it.
           if (index === 0 && joined) this.joined.set(`text:${message.id}:0`, joined)
           this.update({ type: "text", id: last.id, text: last.text })
@@ -1127,11 +1134,12 @@ export class Controller {
         // and the next reply carries that text on.
         const cut = this.last && this.held?.message === this.last.message ? this.items.get(this.last.id) : undefined
         if (event.data.metadata === undefined && cut?.type === "text") this.carried = { id: cut.id, text: cut.text }
-        // An attempt that stopped at the output limit, asked again at the model's maximum, is replaced by the new answer.
-        const replaces = event.data.metadata?.replaces
-        if (typeof replaces === "string") this.forget(replaces)
         const notice = loopNotice(event.data.metadata, event.data.description)
         if (notice) this.update({ type: "note", id: `notice:${event.id}`, text: notice, tone: "muted" })
+        // An attempt that stopped at the output limit, asked again at the model's maximum, is replaced by the new answer.
+        // After the notice is drawn, so that the text the replaced attempt carried on goes on to the new answer.
+        const replaces = replacedBy(event.data.metadata)
+        if (replaces) this.forget(replaces)
         return
       }
       case "session.execution.failed":
@@ -1180,8 +1188,15 @@ export class Controller {
     this.emit({ type: "item", item })
   }
 
-  // Takes away what was drawn of an assistant message: its text and reasoning, whose IDs name it.
+  // Takes away what was drawn of an assistant message: its text and reasoning, whose IDs name it. A message that continued
+  // a cut-off stream drew its first text on in the item of the text it continued: that item goes back to the text it had
+  // before, and the reply that replaces the message carries that text on in turn, as opening the session draws it.
   private forget(messageID: string) {
+    for (const [own, joined] of [...this.joined].filter(([own]) => own.startsWith(`text:${messageID}:`))) {
+      this.joined.delete(own)
+      this.update({ type: "text", id: joined.id, text: joined.text })
+      this.carried = joined
+    }
     for (const id of [...this.items.keys()].filter(
       (id) => id.startsWith(`text:${messageID}:`) || id.startsWith(`reasoning:${messageID}:`),
     )) {
@@ -1211,6 +1226,13 @@ export class Controller {
     if (at !== this.shifts) return
     this.emit({ type: "busy", busy: read.busy, read: true })
   }
+}
+
+// The attempt an output-escalation notice replaces: the runner asked again at the model's maximum after that attempt
+// stopped at the output limit. Only that notice replaces anything, as the model's history and the terminal UI read it; a
+// `replaces` in other metadata is its sender's own, since the synthetic route and plugins take any metadata.
+function replacedBy(metadata: Readonly<Record<string, unknown>> | undefined) {
+  return metadata?.notice === "output-escalation" && typeof metadata.replaces === "string" ? metadata.replaces : undefined
 }
 
 // What the runner says about its own loop (today the restart notice; a model fallback, a stop hook or a plan exit appear as those features land). The text comes from the runner

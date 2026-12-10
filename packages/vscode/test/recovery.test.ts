@@ -2335,24 +2335,107 @@ test.each<[string, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
 })
 
 // clients-ux-21 part 4 (FU-M2-024): an output-escalation notice names the attempt it replaces, and what was drawn of that
-// attempt, its text and its reasoning, is taken away; other messages stay. Mutation: forget only the text, and the
-// reasoning stays.
-test("a replaced attempt's text and reasoning are taken away", () => {
+// attempt, its text and its reasoning, is taken away; other messages stay. Only that notice replaces anything, as the
+// model's history and the terminal UI read it: the synthetic route and plugins take any metadata, so a `replaces` beside
+// another notice, or beside none, hides nothing. Mutations: forget only the text, and the reasoning stays; take
+// `replaces` from any metadata, and the control rows lose the reply.
+test.each([
+  ["an output-escalation notice", { notice: "output-escalation", replaces: "msg_1" }, ["text:msg_0:0", "text:msg_2:0"]],
+  [
+    "a notice of another kind",
+    { notice: "fallback", replaces: "msg_1" },
+    ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"],
+  ],
+  ["no notice", { replaces: "msg_1" }, ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"]],
+])("a synthetic naming an attempt with %s takes away what it names", (_name, metadata, kept) => {
   const { send, items } = chat()
   send("session.text.ended", { assistantMessageID: "msg_0", ordinal: 0, text: "Earlier." })
   send("session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thinking" })
   send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "A draft" })
-  send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } })
+  send("session.synthetic", { text: "Again.", metadata })
   send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "The whole reply." })
-  expect([...items.keys()]).toEqual(["text:msg_0:0", "text:msg_2:0"])
+  expect([...items.keys()]).toEqual(kept)
+})
+
+// clients-ux-21 part 4 (FU-M2-024 with FU-M2-025): a continuation of a cut-off stream is drawn on in the item of the text
+// it continues. When that continuation stops at the output cap and the runner escalates, the notice names the
+// continuation's message: the draft it drew goes, the item is back to the text it continued, and the escalated reply
+// carries that text on, live and when the session is opened, with or without a description on the notice (drawn as a
+// note). The continuation's second text has an item of its own, which goes too. Mutations: forget only the items whose
+// IDs name the message, and the live chat keeps the draft; keep the continuation's entry of what it drew on, and the
+// controller still holds it; leave the carried text unset after the removal, or take the
+// replaced attempt away before the notice's note is drawn, and the escalated reply is drawn on its own; leave the
+// escalation notice out of what keeps the carried text on open, and the opened session draws it on its own.
+test.each([
+  ["without a description", undefined, []],
+  ["with a description", "Asked again with more room.", ["Asked again with more room."]],
+])("an escalation that replaces a continuation, %s, is drawn alike live and on open", async (_name, description, notes) => {
+  const escalation = { notice: "output-escalation", replaces: "msg_2" }
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  live.send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  live.send("session.synthetic", { text: "Continue." })
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "DRAFT" })
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "DRAFT-AT-CAP" })
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 1, text: "More draft." })
+  expect(live.texts()).toEqual(["Hello DRAFT-AT-CAP", "More draft."])
+  live.send("session.synthetic", { text: "Again.", description, metadata: escalation })
+  expect(live.texts()).toEqual(["Hello "])
+  // Nothing of the replaced continuation is kept to draw on.
+  expect([...live.controller["joined"].keys()]).toEqual([])
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_3", ordinal: 0, delta: "wor" })
+  expect(live.texts()).toEqual(["Hello wor"])
+  live.send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 0, text: "world." })
+  live.send("session.execution.succeeded")
+  expect(live.texts()).toEqual(["Hello world."])
+  expect(live.notes().map((note) => note.text)).toEqual(notes)
+
+  const history = [
+    { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
+    { type: "synthetic", id: "msg_s1", text: "Continue." },
+    {
+      type: "assistant",
+      id: "msg_2",
+      content: [
+        { type: "text", text: "DRAFT-AT-CAP" },
+        { type: "text", text: "More draft." },
+      ],
+      finish: "length",
+    },
+    { type: "synthetic", id: "msg_s2", text: "Again.", description, metadata: escalation },
+    { type: "assistant", id: "msg_3", content: [{ type: "text", text: "world." }], finish: "stop" },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const opened = chat(`http://127.0.0.1:${server.port}`)
+    await opened.controller.open("ses_old")
+    expect(opened.texts()).toEqual(["Hello world."])
+    expect(opened.notes().map((note) => note.text)).toEqual(notes)
+  } finally {
+    await server.stop(true)
+  }
 })
 
 // Opening a session draws its history as the live chat drew it: an attempt a notice replaced is left out, and a reply
 // that continues a cut-off stream carries on the last text before it, also when that reply is cut off in turn. Only a
-// notice without metadata straight after the text continues it, and only a reply that opens with text carries it on.
-// Mutations: draw the replaced attempt, take `replaces` from a prompt, drop the check for metadata, keep the carried text
-// past the reply that took it or past a prompt, or keep the last text past a reasoning part or past a message after it,
-// and the texts change.
+// notice without metadata straight after the text of a reply whose step failed continues it (live, the failure the chat
+// holds), and only a reply that opens with text carries it on. A notice without metadata after a reply that ended comes
+// from another sender (the synthetic route, a plugin, a background task) and continues nothing. Only an output-escalation
+// notice replaces an attempt. Mutations: draw the replaced attempt, take `replaces` from a prompt or from any synthetic,
+// drop the check for metadata or for the failed step, keep the carried text past the reply that took it or past a
+// prompt, or keep the last text past a reasoning part or past a message after it, and the texts change.
 test("opening a session draws replaced and continued attempts as the live chat does", async () => {
   const text = (value: string) => ({ type: "text", text: value })
   const reasoning = (value: string) => ({ type: "reasoning", text: value })
@@ -2360,12 +2443,19 @@ test("opening a session draws replaced and continued attempts as the live chat d
     type: "assistant",
     id,
     content,
+    finish: "stop",
+  })
+  // A reply whose step failed, as the step of a cut-off stream does.
+  const cut = (id: string, ...content: ReadonlyArray<ReturnType<typeof text>>) => ({
+    ...assistant(id, ...content),
+    finish: "error",
+    error: failure.error,
   })
   const synthetic = (id: string, metadata?: Record<string, unknown>) => ({ type: "synthetic", id, text: "x", metadata })
   const history = [
-    assistant("msg_a1", reasoning("Thinking"), text("Hello ")),
+    cut("msg_a1", reasoning("Thinking"), text("Hello ")),
     synthetic("msg_s1"),
-    assistant("msg_a2", text("world.")),
+    cut("msg_a2", text("world.")),
     synthetic("msg_s2"),
     assistant("msg_a3", text(" Again.")),
     assistant("msg_a4", text("Next.")),
@@ -2373,21 +2463,30 @@ test("opening a session draws replaced and continued attempts as the live chat d
     synthetic("msg_s3", { notice: "output-escalation", replaces: "msg_d1" }),
     assistant("msg_w1", text("Whole.")),
     synthetic("msg_s4", { notice: "fallback" }),
-    assistant("msg_f1", text("Fresh.")),
+    cut("msg_f1", text("Fresh.")),
     synthetic("msg_s5"),
     assistant("msg_r1", reasoning("Thinking"), text("Opens with reasoning.")),
-    assistant("msg_t1", text("Then"), reasoning("a thought")),
+    cut("msg_t1", text("Then"), reasoning("a thought")),
     synthetic("msg_s6"),
     assistant("msg_t2", text("After a thought.")),
-    assistant("msg_m1", text("Before a reminder.")),
+    cut("msg_m1", text("Before a reminder.")),
     synthetic("msg_s7", { reminder: { kind: "todo" } }),
     synthetic("msg_s8"),
     assistant("msg_m2", text("After a reminder.")),
-    assistant("msg_u1", text("Before a prompt.")),
+    cut("msg_u1", text("Before a prompt.")),
     synthetic("msg_s9"),
     // A prompt's metadata is its client's to choose, so only a notice names a replaced attempt.
     { type: "user", id: "msg_u", text: "A prompt", metadata: { replaces: "msg_u2" } },
     assistant("msg_u2", text("After a prompt.")),
+    // A reply that ended, then a notice without metadata from the synthetic route or a plugin.
+    assistant("msg_n1", text("Done.")),
+    synthetic("msg_s10"),
+    assistant("msg_n2", text("Checked.")),
+    // `replaces` without the output-escalation notice, beside none and beside another kind.
+    assistant("msg_k1", text("Kept.")),
+    synthetic("msg_s11", { replaces: "msg_k1" }),
+    assistant("msg_k2", text("Also kept.")),
+    synthetic("msg_s12", { notice: "fallback", replaces: "msg_k2" }),
   ]
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -2414,6 +2513,10 @@ test("opening a session draws replaced and continued attempts as the live chat d
       "After a reminder.",
       "Before a prompt.",
       "After a prompt.",
+      "Done.",
+      "Checked.",
+      "Kept.",
+      "Also kept.",
     ])
   } finally {
     await server.stop(true)
@@ -2676,7 +2779,7 @@ test.each<[string, ReadonlyArray<Record<string, unknown>>, ReadonlyArray<readonl
   [
     "a notice that continues it",
     [
-      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }] },
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
       { type: "synthetic", id: "msg_s", text: "Continue." },
     ],
     [],
@@ -2684,7 +2787,7 @@ test.each<[string, ReadonlyArray<Record<string, unknown>>, ReadonlyArray<readonl
   [
     "a reply that has not begun",
     [
-      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }] },
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
       { type: "synthetic", id: "msg_s", text: "Continue." },
       { type: "assistant", id: "msg_2", content: [] },
     ],
@@ -2693,7 +2796,7 @@ test.each<[string, ReadonlyArray<Record<string, unknown>>, ReadonlyArray<readonl
   [
     "a reply that has begun",
     [
-      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }] },
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
       { type: "synthetic", id: "msg_s", text: "Continue." },
       { type: "assistant", id: "msg_2", content: [{ type: "text", text: "" }] },
     ],
