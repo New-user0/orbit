@@ -559,6 +559,18 @@ ledRows.forEach(([name, available, message, spell], index) =>
   }),
 )
 
+// clients-ux-3-p2 round 4: the real path is only asked, never written. A link to a local folder is written as the value
+// names it, as the server's `WorkingDirectories` keeps the first spelling that names a folder and ACP keeps the written
+// spelling of a linked root: a read named through the link is then in the folder by its name. On Windows the link is a
+// junction, which needs no privilege. Mutation: write the real path in `addDirectories` (the target is written).
+test("--add-dir a link to a local folder is written as the link names it, not where it leads", async () => {
+  const target = path.join(root, "linked-target")
+  const link = path.join(root, "linked-name")
+  await fs.mkdir(target, { recursive: true })
+  await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir")
+  expect((await built({ addDir: [link] })).additional_directories).toEqual([link])
+})
+
 // clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it
 // starts no private server; an empty --append-system-prompt-file is read and adds nothing. Mutation: count the empty
 // text as given (a document is built).
