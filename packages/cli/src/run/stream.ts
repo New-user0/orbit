@@ -42,7 +42,7 @@ import { UI } from "./ui"
 // The bidirectional headless protocol of `orb -p --input-format stream-json` and `orb run --input-format stream-json`:
 // a program writes one JSON input per line on stdin while this process writes one JSON line per event on stdout. The
 // driver only admits input and relays asks; the server's inbox decides delivery, steering and interruption, and the
-// controller decides every approval (except under --auto).
+// controller decides every approval that reaches it.
 
 type V2Event = EventSubscribeOutput
 type FormRequest = Extract<V2Event, { type: "form.created" }>["data"]["form"]
@@ -66,11 +66,11 @@ export type StreamInput = {
   jsonSchema?: unknown
   /** Limits and a fallback model for every admitted message; the cost limit is shared by the whole process. */
   turn?: SessionTurnOptions
-  /** Approve every ask once, without showing it to the controller. */
-  auto: boolean
+  /** Selects the run's permission mode again before each message is admitted, when the run selected one. */
+  reselect?: () => Promise<void>
   /** True when the client is attached to a shared server rather than an exclusive in-process one. */
   attached: boolean
-  envelope: { cwd: string; agent?: string; model?: string; version: string }
+  envelope: { cwd: string; agent?: string; model?: string; version: string; permissionMode?: string }
   /** The positional prompt, admitted as the first message. */
   first?: { message: string; files: File[] }
   /** The standard input to read; absent when it is a terminal, so that only `first` runs. */
@@ -254,6 +254,7 @@ export async function runStream(input: StreamInput) {
       agent: input.envelope.agent ?? null,
       model: input.envelope.model ?? null,
       version: input.envelope.version,
+      permission_mode: input.envelope.permissionMode ?? null,
     }),
   )
 
@@ -261,12 +262,6 @@ export async function runStream(input: StreamInput) {
 
   const onPermission = async (request: PermissionRequest) => {
     if (pending.has(request.id)) return
-    if (input.auto) {
-      await input.client.permission
-        .reply({ sessionID: request.sessionID, requestID: request.id, decision: "once" })
-        .catch(() => {})
-      return
-    }
     if (closed) {
       rejected.push({ action: request.action, resources: [...request.resources] })
       await input.client.permission
@@ -545,6 +540,8 @@ export async function runStream(input: StreamInput) {
     if (!("sessionID" in event.data) || event.data.sessionID !== sessionID) return
     const time = toMillis("created" in event ? event.created : undefined)
 
+    if (event.type === "session.permission.mode.selected")
+      return emit("permission_mode", time, { mode: event.data.mode })
     if (event.type === "session.inbox.delivered") {
       // A queued message waits for the work before it to end, so it starts a period of its own with its own result,
       // although the server delivers it inside the same run.
@@ -934,6 +931,7 @@ export async function runStream(input: StreamInput) {
       })
       return
     }
+    await input.reselect?.()
     deliveries.set(messageID, delivery)
     if (!accounted.has(messageID)) unaccounted.add(messageID)
     const response = await input.client.session

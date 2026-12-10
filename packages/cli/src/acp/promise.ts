@@ -2,6 +2,8 @@ import { RequestError } from "@agentclientprotocol/sdk"
 import {
   ClientError,
   isInvalidRequestError,
+  isPermissionModeForbiddenError,
+  isPermissionModeUnavailableError,
   isSessionNotFoundError,
   isUntrustedFolderError,
 } from "@orbit/client/promise"
@@ -21,6 +23,10 @@ export function classify(cause: unknown): Effect.Effect<never, ACPError.Error | 
   if (isUntrustedFolderError(cause))
     return Effect.fail(
       new ACPError.UntrustedFolderError({ directory: cause.directory, persistent: cause.persistent, message: cause.message }),
+    )
+  if (isPermissionModeForbiddenError(cause) || isPermissionModeUnavailableError(cause))
+    return Effect.fail(
+      new ACPError.PermissionModeRefusedError({ mode: cause.mode, reason: cause.reason, message: cause.message }),
     )
   if (isInvalidRequestError(cause))
     return Effect.fail(new ACPError.InvalidRequestError({ message: cause.message, field: cause.field }))

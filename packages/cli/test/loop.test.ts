@@ -118,8 +118,7 @@ test("orb loop sends the message to one session on each run", async () => {
   expect(counts).toEqual([1, 2])
 }, 60_000)
 
-// permissions-5c T8 (FU-M3-332): once managed settings turn bypass off, the next Edit under a global `edit: ask` is
-// rejected, not approved, so a loop started with --auto stops approving everything. The server moves the session out of
-// bypass (permissions-5c T2, mode-revoke.test.ts); this row turns on when clients-ux-19 moves `orb loop --auto` onto the
-// server's bypass mode instead of answering every question itself.
-test.todo("orb loop --auto stops approving when bypass is turned off (clients-ux-19)")
+// permissions-5c T8 (FU-M3-332): once managed settings turn bypass off, the next edit is rejected, not approved, so a loop
+// started with --auto stops approving everything. clients-ux-19 moved `orb loop --auto` onto the server's bypass mode, and
+// the row is live in permission-mode.test.ts, "orb loop --auto stops approving when bypass is turned off (FU-M3-332)",
+// whose fixture can change the running server's policy.

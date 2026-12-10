@@ -4,7 +4,7 @@ import { json, plain, progress } from "@orbit/flow/plain"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { ServerConnection } from "../../../services/server-connection"
-import { bypassDecision, printBypassNotice } from "../../../util/managed-bypass"
+import { bypassDecision, printModeNotice } from "../../../util/managed-bypass"
 import { directory, requireTrust, trustedProject } from "../../../util/trust"
 
 export { directory }
@@ -57,7 +57,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
   yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
   const project = yield* trustedProject(client, directory())
   const bypass = yield* bypassDecision(client, directory(), input.auto)
-  printBypassNotice(bypass.notice)
+  printModeNotice(bypass.notice)
   const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
   const result = yield* Effect.promise(() =>
     run({

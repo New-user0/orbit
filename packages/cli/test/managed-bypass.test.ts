@@ -127,7 +127,9 @@ describe("orb with managed settings that turn bypass off", () => {
     }
   }, 90_000)
 
-  test("control: with bypass allowed the same ask is answered and the command runs", async () => {
+  // With bypass allowed the run is in bypass (no notice), and an ask that the managed rule keeps is still declined: the
+  // client never answers an ask on the person's behalf (clients-ux-19 §2.4), so only the server's mode lifts an ask.
+  test("with bypass allowed, a managed ask that survives bypass is still declined", async () => {
     const marker = path.join(project, "asked.txt")
     await fs.rm(marker, { force: true })
     const asked = scriptedModel([{ tool: { name: "Bash", input: { command: "echo hi > asked.txt" } } }, "done"])
@@ -135,8 +137,9 @@ describe("orb with managed settings that turn bypass off", () => {
     try {
       const result = await orb(["run", "--standalone", "--model", asked.model, "--auto", "do it"], askingOpen)
       expect(occurrences(result.output)).toBe(0)
-      expect(result.output).not.toContain("auto-rejecting")
-      expect(await Bun.file(marker).exists()).toBe(true)
+      expect(result.output).toContain("--auto skips every permission prompt for now")
+      expect(result.output).toContain("auto-rejecting")
+      expect(await Bun.file(marker).exists()).toBe(false)
     } finally {
       asked.stop()
       await model.configure(root)

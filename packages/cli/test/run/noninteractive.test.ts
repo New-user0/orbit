@@ -523,7 +523,6 @@ async function run(input: {
     jsonSchema: input.jsonSchema,
     envelope: input.envelope,
     turn: input.options,
-    auto: false,
     attached: input.attached ?? false,
     compatibility: input.compatibility,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
@@ -1495,6 +1494,35 @@ describe("runNonInteractivePrompt while the runner recovers", () => {
     expect(lines.findIndex((line) => line.includes("permission requested"))).toBeGreaterThan(
       lines.indexOf("Working on it."),
     )
+  })
+
+  // clients-ux-19: nobody can approve here, so every ask is rejected; a launch that skips prompts asks the server for
+  // bypass instead. Outside V1 the rejection carries feedback and the model goes on. The V1 bridge rejects with none,
+  // stops the session, and ends as a rejection, not as an interruption. Mutations: read V1 as going on; leave the V1 run
+  // unmarked as rejected; do not stop the V1 session.
+  test("every ask is rejected: with feedback outside V1, and with a stop under V1", async () => {
+    const turn = (messageID: string) => [
+      prompted(messageID),
+      permissionAsked("edit", ["src/a.ts"]),
+      settled("interrupted", "shutdown"),
+    ]
+    const v2 = await record({ turn })
+    expect(v2.error).toBeUndefined()
+    expect(v2.sdk?.permission.reply).toHaveBeenCalledWith({
+      sessionID: "ses_1",
+      requestID: "per_1",
+      decision: "reject",
+      message: expect.any(String),
+    })
+    expect(v2.sdk?.session.interrupt).not.toHaveBeenCalled()
+    expect(v2.stderr).toContain("Session interrupted: shutdown")
+
+    const v1 = await record({ compatibility: "v1", turn })
+    expect(v1.error).toBeUndefined()
+    expect(v1.sdk?.permission.reply).toHaveBeenCalledWith({ sessionID: "ses_1", requestID: "per_1", decision: "reject" })
+    expect(v1.sdk?.session.interrupt).toHaveBeenCalledTimes(1)
+    expect(v1.stderr).toContain("auto-rejecting")
+    expect(v1.stderr).not.toContain("Session interrupted")
   })
 
   describe("text that the output limit cut", () => {
