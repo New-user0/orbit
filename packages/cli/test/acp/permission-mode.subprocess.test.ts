@@ -7,6 +7,7 @@ import type { SessionNotification, SetSessionConfigOptionResponse } from "@agent
 import { describe, expect, test } from "bun:test"
 import { currentValue, requireSelectOption, selectValues } from "./select-options"
 import { createAcpFixture, expectOk, initialize, newSession } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 describe("acp permission mode option", () => {
   test("lists default, accept-edits, plan and dont-ask, and never bypass", async () => {
@@ -22,7 +23,7 @@ describe("acp permission mode option", () => {
       "plan",
       "dont-ask",
     ])
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("choosing bypass is answered with the server's refusal, since ACP never makes bypass available", async () => {
     await using fixture = await createAcpFixture()
@@ -45,7 +46,7 @@ describe("acp permission mode option", () => {
       }),
     )
     expect(currentValue(after, "permission_mode")).toBe("default")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("choosing plan switches the agent option to plan", async () => {
     await using fixture = await createAcpFixture()
@@ -62,7 +63,7 @@ describe("acp permission mode option", () => {
     )
     expect(currentValue(updated, "permission_mode")).toBe("plan")
     expect(currentValue(updated, "mode")).toBe("plan")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // Rows the build adds. Plan is the plan agent, so the server's change shows as the agent's event: the option is read
   // again on it and pushed. Mutation: read the mode again only on the mode's own event (no update arrives).
@@ -85,7 +86,7 @@ describe("acp permission mode option", () => {
         params.update.sessionUpdate === "config_option_update" &&
         params.update.configOptions.some((option) => option.id === "permission_mode" && option.currentValue === "plan"),
     )
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // A value that is not a permission mode is refused before the server is asked. Mutation: send it on (the server's
   // decode error comes back instead).
@@ -101,7 +102,7 @@ describe("acp permission mode option", () => {
     })
     expect(answer.result).toBeUndefined()
     expect(answer.error?.message).toContain("mode not found: everything")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // Control (class 14): a mode the session may use is selected, and the option follows the server's event.
   test("control: choosing accept-edits succeeds and the option updates on the event", async () => {
@@ -126,5 +127,5 @@ describe("acp permission mode option", () => {
           (option) => option.id === "permission_mode" && option.currentValue === "accept-edits",
         ),
     )
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })

@@ -10,6 +10,7 @@ import { headlessInput } from "../../src/commands/handlers/run"
 import { Config } from "../../src/config"
 import { ORBIT_VERSION } from "../../src/version"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // clients-ux-37, in this process: `--tool-labels` and `--prompt-suggestions` are refused before any server is asked when
 // the run could not print their lines, and otherwise the run starts. `stream-assist.test.ts` runs the same doors as
@@ -172,4 +173,4 @@ test("orb run with stream input and both flags, in this process, creates the ses
     expect.arrayContaining(["POST /api/session", "GET /api/event", "POST /api/session/ses_flags/agent"]),
   )
   expect(code).toBe(1)
-}, 60_000)
+}, CLI_STALL_LIMIT)

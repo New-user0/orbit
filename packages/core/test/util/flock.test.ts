@@ -5,6 +5,7 @@ import { Flock } from "@orbit/util/flock"
 import { Hash } from "@orbit/util/hash"
 import { runLockWorker, spawnLockWorker, stopLockWorker, waitForFile } from "../fixture/lock-worker"
 import { tmpdir } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 type Msg = {
   key: string
@@ -69,7 +70,7 @@ describe("util.flock", () => {
       .map((x) => x.trim())
       .filter(Boolean)
     expect(lines.length).toBe(n)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   test("times out while waiting when lock is still healthy", async () => {
     await using tmp = await tmpdir("flock-test-")
@@ -86,7 +87,7 @@ describe("util.flock", () => {
     } satisfies Msg)
 
     try {
-      await waitForFile(ready, 5_000)
+      await waitForFile(ready)
       const seen: string[] = []
       const err = await Flock.withLock(key, async () => {}, {
         dir,
@@ -105,7 +106,7 @@ describe("util.flock", () => {
     } finally {
       await stopLockWorker(proc).catch(() => undefined)
     }
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 
   test("recovers after a crashed lock owner", async () => {
     await using tmp = await tmpdir("flock-test-")
@@ -122,7 +123,7 @@ describe("util.flock", () => {
     } satisfies Msg)
 
     try {
-      await waitForFile(ready, 5_000)
+      await waitForFile(ready)
       await stopLockWorker(proc)
 
       let hit = false
@@ -142,7 +143,7 @@ describe("util.flock", () => {
     } finally {
       await stopLockWorker(proc)
     }
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   test("breaks stale lock dirs when heartbeat is missing", async () => {
     await using tmp = await tmpdir("flock-test-")

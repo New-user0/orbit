@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { createAcpFixture, initialize, newSession } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // trust-first: the editor picks the folder of each ACP session, so `orb acp` itself cannot ask, but no session starts in a
 // folder that is not trusted. The refusal reaches the editor as an error on `session/new` that names the folder, typed so
@@ -21,7 +22,7 @@ describe("acp trust-first subprocess", () => {
     expect(response.error?.message).toContain(`${folder} is not trusted`)
     expect(response.error?.data).toMatchObject({ type: "untrusted_folder", directory: folder })
     expect(fixture.llm.requests).toEqual([])
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // A session saved while the folder was trusted is not opened again by a server that does not trust the folder: load
   // and resume check the session's own folder before anything is attached or replayed (class 3), and a server that
@@ -56,5 +57,5 @@ describe("acp trust-first subprocess", () => {
     const acp = fixture.spawn()
     await initialize(acp)
     expect((await newSession(acp, fixture.home)).sessionId).toBeString()
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })

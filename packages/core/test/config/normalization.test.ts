@@ -5,6 +5,7 @@ import { ConfigNormalize } from "@orbit/core/config/normalize"
 import { Info } from "@orbit/schema/config"
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigHooks } from "@orbit/schema/config/hooks"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const options = { errors: "all", onExcessProperty: "ignore", propertyOrder: "original" } as const
 
@@ -257,7 +258,7 @@ describe("ConfigNormalize", () => {
       { numRuns: 100 },
     )
     // The generated documents are large (agents, hooks, mcp), so this takes longer than the 5 s default on a loaded host.
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("merges named maps by entry and gives valid native entries precedence", () => {
     const result = normalized({
@@ -1031,7 +1032,7 @@ describe("ConfigNormalize", () => {
         }),
         { numRuns: 100 },
       )
-    }, 10_000)
+    }, CORE_STALL_LIMIT)
   })
 })
 

@@ -19,6 +19,7 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer)))
 const decode = Schema.decodeUnknownSync(Info)
@@ -473,7 +474,7 @@ describe("MemoryStore.scan", () => {
           const control = yield* MemoryStore.scan(path.join(root, "plain")).pipe(Effect.provide(recorded.layer))
           expect(control.map((item) => item.file)).toEqual(["kept.md"])
         }),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // Class 4: the file read is the real path that was checked, so a link changed after the check cannot point the read

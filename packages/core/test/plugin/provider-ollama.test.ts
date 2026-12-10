@@ -14,6 +14,7 @@ import { HttpClient } from "effect/unstable/http"
 import { waitingClock } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)
@@ -288,7 +289,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -307,7 +308,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   // Control: a discovery that answered in time is not asked again before its interval, so a retry after a failure
@@ -327,7 +328,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   // A server whose /api/tags answers come from `tags`, and plugins of it that run on a clock that moves only while the
@@ -529,7 +530,7 @@ describe("OllamaPlugin", () => {
           yield* plugin("second")
           expect(asked.filter((entry) => entry.by === "second").length).toBeGreaterThanOrEqual(1)
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // Control: a server that answered with no models has answered; the plugin has nothing, but it does not ask again
@@ -557,7 +558,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("replaces and restores the same-ID Models.dev provider", () =>
@@ -695,7 +696,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ initial, configured }) => Effect.promise(() => Promise.all([initial.stop(true), configured.stop(true)])),
       ),
-    10_000,
+    CORE_STALL_LIMIT,
   )
 
   // Forced: the first server holds the first discovery, and the config change is published while it is held, before the

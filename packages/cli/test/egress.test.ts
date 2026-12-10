@@ -9,6 +9,7 @@ import { runProgram } from "../../core/test/fixture/run-program"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot, takeStartSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Orbit must only talk to the model provider it is configured with. Every proxy variable points at a trap that
 // records each connection attempt; only loopback (the configured mock model and the local server) is exempt.
@@ -114,7 +115,7 @@ test("a stream-json input run cannot search the web without consent, and does no
     // The controller stays connected until the run has its result, so an ask that was offered to it would wait for it.
     const stdoutText = new Response(child.stdout).text()
     const seen = (async () => {
-      const deadline = Date.now() + 60_000
+      const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
       while (Date.now() < deadline) {
         const text = await Promise.race([stdoutText, Bun.sleep(200).then(() => undefined)])
         if (text !== undefined) return
@@ -199,7 +200,7 @@ test(
     await child.exited
     expect(attempts).toEqual([])
   },
-  idle + 60_000,
+  idle + CLI_STALL_LIMIT,
 )
 
 // A git repository of its own, with the given project config, which the source run works in (ORBIT_DEV_DIRECTORY).

@@ -19,6 +19,7 @@ import {
   saveAlways,
   slashed,
 } from "../lib/permission-floor"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3-p1: the deny floor. Rules are grouped by where they came from (the agent's own, one group per config
 // document, the session's, the saved approvals) and the groups combine deny, then ask, then allow: a deny from any group
@@ -31,7 +32,7 @@ import {
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("permissions-3 4.2: nothing below lifts the floor", () => {
   // Rows are where a deny or an ask that someone wrote comes from; columns are what must not lift it. Each cell asks

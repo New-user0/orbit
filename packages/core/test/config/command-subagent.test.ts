@@ -21,6 +21,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "review") })
 // Every folder is trusted, as the core tests run, unless a test builds the stack for a folder that is not.
@@ -106,7 +107,7 @@ describe("command subagents", () => {
         const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
         expect(notices).toMatchObject([{ metadata: { source: "subagent", childID: child.id, state: "completed" } }])
         expect(notices[0]?.text).toContain("Review complete")
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 

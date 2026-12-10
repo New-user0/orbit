@@ -7,6 +7,7 @@ import { createAcpFixture, initialize } from "./acp/subprocess"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
 import { held, startSlot, takeStartSlot, withGate } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // How the cli tests start `orb` children from source. The start gate (fixture/start-gate.ts) limits how many start at
 // once. A CI job runs its files in two workers, and two files of the ACP approval matrix in one job used to start twice
@@ -69,7 +70,7 @@ describe("the start gate", () => {
       // Every slot was given back.
       expect(await fs.readdir(folder.path)).toEqual([])
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 
   test("without the runner's folder a process keeps its own count, and a waiter takes the slot given back", async () => {
@@ -179,7 +180,7 @@ describe("an `orb` child that only prints (fixture/orb.ts)", () => {
         await expect(fs.stat(root)).rejects.toThrow()
       })
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -245,6 +246,6 @@ describe("the transpiler cache of an `orb` child", () => {
       expect((await fs.readdir(shared.path)).length).toBeGreaterThan(0)
       expect(await fs.readdir(path.join(root.path, "cache", "bun")).catch(() => [])).toEqual([])
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })

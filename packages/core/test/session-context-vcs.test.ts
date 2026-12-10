@@ -51,6 +51,7 @@ import { done, requestText, runner } from "./lib/permission-runner"
 import { noScratchpad } from "./lib/scratchpad"
 import { insertSession } from "./lib/session-row"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const fsmonitor = keys.find((key) => key.name === "core.fsmonitor")!
 const key = VcsInstructions.key
@@ -577,7 +578,7 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         expect(requestText((yield* s.requests).at(-1))).toContain(facts)
         expect(gate.state.starts).toBe(1)
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   runnerTest.live(
@@ -592,12 +593,12 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         gate.state.hold = true
 
         const running = yield* Effect.forkChild(s.prompt("hello"))
-        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout("30 seconds"))
+        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
         yield* s.inLocation(trust.revoke())
         yield* s.inLocation(trust.trusted()).pipe(
           Effect.filterOrFail((trusted) => !trusted),
           Effect.retry(Schedule.spaced("10 millis")),
-          Effect.timeout("10 seconds"),
+          Effect.timeout(CORE_STALL_LIMIT - 10_000),
         )
         gate.state.release.resolve()
         yield* Fiber.join(running)
@@ -615,7 +616,7 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         expect(gate.state.starts).toBe(2)
         expect(requestText((yield* s.requests).at(-1))).toContain(facts)
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // T21 as the coordinator restated it (9 Dec): a capture that was memoised is never served after a revoke.
@@ -655,7 +656,7 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         expect(granted).toContain(facts)
         expect(granted).toContain("after-revoke.txt")
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // T21b: after a revoke, a second session in the same folder takes a prompt step. Neither it nor the session that
@@ -679,7 +680,7 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         const first = yield* s.sessions.get(s.sessionID)
         const second = yield* s.sessions.create({ location: first.location, title: "second", agent: first.agent })
         yield* s.sessions.prompt({ sessionID: second.id, text: "hello" })
-        yield* s.sessions.wait(second.id).pipe(Effect.timeout("60 seconds"))
+        yield* s.sessions.wait(second.id).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
 
         expect(gate.state.starts).toBe(1)
         expect((yield* s.requests).length).toBe(before)
@@ -687,12 +688,12 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
         yield* s.push(done("granted"))
         yield* s.sessions.prompt({ sessionID: second.id, text: "granted" })
-        yield* s.sessions.wait(second.id).pipe(Effect.timeout("60 seconds"))
+        yield* s.sessions.wait(second.id).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
 
         expect(gate.state.starts).toBe(2)
         expect(requestText((yield* s.requests).at(-1))).toContain(facts)
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // §2a, step 5: a capture whose answer was dropped is not kept for the session either. Here no trust event clears it: the
@@ -714,7 +715,7 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         const aside = path.join(s.repo, "git-aside")
 
         const running = yield* Effect.forkChild(s.prompt("hello"))
-        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout("30 seconds"))
+        yield* Effect.promise(() => gate.state.entered.promise).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
         yield* Effect.promise(() => fs.rename(entry, aside))
         gate.state.release.resolve()
         yield* Fiber.join(running)
@@ -729,6 +730,6 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         expect(gate.state.starts).toBe(2)
         expect(requestText((yield* s.requests).at(-1))).toContain(facts)
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

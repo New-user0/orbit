@@ -52,6 +52,7 @@ import { testEffect } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
 import { directoriesOf, setDirectories } from "./lib/session-working-directories"
 import { executeTool, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // permissions-5b-p2: a session file is as untrusted as a clone (classes 5 and 8). An import takes the file's history but
 // none of what decides how the imported session runs: its rules, its mode and its model come from the person's own
@@ -61,7 +62,7 @@ import { executeTool, toolIdentity } from "./lib/tool"
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository and its Location services.
-setDefaultTimeout(25_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** The person's own rule for edits, in their user config. */
 const EDIT_ASKS = { permissions: [{ action: "Edit", resource: "*", effect: "ask" }] }

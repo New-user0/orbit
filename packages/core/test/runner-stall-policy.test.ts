@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test"
 import path from "path"
+import { fileDefaults, programRows, testFiles } from "./fixture/program-rows"
 import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from "./fixture/runner-stall"
 
-// The rows that start a process or a server under a fixed limit, and met a stall of a Windows runner's C: disk or share
-// a file with one that did, take their package's measured limit (fixture/runner-stall.ts). Each row here is pinned to
-// it, with the deadlines inside the row that rose with it, so an edit that gives a row its old limit back fails. A
-// status-line row that runs a real command fails here when it sleeps or sets a timer for a number of milliseconds
-// written in the row (docs/known-failures.md, server-load-timeouts).
+// A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts). Each package's default limit,
+// the `--timeout` of its test script, is its measured stall limit, so a row that sets no limit has it. A row that can
+// start a program, and any file's `setDefaultTimeout`, must not set a fixed limit below it. Which rows can start one is
+// read from the source (fixture/program-rows.ts), so a new row, a new file, or a new import that leads to a program is
+// held to the limit without being named here. The rows that met a stall before the scan was written are also pinned one
+// by one below, with the deadlines inside them that rose with their limit. A status-line row that runs a real command
+// fails here when it sleeps or sets a timer for a number of milliseconds written in the row (docs/known-failures.md,
+// server-load-timeouts).
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
@@ -14,7 +18,7 @@ const rows = [
   {
     file: "packages/core/test/command-text-log.test.ts",
     title: "command text in the log",
-    // Every row of the table but the four refused before any program starts.
+    // Every row of the table but the four refused before any program starts, which keep the default.
     end: "row.starts===false?undefined:CORE_STALL_LIMIT)))})",
     inside: [],
   },
@@ -120,6 +124,68 @@ test("the status-line rows wait until 5 s before their limit, and watch a line t
   )
   expect(text).toContain("constdeadline=()=>Date.now()+TUI_STALL_LIMIT-5_000")
   expect(text).toContain("constEXIT_WINDOW=500")
+})
+
+const limits = { core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }
+
+// The default limit of a package's rows, in each script that runs them: the `--timeout` it passes, or bun's 5 s.
+const packageDefaults = async (pkg: keyof typeof limits) => {
+  const scripts: Record<string, string> = (await Bun.file(path.join(repo, "packages", pkg, "package.json")).json()).scripts
+  return Object.fromEntries(
+    ["test", "test:timings"].map((name) => [name, Number(/--timeout[ =](\d+)/.exec(scripts[name])?.[1] ?? 5_000)]),
+  )
+}
+
+test("each package's default limit is its stall limit, in every script that runs its tests", async () => {
+  const defaults = await Promise.all((["core", "cli", "tui"] as const).map((pkg) => packageDefaults(pkg)))
+  expect(defaults).toEqual(
+    (["core", "cli", "tui"] as const).map((pkg) => ({ test: limits[pkg], "test:timings": limits[pkg] })),
+  )
+})
+
+// The scan reads every test file of the three packages and the modules they import: 16.17 s at most in CI (Windows core
+// 2/3 of run 48549570626, 6.47 s on Linux), so the row keeps the package's default.
+test("no row of core, cli or tui that can start a program, and no file default, sets a limit below the stall limit", async () => {
+  const short = await Promise.all(
+    (["core", "cli", "tui"] as const).map(async (pkg) => {
+      const fallback = (await packageDefaults(pkg)).test
+      const rows = programRows(testFiles(pkg))
+        .filter((row) => row.starts && !(Math.min(row.limit ?? fallback, row.orDefault ? fallback : Infinity) >= limits[pkg]))
+        .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
+      const defaults = fileDefaults(testFiles(pkg))
+        .filter((item) => !(item.limit >= limits[pkg]) || !item.topLevel)
+        .map((item) => `${item.file} setDefaultTimeout (${item.limit}${item.topLevel ? "" : ", not at the top level"})`)
+      return [...rows, ...defaults]
+    }),
+  )
+  expect(short.flat()).toEqual([])
+})
+
+test("the scan finds a program however a row starts it, and the limit it has", () => {
+  const sample = path.join(import.meta.dir, "fixture", "program-rows", "sample.ts")
+  expect(
+    programRows([sample]).map((row) => ({ title: row.title, limit: row.limit, orDefault: row.orDefault, starts: row.starts })),
+  ).toEqual([
+    { title: "starts nothing", limit: undefined, orDefault: undefined, starts: false },
+    { title: "starts a program itself", limit: 5_000, orDefault: undefined, starts: true },
+    { title: "starts one through child_process", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    { title: "leaves some of its rows the default", limit: CORE_STALL_LIMIT, orDefault: true, starts: true },
+    { title: "starts one through a function of a test module", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    { title: "starts one through the product", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    { title: "row.name", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    // `removeTree` starts PowerShell only to name what holds a folder once its removal has failed.
+    { title: "only makes and removes a folder", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: false },
+    { title: "has a limit that is not a number written in the file", limit: NaN, orDefault: undefined, starts: true },
+    { title: "starts one through a required child_process", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    { title: "starts one through cross-spawn", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    // A function other than core/test/lib/effect.ts's that passes its limit through is not followed to its callers.
+    { title: "name", limit: NaN, orDefault: undefined, starts: true },
+    { title: "starts one through @lydell/node-pty", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+  ])
+  expect(fileDefaults([sample])).toEqual([
+    { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: true },
+    { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: false },
+  ])
 })
 
 test("the rows of the command text table that keep the default limit are the four refused before a start", async () => {

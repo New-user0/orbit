@@ -15,6 +15,7 @@ import { UI } from "../../src/run/ui"
 import { isolatedEnv } from "../fixture/environment"
 import { startSlot } from "../fixture/start-gate"
 import { tmpdir } from "../fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 type V2Event = EventSubscribeOutput
 type FormInfo = Extract<V2Event, { type: "form.created" }>["data"]["form"]
@@ -2624,7 +2625,7 @@ describe("runNonInteractivePrompt limits and results", () => {
         messages: partialThenLimit("limit.cost").messages,
       })
       expect(JSON.parse(result.stdout)).toMatchObject({ is_error: true, subtype: "error", error: "stream cut" })
-    }, 15_000)
+    }, CLI_STALL_LIMIT)
 
     test("a limit stop right after a step cut off by the output limit is not a success while the event is behind", async () => {
       const output = await capture({

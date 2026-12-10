@@ -12,6 +12,7 @@ import { Snapshot } from "@orbit/core/snapshot"
 import { Hash } from "@orbit/util/hash"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 describe("Snapshot", () => {
   testEffect(Layer.empty).live("keeps lazy repository discovery after the first caller is interrupted", () =>
@@ -124,7 +125,7 @@ describe("Snapshot", () => {
           }).pipe(Effect.provide(layer))
         }),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   testEffect(Layer.empty).live("applies availability transforms", () =>
@@ -149,7 +150,7 @@ describe("Snapshot", () => {
           }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
         }),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   testEffect(Layer.empty).live("treats capture outside Git as unavailable", () =>
@@ -208,7 +209,7 @@ describe("Snapshot", () => {
           }),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 

@@ -8,6 +8,7 @@ import { SessionTransfer } from "@orbit/core/session/transfer"
 import { testEffect } from "../lib/effect"
 import { agentsKnown, inSession } from "../lib/permission-mode-transform"
 import { build, check, type Decision, documents, loaded, originOf, rule } from "../lib/permission-floor"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3-p1 4.3: no door accepts an origin (class 8). A rule's origin says where it came from and carries Orbit's
 // marks (its own folders, a mode's rule, the default question, the scratchpad, saved tool results, the memory folder),
@@ -24,7 +25,7 @@ import { build, check, type Decision, documents, loaded, originOf, rule } from "
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const MARKS = ["own-folder", "mode", "default-ask", "scratchpad", "tool-output", "memory"] as const
 type Mark = (typeof MARKS)[number]

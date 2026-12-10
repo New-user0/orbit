@@ -12,6 +12,7 @@ import { SessionContext } from "@orbit/core/session/context"
 import { testEffect } from "../lib/effect"
 import { build, check, documents, explore, loaded, originOf, rule } from "../lib/permission-floor"
 import { agentsKnown, callTool, inSession } from "../lib/permission-mode-transform"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // The desktop browser under the deny floor. The browser plugin used to deny `browser` on every agent and allow it on an
 // attached session's rules, relying on the session's later allow to undo the agent's deny. Under the floor an agent's
@@ -22,7 +23,7 @@ import { agentsKnown, callTool, inSession } from "../lib/permission-mode-transfo
 
 const it = testEffect(Layer.empty)
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The browser tools are deferred: the model reaches them through a Code Mode program, which sees a refusal as an error.
 const PROGRAM = `try { return { ran: await tools.browser.tabs.list({}) } } catch (error) { return { refused: String(error?.message ?? error) } }`
