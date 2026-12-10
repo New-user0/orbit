@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import WebSocket from "ws"
 import { permissionItem } from "../src/controller"
-import type { FormRequest, FromView, Item } from "../src/protocol"
+import type { FormRequest, FromView, Item, ModeView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // The glue between the review (`src/review.ts`) and VS Code, which cannot run under Bun. As in `extension-trust.test.ts`
@@ -41,7 +41,12 @@ const providers = new Map<string, unknown>()
 // What the next modal question is answered with: the button the person picks, by its title.
 const answer: { title?: string } = {}
 const picks: unknown[][] = []
-const program: { path?: string; bridge?: boolean } = {}
+const program: {
+  path?: string
+  bridge?: boolean
+  // What VS Code reports for `orbit.allowDangerouslySkipPermissions`, by settings level.
+  allow?: { globalValue?: boolean; workspaceValue?: boolean; workspaceFolderValue?: boolean }
+} = {}
 const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
 // The file editors the person switches to, which the chat reads its editor field from.
 const switched: Array<(editor: unknown) => void> = []
@@ -161,9 +166,12 @@ const vscode = stub({
     // setting is off.
     getConfiguration: () =>
       stub({
-        inspect: (key: string) => ({
-          globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
-        }),
+        inspect: (key: string) =>
+          key === "allowDangerouslySkipPermissions"
+            ? program.allow
+            : {
+                globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
+              },
         get: (_: string, fallback: unknown) => fallback,
       }),
     onDidChangeConfiguration: (listener: (typeof configured)[number]) => {
@@ -699,19 +707,7 @@ test("the chat starts the orb the person configured, connects to the endpoint it
       return new Response("Not Found", { status: 404 })
     },
   })
-  const endpoint = { url: `http://127.0.0.1:${service.port}`, auth: { type: "basic", username: "orbit", password: "glue" } }
-  // A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint as `orb service start --json` does.
-  const bin = path.join(folder, "bin")
-  await fs.mkdir(bin, { recursive: true })
-  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
-  const built = await Bun.build({
-    entrypoints: ["/orb.ts"],
-    files: {
-      "/orb.ts": `console.log(process.argv.includes("--version") ? "orb v0.0.0-glue" : ${JSON.stringify(JSON.stringify(endpoint))})`,
-    },
-    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
-  })
-  expect(built.success).toBe(true)
+  await orb("bin", service.port)
   chat().controller = undefined
   try {
     await chat().send("hello")
@@ -726,3 +722,164 @@ test("the chat starts the orb the person configured, connects to the endpoint it
     await service.stop(true)
   }
 }, 60_000)
+
+// A stand-in for a current service before the chat's first session: the folder is trusted and configures no starting
+// mode, so the chat draws its own menu, and no other route is known.
+function current() {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({
+          directory: url.searchParams.get("location[directory]"),
+          trusted: true,
+          persistent: true,
+          withheld: [],
+        })
+      if (url.pathname === "/api/config/effective")
+        return Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "default" } })
+      return new Response("Not Found", { status: 404 })
+    },
+  })
+}
+
+// The chat's controller, started as a first prompt starts it, once it has drawn the menu before the first session.
+async function menu() {
+  await (chat() as unknown as { connect(): Promise<unknown> }).connect()
+  const deadline = Date.now() + 10_000
+  while (typeof (chat() as unknown as { mode: ModeView }).mode !== "object" && Date.now() < deadline)
+    await Bun.sleep(10)
+}
+
+// Class 8: only the person's own settings make bypass available to the chat's sessions. A repository's workspace or
+// folder settings that turn `orbit.allowDangerouslySkipPermissions` on are not read; the person's own value is (control).
+test.each([
+  ["a workspace's", { workspaceValue: true, workspaceFolderValue: true }, false],
+  ["the person's", { globalValue: true }, true],
+] as const)(
+  "only the person's own setting offers bypass (%s)",
+  async (name, setting, offered) => {
+    const service = current()
+    await orb(name === "a workspace's" ? "bin-workspace" : "bin-person", service.port)
+    program.allow = setting
+    chat().controller = undefined
+    try {
+      await menu()
+      expect((chat() as unknown as { mode: ModeView }).mode).toEqual({
+        mode: "default",
+        available: ["default", "accept-edits", "plan", ...(offered ? ["bypass" as const] : []), "dont-ask"],
+        allowBypass: offered,
+      })
+    } finally {
+      program.allow = undefined
+      const controller = (await chat().controller) as { dispose(): void } | undefined
+      controller?.dispose()
+      await service.stop(true)
+    }
+  },
+  60_000,
+)
+
+// Class 8: the menu before the first session follows `orbit.allowDangerouslySkipPermissions` while the chat is open. The
+// person turns it on, picks Skip all prompts from the menu, and turns it off: the menu loses bypass and goes back to Ask
+// first, and turning it on again offers bypass without choosing it. Control: a change of another setting draws nothing.
+// Mutation: drop the extension's listener for the setting, and the first row's menu keeps Skip all prompts.
+test.each([
+  ["the setting", "orbit.allowDangerouslySkipPermissions", true],
+  ["another setting", "orbit.context.includeOpenFile", false],
+] as const)(
+  "a change of %s draws the menu before the first session again",
+  async (name, key, follows) => {
+    const service = current()
+    await orb(name === "the setting" ? "bin-refresh" : "bin-refresh-other", service.port)
+    program.allow = { globalValue: true }
+    chat().controller = undefined
+    const shown = () => (chat() as unknown as { mode: ModeView }).mode
+    const change = async (allow: boolean) => {
+      program.allow = { globalValue: allow }
+      for (const listener of configured) listener({ affectsConfiguration: (changed) => changed === key })
+      // The listener reaches the controller through its promise, whose callbacks run in the order they were added.
+      await chat().controller
+    }
+    try {
+      await menu()
+      await chat().receive({ type: "mode", mode: "bypass" })
+      expect(shown()).toMatchObject({ mode: "bypass", allowBypass: true })
+
+      await change(false)
+      expect(shown()).toEqual(
+        follows
+          ? { mode: "default", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false }
+          : {
+              mode: "bypass",
+              available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+              allowBypass: true,
+              chosen: true,
+            },
+      )
+      await change(true)
+      expect(shown()).toEqual({
+        mode: follows ? "default" : "bypass",
+        available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+        allowBypass: true,
+        ...(!follows && { chosen: true }),
+      })
+    } finally {
+      program.allow = undefined
+      const controller = (await chat().controller) as { dispose(): void } | undefined
+      controller?.dispose()
+      await service.stop(true)
+    }
+  },
+  60_000,
+)
+
+// Class 7: the setting changes while orb is still starting, and the start then fails. The chat's own catch reports the
+// failure; the setting's listener leaves no unhandled rejection behind it. Control: with a started controller the same
+// change refreshes its menu.
+// Mutation: drop the listener's rejection handler, and the failed row records the start's error as unhandled.
+test.each([
+  ["a start that fails", false],
+  ["a started chat", true],
+] as const)("a change of the setting while orb starts (%s) leaves no unhandled rejection", async (_, started) => {
+  const previous = chat().controller
+  const start = Promise.withResolvers<{ refresh(): void }>()
+  const refreshed: string[] = []
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => void unhandled.push(reason)
+  process.on("unhandledRejection", record)
+  // The chat's own `connect` handles its start's failure.
+  start.promise.catch(() => undefined)
+  chat().controller = start.promise
+  try {
+    for (const listener of configured)
+      listener({ affectsConfiguration: (changed) => changed === "orbit.allowDangerouslySkipPermissions" })
+    if (started) start.resolve({ refresh: () => void refreshed.push("refresh") })
+    if (!started) start.reject(new Error("orb not found"))
+    await Bun.sleep(50)
+    expect(unhandled).toEqual([])
+    expect(refreshed).toEqual(started ? ["refresh"] : [])
+  } finally {
+    process.off("unhandledRejection", record)
+    chat().controller = previous
+  }
+})
+
+// A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint of the service on `port` as
+// `orb service start --json` does. The person's `orbit.executable` names it.
+async function orb(name: string, port: number | undefined) {
+  const endpoint = { url: `http://127.0.0.1:${port}`, auth: { type: "basic", username: "orbit", password: "glue" } }
+  const bin = path.join(folder, name)
+  await fs.mkdir(bin, { recursive: true })
+  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
+  const built = await Bun.build({
+    entrypoints: ["/orb.ts"],
+    files: {
+      "/orb.ts": `console.log(process.argv.includes("--version") ? "orb v0.0.0-glue" : ${JSON.stringify(JSON.stringify(endpoint))})`,
+    },
+    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
+  })
+  expect(built.success).toBe(true)
+}

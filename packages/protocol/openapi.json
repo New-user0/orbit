@@ -15977,6 +15977,9 @@
               "always": {
                 "type": "boolean",
                 "description": "Whether an 'always' reply may save a grant. False when organization-managed settings set managed_permissions_only."
+              },
+              "mode": {
+                "$ref": "#/components/schemas/Permission.Mode_1"
               }
             },
             "required": ["bypass", "always"],
@@ -20348,6 +20351,11 @@
         },
         "required": ["mode", "root", "allow_bypass", "available", "unavailable"],
         "additionalProperties": false
+      },
+      "Permission.Mode_1": {
+        "type": "string",
+        "enum": ["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"],
+        "description": "The permission mode a session created here without permission_mode starts in: the configured permission_mode (the person's own config or a trusted project's) while it can be used, else default, decided as session creation decides it. Absent from a server that predates it."
       },
       "Permission.Origin": {
         "type": "object",
