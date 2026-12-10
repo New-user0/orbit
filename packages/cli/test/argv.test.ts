@@ -99,8 +99,8 @@ test("the flag tables match the flags that orb --help and orb -p --help print", 
   // root help lists only ones of those.
   const builtin = ["help", "version", "wizard"]
   const booleans = (flags: typeof root) => flags.filter((flag) => !flag.value && !builtin.includes(flag.long))
-  // yolo and dangerously-skip-permissions are aliases of auto that the help does not print.
-  const hidden = ["yolo", "dangerously-skip-permissions"]
+  // yolo is an alias of --dangerously-skip-permissions that the help does not print.
+  const hidden = ["yolo"]
   expect(booleans(print).map((flag) => flag.long).sort()).toEqual(
     Object.keys(PrintBooleanFlags)
       .filter((name) => !hidden.includes(name))

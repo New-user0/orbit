@@ -46,6 +46,8 @@ const headless: Parameters<typeof headlessInput>[0] = {
   auto: false,
   yolo: false,
   dangerouslySkipPermissions: false,
+  permissionMode: Option.none(),
+  allowDangerouslySkipPermissions: false,
   rewindFiles: Option.none(),
 }
 

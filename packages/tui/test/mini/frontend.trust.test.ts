@@ -145,3 +145,93 @@ test("a trusted folder starts the Mini, with the folder the server decided trust
   expect(written.stderr).toEqual([])
   expect(roots).toEqual(["/projects/app/packages"])
 })
+
+// What a launch settles before the terminal is handed over (the permission mode of `orb mini`'s flags) runs only in a
+// trusted folder, after the trust answer and before the lifecycle draws anything; when it fails, the Mini ends there with
+// its error and nothing drawn. Mutations: settle before the trust check (the untrusted row settles); settle after the
+// lifecycle starts (the order is reversed, and the failing row creates a lifecycle); swallow the failure (the failing row
+// starts).
+test("a launch settles once the folder is trusted and before anything is drawn, and its failure ends the Mini", async () => {
+  const rows = [
+    { name: "untrusted", trusted: false, fails: false, order: [], outcome: { exitCode: 1 } },
+    { name: "refused", trusted: true, fails: true, order: ["settle"], outcome: "refused" },
+    { name: "settled", trusted: true, fails: false, order: ["settle", "lifecycle"], outcome: { exitCode: 0 } },
+  ] as const
+  const outcomes = []
+  for (const row of rows) {
+    const written = { stdout: [] as string[], stderr: [] as string[] }
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    stubCatalogLists(sdk)
+    spyOn(sdk.location.trust, "get").mockResolvedValue({
+      directory: "/projects/app",
+      trusted: row.trusted,
+      persistent: true,
+      source: "saved",
+      withheld: [],
+    } as never)
+    const api = createFooterApiFixture({ events: [] }).api
+    const order: string[] = []
+    const outcome = await runMiniFrontend(
+      {
+        host: host(written),
+        sdk,
+        directory: "/projects/app",
+        settle: async () => {
+          order.push("settle")
+          if (row.fails) throw new Error("refused")
+        },
+        target: async () => ({
+          sessionID: "ses_settled",
+          location: {
+            directory: "/projects/app",
+            project: { id: "pro-1", directory: "/projects/app", canonical: "/projects/app" },
+          },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async () => {
+          order.push("lifecycle")
+          return {
+            footer: api,
+            onResize: () => () => {},
+            refreshTheme: () => {},
+            setTitle: () => {},
+            resetForReplay: () => Promise.resolve(),
+            close: () => Promise.resolve(),
+          }
+        },
+        streamTransport: Promise.resolve({
+          createSessionTransport: async () => {
+            api.close()
+            return {
+              runPromptTurn: async () => {},
+              admitPromptTurn: async () => {},
+              waitForIdle: async () => {},
+              interruptActiveTurn: async () => {},
+              selectSubagent: () => {},
+              replayOnResize: async () => false,
+              close: async () => {},
+            }
+          },
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    ).then(
+      (result) => result,
+      (error: Error) => error.message,
+    )
+    outcomes.push({ name: row.name, order, outcome, stdout: written.stdout })
+    mock.restore()
+  }
+  expect(outcomes).toEqual(
+    rows.map((row) => ({ name: row.name, order: [...row.order], outcome: row.outcome, stdout: [] })),
+  )
+})

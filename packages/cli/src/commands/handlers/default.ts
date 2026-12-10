@@ -14,7 +14,7 @@ import { Service } from "@orbit/client/effect/service"
 import { Orbit } from "@orbit/client/promise"
 import { findSession } from "../../session-target"
 import { errorMessage } from "../../util/error"
-import { bypassDecision, printBypassNotice } from "../../util/managed-bypass"
+import { bypassDecision, printModeNotice } from "../../util/managed-bypass"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 
 export default Runtime.handler(Commands, (input) =>
@@ -33,6 +33,14 @@ export default Runtime.handler(Commands, (input) =>
     })
     if (printOnly.length > 0)
       return yield* Effect.fail(new Error(`${printOnly.join(", ")} can only be used with -p, as in: orb -p <message>`))
+    // The interface applies a launch's mode to its first session in a later change (clients-ux-20); until then these
+    // two flags stop the launch rather than be ignored.
+    if (Option.isSome(input.permissionMode) || input.allowDangerouslySkipPermissions)
+      return yield* Effect.fail(
+        new Error(
+          "--permission-mode and --allow-dangerously-skip-permissions are not applied by the interactive interface yet: use them with -p, orb run, orb loop or orb mini",
+        ),
+      )
     const resume = Option.getOrUndefined(input.resume)
     if (resume !== undefined && (input.continue || Option.isSome(input.session)))
       return yield* Effect.fail(new Error("--resume cannot be combined with --continue or --session"))
@@ -110,7 +118,7 @@ export default Runtime.handler(Commands, (input) =>
       process.cwd(),
       input.auto || input.yolo || input.dangerouslySkipPermissions,
     )
-    printBypassNotice(bypass.notice)
+    printModeNotice(bypass.notice)
     const mcpOnly = yield* mcpConfigRefusal(
       Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
       process.cwd(),

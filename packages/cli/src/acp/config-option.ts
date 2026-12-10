@@ -1,5 +1,5 @@
 import type { SessionConfigOption } from "@agentclientprotocol/sdk"
-import type { ModelRef } from "@orbit/client/promise"
+import type { ModelRef, PermissionMode } from "@orbit/client/promise"
 import { plain } from "@orbit/util/plain"
 import { builtinCommands, type Catalog } from "./catalog"
 
@@ -32,6 +32,23 @@ export type ModelSelection = {
 export type Selection = {
   readonly model?: ModelRef
   readonly modeID?: string
+  /** The permission mode in force and the modes a selection would take now, as the server reads them. */
+  readonly permission?: PermissionSelection
+}
+
+export type PermissionSelection = {
+  readonly mode: PermissionMode
+  readonly available: ReadonlyArray<PermissionMode>
+}
+
+// What the editor shows for each permission mode, in Orbit's own words.
+const permissionModeNames: Record<PermissionMode, string> = {
+  default: "Ask before changes",
+  "accept-edits": "Accept file edits",
+  plan: "Plan (read only)",
+  bypass: "Skip every prompt",
+  "dont-ask": "Refuse what would ask",
+  auto: "Auto",
 }
 
 export function currentModel(catalog: Catalog, selection: Selection) {
@@ -46,6 +63,7 @@ export function configOptions(catalog: Catalog, selection: Selection) {
     currentVariant: model.variant,
     modes: catalog.modes,
     currentModeId: selection.modeID ?? catalog.defaultModeID,
+    permission: selection.permission,
   })
 }
 
@@ -67,6 +85,7 @@ export function buildConfigOptions(input: {
   currentVariant?: string
   modes?: readonly ConfigOptionMode[]
   currentModeId?: string
+  permission?: PermissionSelection
 }): SessionConfigOption[] {
   const variants =
     input.providers
@@ -80,7 +99,25 @@ export function buildConfigOptions(input: {
     ...(input.modes && input.currentModeId
       ? [buildModeSelectOption({ modes: input.modes, currentModeId: input.currentModeId })]
       : []),
+    ...(input.permission ? [buildPermissionModeSelectOption(input.permission)] : []),
   ]
+}
+
+/**
+ * The session's permission mode: the mode in force and the modes the server would take now. Bypass is listed only when
+ * the session already has it available, since an editor never makes it available (it sends no `allow_bypass`).
+ */
+export function buildPermissionModeSelectOption(input: PermissionSelection): SessionConfigOption {
+  return {
+    id: "permission_mode",
+    name: "Permissions",
+    type: "select",
+    currentValue: input.mode,
+    options: [...new Set([input.mode, ...input.available])].map((mode) => ({
+      value: mode,
+      name: permissionModeNames[mode],
+    })),
+  }
 }
 
 export function buildModelSelectOption(input: {

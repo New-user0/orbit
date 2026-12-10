@@ -39,9 +39,16 @@ type Entry = {
   readonly scope: Scope.Closeable
   /** Selection changes from other clients, applied by the session's fold. */
   readonly selected: Queue.Queue<Selection>
+  /** How many reads of the permission mode were started, so that only the latest one's answer is applied. */
+  readonly reads: Ref.Ref<number>
 }
 
-type SelectedEvent = Extract<OrbitEvent, { type: "session.model.selected" | "session.agent.selected" }>
+type SelectedEvent = Extract<
+  OrbitEvent,
+  {
+    type: "session.model.selected" | "session.agent.selected" | "session.permission.mode.selected" | "config.updated"
+  }
+>
 
 export const make = Effect.fnUntraced(function* (input: {
   readonly client: OrbitClient
@@ -54,20 +61,49 @@ export const make = Effect.fnUntraced(function* (input: {
   const registeredMcp = new Map<string, Set<string>>()
   const connected = yield* Deferred.make<void>()
 
+  // The session's permission mode as the server reads it now. A server that cannot say (an older one, a failed read)
+  // gives nothing, and the editor gets no permission option until it can.
+  const readPermission = (sessionID: string) =>
+    Effect.promise(() =>
+      input.client.session.permissionMode.get({ sessionID }).then(
+        (state) => ({ mode: state.mode, available: state.available }),
+        () => undefined,
+      ),
+    )
+  // Reads run at once, so two quick changes can answer out of order. Each read is numbered as its event arrives and only
+  // the answer to the latest one is applied, which was read after every change so far: an earlier answer that lands last
+  // would put the editor back on a mode the session has left.
+  const refreshPermission = Effect.fnUntraced(function* (entry: Entry) {
+    const read = yield* Ref.updateAndGet(entry.reads, (count) => count + 1)
+    yield* Effect.gen(function* () {
+      const permission = yield* readPermission(entry.attached.id)
+      if (!permission || (yield* Ref.get(entry.reads)) !== read) return
+      yield* Queue.offer(entry.selected, { permission })
+    }).pipe(Effect.forkIn(entry.scope))
+  })
+
   // Subscribe before any attach so a switch right after `sessions.set` reaches the session.
   yield* Stream.fromAsyncIterable(input.client.event.subscribe(), (cause) => cause).pipe(
     Stream.tap((event) => (event.type === "server.connected" ? Deferred.succeed(connected, undefined) : Effect.void)),
     Stream.filter(
       (event): event is SelectedEvent =>
-        event.type === "session.model.selected" || event.type === "session.agent.selected",
+        event.type === "session.model.selected" ||
+        event.type === "session.agent.selected" ||
+        event.type === "session.permission.mode.selected" ||
+        event.type === "config.updated",
     ),
     Stream.runForEach((event) => {
+      // The permission mode is read again whenever it may have changed: a selection, plan (which is an agent) and a
+      // config change, which can change what a selection would take.
+      if (event.type === "config.updated")
+        return Effect.forEach(sessions.values(), refreshPermission, { discard: true })
       const entry = sessions.get(event.data.sessionID)
       if (!entry) return Effect.void
+      if (event.type === "session.permission.mode.selected") return refreshPermission(entry)
       return Queue.offer(
         entry.selected,
         event.type === "session.model.selected" ? { model: event.data.model } : { modeID: event.data.agent },
-      )
+      ).pipe(Effect.andThen(event.type === "session.agent.selected" ? refreshPermission(entry) : Effect.void))
     }),
     Effect.ignore,
     Effect.ensuring(Deferred.succeed(connected, undefined)),
@@ -155,12 +191,21 @@ export const make = Effect.fnUntraced(function* (input: {
         },
         scope: Scope.forkUnsafe(scope),
         selected: yield* Queue.unbounded<Selection>(),
+        reads: yield* Ref.make(0),
       }
       // Swap synchronously so concurrent attaches of one ID cannot both keep a scope.
       const replaced = sessions.get(session.id)
       sessions.set(session.id, entry)
       if (replaced) yield* Scope.close(replaced.scope, Exit.void)
-      yield* registerMcp(entry.attached, mcpServers).pipe(Effect.onError(() => remove(session.id, entry)))
+      yield* Effect.gen(function* () {
+        // Read once the entry is in `sessions`, so a selection made while this read is out starts a read of its own. That
+        // later read answers through the fold, and this answer is dropped as `refreshPermission` drops an overtaken one, so
+        // the attach's answer never carries a mode the session has left.
+        const permission = yield* readPermission(session.id)
+        if ((yield* Ref.get(entry.reads)) === 0)
+          yield* Ref.update(entry.attached.selection, (selection) => ({ ...selection, permission }))
+        yield* registerMcp(entry.attached, mcpServers)
+      }).pipe(Effect.onError(() => remove(session.id, entry)))
       const responded = yield* ACPConnection.Responded
       // Updates wait for the response that hands the client this session. `changes` emits the latest catalog
       // first, so a reload since `current` is still pushed. One fold applies catalog and selection changes so

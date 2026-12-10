@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { Effect } from "effect"
 import type { OrbitClient } from "@orbit/client/promise"
-import { bypassDecision, BYPASS_REFUSED_NOTICE, printBypassNotice } from "../src/util/managed-bypass"
+import { bypassDecision, BYPASS_REFUSED_NOTICE, printModeNotice } from "../src/util/managed-bypass"
 
 // A server that turns the mode off, and one that cannot say, drop the mode with a notice. Dropping it is
 // never wider than the request (class 7): the run keeps asking, and a question nobody can answer is declined.
@@ -74,7 +74,7 @@ test.each([
   ["the result envelope", "stream-json", true, "err"],
 ] as const)("prints the notice once for %s", (_, format, envelope, stream) => {
   const written = printed()
-  printBypassNotice("A notice.", format, envelope)
+  printModeNotice("A notice.", format, envelope)
   expect(written[stream]).toHaveLength(1)
   expect(written[stream === "out" ? "err" : "out"]).toEqual([])
   if (stream === "out") expect(JSON.parse(written.out[0]!)).toMatchObject({ type: "warning", message: "A notice." })
@@ -87,7 +87,7 @@ test("the notice on stream-json is one line", async () => {
   const hostile = "offline\u2028second\u2029third\u009b31mred\u202eevil"
   const decision = await decide(server(() => Promise.reject(new Error(hostile))))
   const written = printed()
-  printBypassNotice(decision.notice, "stream-json")
+  printModeNotice(decision.notice, "stream-json")
 
   expect(written.err).toEqual([])
   expect(written.out).toHaveLength(1)
@@ -108,7 +108,7 @@ test("the notice on stream-json is one line", async () => {
 test("the notice line on stream-json writes out every line separator and control it is given", () => {
   const notice = "first\u2028second\u2029third\u009b31mred\u202eevil"
   const written = printed()
-  printBypassNotice(notice, "stream-json")
+  printModeNotice(notice, "stream-json")
 
   expect(written.err).toEqual([])
   expect(written.out).toHaveLength(1)
@@ -118,8 +118,17 @@ test("the notice line on stream-json writes out every line separator and control
   expect(JSON.parse(text)).toMatchObject({ type: "warning", message: notice })
 })
 
+// A notice can carry the server's text (a configured mode's notice), so on stderr it is one line with every character that
+// acts on a terminal written out (class 9). Mutation: write the notice raw.
+test("the notice on stderr is one line with its control characters written out", () => {
+  const written = printed()
+  printModeNotice("down\n\x1b]0;title\x07 now", "default")
+  expect(written.out).toEqual([])
+  expect(written.err).toEqual(["down\\n\\x1b]0;title\\x07 now\n"])
+})
+
 test("prints nothing when there is no notice", () => {
   const written = printed()
-  printBypassNotice(undefined, "json")
+  printModeNotice(undefined, "json")
   expect(written).toEqual({ out: [], err: [] })
 })
