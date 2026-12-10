@@ -101,6 +101,9 @@ test("a removed item is gone from the webview and from a reload", async () => {
   posted.length = 0
   chat().apply({ type: "remove", id: draft.id })
   expect(posted).toEqual([{ type: "remove", id: draft.id }])
+  // A removal of an item the extension no longer has takes nothing else away. Mutation: drop the `index !== -1` guard,
+  // and the second removal takes the last item, the whole reply.
+  chat().apply({ type: "remove", id: draft.id })
 
   posted.length = 0
   await chat().receive({ type: "ready" })

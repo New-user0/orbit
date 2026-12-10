@@ -436,6 +436,24 @@ describe("acp session replay of a replaced attempt", () => {
     )
     expect(messageText(await drain(acp, session.sessionId))).toBe(whole)
   }, 90_000)
+
+  // A prompt carries metadata that its client chose (the prompt route's `metadata`), so only the runner's notice names
+  // an attempt that it replaced. Mutation: take `replaces` from any message, and the prompt hides the reply it names.
+  test("only a notice names a replaced attempt", async () => {
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_named", makeSession("ses_named"))
+    acp.server.messages.set("ses_named", [
+      { id: "msg_prompt", type: "user", text: "hello", time: { created: 1 }, metadata: { replaces: "msg_kept" } },
+      assistantMessage("msg_kept", { content: [{ type: "text", text: "kept" }] }),
+      assistantMessage("msg_draft", { content: [{ type: "text", text: "draft" }] }),
+      { id: "msg_notice", type: "synthetic", text: "", time: { created: 3 }, metadata: { replaces: "msg_draft" } },
+      assistantMessage("msg_whole", { content: [{ type: "text", text: "whole" }] }),
+    ])
+    await acp.initialize()
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_named", mcpServers: [] })
+
+    expect(messageText(acp.updates.map((item) => item.update))).toBe("keptwhole")
+  })
 })
 
 // Every update the process has sent for the session and the test has not read yet, oldest first.
