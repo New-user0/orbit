@@ -610,7 +610,9 @@ test.each([
     "plain text (control)",
     {
       title: "Questions",
-      fields: [{ key: "q0", type: "string", title: "Pick", options: [{ value: "a", label: "A", description: "First" }] }],
+      fields: [
+        { key: "q0", type: "string", title: "Pick", options: [{ value: "a", label: "A", description: "First" }] },
+      ],
     },
     {
       picks: [

@@ -165,7 +165,11 @@ describe("command subagents", () => {
     [
       "a command of the folder's config",
       [],
-      { commands: { setup: { template: "Set up the project", subagent: true, description: "Set \x1b]0;x\x07 up ‮end" } } },
+      {
+        commands: {
+          setup: { template: "Set up the project", subagent: true, description: "Set \x1b]0;x\x07 up ‮end" },
+        },
+      },
       undefined,
       "Set \\x1b]0;x\\x07 up \\u{202e}end",
     ],

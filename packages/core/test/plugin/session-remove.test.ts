@@ -70,7 +70,7 @@ for (const [door, title, stored] of [
   ["create", "Fix the build", "Fix the build"],
   ["update", "Fix the build", "Fix the build"],
 ] as const)
-  it.live(`a plugin's session ${door} stores ${title === stored ? "a plain title (control)" : "its title"} written out`, () =>
+  it.live(`a plugin's session ${door} stores ${title === stored ? "a plain title" : "its title"} written out`, () =>
     Effect.gen(function* () {
       const plugins = yield* Plugin.Service
       const sessions = yield* Session.Service
