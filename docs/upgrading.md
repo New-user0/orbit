@@ -2909,6 +2909,38 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### Session titles, VS Code notices and the VS Code chat write out control characters
+
+A title that the title model or a plugin's `session.title` hook writes is now stored on one line, with control and
+format characters written out as text (`\x1b`, `\u{202e}`), the way `plain` writes them. Before, it was stored as it
+came, so an escape sequence or a right-to-left override reached every client and the session list. Titles stored
+earlier are not changed.
+
+The VS Code chat writes the same characters out where it draws text that it did not write: a session's title (in the
+tab, the side bar and the history list), the model's text and thinking, a tool's output and error, and the notes for a
+refused prompt, a refused trust grant and a failed run. Text keeps its line breaks. A VS Code notification that names
+text from the server or the run store (the trust notices, and the Runs view's decision and failure notices) also puts a
+backslash before every `[`, `]`, `(`, `)` and backtick, so it can no longer show a link or a command link. Ask,
+Explain and Fix write the file's name and a diagnostic's message and source out in the prompt.
+
+**Affects:** VS Code users, and anyone who reads stored session titles through the API, the CLI or the terminal UI.
+
+**What to do:** Nothing. A control character in those places now shows as its code, and a bracket, parenthesis or
+backtick in one of those notices shows with a backslash before it.
+
+### The VS Code chat sends the problems after the reminder, not inside it
+
+With the problems chip on, the hidden message the VS Code chat sends used to put the file's name and the problem rows
+inside the `<system-reminder>` envelope, the block the base prompt calls Orbit's own. Now the envelope holds only the
+extension's sentence and the number of problems, and the file's name and the rows follow it in a block labelled
+`Problems in <file>`. A diagnostic that quotes the repository's code is now plainly data to the model. The rows, their
+order, their 4,000-character limit and their escaping are unchanged. This is a deliberate departure from the
+reference, which puts diagnostics in its reminder.
+
+**Affects:** VS Code users who send problems with a message.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

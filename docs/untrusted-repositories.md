@@ -3540,6 +3540,20 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   sequences are removed, and `outputText` writes out what it leaves, such as a lone ESC, BEL and backspace. A new place
   that draws such text calls `bodyText` or `outputText`, and a new row goes into the test of the component that draws
   it, with a trusted control row.
+- The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
+  text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
+  a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. The history
+  picker lists titles through `plain`. A VS Code notification draws `[label](target)` as a link and runs a `command:`
+  target on a click, so a notification that names text from a server, a file or the run store passes `noticeText`
+  (`packages/vscode/src/notify.ts`), which is `plain` with a backslash before every bracket, parenthesis and backtick:
+  the trust notices of `extension.ts` and the Runs view's decision and failure notices. Ask, Explain and Fix write the
+  file name and a diagnostic's message and source through `plain`. Core stores a generated session title through
+  `plain` (`packages/core/src/session/title.ts`). Pinned by `controller.test.ts` ('titles are written out', 'notes,
+  tool errors and model text are written out', on a real server, live and reopened), `recovery.test.ts`,
+  `trust.test.ts`, `diff-review.test.ts` and `extension-review.test.ts` (the picker, the notices, the commands),
+  `notify.test.ts`, `context.test.ts` and `packages/core/test/session-title.test.ts`. The modal dialogs (the trust
+  question and the restore question) are left as they are: a modal draws no link, and the trust question shows the
+  folder exactly (class 3).
 - The output of the status line command passes `printable` (`@orbit/util/plain`, used by `ansiSpans` in
   `packages/tui/src/util/ansi-spans.ts`). It writes out control characters as control pictures, lone surrogates and
   every format character, and keeps two things that `plain` would write out: the Private Use Area (Co glyphs,
@@ -4698,8 +4712,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   `SessionInstructions` loads when a file is read (baseline and updates), MCP server instructions, the git snapshot
   (branch, user, status and commit subjects), and a checkpoint's summary and recent text (a summary checkpoint without recent text is the resume message of `to-llm-message.ts`, which escapes the summary the same way; the `<analysis>` draft never reaches a stored summary, pinned by the "analysis never stored" rows of `session-compaction.test.ts`). The editor's open file and selection reach the model as the prompt's
   `editor` field, whose note `to-llm-message.ts` writes with the path and the selected text as data. The VS Code chat's
-  problems summary is the one editor context still sent as a hidden message; it escapes it with the rules in
-  `@orbit/util/reminder-text` (its one-line file name and problem messages inside the envelope), and ACP escapes the
+  problems summary is the one editor context still sent as a hidden message. Its envelope holds only the extension's
+  sentence and the problem count; the file name and the rows, which a language server derived from the repository's
+  code, follow it in a `Problems in <file>` block (`block` in `@orbit/util/reminder-text`), each on one line with `<`
+  and `>` escaped (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`, 'the problems rows are
+  outside the envelope'). The reference puts diagnostics in its reminder; Orbit departs from it on purpose, so that
+  nothing a repository's code can steer sits in the block the base prompt calls Orbit's own. ACP escapes the
   assistant-audience text it submits.
   Synthetic messages are
   recognized by `metadata.source` (`shell`, `subagent`) or `metadata.instruction`, except a reminder row, which holds
