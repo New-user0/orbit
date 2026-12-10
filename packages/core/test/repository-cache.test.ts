@@ -12,11 +12,12 @@ import { KV } from "@orbit/core/kv"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { branch, commit, git, read, withRemote } from "./fixture/git"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
 // Cold Git setup and cloning can exceed Bun's five-second default on Windows.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("RepositoryCache", () => {
   it.live("persists the daily throttle across cache recreation and serializes competing refreshes", () =>

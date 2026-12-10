@@ -19,6 +19,7 @@ import {
   raw,
   print,
 } from "./fixture/print-harness"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test("--output-format json prints one result object with the outcome, the steps and the tokens", async () => {
   const run = await sent(["-p", ...base, "--output-format", "json", "say ok"])
@@ -105,7 +106,7 @@ test("--include-partial-messages without stream-json is a usage error", async ()
   expect(run.code).toBe(1)
   expect(run.stderr).toContain("--include-partial-messages requires --output-format stream-json")
   expect(model.requests.length).toBe(before)
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 test("--verbose outside the text format is a usage error", async () => {
   const before = model.requests.length
@@ -119,7 +120,7 @@ test("--verbose outside the text format is a usage error", async () => {
     expect(run.stderr).toContain("--verbose requires --output-format text")
   })
   expect(model.requests.length).toBe(before)
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 test("JSON in the prose of the answer is not the structured answer: the turn is pushed to hand one in, then fails", async () => {
   // A model that only ever writes prose, whatever the turn asks of it.
@@ -321,7 +322,7 @@ test("the flags that the interface also takes are not refused without -p", async
   expect(result.stderr).toContain("--max-steps can only be used with -p")
   expect(result.stderr).not.toContain("--model")
   expect(result.stderr).not.toContain("--agent")
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 // One hostile string per sink of `renderTool`: the inline title, the description, the block title and the block body.
 // Each tool succeeds, so the line that is drawn is the one for a finished call and not the failed line.

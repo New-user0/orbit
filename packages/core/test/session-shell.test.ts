@@ -21,9 +21,10 @@ import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Every test boots a real Location, so shell start waits for cold plugin activation before spawning.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 class ExecutionControl extends Context.Service<
   ExecutionControl,
@@ -99,14 +100,14 @@ const launch = Effect.fn(function* (fixture: Effect.Success<typeof setup>, name:
     .pipe(Effect.scoped, Effect.forkScoped)
   yield* Effect.promise(() => Bun.file(path.join(fixture.tmp.path, `${name}.started`)).exists()).pipe(
     Effect.repeat({ until: (exists) => exists, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeout("5 seconds"),
+    Effect.timeout(CORE_STALL_LIMIT - 10_000),
   )
   const event = yield* log(fixture.session, fixture.created.id, true).pipe(
     Stream.filter((event): event is SessionEvent.Shell.Started => event.type === "session.shell.started"),
     Stream.filter((event) => event.data.shell.command === command),
     Stream.runHead,
     Effect.map(Option.getOrThrow),
-    Effect.timeout("5 seconds"),
+    Effect.timeout(CORE_STALL_LIMIT - 10_000),
   )
   return { caller, shellID: event.data.shell.id, release }
 })
@@ -116,7 +117,7 @@ describe("Session.shell", () => {
     Effect.gen(function* () {
       const fixture = yield* setup
       const model = yield* fixture.execution.resume(fixture.created.id).pipe(Effect.forkScoped)
-      yield* Deferred.await(fixture.control.started).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(fixture.control.started).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       const first = yield* launch(fixture, "first")
       const second = yield* launch(fixture, "second")
 
@@ -129,7 +130,7 @@ describe("Session.shell", () => {
       ])
 
       yield* second.release
-      yield* Fiber.join(second.caller).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(second.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       expect(first.caller.pollUnsafe()).toBeUndefined()
       expect(yield* fixture.session.inbox(fixture.created.id)).toMatchObject([
         {
@@ -141,7 +142,7 @@ describe("Session.shell", () => {
         },
       ])
       yield* first.release
-      yield* Fiber.join(first.caller).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(first.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       expect(
         (yield* fixture.session.inbox(fixture.created.id))
           .filter((item) => item.type === "synthetic")
@@ -150,7 +151,7 @@ describe("Session.shell", () => {
       expect(yield* fixture.execution.active).toContain(fixture.created.id)
       expect(fixture.control.wakes).toEqual([])
       yield* Deferred.succeed(fixture.control.release, undefined)
-      yield* Fiber.join(model).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(model).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
     }),
   )
 
@@ -178,10 +179,10 @@ describe("Session.shell", () => {
       })
       expect((yield* fixture.session.get(fixture.created.id)).location).toEqual(destination)
       yield* command.release
-      yield* Fiber.join(command.caller).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(command.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       yield* bus.publish(Done, {})
 
-      const events = yield* Effect.forEach(readers, (reader) => Fiber.join(reader).pipe(Effect.timeout("5 seconds")))
+      const events = yield* Effect.forEach(readers, (reader) => Fiber.join(reader).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000)))
       expect(events.map((items) => items.map((event) => event.type))).toEqual([
         [Done.type],
         ["session.shell.ended", "session.inbox.enqueued", Done.type],
@@ -207,14 +208,14 @@ describe("Session.shell", () => {
       const command = yield* launch(fixture, "prompt")
 
       const prompt = yield* fixture.session.prompt({ sessionID: fixture.created.id, text: "Continue while this runs" })
-      yield* Deferred.await(fixture.control.started).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(fixture.control.started).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       expect(fixture.control.wakes).toEqual([fixture.created.id])
       expect(command.caller.pollUnsafe()).toBeUndefined()
       yield* Deferred.succeed(fixture.control.release, undefined)
       yield* fixture.execution.awaitIdle(fixture.created.id)
 
       yield* command.release
-      yield* Fiber.join(command.caller).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.join(command.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       expect(fixture.control.wakes).toEqual([fixture.created.id])
       expect(yield* fixture.execution.active).toEqual(new Set())
       expect(yield* fixture.session.inbox(fixture.created.id)).toMatchObject([
@@ -334,7 +335,7 @@ describe("Session.shell", () => {
         yield* outcome.status === "killed"
           ? fixture.shell.remove(command.shellID)
           : fixture.shell.timeout(command.shellID, 1)
-        yield* Fiber.join(command.caller).pipe(Effect.timeout("5 seconds"))
+        yield* Fiber.join(command.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
         expect(yield* fixture.session.messages({ sessionID: fixture.created.id })).toMatchObject([
           {
             type: "shell",
@@ -386,7 +387,7 @@ describe("Session.shell", () => {
       const fixture = yield* setup
       const command = yield* launch(fixture, "detached")
 
-      yield* Fiber.interrupt(command.caller).pipe(Effect.timeout("5 seconds"))
+      yield* Fiber.interrupt(command.caller).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
       const exit = yield* Fiber.await(command.caller)
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
       expect(yield* fixture.shell.get(command.shellID)).toMatchObject({ status: "running" })
@@ -396,7 +397,7 @@ describe("Session.shell", () => {
       yield* log(fixture.session, fixture.created.id, true).pipe(
         Stream.filter((event) => event.type === "session.inbox.enqueued"),
         Stream.runHead,
-        Effect.timeout("5 seconds"),
+        Effect.timeout(CORE_STALL_LIMIT - 10_000),
       )
       expect(yield* fixture.session.messages({ sessionID: fixture.created.id })).toMatchObject([
         {

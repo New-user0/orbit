@@ -32,6 +32,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { trustedProject } from "./fixture/project-trust"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -233,7 +234,7 @@ describe("Session.move", () => {
           expect((yield* session.get(created.id)).location.directory).toBe(destination)
           expect(yield* session.inbox(created.id)).toEqual([])
         }),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -265,7 +266,7 @@ describe("Session.move", () => {
         expect((yield* session.get(created.id)).location.directory).toBe(destination)
         expect(yield* session.inbox(created.id)).toEqual([])
       }),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   for (const broken of [false, true]) {
@@ -346,7 +347,7 @@ describe("Session.move", () => {
           if (broken) expect(inbox).toEqual([pending])
           if (!broken) expect(inbox.slice(1)).toMatchObject([{ type: "move", delivery: "queue" }])
         }),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 

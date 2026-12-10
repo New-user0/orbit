@@ -34,6 +34,7 @@ import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -836,7 +837,7 @@ describe("InstructionNotes.add", () => {
         const trusted = yield* run(true)
         expect(trusted.git.length).toBeGreaterThan(0)
         expect(trusted.lines).toHaveLength(1)
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
     it.live("keeps the note when the exclude step fails", () =>
@@ -957,7 +958,7 @@ describe("InstructionNotes.add", () => {
 
         expect(opened(result.worktrees, found.sub)).toBe(true)
         expect(opened(result.worktrees, found.root)).toBe(false)
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   })
 })

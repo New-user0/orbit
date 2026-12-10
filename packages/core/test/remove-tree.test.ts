@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { currentDirectoryOnPath, plant } from "./fixture/decoy"
 import { removeTree } from "./fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The removal every test cleanup uses (test-cleanup-hygiene.test.ts): Bun's fs.rm ignores retries, and on Windows a
 // program the test ran can hold a file in the folder for a moment after it exits.
@@ -70,7 +71,7 @@ test.skipIf(process.platform !== "win32")(
     expect(await fs.exists(dir)).toBe(false)
     await holder.exited
   },
-  30_000,
+  CORE_STALL_LIMIT,
 )
 
 test.skipIf(process.platform !== "win32")(
@@ -92,7 +93,7 @@ test.skipIf(process.platform !== "win32")(
       await removeTree(dir)
     }
   },
-  60_000,
+  CORE_STALL_LIMIT,
 )
 
 // The cause, kept as a row: Bun's rm takes `maxRetries` and does not retry, so it fails at once while a handle is open.
@@ -115,7 +116,7 @@ test.skipIf(process.platform !== "win32")(
     await holder.exited
     await removeTree(dir)
   },
-  60_000,
+  CORE_STALL_LIMIT,
 )
 
 // Class 10: the holder list starts PowerShell by its full path. A bare name is looked up, and a working folder that

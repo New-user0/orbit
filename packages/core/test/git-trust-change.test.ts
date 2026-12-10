@@ -21,6 +21,7 @@ import { location } from "./fixture/location"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Classes 1, 3 and 14 (M4 verification round 9): the Git provider and `Lsp.ignored` start git only when
 // `ProjectTrust.git` says so. It reads the trust of the project and of each folder of the repository that git uses at
@@ -187,7 +188,7 @@ describe("ProjectTrust.git", () => {
             Effect.suspend(() => project.git()).pipe(
               Effect.filterOrFail(() => logged.length === 2),
               Effect.retry(Schedule.spaced("20 millis")),
-              Effect.timeout("10 seconds"),
+              Effect.timeout(CORE_STALL_LIMIT - 10_000),
             ),
           )
           expect([again.value, again.git.some((line) => / rev-parse /.test(line)), logged.length]).toEqual([
@@ -209,7 +210,7 @@ describe("ProjectTrust.git", () => {
           const fresh = yield* Effect.suspend(() => project.git()).pipe(
             Effect.filterOrFail((allowed) => allowed),
             Effect.retry(Schedule.spaced("20 millis")),
-            Effect.timeout("10 seconds"),
+            Effect.timeout(CORE_STALL_LIMIT - 10_000),
           )
           expect([fresh, logged.length]).toEqual([true, 2])
         }).pipe(

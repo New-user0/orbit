@@ -20,6 +20,7 @@ import { asc, eq } from "drizzle-orm"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -208,6 +209,6 @@ describe("Session.view", () => {
         expect(expected.time.updated).toEqual(created.time.updated)
         expect(expectedIdle).toBeGreaterThan(expectedViewed)
       }).pipe(Effect.provide(Layer.fresh(targetLayer)))
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 })

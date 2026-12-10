@@ -7,6 +7,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const win = process.platform === "win32"
 
@@ -218,7 +219,7 @@ describe("Npm.add", () => {
 
     expect(await fs.stat(path.join(entries.added.directory, "package.json"))).toBeTruthy()
     expect(entries.cached).toEqual(entries.added)
-  }, 10_000)
+  }, CORE_STALL_LIMIT)
 
   test.each(["unnamed", "named"])("installs and locates %s Git packages with dependencies", async (kind) => {
     await using tmp = await tmpdir()
@@ -246,7 +247,7 @@ describe("Npm.add", () => {
     ).toBeTruthy()
     expect(entries.added.directory).toContain(path.join("npm", await Npm.cacheKey(spec)))
     expect(entries.added.directory).toContain("node_modules")
-  }, 10_000)
+  }, CORE_STALL_LIMIT)
 
   test.each(["commit", "branch"])("installs a Git package from an npm ::path: subdirectory at a %s", async (ref) => {
     await using tmp = await tmpdir()
@@ -265,7 +266,7 @@ describe("Npm.add", () => {
       await fs.stat(path.join(path.dirname(result.added.directory), "fixture-subdirectory-dependency", "package.json")),
     ).toBeTruthy()
     expect(result.outdated).toBeFalse()
-  }, 10_000)
+  }, CORE_STALL_LIMIT)
 
   // Several real Git installs and updates exceed Bun's default timeout on Windows.
   test("checks and updates mutable Git packages without changing pinned installs", async () => {
@@ -308,7 +309,7 @@ describe("Npm.add", () => {
     expect(result.updated).toContain('root: "second"')
     expect(result.pinned).toContain("root: true")
     expect(result.current).toBeFalse()
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   // Symlink creation needs elevated privileges on Windows.
   test.skipIf(win)("records Git revisions when the cache directory is reached through a symlink", async () => {
@@ -333,7 +334,7 @@ describe("Npm.add", () => {
     expect(result.added.version).toBe(fixture.commit)
     expect(result.current).toBeFalse()
     expect(result.outdated).toBeTrue()
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe("Npm.resolve", () => {

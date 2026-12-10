@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/scripted-model"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // What a session started in the home folder, or below a home folder that is a repository, reads of config that is linked
 // in (class 4, `ProjectTrust.supplies`). The person's own config is theirs wherever they start; a downloaded folder's
@@ -66,7 +67,7 @@ async function run(home: string, directory: string, args: string[]) {
 // limit can say which command hung (a CI run held a row of this file for its whole limit with nothing in the log).
 async function git(...args: string[]) {
   const child = Bun.spawn(["git", ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
-  const timer = setTimeout(() => child.kill("SIGKILL"), 60_000)
+  const timer = setTimeout(() => child.kill("SIGKILL"), CLI_STALL_LIMIT - 10_000)
   const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
   clearTimeout(timer)
   if (child.signalCode === "SIGKILL") throw new Error(`git ${args.join(" ")} did not end within a minute:\n${stderr}`)

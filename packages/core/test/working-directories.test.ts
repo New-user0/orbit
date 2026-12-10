@@ -50,6 +50,7 @@ import {
   spawn,
   type Reason,
 } from "./lib/session-working-directories"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // permissions-6-p1: the working directories of a session from the config (`additional_directories`), what the
 // `WorkingDirectories` service makes of each entry, and how the folder question decides a place in one. Every row that
@@ -800,7 +801,7 @@ describe("WorkingDirectories entries and contains", () => {
 describe("WorkingDirectories.set", () => {
   // Each row starts a server over a new git repository and runs scripted steps, as the rows of
   // session-working-directories.test.ts do, and takes their limit.
-  const limit = 60_000
+  const limit = CORE_STALL_LIMIT
 
   // T9 "wildcard rows" (D4 to D6, D13, ownership B3; class 4). A share or device spelling is refused before any disk
   // access, a name holding `*` or `?` (outside Windows also `\`) is refused as written, as it resolves and where it
@@ -948,7 +949,7 @@ describe("WorkingDirectories.set", () => {
         done("second-done"),
       )
       const running = yield* f.run("Ask another subagent").pipe(Effect.forkChild)
-      expect(yield* Deferred.await(held.entered).pipe(Effect.timeout("30 seconds"))).not.toBe(f.sessionID)
+      expect(yield* Deferred.await(held.entered).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))).not.toBe(f.sessionID)
       yield* f.set(f.sessionID, [f.outside, f.working])
       yield* Deferred.succeed(held.release, undefined)
       expect(yield* Fiber.join(running)).toEqual([])

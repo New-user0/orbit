@@ -4,6 +4,7 @@ import { ShellParse } from "../../src/shell/parse"
 import { PowerShellParse } from "../../src/shell/powershell-parse"
 import rows from "./powershell.json"
 import rows7 from "./powershell-7.json"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // The parsers load once per test file. Bash cases use real tree-sitter trees; PowerShell cases use PowerShell's own
 // recorded answers (see record-powershell.ts), so no host is needed and the same rows run on every platform.
@@ -51,9 +52,10 @@ export function powershell(text: string, ctx: ShellAnalysis.Context) {
 
 /**
  * The time limit of a test that starts a real shell (powershell, pwsh, cmd or bash). Windows PowerShell 5.1 alone has
- * taken more than five seconds to start on a cold GitHub runner, which is longer than the default limit.
+ * taken more than five seconds to start on a cold GitHub runner, which is longer than the default limit, and a stall of
+ * the runner's C: disk holds a start for up to 23 s, so it is the stall limit of fixture/runner-stall.ts.
  */
-export const SHELL_START = 60_000
+export const SHELL_START = CORE_STALL_LIMIT
 
 export function pwsh(over: Partial<ShellAnalysis.Context> = {}): ShellAnalysis.Context {
   return windows({ shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", ...over })

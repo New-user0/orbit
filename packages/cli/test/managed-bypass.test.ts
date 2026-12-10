@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/scripted-model"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const model = scriptedModel(["ok"])
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-managed-bypass-"))
@@ -59,22 +60,32 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-async function orb(args: string[], managed: string, extra: Record<string, string | undefined> = {}) {
+// `watch`, when given, sees what the command has printed after each piece of it and can stop the command: the terminal UI
+// never ends by itself.
+async function orb(
+  args: string[],
+  managed: string,
+  watch?: (printed: { stdout: string; stderr: string }, stop: () => void) => void,
+) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed, ...extra }),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   })
-  const timer = setTimeout(() => child.kill(), 60_000)
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ])
+  const timer = setTimeout(() => child.kill(), CLI_STALL_LIMIT - 10_000)
+  const printed = { stdout: "", stderr: "" }
+  const read = async (stream: ReadableStream<Uint8Array>, into: "stdout" | "stderr") => {
+    const decoder = new TextDecoder()
+    for await (const chunk of stream) {
+      printed[into] += decoder.decode(chunk, { stream: true })
+      watch?.(printed, () => child.kill())
+    }
+  }
+  const [code] = await Promise.all([child.exited, read(child.stdout, "stdout"), read(child.stderr, "stderr")])
   clearTimeout(timer)
-  return { code, output: stdout + stderr, stdout, stderr }
+  return { code, output: printed.stdout + printed.stderr, stdout: printed.stdout, stderr: printed.stderr }
 }
 
 const notice = "does not allow skipping permission prompts"
@@ -149,8 +160,18 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.stderr)).toBe(0)
   }, 90_000)
 
+  // The notice is printed before the interface starts, and the interface never ends by itself, so the row stops it 5 s
+  // after it has switched to its own screen and drawn the home screen: a second notice printed in that time, as the
+  // interface settles, is read too.
   test("the root command goes on to the terminal UI instead of being refused", async () => {
-    const result = await orb(["--standalone", "--auto"], closed)
+    const drawn = (stdout: string) => stdout.includes("\u001b[?1049h") && stdout.includes("Ask anything")
+    const seen = { drawn: false }
+    const result = await orb(["--standalone", "--auto"], closed, (printed, stop) => {
+      if (seen.drawn || !drawn(printed.stdout)) return
+      seen.drawn = true
+      setTimeout(stop, 5_000)
+    })
+    expect(drawn(result.stdout)).toBe(true)
     expect(occurrences(result.output)).toBe(1)
   }, 90_000)
 

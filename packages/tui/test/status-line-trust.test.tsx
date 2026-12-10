@@ -5,6 +5,7 @@ import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The status line command runs in the folder the terminal UI was started in, whose contents a clone chooses (a
 // bunfig.toml preload, a git config). Nothing runs, and no line is drawn, until that folder is trusted.
@@ -91,7 +92,7 @@ test.each(spellings)("no status line runs in an untrusted start folder: $name", 
   } finally {
     process.chdir(before)
   }
-}, 40_000)
+}, TUI_STALL_LIMIT)
 
 // A change of the prompt's vim mode asks the status line for a run, and the ask only helps if the gate says yes: in an
 // untrusted start folder it starts nothing, and the same change in a trusted one does (the control).
@@ -147,7 +148,7 @@ console.log("MODE-" + input.vim_mode)
   } finally {
     process.chdir(before)
   }
-}, 40_000)
+}, TUI_STALL_LIMIT)
 
 // The command is also handed the folder of the session in view as `cwd` and `project_dir`, and a status line that shows
 // repository state runs its VCS program there, which reads `core.fsmonitor` from the folder's own config (a bunfig.toml
@@ -238,7 +239,7 @@ test.each(handed)("no status line runs for a session in an untrusted folder: $na
   expect(await lineWhere(setup, (frame) => frame.includes("LINE-DRAWN"))).toContain("LINE-DRAWN")
   expect(await Bun.file(path.join(scripts.path, "cwd.txt")).text()).toBe(cloneDir)
   expect(await Bun.file(marker).exists()).toBe(true)
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 // Trust taken back while the command runs: the change asks for a run that has no command to start, and that run stops
 // the one still going with what it started, so the late marker is never written. The control leaves trust in place and
@@ -309,4 +310,4 @@ test.each([
   // Well past the 4 s the command sleeps, and the 300 ms that gather a change into a run.
   else await Bun.sleep(6_000)
   expect(await Bun.file(late).exists()).toBe(row.late)
-}, 60_000)
+}, TUI_STALL_LIMIT)

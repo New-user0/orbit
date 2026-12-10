@@ -8,6 +8,7 @@ import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { MOVED_EVENT, calls, done, family, type Family } from "./lib/session-working-directories"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // permissions-6-p2 T12 (§2a B, §4.0 M0 to M4, row 43; FU-M2-105; classes 3, 4 and 12). The model's `session_move` asks
 // the folder question for a destination outside the working set, about the folder it then moves to, and a decline leaves
@@ -19,7 +20,7 @@ import { MOVED_EVENT, calls, done, family, type Family } from "./lib/session-wor
 const it = testEffect(Layer.empty)
 
 // Each row starts a server over a new git repository and runs one or two scripted steps.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** A model answer that moves the session to `directory` through Code Mode. */
 const move = (id: string, directory: string) =>

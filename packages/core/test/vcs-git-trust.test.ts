@@ -18,6 +18,7 @@ import { location } from "./fixture/location"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (register FU-M1-022): the Git provider runs `git status`, `git diff` and `git reflog show` in the folder, and the
 // terminal UI asks for the branch of the folder it opens before anyone is asked about it. Git applies the folder's own
@@ -129,7 +130,7 @@ describe("the Git provider in a folder that is not trusted, whatever its config 
           yield* Effect.suspend(() => vcs.info()).pipe(
             Effect.filterOrFail((info) => info.branch.current === "main"),
             Effect.retry(Schedule.spaced("20 millis")),
-            Effect.timeout("10 seconds"),
+            Effect.timeout(CORE_STALL_LIMIT - 10_000),
           )
           expect((yield* vcs.status()).map((row) => row.file)).toEqual(["a.txt"])
         }).pipe(Effect.provide(graph(found.root, false)))

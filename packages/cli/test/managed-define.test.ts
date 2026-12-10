@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import { ManagedPath } from "@orbit/util/managed-path"
 import { managedDefine } from "../script/managed-define"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // FU-M3-054: a released build must not let an environment move the organization's policy folder. The build replaces
 // the one read of the override with `undefined`; this bundles a small entry the way the build does and runs it.
@@ -39,7 +40,7 @@ test("a build with the managed define resolves the per-OS folder whatever ORBIT_
   const built = await run(managedDefine)
   expect(built.out).toBe(ManagedPath.directory(process.platform, {}))
   expect(built.out).not.toBe(built.elsewhere)
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("the build applies the define", async () => {
   expect(await Bun.file(path.resolve(import.meta.dirname, "../script/build.ts")).text()).toContain("...managedDefine")
@@ -48,4 +49,4 @@ test("the build applies the define", async () => {
 test("control: the same entry without the define honours the variable", async () => {
   const built = await run({})
   expect(built.out).toBe(built.elsewhere)
-}, 30_000)
+}, CLI_STALL_LIMIT)

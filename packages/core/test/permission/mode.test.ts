@@ -33,6 +33,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5b: the durable permission mode of a root session. Each test runs the real Session, the real Location
 // services over a real repository with its own `orbit.json`, and the real managed settings files, so the mode is decided
@@ -43,7 +44,7 @@ const it = testEffect(Layer.empty)
 // Each row starts one or two servers over a new git repository, and the same-tick row creates twenty sessions. The
 // slowest row, that one, took 1.4 s in 100 runs in Linux Docker (4 CPUs, two workers, CI's coverage command) and 11.9 s
 // in 100 runs on a Windows machine whose CPUs other work kept busy, against bun's 5 s default.
-setDefaultTimeout(25_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const plan = Agent.ID.make("plan")
 const build = Agent.ID.make("build")
