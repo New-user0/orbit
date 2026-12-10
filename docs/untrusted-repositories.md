@@ -3615,25 +3615,37 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   tool's questions, the plan the model asks to approve, an MCP server's elicitation) is built by `formRequest` in the
   controller, because VS Code draws a picker's title, placeholder and items as they are given: its title, each field's
   title or key, each option's label and description and a short description pass `plain`, a description long enough
-  to open beside the chat passes `body`, and keys and option values stay, as the answer names them. A VS Code
-  notification draws `[label](target)` as a link and runs a `command:` target on a click, so a notification that names text from a server, a file or the run store passes `noticeText`
-  (`packages/vscode/src/notify.ts`), which is `plain` with a backslash before every bracket, parenthesis and backtick:
-  the trust notices of `extension.ts` and the Runs view's decision and failure notices. Ask, Explain and Fix write the
-  file name and a diagnostic's message and source through `plain`. Core stores every session title the model writes
-  through `plain`: a generated one (`packages/core/src/session/title.ts`), the one it gives `session_rename`
-  (`tool/plugin/orbit.ts`), and an Agent call's or a workflow agent's child (`tool/plugin/subagent.ts`,
-  `tool/plugin/workflow.ts`). So does every title a file or a plugin chooses: a subagent command's child, which its
-  command's description names (`config/plugin/command.ts`), an imported session's title (`session/transfer.ts`), and
-  a plugin's session create and rename (`plugin/host.ts`). Pinned by `controller.test.ts` ('titles are written out',
-  'notes, tool errors and model text are written out' and 'the tool row draws the model's call written out', on a
-  real server, live and reopened), `present.test.ts` (a row per tool kind), `webview-tool.test.ts` (the drawn row,
-  patch and workflow head), `recovery.test.ts` (with the forms of each producer), `trust.test.ts`,
-  `diff-review.test.ts` and `extension-review.test.ts` (the picker, the notices, the commands, and a form asked
-  through VS Code's own pickers), `notify.test.ts`, `context.test.ts`, and in core `session-title.test.ts`,
-  `tool-orbit.test.ts`, `tool-subagent.test.ts`, `config/command-subagent.test.ts`, `session-transfer.test.ts` and
-  `plugin/session-remove.test.ts`. The modal dialogs (the trust
-  question and the restore question) are left as they are: a modal draws no link, and the trust question shows the
-  folder exactly (class 3).
+  to open beside the chat passes `body`, and keys and option values stay, as the answer names them. Whatever the
+  code before it did, every string the extension hands VS Code or the chat webview then goes through one escape,
+  `shown` (`packages/vscode/src/notify.ts`), where it is handed over: `plain` for a line and `body` for text that keeps
+  its lines. That covers notifications and modal dialogs (message, detail and buttons), quick picks (items, title,
+  placeholder), input boxes, the status bar's text and tooltips, tree items, editor tab titles (`vscode.diff`,
+  `vscode.changes`), the chat tab's title and the side bar's description, the forms' pickers, input boxes and the
+  document beside the chat, the output channel, terminal names, and every post to the webview, whose strings
+  `shownMessage` writes out one by one. A VS Code notification draws `[label](target)` as a link and runs a `command:`
+  target on a click, so a notification passes `noticeText`, which is `shown` with a backslash before every bracket,
+  parenthesis and backtick; a modal dialog draws no link, so its text passes `shown` alone and the trust question
+  shows the folder exactly (class 3). `packages/vscode/test/shown-sinks.test.ts` parses the extension with
+  TypeScript's own parser, finds every such call and assignment, and fails when the text it is given does not come
+  from `shown`, `noticeText` or `shownMessage`, or when a method that shows text is taken off its call; a row per sink
+  in `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out')
+  hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command link. Ask, Explain and Fix write the file name and a
+  diagnostic's message and source through `plain`. Core stores every session title through one escape,
+  `StoredTitle.of` (`packages/core/src/session/stored-title.ts`, `plain`), where it is written: `Session.create` and
+  `Session.rename` at their publish of `session.created` and `session.renamed`, so every caller is covered (the HTTP
+  create and update routes, `orb run --title`, the SDK and ACP, `session_rename`, an Agent call's or a workflow
+  agent's child, a subagent command's child, a plugin's session create and rename), the title generator
+  (`session/title.ts`), an import (`session/transfer.ts`) and both paths of the V1 migration
+  (`database/v1-migration.bun.ts`). `packages/core/test/session-title-writes.test.ts` parses core the same way and
+  fails on any publish of those two events, any SQL write of the title column and any projection write of the session
+  table whose title does not go through `StoredTitle.of`, and names the test that pins each write site with those
+  characters (`server/test/session-create.test.ts` for the routes, `v1-migration.test.ts` for the migration). Pinned
+  also by `controller.test.ts` ('titles are written out', 'notes, tool errors and model text are written out' and 'the
+  tool row draws the model's call written out', on a real server, live and reopened), `present.test.ts` (a row per
+  tool kind), `webview-tool.test.ts` (the drawn row, patch and workflow head), `recovery.test.ts` (with the forms of
+  each producer), `trust.test.ts`, `diff-review.test.ts`, `notify.test.ts`, `context.test.ts`, and in core
+  `session-title.test.ts`, `tool-orbit.test.ts`, `tool-subagent.test.ts`, `config/command-subagent.test.ts`,
+  `session-transfer.test.ts` and `plugin/session-remove.test.ts`.
 - The output of the status line command passes `printable` (`@orbit/util/plain`, used by `ansiSpans` in
   `packages/tui/src/util/ansi-spans.ts`). It writes out control characters as control pictures, lone surrogates and
   every format character, and keeps two things that `plain` would write out: the Private Use Area (Co glyphs,
