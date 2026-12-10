@@ -34,7 +34,8 @@ export interface Folders {
  * The longest pattern a native path rule runs, in characters, and the most wildcards it may hold: each `*` or run of
  * them (`**`), each `?` and each class (`[…]`). A pattern over either is over the budget (`over`) and never run. Under
  * them a pattern's automaton has a bounded number of runs and loops, so the work of a check is at most a constant per
- * character of the subject for each rule (class 7). A literal (`exact`) has neither cap: it is compared, not run.
+ * character of the resolved subject for each rule (class 7, `list`). A literal (`exact`) has neither cap: it is
+ * compared, not run.
  */
 export const LENGTH = 256
 export const WILDCARDS = 8
@@ -244,10 +245,11 @@ const asks = new WeakMap<Permission.Rule, Permission.Rule>()
 const QUESTION = "\u0000"
 
 /**
- * Whether the native rule `rule` matches the absolute path `subject`, once the `!` rules among `later` (the rules after
- * it in its list) take back what they take. A `!` rule itself matches nothing. A relative subject is taken from the
- * session folder. A rule anchored to a folder needs `folders`; without them only a `//` rule over an absolute subject can
- * match.
+ * Whether the native rule `rule` matches the path `subject`, once the `!` rules among `later` (the rules after it in its
+ * list) take back what they take. A `!` rule itself matches nothing. A relative subject is taken from the session folder,
+ * so it needs `folders`. A rule anchored at a folder of the Location (the session, config or home folder, or the session
+ * folder a `/x` rule of no document stands for) needs them too; a rule anchored at the root, at a drive or at its
+ * document's folder, and a literal, match an absolute subject without them.
  */
 export function matches(
   rule: Permission.Rule,
@@ -264,10 +266,14 @@ export function matches(
  * only once one of its rules has matched, each is tested at most once per subject however many rules before it match,
  * and a rule that matches finds the first of them after it by halving, so they add to the cost of a check instead of
  * multiplying it (class 7). Each step it takes is counted in `Gitignore.work` (`Gitignore.spend`): one a rule asked
- * about, one a rule read for the `!` rules, each character of a key it builds, each level of a subject it reads, each
- * halving, and three a character of the key when it places a subject below an anchor. A rule's anchor is compiled with
- * it (`compile`) and a Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor
- * and the subject, and no step of a check grows with a rule's document, a literal's length or a folder's.
+ * about, one a rule read for the `!` rules, each character of a key it builds and of a key it keeps, each level of a
+ * subject it reads, each halving, each character of what a subject resolves to, once per check however many anchors it
+ * is placed below, and, when it places the resolved subject below an anchor whose folder is no longer than it, two a
+ * character of the folder and of the resolved subject (`relative`). A rule's anchor is compiled with it (`compile`) and a
+ * Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor and the subject, and
+ * no step of a check grows with a rule's document or a literal's length. A check's work is therefore at most a constant
+ * a character of the resolved subject for each rule; a relative subject resolves to the session folder and the subject
+ * together, so its work grows with the session folder's length as well.
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
@@ -275,15 +281,30 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const location = folders === undefined ? undefined : locationOf(folders)
   // Where a rule is anchored in this Location; nothing for a Location folder when there is no Location.
   const placeOf = (own: Compiled) => own.place ?? (location === undefined ? undefined : location[own.base!])
+  // A subject resolved once per check, however many anchors it is placed below: a step a character of what it resolves
+  // to, which for a relative subject holds the session folder it is taken from.
+  const resolved = new Map<string, string | undefined>()
+  const resolve = (subject: string) => {
+    if (resolved.has(subject)) return resolved.get(subject)
+    const place = path.isAbsolute(subject)
+      ? path.resolve(subject)
+      : folders === undefined
+        ? undefined
+        : path.resolve(folders.directory, subject)
+    Gitignore.spend(place?.length ?? subject.length)
+    resolved.set(subject, place)
+    return place
+  }
   // What a subject is below each anchor, worked out once per check rather than once per rule.
   const places = new Map<string, string | undefined>()
   const below = (anchor: Place, subject: string) => {
     const key = `${anchor.key}\0${subject}`
     Gitignore.spend(key.length)
     if (places.has(key)) return places.get(key)
-    // Resolving the subject, writing it from the anchor's folder and reading the result.
-    Gitignore.spend(3 * key.length)
-    const inside = relative(anchor, subject, folders)?.replaceAll("?", QUESTION)
+    // Keeping the answer under its key.
+    Gitignore.spend(key.length)
+    const at = resolve(subject)
+    const inside = at === undefined ? undefined : relative(anchor, at)?.replaceAll("?", QUESTION)
     const place = inside !== undefined && ignore.isPathValid(inside) ? inside : undefined
     places.set(key, place)
     return place
@@ -403,20 +424,16 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, placeOf: (own: Compiled
   return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>
 }
 
-// The subject from the anchor's folder, with `/` between its parts, or nothing when it is not below that folder.
-function relative(anchor: Place, subject: string, folders: Folders | undefined) {
-  const place = path.isAbsolute(subject)
-    ? path.resolve(subject)
-    : folders === undefined
-      ? undefined
-      : path.resolve(folders.directory, subject)
-  if (place === undefined) return undefined
-  if (anchor.root === undefined) return posix(place).slice(1)
+// The resolved subject `place` from the anchor's folder, with `/` between its parts, or nothing when it is not below that
+// folder. Writing it walks the folder and the place, and the caller reads the result: twice a step a character of each.
+function relative(anchor: Place, place: string) {
   // The platform's own `relative` ignores the case of ASCII letters alone on Windows, so case never changes a length,
-  // and a subject shorter than the folder is not below it. Asked first, so placing a subject walks the folder only when
-  // the subject is at least as long, and costs what the subject's length does however long the folder is (class 7).
-  if (anchor.root.length > place.length) return undefined
-  Gitignore.spend(anchor.root.length)
+  // and a place shorter than the folder is not below it. Asked first, so a folder longer than the place costs no step
+  // (class 7). Otherwise the folder is no longer than the place, so placing it costs at most four steps a character of
+  // the place: for a relative subject, of the session folder and the subject together.
+  if (anchor.root !== undefined && anchor.root.length > place.length) return undefined
+  Gitignore.spend(2 * ((anchor.root?.length ?? 0) + place.length))
+  if (anchor.root === undefined) return posix(place).slice(1)
   // What is not below the root (empty, `..` first, or another drive) the caller's `isPathValid` refuses.
   const inside = path.relative(anchor.root, place)
   return process.platform === "win32" ? inside.replaceAll("\\", "/") : inside

@@ -115,8 +115,9 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
 })
 
 // The bound on a check (class 7; coordinator decisions of 10 Dec, after review rounds 8 and 9): its counted work
-// (`Gitignore.work`, every step a check takes) is at most `K` per character of the subject for each rule of the list,
-// plus what linting the list compiled once. A pattern over the caps of 256 characters and 8 wildcards is never run, so
+// (`Gitignore.work`, every step a check takes) is at most `K` per character of the resolved subject (for a relative
+// subject, the session folder and the subject together) for each rule of the list, plus what linting the list compiled
+// once. A pattern over the caps of 256 characters and 8 wildcards is never run, so
 // under them the automaton has a bounded number of runs and loops and its work per character is a constant. `K` is that
 // constant, set at about two and a half times the most a search found: a hill climb over patterns at the caps and
 // subjects of `a`, `b`, `c`, `.` and `/` (16 seeds, up to 5,000 steps each) found at most 101 a character, for runs of
@@ -920,7 +921,7 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
         rule(literal, "allow"),
         rule(`!${windows ? `//${literal[2]}/` : "//"}${"a".repeat(300)}`, "allow"),
       ]),
-    }).toEqual({ deny: { found: null, work: windows ? 169 : 137 }, allow: { found: null, work: windows ? 142 : 110 } })
+    }).toEqual({ deny: { found: null, work: windows ? 162 : 131 }, allow: { found: null, work: windows ? 135 : 104 } })
   })
 
   // Coordinator decision of 9 Dec (after review round 2): a list's `!` rules must not multiply the cost of a check. In
@@ -970,13 +971,15 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
 // Review round 11 (class 7): what a rule supplies besides its pattern (the document it came from, at any depth; a
 // literal of any length; how its action is spelled) and the folders of the Location are worked out once, for the rule
 // when it is compiled and for the Location the first time a check meets it, and never again for a check. So the work of
-// a check through `PermissionMatch.last` is at most `K` a character of the subject for each rule of the list, whatever the
-// depth of the documents or the length of the folders: each anchor kind and each scope of document, against a subject of
-// a few characters outside the anchor's folder and one inside it. Each list is linted first, as the loader does, and the
-// Location met once before it is counted. Mutations: work out the document's folder again in each check (the round-10
-// walk in `list`), or name an anchor in a check's keys by its folder (`origin\0${root}`); the deep rows then pass `K`.
-// Count a literal's whole length (`key.length` in `Gitignore.literal`); the long literal row passes it.
-describe("PathRules.list: the work of a check grows with the subject alone (class 7)", () => {
+// a check through `PermissionMatch.last` is at most `K` a character of the resolved subject for each rule of the list,
+// whatever the depth of the documents: each anchor kind and each scope of document, against a subject of a few
+// characters outside the anchor's folder and one inside it. An absolute subject resolves to itself; a relative one is
+// taken from the session folder, so what it resolves to holds that folder, and the rows of a relative subject in a
+// session folder 1,000 deep are bounded by that length (review round 12). Each list is linted first, as the loader does,
+// and the Location met once before it is counted. Mutations: work out the document's folder again in each check (the
+// round-10 walk in `list`), or name an anchor in a check's keys by its folder (`origin\0${root}`); the deep rows then
+// pass `K`. Count a literal's whole length (`key.length` in `Gitignore.literal`); the long literal row passes it.
+describe("PathRules.list: the work of a check grows with the resolved subject alone (class 7)", () => {
   const windows = process.platform === "win32"
   const root = path.parse(process.cwd()).root
   const deep = (depth: number, from = root) => path.join(from, ...Array.from({ length: depth }, () => "a"))
@@ -1095,6 +1098,20 @@ describe("PathRules.list: the work of a check grows with the subject alone (clas
       found: null,
     },
     {
+      name: "a session rule, a relative subject outside it in a session folder 1,000 deep",
+      rules: [rule("x", "deny", session)],
+      subject: "y",
+      folders: far,
+      found: null,
+    },
+    {
+      name: "a session rule, a relative subject it matches in a session folder 1,000 deep",
+      rules: [rule("x", "deny", session)],
+      subject: "x",
+      folders: far,
+      found: "x",
+    },
+    {
       name: "the filesystem root",
       rules: [rule("//y", "deny", session)],
       subject: short,
@@ -1141,9 +1158,31 @@ describe("PathRules.list: the work of a check grows with the subject alone (clas
       const before = Gitignore.work()
       const found = PermissionMatch.last("Read", [row.subject], row.rules, row.folders)
       const work = Gitignore.work() - before
-      const bound = K * row.subject.length * row.rules.length
+      const bound = K * path.resolve(row.folders.directory, row.subject).length * row.rules.length
       expect({ found: found?.resource ?? null, within: work <= bound }).toEqual({ found: row.found, within: true })
     })
+
+  // Coordinator decision of 10 Dec (after review round 12): a relative subject is resolved against the session folder
+  // once per check, however many anchors its rules stand at, so each further anchor costs a check the same whatever the
+  // session folder's length. The anchors are the folders of 50 project documents, each deeper than the subject resolves
+  // to, so placing the subject below one costs its key alone. Mutation: resolve the subject again for each anchor (no
+  // `resolved` map in `PathRules.list`); each further anchor then costs the session folder's length too, and the far row
+  // counts about 2,000 a rule more than the near one.
+  test("a relative subject is resolved once per check, however many anchors its rules stand at", () => {
+    const rules = Array.from({ length: 50 }, (_, n) =>
+      rule("/x", "deny", { ...project(1_100), document: path.join(deep(1_100), `p${n}`, ".orbit", "orbit.json") }),
+    )
+    rules.forEach((each) => PathRules.lint(each))
+    const counted = (list: ReadonlyArray<Permission.Rule>, folders: PathRules.Folders) => {
+      PermissionMatch.last("Read", [path.join(root, "warm")], [rule("x", "deny", session)], folders)
+      const before = Gitignore.work()
+      expect(PermissionMatch.last("Read", ["y"], list, folders)).toBeUndefined()
+      return Gitignore.work() - before
+    }
+    // What each anchor after the first adds to a check.
+    const each = (folders: PathRules.Folders) => (counted(rules, folders) - counted(rules.slice(0, 1), folders)) / 49
+    expect(each(far)).toBe(each(near))
+  })
 
   // The Location's folders are worked out once, the first time a check meets them: a step for each of their characters,
   // then none. Mutation: work them out again for each check (no `locations` WeakMap in `PathRules`); the second check
