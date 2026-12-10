@@ -306,6 +306,22 @@ describe("PathRules.rootOf", () => {
     }).toEqual({ agent: at("repo"), managed: folders.directory, user: folders.config })
   })
 
+  // A settings file named on the command line anchors at its own folder, even one that is a config folder. Mutation:
+  // take the holder of the file's config folder for it, as for a project document (the row then names `repo`).
+  test("a settings file named on the command line takes its own folder, a config folder too", () => {
+    expect(
+      PathRules.rootOf({ source: "config", scope: "flag", document: at("repo", ".orbit", "settings.json") }, folders),
+    ).toBe(at("repo", ".orbit"))
+  })
+
+  // A document's name is read as the path it resolves to, so `..` parts climb out of the folders they follow. Mutation:
+  // read the parts as written (`folderOf(document)`); the `agents` folder the name passes through then decides, and the
+  // row names `repo` rather than `elsewhere`.
+  test("an agent file named with .. parts takes the folder it is in once they are resolved", () => {
+    const document = [root, "repo", ".orbit", "agents", "..", "..", "..", "elsewhere", "x.md"].join(path.sep)
+    expect(PathRules.rootOf({ source: "agent", scope: "project", document }, folders)).toBe(at("elsewhere"))
+  })
+
   // An agent or mode file's rules are stamped with the file. Mutations: take the holder of the file's own folder (every
   // project row then names its agents or modes folder); find the agents folder by its name alone (the last row then
   // names `elsewhere`, whose `agents` folder is not in a config folder); take the shallowest agents folder in a config
@@ -352,6 +368,9 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
     expect({
       same: taken([native("Read", "!src/secret.txt", "deny", user)]),
       spelled: taken([native("read", "!src/secret.txt", "deny", user)]),
+      // The other way round: a match by a rule of the old spelling is taken back by a `!` rule of the current one.
+      // Mutation: group a match by its rule's own spelling of the action rather than the canonical name.
+      old: taken([native("Read", "!src/secret.txt", "deny", user)], native("read", "src/*", "deny", user)),
       other: taken([native("Read", "!src/other.txt", "deny", user)]),
       effect: taken([native("Read", "!src/secret.txt", "allow", user)]),
       action: taken([native("Edit", "!src/secret.txt", "deny", user)]),
@@ -366,6 +385,7 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
     }).toEqual({
       same: false,
       spelled: false,
+      old: false,
       other: true,
       effect: true,
       action: true,
@@ -393,7 +413,33 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
       config: PathRules.matches(native("Read", "/x", "deny", user), at("config", "x"), folders, [
         native("Read", "!/x", "deny", { source: "config", scope: "flag", document: at("config", "s.json") }),
       ]),
-    }).toEqual({ same: false, other: true, folder: true, config: false })
+      // A folder is one place however its name is spelled. Mutation: key a folder by its name as written rather than the
+      // path it resolves to (`folderPlace`); the `..` of the settings file's folder then makes it another group.
+      spelled: taken(
+        [
+          native("Read", "!/src/secret.txt", "deny", {
+            source: "config",
+            scope: "flag",
+            document: [folders.directory, "sub", "..", "s.json"].join(path.sep),
+          }),
+        ],
+        rooted,
+      ),
+    }).toEqual({ same: false, other: true, folder: true, config: false, spelled: false })
+  })
+
+  // Without a Location, a rule anchored at one of its folders matches nothing, and a `!` rule anchored at one takes
+  // nothing back. Mutations: anchor such a rule at the process's folder (the `session` row then matches); drop the
+  // check, in a match or in the `!` rules, that a rule has an anchor (the check then throws).
+  test("without a Location, a rule of a Location folder matches nothing and a ! one takes nothing back", () => {
+    const subject = path.join(process.cwd(), "src", "x.txt")
+    expect({
+      session: PathRules.matches(native("Read", "src/*", "deny", user), subject),
+      origin: PathRules.matches(native("Read", "/src/*", "deny", session), subject),
+      root: PathRules.matches(native("Read", "//**/x.txt", "deny", session), subject, undefined, [
+        native("Read", "!src/x.txt", "deny", session),
+      ]),
+    }).toEqual({ session: false, origin: false, root: true })
   })
 
   // A `!` with no pattern after it (nothing, spaces the library drops, or `./`) is a `.gitignore` line whose expression is
