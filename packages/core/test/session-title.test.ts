@@ -810,3 +810,38 @@ for (const [name, end, cap] of [
       expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
+
+// clients-ux-21 part 2, P2-T1, FU-M2-023 (class 9): a generated title is text a model or a plugin wrote, and every client
+// and the session list show it, so it is stored written out, as `plain` writes it: the escape that sets a terminal's
+// title and the right-to-left override come back as text, never as the characters. Both sources reach the one write.
+// Control: a plain title is stored as it was generated (the first test of this file). Mutation: publish the title
+// without `plain`, and both rows store the raw characters.
+const hostileTitle = "Evil \x1b]0;x\x07 ‮title"
+for (const source of ["model", "hook"] as const)
+  it.effect(`a title from the ${source} is stored written out`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_written_out_${source}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Name this session")
+      titleStream = () =>
+        Stream.make(
+          LLMEvent.textDelta({ id: "title", text: `${hostileTitle}\n` }),
+          LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 1, outputTokens: 1 } }),
+          LLMEvent.finish({ reason: { normalized: "stop" } }),
+        )
+      const hooks = yield* PluginHooks.Service
+      if (source === "hook")
+        yield* hooks.register("session", "title", (event) =>
+          Effect.sync(() => {
+            event.result = hostileTitle
+          }),
+        )
+
+      const title = yield* SessionTitle.Service
+      yield* title.generate(sessionID)
+
+      const store = yield* SessionStore.Service
+      expect((yield* store.get(sessionID))?.title).toBe("Evil \\x1b]0;x\\x07 \\u{202e}title")
+    }),
+  )

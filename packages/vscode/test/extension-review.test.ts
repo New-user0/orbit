@@ -26,6 +26,10 @@ const commands = new Map<string, (...args: unknown[]) => unknown>()
 const executed: unknown[][] = []
 const warnings: unknown[][] = []
 const informations: unknown[][] = []
+const errors: unknown[][] = []
+// What the person types when a command asks, and the problems VS Code reports for a file (clients-ux-21 part 2).
+const typed: { question?: string } = {}
+const reported: { diagnostics: unknown[] } = { diagnostics: [] }
 const closing: Tab[] = []
 const tabs: Tab[] = []
 // A second editor group, where a tab the person moves goes.
@@ -81,6 +85,8 @@ const vscode = stub({
   TabInputTextDiff,
   TextDocumentSaveReason: reasons,
   FileType: { File: 1, Directory: 2 },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+  languages: stub({ getDiagnostics: () => reported.diagnostics }),
   window: stub({
     activeTextEditor: undefined,
     onDidChangeActiveTextEditor: (listener: (typeof switched)[number]) => {
@@ -97,6 +103,9 @@ const vscode = stub({
       return args.slice(1).find((item) => (item as { title?: string })?.title === answer.title)
     },
     showInformationMessage: async (...args: unknown[]) => void informations.push(args),
+    showErrorMessage: async (...args: unknown[]) => void errors.push(args),
+    // The question Ask Orbit about the selection puts to the person.
+    showInputBox: async () => typed.question,
     // A form's yes-or-no field is answered Yes; the history list's first session is the one picked.
     showQuickPick: async (...args: unknown[]) => {
       picks.push(args)
@@ -883,3 +892,140 @@ async function orb(name: string, port: number | undefined) {
   })
   expect(built.success).toBe(true)
 }
+
+// clients-ux-21 part 2 (class 9): text from a server, a file or a language server, as the extension's commands, notices
+// and pickers show it. Each row gives the chat a stand-in controller of its own and puts back the one before it.
+async function standing<T>(controller: Record<string, unknown>, run: () => Promise<T>) {
+  const previous = chat().controller
+  chat().controller = Promise.resolve(controller)
+  try {
+    return await run()
+  } finally {
+    chat().controller = previous
+  }
+}
+
+// The person works in `file`, with its first line selected.
+function focus(file: string) {
+  const document = {
+    uri: { scheme: "file", fsPath: file, toString: () => `file://${file}` },
+    languageId: "typescript",
+    getText: () => "const a = 1\n",
+  }
+  documents.push(document as unknown as (typeof documents)[number])
+  for (const listener of switched)
+    listener({ document, selection: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } } })
+}
+
+const link = "[x](command:workbench.action.quit)"
+const escapedLink = "\\[x\\]\\(command:workbench.action.quit\\)"
+
+// P2-T1, matrix row 15, FU-M2-023: the history picker lists each session by its title written out. Control: a plain title
+// is listed as it is. Mutation: label the entry with the raw title, and the first entry fails.
+test("the history picker writes out a session's title", async () => {
+  const listed = await standing(
+    {
+      sessions: async () => [
+        { id: "ses_evil", title: "Evil \x1b]0;x\x07 ‮title", time: { updated: Date.now() } },
+        { id: "ses_plain", title: "Plain title", time: { updated: Date.now() } },
+      ],
+      reset: () => {},
+      open: async () => {},
+    },
+    async () => {
+      await commands.get("orbit.history")!()
+      return picks.at(-1)?.[0] as Array<{ label: string }>
+    },
+  )
+  expect(listed.map((entry) => entry.label)).toEqual(["Evil \\x1b]0;x\\x07 \\u{202e}title", "Plain title"])
+})
+
+// P2-T2, matrix row 16, FU-M2-065: a notification that names what the server said never renders it as a link, which VS
+// Code would run as a command on a click. The server's refusal of a trust grant and the folder a grant names both go
+// through `noticeText`. Control: a plain folder is named as it is. Mutation: interpolate the server's text raw, and that
+// row's notice forms the link.
+test.each([
+  ["the server's refusal", "error", `could not ${link}`, `Orbit: could not trust the folder: could not ${escapedLink}`],
+  ["the folder a grant names", "information", `/w/${link}`, `Orbit: Trusted /w/${escapedLink}.`],
+  ["a plain folder (control)", "information", "/w/plain", "Orbit: Trusted /w/plain."],
+] as const)("a notice from the server never renders a link (%s)", async (_, level, text, shown) => {
+  const notices = level === "error" ? errors : informations
+  const before = notices.length
+  await standing(
+    {
+      review: async () => {
+        if (level === "error") throw new Error(text)
+        return { directory: text, persistent: true }
+      },
+    },
+    () => chat().receive({ type: "trust" }),
+  )
+  expect(notices.slice(before).map((notice) => notice[0])).toEqual([shown])
+})
+
+// P2-T4, matrix row 18, FU-M4-082: Ask, Explain and Fix write the repository's file name, and the diagnostic a language
+// server reports, into the prompt the person sees and the model reads. Each is written out on one line: the escape, the
+// bell and the right-to-left override of the file's name, and the C1 control and override of the message and its source.
+// Control: a plain file and message are written as they are. Mutation: drop `plain` for the file in `reference` or `fix`,
+// or for the message or the source in `fix`, and its row fails.
+test.each([
+  ["orbit.askSelection", "evil"],
+  ["orbit.explainSelection", "evil"],
+  ["orbit.fixDiagnostics", "evil"],
+  ["orbit.askSelection", "plain"],
+  ["orbit.fixDiagnostics", "plain"],
+] as const)("ask, explain and fix escape the file name and the diagnostic (%s, %s)", async (command, kind) => {
+  const name = kind === "evil" ? "evil‮\x1b]0;x\x07.ts" : "plain.ts"
+  focus(path.join(folder, name))
+  typed.question = "Why?"
+  reported.diagnostics = [
+    {
+      range: { start: { line: 0, character: 0 } },
+      severity: 0,
+      message: kind === "evil" ? "bad ‮\x9b thing\nmore" : "Type error\nmore",
+      source: kind === "evil" ? "lint‮" : "ts",
+    },
+  ]
+  const prompts: string[] = []
+  await standing({ send: async (text: string) => void prompts.push(text) }, async () =>
+    commands.get(command)!(),
+  )
+  expect(prompts).toHaveLength(1)
+  const text = prompts[0] ?? ""
+  if (kind === "plain") {
+    expect(text).toContain(command === "orbit.fixDiagnostics" ? "in plain.ts." : "plain.ts (line 1)")
+    if (command === "orbit.fixDiagnostics") expect(text).toContain("- line 1, error (ts): Type error")
+    return
+  }
+  for (const raw of ["‮", "\x1b", "\x07", "\x9b"]) expect(text).not.toContain(raw)
+  expect(text).toContain("evil\\u{202e}\\x1b]0;x\\x07.ts")
+  if (command === "orbit.fixDiagnostics") {
+    expect(text).toContain("bad \\u{202e}\\x9b thing")
+    expect(text).toContain("lint\\u{202e}")
+  }
+})
+
+// P2-T5, matrix row 19, FU-M4-249: with the problems chip on, the envelope that the base prompt calls Orbit's own holds only
+// the extension's sentence and the problem count. The file's name and the rows, which a language server derived from the
+// repository's code, follow it in a labelled block. Mutation: put the rows back in `envelope(...)`, and the envelope holds
+// the message.
+test("the problems rows are outside the envelope", async () => {
+  focus(path.join(folder, "glue.txt"))
+  reported.diagnostics = [
+    { range: { start: { line: 1, character: 2 } }, severity: 0, message: "Type mismatch here", source: "ts" },
+    { range: { start: { line: 4, character: 0 } }, severity: 1, message: "Unused name", source: "ts" },
+  ]
+  const contexts: unknown[] = []
+  await standing({ send: async (_: string, context: unknown) => void contexts.push(context) }, () =>
+    chat().receive({ type: "send", text: "look", file: false, problems: true }),
+  )
+  const context = String(contexts[0])
+  const end = context.indexOf("</system-reminder>")
+  expect(context.startsWith("<system-reminder>\n")).toBe(true)
+  const envelope = context.slice(0, end)
+  const after = context.slice(end)
+  expect(envelope).toMatch(/\b2\b/)
+  for (const part of ["glue.txt", "Type mismatch here", "Unused name", "2:3"]) expect(envelope).not.toContain(part)
+  expect(after).toContain("Problems in glue.txt")
+  for (const part of ["Type mismatch here", "Unused name"]) expect(after).toContain(part)
+})

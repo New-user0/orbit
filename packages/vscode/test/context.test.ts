@@ -34,10 +34,37 @@ describe("context prompts", () => {
     expect(review()).toContain("git diff")
     expect(review()).toContain("Do not edit anything")
   })
+
+  // clients-ux-21 part 2, P2-T4, matrix row 18, FU-M4-082 (class 9): the file's name and a diagnostic's message and source
+  // come from the repository and its language server, and are written into the visible prompt on one line, written out as
+  // `plain` writes them. The person's own question and the selected code are theirs and stay as they are. Control: the
+  // plain rows above. Mutation: drop `plain` for the file in `reference`, or for the message or the source in `fix`.
+  const hostile = "evil‮\x1b]0;x\x07.ts"
+  const written = "evil\\u{202e}\\x1b]0;x\\x07.ts"
+  test.each([
+    ["ask", () => ask({ ...selection, file: hostile }, "Why?"), [`Context, ${written} (lines 3-5):`]],
+    ["explain", () => explain({ ...selection, file: hostile }), [`Context, ${written} (lines 3-5):`]],
+    [
+      "fix",
+      () =>
+        fix(hostile, [
+          { line: 2, column: 1, severity: "error", message: "bad ‮\x9b thing\nmore", source: "lint‮" },
+        ]),
+      [`Fix these problems in ${written}.`, "- line 2, error (lint\\u{202e}): bad \\u{202e}\\x9b thing"],
+    ],
+  ] as const)("ask, explain and fix escape the file name and the diagnostic (%s)", (_, build, lines) => {
+    const text = build()
+    for (const raw of ["‮", "\x1b", "\x07", "\x9b"]) expect(text).not.toContain(raw)
+    for (const line of lines) expect(text).toContain(line)
+    expect(text).not.toContain("more")
+  })
 })
 
 const open = { file: "src/app.ts", path: "/work/src/app.ts", language: "typescript" }
 const times = (text: string, tag: string) => text.split(tag).length - 1
+// The envelope of editor context, up to its closing tag, and what follows from that tag on.
+const before = (text: string) => text.slice(0, text.indexOf("</system-reminder>"))
+const after = (text: string) => text.slice(text.indexOf("</system-reminder>"))
 
 describe("editor context", () => {
   test("positions in lines: a selection that ends at column 0 leaves that line out", () => {
@@ -61,10 +88,33 @@ describe("editor context", () => {
           ],
         },
       }) ?? ""
-    expect(text).toContain(
-      "app.ts\n  error 2:3 Missing\n  error 2:7 Type error [2322] (ts)\n  warning 9:2 unused\n</system-reminder>",
-    )
+    expect(after(text)).toContain("  error 2:3 Missing\n  error 2:7 Type error [2322] (ts)\n  warning 9:2 unused")
     expect(text).not.toContain("more detail")
+  })
+
+  // clients-ux-21 part 2, P2-T5, matrix row 19, FU-M4-249 (class 9): the envelope the base prompt calls Orbit's own holds
+  // only the extension's sentence and the problem count. The file's name and the rows, which a language server derived from
+  // the repository's code, follow it in a labelled block. A deliberate departure from the reference, which puts diagnostics
+  // in its reminder (prompts-context-5 section 2.3). Mutation: put the file or the rows back in `envelope(...)`.
+  test("the problems rows are outside the envelope", () => {
+    const text =
+      editorContext({
+        problems: {
+          file: "/work/src/app.ts",
+          diagnostics: [
+            { line: 9, column: 2, severity: "warning", message: "Unused name" },
+            { line: 2, column: 7, severity: "error", message: "Type mismatch here", code: "2322", source: "ts" },
+            { line: 4, column: 1, severity: "error", message: "Missing" },
+          ],
+        },
+      }) ?? ""
+    expect(text.startsWith("<system-reminder>\n")).toBe(true)
+    const envelope = before(text)
+    expect(envelope).toMatch(/\b3\b/)
+    for (const part of ["app.ts", "Unused name", "Type mismatch here", "Missing", "2322", "9:2"])
+      expect(envelope).not.toContain(part)
+    expect(after(text)).toMatch(/^<\/system-reminder>\nProblems in [^\n]*app\.ts[^\n]*:\n`{3,}\n/)
+    for (const part of ["Unused name", "Type mismatch here", "Missing", "[2322] (ts)"]) expect(after(text)).toContain(part)
   })
 
   test("problems past 4000 characters stop at a whole line and count what was left out", () => {
@@ -75,10 +125,14 @@ describe("editor context", () => {
       message: "m".repeat(60),
     }))
     const text = editorContext({ problems: { file: "a.ts", diagnostics } }) ?? ""
-    const part = text.slice(text.indexOf("Problems"), text.indexOf("\n</system-reminder>"))
+    // The rows and the note about what was left out, which follow the envelope in the problems block.
+    const rows = after(text)
+      .split("\n")
+      .filter((line) => line.startsWith("  "))
+    const part = rows.join("\n")
     expect(part.length).toBeLessThanOrEqual(4000)
-    expect(part).toMatch(/\n {2}\(\d+ more problems left out\)$/)
-    const kept = part.split("\n").filter((line) => line.startsWith("  error")).length
+    expect(rows.at(-1)).toMatch(/^ {2}\(\d+ more problems left out\)$/)
+    const kept = rows.filter((line) => line.startsWith("  error")).length
     expect(part).toContain(`(${200 - kept} more problems left out)`)
     expect(kept).toBeGreaterThan(30)
     expect(kept).toBeLessThan(200)
@@ -97,7 +151,8 @@ describe("editor context", () => {
     expect(times(text, "<system-reminder>")).toBe(1)
     expect(text).not.toContain("\u202e")
     expect(text.split("\n").find((line) => line.includes("error 1:1"))).toContain("&lt;/system-reminder&gt;")
-    expect(text.endsWith("</system-reminder>")).toBe(true)
+    // The one closing tag is the envelope's own, and the problems block that follows it holds none.
+    expect(after(text).slice("</system-reminder>".length)).toContain("error 1:1")
   })
 
   // Each sink on its own, so removing the escape at any one of them fails exactly one row.
@@ -155,7 +210,7 @@ describe("editor context", () => {
     }
     const both = outgoing({ file: true, problems: true }, { file, problems })
     expect(both.editor).toEqual({ path: "/work/src/app.ts", selection: { start: 3, end: 5, text: "SELECTED-TEXT" } })
-    expect(both.context).toContain("Problems the editor reports")
+    expect(both.context).toContain("Problems in ")
     expect(both.context).not.toContain("SELECTED-TEXT")
     expect(both.context).not.toContain("The person has")
     expect(both.shown).toBe("3 lines selected in src/app.ts \u00b7 1 problem in src/app.ts")

@@ -1,6 +1,33 @@
 import { describe, expect, test } from "bun:test"
 import { createNoticeTracker, notice } from "../src/notify"
 
+// `noticeText` is what clients-ux-21 part 2 adds to `src/notify`. It is read by name until it is built, so the tree
+// type-checks before it exists; at runtime the rows below still fail for that reason. Once it is built, import it.
+const notify: Record<string, unknown> = await import("../src/notify")
+const noticeText = (text: string) => {
+  const built = notify.noticeText
+  if (typeof built !== "function") throw new Error("noticeText is not built")
+  return String(built(text))
+}
+
+// P2-T2, matrix row 16, FU-M2-065 (class 9): VS Code draws `[text](command:…)` in a notification as a link that runs the
+// command, so text from a server, a run store or a file never forms one: brackets, parentheses and backticks are escaped,
+// and the characters `plain` writes out are written out. Control: a sentence with none of them is left as it is. Mutation:
+// drop the escape of `(` or `[`, and the first row forms a link again.
+describe("noticeText", () => {
+  test.each([
+    ["a command link", "[x](command:workbench.action.quit)", "\\[x\\]\\(command:workbench.action.quit\\)"],
+    ["a web link", "see [docs](https://example.com)", "see \\[docs\\]\\(https://example.com\\)"],
+    ["code", "run `orb trust`", "run \\`orb trust\\`"],
+    ["control and format characters", "a‮b\x1b[2Jc\nd", "a\\u{202e}b\\x1b\\[2Jc\\nd"],
+    ["a plain sentence (control)", "Trusted /work/clone.", "Trusted /work/clone."],
+  ])("a notice never renders a link (%s)", (_, text, shown) => {
+    expect(noticeText(text)).toBe(shown)
+    // VS Code's link needs `](` side by side.
+    expect(noticeText(text)).not.toMatch(/\]\(/)
+  })
+})
+
 describe("createNoticeTracker", () => {
   test("a pending permission notices once per id", () => {
     const tracker = createNoticeTracker()

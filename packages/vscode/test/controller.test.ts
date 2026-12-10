@@ -16,7 +16,10 @@ import { serve } from "./fixture/serve"
 // steps, so a row whose prompt did not go out (FU-M4-226) cannot hand its Write call to the next row. A prompt that
 // carries a marker a test registered in `holds` waits at its first step until the test releases it (clients-ux-21 T9).
 const steps: unknown[] = []
-const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
+const hostileBody = "First line\nx‮y\x9bz"
+const hostileFile = "gone-‮\x9b.txt"
+const hostileLine = "refused ‮\x9b here"
+const holds =new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
 const llm = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -34,6 +37,12 @@ const llm = Bun.serve({
       held.reached.resolve()
       await held.release.promise
     }
+    // clients-ux-21 part 2 (P2-T3): text a model wrote, a tool's failure and a provider's refusal, each carrying a
+    // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
+    if (asked.includes("BIDI-TEXT")) return sse([{ delta: { content: hostileBody } }], "stop")
+    if (asked.includes("BIDI-TOOL")) return sse([call("Read", { file_path: hostileFile })], "tool_calls")
+    if (asked.includes("BIDI-FAIL"))
+      return Response.json({ error: { message: hostileLine, type: "invalid_request_error" } }, { status: 400 })
     const named = /Create (OUT:)?([\w-]+\.txt)/.exec(asked)
     const file = named?.[1] ? path.join(outside, named[2] ?? "") : named?.[2]
     if (file)
@@ -436,6 +445,16 @@ async function until<T>(read: () => T | undefined, timeout = 30_000): Promise<T 
     await Bun.sleep(50)
   }
   return undefined
+}
+
+// One tool call from the scripted model.
+function call(name: string, input: Record<string, unknown>) {
+  return {
+    delta: {
+      role: "assistant",
+      tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name, arguments: JSON.stringify(input) } }],
+    },
+  }
 }
 
 function sse(deltas: Array<{ delta: Record<string, unknown> }>, finish: string) {
@@ -1112,3 +1131,126 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
   expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
   chat.controller.dispose()
 }, 60_000)
+
+// clients-ux-21 part 2: text from a model, a tool, a provider or a session's title reaches the chat written out (class 9).
+// A chat on the server of this file whose event stream is known to be connected, so no event a row waits for is missed.
+async function watched() {
+  const stream = { connected: false }
+  const client = Orbit.make({
+    baseUrl: server.url ?? "",
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const response = await fetch(request)
+      if (new URL(request.url).pathname !== "/api/event" || !response.body) return response
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: response.status, headers: response.headers },
+      )
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const titles: string[] = []
+  const busy: boolean[] = []
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "busy") return void busy.push(update.busy)
+      if (update.type === "title") return void titles.push(update.title)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  if ((await until(() => stream.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
+  return { client, controller, items, titles, busy }
+}
+
+// No raw character of the attack is left: each comes back as its written-out form.
+function writtenOut(text: string | undefined) {
+  expect(text).toBeDefined()
+  expect(text).not.toContain("‮")
+  expect(text).not.toContain("\x9b")
+  expect(text).not.toContain("\x1b")
+  expect(text).toContain("\\u{202e}")
+}
+
+// P2-T1, matrix row 15, FU-M2-023: a session's title is drawn written out when a session is opened and when it is renamed
+// while open; the escape that sets a terminal's title and the right-to-left override come back as text. Control: a plain
+// title is drawn as it is. Mutation: emit the title without `plain` at `open` or at `session.renamed`, and its entry fails.
+test("titles are written out", async () => {
+  const chat = await watched()
+  const created = await chat.client.session.create({
+    title: "Open \x1b]0;x\x07 ‮title",
+    location: { directory: workspace },
+  })
+  await chat.controller.open(created.id)
+  await chat.client.session.update({ sessionID: created.id, title: "Renamed \x1b]0;x\x07 ‮title" })
+  await until(() => (chat.titles.length >= 2 ? true : undefined))
+  await chat.client.session.update({ sessionID: created.id, title: "Plain title" })
+  await until(() => (chat.titles.length >= 3 ? true : undefined))
+  expect(chat.titles).toEqual([
+    "Open \\x1b]0;x\\x07 \\u{202e}title",
+    "Renamed \\x1b]0;x\\x07 \\u{202e}title",
+    "Plain title",
+  ])
+  chat.controller.dispose()
+}, 60_000)
+
+// P2-T3, matrix row 17, FU-M2-083: text a model wrote keeps its line breaks and is written out; a tool's failure and a
+// provider's refusal are written out. The live chat and a chat that opens the session later draw the same. Control: the
+// model's line break stays a line break. Mutation: drop `body` where the controller builds a text item, or `plain` where it
+// builds a tool's error or the run's failure note, and that row fails.
+test.each([
+  ["the model's text", "BIDI-TEXT"],
+  ["a tool's failure", "BIDI-TOOL"],
+  ["a provider's refusal", "BIDI-FAIL"],
+] as const)(
+  "notes, tool errors and model text are written out (%s)",
+  async (name, marker) => {
+    const chat = await watched()
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const drawn = (items: ReadonlyMap<string, Item>) => {
+      const all = [...items.values()]
+      if (name === "the model's text") return all.flatMap((item) => (item.type === "text" ? [item.text] : [])).at(-1)
+      if (name === "a tool's failure")
+        return all.flatMap((item) => (item.type === "tool" ? [item.error ?? ""] : [])).at(-1)
+      return all.flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : [])).at(-1)
+    }
+    const live = await until(() => drawn(chat.items))
+    writtenOut(live)
+    expect(live).toContain("\\x9b")
+    if (name === "the model's text") expect(live).toBe("First line\nx\\u{202e}y\\x9bz")
+
+    // A run's failure is not part of the transcript a later chat replays.
+    if (name === "a provider's refusal") return chat.controller.dispose()
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(drawn(replayed)).toBe(live)
+    other.dispose()
+    chat.controller.dispose()
+  },
+  60_000,
+)
