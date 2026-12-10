@@ -495,6 +495,29 @@ test("the Runs view lists nothing when the trust read fails", async () => {
   expect(await flows()).toHaveLength(before)
 }, 60_000)
 
+// Class 7: an earlier answer is not this one. A was trusted when the chat connected; then a read fails, and the view
+// lists nothing and the terminal does not open, as when the first read failed.
+// Mutation: let `Controller.workFolder` fall back to the answer it read before, and A is listed and the terminal opens.
+test("a trust read that fails after an earlier answer lists and starts nothing", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  const before = { flows: (await flows()).length, terminals: terminals.length, messages: messages.length }
+
+  service.broken = true
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  await command("orbit.openTerminal")
+  expect(messages.slice(before.messages)).toEqual([
+    expect.stringContaining(`could not say whether ${plain(chatRoot)} is trusted`),
+  ])
+  expect({ flows: (await flows()).length, terminals: terminals.length }).toEqual({
+    flows: before.flows,
+    terminals: before.terminals,
+  })
+}, 60_000)
+
 // Class 7, an old server: a service older than workspace trust never answers the read, so trying again does not help.
 // The view and an action say so and give the advice to restart it, naming A, and nothing is listed, asked or opened.
 // Mutation: drop the `unchecked` refusal from `Controller.workFolder`, and both say to try again in a moment.
@@ -525,6 +548,32 @@ test("a service older than workspace trust is refused with the advice to restart
     terminals: before.terminals,
     questions: before.questions,
   })
+}, 60_000)
+
+// Class 7, an old server restarted: once the service answers the read, the views are drawn again and list A, though
+// neither answer held anything back. A service that cannot say is a change from one that says A is trusted.
+// Mutation: count "cannot say" as "trusted" in `Chat.trusting`, and the views keep the advice to restart.
+test("the Runs view lists again once a service older than workspace trust answers", async () => {
+  service.trusted = true
+  service.old = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain("Run `orb service restart`")
+  await settled()
+  const before = { repaints: repaint.count, flows: (await flows()).length, terminals: terminals.length }
+
+  service.old = false
+  await command("orbit.openTerminal")
+  expect(terminals.slice(before.terminals).map((terminal) => same(terminal.cwd))).toEqual([same(chatRoot)])
+  await until(() => repaint.count > before.repaints)
+  expect(repaint.count).toBeGreaterThan(before.repaints)
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
 }, 60_000)
 
 // Class 3, what is shown follows the trust answer: A is not trusted and the views say so. The person then trusts A
@@ -680,6 +729,56 @@ test("the Runs view names the chat's folder by its path when another root has th
   await runs("orbit.runs.explorer").getChildren()
   for (const id of ["orbit.runs", "orbit.runs.explorer"])
     expect({ id, description: same(shown(id).description as string) }).toEqual({ id, description: same(plain(ours)) })
+}, 60_000)
+
+// Class 3 and class 4, Windows case: VS Code reports a Windows root with its drive letter in lower case, and the chat's
+// folder has it in upper case. That is the same folder, so it is not another root with the same name, and the views
+// name it by its last part alone.
+// Mutation: compare the roots with case on Windows, and the chat's own root reads as another `chat-root-a`, so the
+// views name it by its whole path.
+test("the Runs view names the chat's folder by its name when VS Code spells its root in another case", async () => {
+  service.trusted = true
+  const reported = (folder: string) => folder.replace(/^[A-Z]:/, (drive) => drive.toLowerCase())
+  workspace([reported(chatRoot), reported(editorRoot)])
+  edit(reported(path.join(chatRoot, "a.ts")))
+  await connect()
+
+  await runs("orbit.runs").getChildren()
+  await runs("orbit.runs.explorer").getChildren()
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: shown(id).description }).toEqual({ id, description: path.basename(chatRoot) })
+}, 60_000)
+
+// Class 9: a clone can name its folder as it likes, with a right-to-left override that reorders what the view shows
+// beside its title. The views write it out as `plain` does, by the name alone and by the whole path when another root
+// has the same name.
+// Mutation: drop `plain` from the folder's name, and the override reaches the view.
+test("the Runs view writes out the characters in the folder's name that act on the text around them", async () => {
+  service.trusted = true
+  // Built from its code point, as a formatter writes the character itself into the source.
+  const override = String.fromCharCode(0x202e)
+  const name = `app${override}txt.exe`
+  const ours = path.join(temporary, "rtl", name)
+  const theirs = path.join(temporary, "rtl-other", name)
+  for (const folder of [ours, theirs]) {
+    await fs.mkdir(folder, { recursive: true })
+    await Bun.write(path.join(folder, "a.ts"), "export const a = 1\n")
+  }
+  const rows: Array<[ReadonlyArray<string>, string]> = [
+    [[ours, editorRoot], plain(name)],
+    [[theirs, ours], plain(ours)],
+  ]
+  for (const [roots, description] of rows) {
+    workspace(roots)
+    edit(path.join(ours, "a.ts"))
+    await connect()
+    await runs("orbit.runs").getChildren()
+    await runs("orbit.runs.explorer").getChildren()
+    for (const id of ["orbit.runs", "orbit.runs.explorer"]) {
+      expect({ id, description: shown(id).description }).toEqual({ id, description })
+      expect(shown(id).description).not.toContain(override)
+    }
+  }
 }, 60_000)
 
 // A compiled `orb`, so Windows can start it too: it prints a version, the endpoint of the stand-in service as
