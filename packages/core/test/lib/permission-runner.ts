@@ -138,6 +138,8 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     directory,
     inLocation,
     permission,
+    /** The server's managed layer, which `Permission` reads the managed rules from. */
+    policy: Context.get(context, ManagedPolicy.Service),
     prompt,
     /** Every model request the runner made, in order. */
     requests: llm.requests(),
