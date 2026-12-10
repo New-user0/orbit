@@ -356,7 +356,10 @@ test.skipIf(!windows)(
     for (const [spelling, file] of await spellings("shared.ts")) {
       const ran = await orb(root, ["flow", "run", "--standalone", "--trust", file])
       expect({ spelling, failed: ran.code !== 0 }).toEqual({ spelling, failed: true })
-      expect({ spelling, line: oneLine(ran.stderr) }).toEqual({ spelling, line: expect.stringContaining("local folder") })
+      expect({ spelling, line: oneLine(ran.stderr) }).toEqual({
+        spelling,
+        line: expect.stringContaining("local folder"),
+      })
       const evaluated = await orb(root, ["eval", "--standalone", "--trust", "--format", "json", file])
       expect({ spelling, failed: evaluated.code !== 0 }).toEqual({ spelling, failed: true })
       expect({ spelling, stack: /^\s+at /m.test(evaluated.stderr) }).toEqual({ spelling, stack: false })
@@ -425,7 +428,10 @@ test.skipIf(!windows)(
       expect({ args, lines: lines.length }).toEqual({ args, lines: 1 })
       expect({ args, error: JSON.parse(lines[0]) }).toEqual({
         args,
-        error: { type: "error", error: { type: "share", path: store, message: expect.stringContaining("network share") } },
+        error: {
+          type: "error",
+          error: { type: "share", path: store, message: expect.stringContaining("network share") },
+        },
       })
     }
     expect(contacts).toEqual([])
