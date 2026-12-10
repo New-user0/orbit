@@ -344,7 +344,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "markdownDescription": "Let the sessions the Orbit chat starts use **Skip all prompts**, the permission mode that runs every tool without asking you. Sessions the chat starts while this is off are not offered it; a session already started with it on keeps it. Your organization's managed settings can still turn it off. Only your user settings count: a workspace cannot set this, because it decides whether a session may run anything without asking."
+          "markdownDescription": "Let the sessions the Orbit chat starts use **Skip all prompts**, the permission mode that runs every tool without asking you. While this is off the chat never asks for it, though a session still starts in it, and is offered it, when your config's `permission_mode` names it; a session already started with this on keeps it. Your organization's managed settings can still turn it off. Only your user settings count: a workspace cannot set this, because it decides whether a session may run anything without asking."
         },
         "orbit.ideBridge.enabled": {
           "type": "boolean",

@@ -511,7 +511,10 @@ managed `agents.<name>.permissions` gives an agent now apply to that agent too; 
   The terminal interface keeps asking for permission and shows a notice when auto-accept was requested. A server that
   cannot say whether bypass is allowed gets the same treatment: the mode is ignored, with a notice. (An earlier build
   stopped these commands with an error; the rows of `test/managed-bypass.test.ts` pin the new behaviour.)
-- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches.
+- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches, and
+  `permissions.mode`: the mode a session created there without `permission_mode` starts in, which is the configured
+  `permission_mode` while it can be used, else default, decided as creation decides it. It is absent from a server that
+  predates it (`packages/server/test/config.test.ts`, "reports the mode a session created without one starts in").
 
 The server also refuses bypass itself while `disable_bypass_permissions` is set: a session cannot be created in it or
 switched to it over the API (403 `PermissionModeForbiddenError`, reason `managed`), and a session already in bypass
@@ -2861,31 +2864,38 @@ to these flags, a schema file over 1 MiB, and programs that match the old error 
 The Build/Plan button beside the model picker is now a menu of permission modes: Ask first, Accept edits, Plan, Skip all
 prompts and Don't ask, in that order, with the current one checked. It lists only the modes the server offers the
 session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
-leaves the button where it was and adds one note to the chat with the server's reason. A mode chosen before the chat has
-a session goes with the request that creates it; if the server refuses it there, that message is not sent, the note
-says why and repeats the message so you can send it again, and the menu goes back to Ask first. A mode chosen while that
-request is on its way is set once the session exists. If the new session does not run in the mode you chose, and that
-mode is not Ask first, the message is not sent: one note says why and repeats the message, with the mode that sending it
-again runs it in when the server named one. If your config's `permission_mode` could not be used, so the new session started in Ask first, the chat says
-why once. The button follows a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all
-prompts and Don't ask are drawn in the error colour while they are on. A session opened from history shows "Reading
-mode…" until the server names its mode. If that read, a later read or the session's history fails, the button says the
-mode was not read, and clicking it reads the mode again, and loads the history again when that is what failed. A mode
-change the server does not answer in time is one note saying so, and the button shows the mode the server reports
-afterwards. A permission card asked in a mode other than Ask first names that mode on a muted line ("Asked in Plan").
-Plan is a mode now: choosing it switches the session to the plan agent, and leaving it switches back to build.
+leaves the button where it was and adds one note to the chat with the server's reason. Before the chat has a session the
+button shows the mode a new session starts in here: your config's `permission_mode` (or a trusted project's) as the
+service resolves it, else Ask first, and nothing until the service has said. Before the first message the menu of a
+current service offers every mode but Auto, and Skip all prompts only as described below. A mode chosen before the chat
+has a session goes with the request that creates it, and its tooltip says the service has not confirmed it yet; if the
+server refuses it there, that message is not sent, the note says why and repeats the message so you can send it again,
+and the menu goes back to the mode a new session starts in. A mode chosen while that request is on its way is set once
+the session exists. If the new session does not start in the mode the button showed, the message is not sent: one note
+says why and repeats the message, with the mode that sending it again runs it in when the server named one. The one
+exception is Ask first chosen before the session, which every service starts the session in. If your config's
+`permission_mode` could not be used, so the new session started in Ask first, the chat says why once. The button follows
+a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all prompts and Don't ask are drawn
+in the error colour while they are on. A session opened from history shows "Reading mode…" until the server names its
+mode. If that read, a later read or the session's history fails, the button says the mode was not read, and clicking it
+reads the mode again, and loads the history again when that is what failed. A mode change the server does not answer in
+time is one note saying so, and the button shows the mode the server reports afterwards. A permission card asked in a
+mode other than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches
+the session to the plan agent, and leaving it switches back to build.
 
-Against an Orbit service older than the permission modes, the menu offers Ask first and Plan, as the Build/Plan button
-did: Plan switches the session to the plan agent and Ask first to build, whether you choose it before the first message
-or later. Any other mode is one note saying the service does not support permission modes, and nothing changes; a first
+Against an Orbit service older than the permission modes, which does not say which mode a new session starts in, the
+menu offers Ask first and Plan, before the first message and once the session exists, as the Build/Plan button did:
+Plan switches the session to the plan agent and Ask first to build, whether you choose it before the first message or
+later. Any other mode is one note saying the service does not support permission modes, and nothing changes; a first
 message that waited on such a mode is not sent, and sending it again runs it in Ask first. Against a service older than
 workspace trust the button is disabled and says that the server cannot change permission modes.
 
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
-the chat starts, and is sent when you choose it. Sessions the chat starts while it is off are not offered that mode; a
-session started while it was on keeps it. Before the chat has a session the menu follows a change of the setting at
-once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace cannot set
-it. Your organization's managed settings can still turn the mode off.
+the chat starts, and is sent when you choose it. While it is off the chat never asks for that mode, but a session still
+starts in it, and is offered it, when your config's `permission_mode` names it (unless your organization turned it off);
+a session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
+setting at once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace
+cannot set it. Your organization's managed settings can still turn the mode off.
 
 **Affects:** VS Code users.
 

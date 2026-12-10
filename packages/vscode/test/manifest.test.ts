@@ -41,9 +41,11 @@ test("every setting the extension contributes has a decision on who may set it",
       expect({ key, scope: setting.scope }).toEqual({ key, scope: "machine" })
 })
 
-// clients-ux-21 T5, row 7 (class 8): bypass is offered to a session only when the person allowed it, and a repository's
+// clients-ux-21 T5, row 7 (class 8): the chat asks for bypass only when the person allowed it, and a repository's
 // workspace settings must not be able to allow it for them (the lesson of FU-M3-087). Application scope is user settings
-// only, never a workspace or a folder.
+// only, never a workspace or a folder. With it off a configured permission_mode of bypass still starts a session in bypass
+// and offers it, as the bypass row of "before the first session the button shows the mode the chat starts in" in
+// `controller.test.ts` pins, so the description does not say such a session is not offered it.
 test("orbit.allowDangerouslySkipPermissions has application scope", () => {
   const setting = manifest.contributes.configuration.properties["orbit.allowDangerouslySkipPermissions"]
 
@@ -51,6 +53,9 @@ test("orbit.allowDangerouslySkipPermissions has application scope", () => {
   expect(setting.default).toBe(false)
   expect(setting.scope).toBe("application")
   expect(setting.markdownDescription).toContain("a workspace cannot set this")
+  expect(setting.markdownDescription).toContain("While this is off the chat never asks for it")
+  expect(setting.markdownDescription).toContain("when your config's `permission_mode` names it")
+  expect(setting.markdownDescription).not.toContain("are not offered it")
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {
