@@ -2778,15 +2778,18 @@ prompts and Don't ask, in that order, with the current one checked. It lists onl
 session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
 leaves the button where it was and adds one note to the chat with the server's reason. A mode chosen before the chat has
 a session goes with the request that creates it; if the server refuses it there, that message is not sent, the note
-says why, and the menu goes back to Ask first. The button follows a change of mode made anywhere, such as in the
+says why and repeats the message so you can send it again, and the menu goes back to Ask first. A mode chosen while that
+request is on its way is set once the session exists. If your config's `permission_mode` could not be used, so the new
+session started in Ask first, the chat says why once. The button follows a change of mode made anywhere, such as in the
 terminal UI or by entering plan. Skip all prompts and Don't ask are drawn in the error colour while they are on. Against
 an Orbit service too old to report modes, the button is disabled and says so. A permission card asked in a mode other
 than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches the session to
 the plan agent, and leaving it switches back to build.
 
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
-the chat starts, and is sent when you choose it. Without it the menu does not offer that mode. Only your user settings
-count; a workspace cannot set it. Your organization's managed settings can still turn the mode off.
+the chat starts, and is sent when you choose it. Without it the menu does not offer that mode. Before the chat has a
+session the menu follows a change of the setting at once, and turning it off drops a Skip all prompts you had chosen.
+Only your user settings count; a workspace cannot set it. Your organization's managed settings can still turn the mode off.
 
 **Affects:** VS Code users.
 

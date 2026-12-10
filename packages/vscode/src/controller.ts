@@ -127,7 +127,8 @@ export class Controller {
   async setMode(mode: PermissionMode) {
     const sessionID = this.session
     if (!sessionID) {
-      this.chosen = mode
+      // A menu drawn before the setting was turned off may still offer bypass; choosing it then keeps the last choice.
+      if (mode !== "bypass" || this.options.allowBypass()) this.chosen = mode
       return this.showPending()
     }
     // On a server that has not said it is new enough nothing goes out, as for every call that names the session.
@@ -264,7 +265,7 @@ export class Controller {
         tone: "error",
       })
     }
-    const sessionID = this.session ?? (await this.create())
+    const sessionID = this.session ?? (await this.create(text))
     if (!sessionID) return
     // The editor context goes first, with no description so no client draws it, and without resuming so the prompt
     // below starts the work. One that cannot be admitted, or not soon enough, costs only itself.
@@ -442,6 +443,17 @@ export class Controller {
     return this.decision(true)
   }
 
+  /**
+   * Draws the menu again after `orbit.allowDangerouslySkipPermissions` changed. Before the chat has a session the menu is
+   * the chat's own, so it gains or loses bypass, and a bypass chosen while the setting was on is dropped. A session's menu
+   * is the server's, which the setting does not change.
+   */
+  refresh() {
+    if (this.session) return
+    this.chosen = this.pending()
+    this.showPending()
+  }
+
   /** Start over: the next prompt opens a new session. */
   reset() {
     this.held = undefined
@@ -584,46 +596,60 @@ export class Controller {
   }
 
   // The new session asks for the mode chosen before it, and for bypass to be available when the person's own setting
-  // allows it. A mode the server refuses costs the prompt, with the server's reason: the session would otherwise run in
-  // a mode the person did not choose.
-  private async create() {
+  // allows it. A mode the server refuses costs the prompt, with the server's reason and the prompt's text to send again:
+  // the session would otherwise run in a mode the person did not choose. A mode chosen while the create was on its way
+  // is set once the session exists, and a configured starting mode the server could not use is said once (class 7).
+  private async create(text: string) {
+    const asked = this.pending()
     const session = await this.client.session
       .create({
         location: { directory: this.directory },
         // Plan starts the session as the plan agent, whatever agent the create names.
         agent: "build",
-        ...(this.chosen && { permission_mode: this.chosen }),
+        ...(asked && { permission_mode: asked }),
         ...(this.options.allowBypass() && { allow_bypass: true }),
         ...(this.model ? { model: { providerID: this.model.providerID, id: this.model.id } } : {}),
       })
       .catch((error: unknown) => {
         if (!isPermissionModeForbiddenError(error) && !isPermissionModeUnavailableError(error)) throw error
-        this.chosen = undefined
-        this.note(`The message was not sent: ${plain(error.message)}`, "error")
+        if (this.chosen === asked) this.chosen = undefined
+        this.note(
+          `The message was not sent: ${plain(error.message).replace(/\.?$/, ".")} Send it again: ${JSON.stringify(text)}`,
+          "error",
+        )
         this.showPending()
         return undefined
       })
     if (!session) return undefined
     this.session = session.id
     this.owned.set(session.id, Promise.resolve(true))
-    await this.readMode()
+    const notice = await this.readMode()
+    if (notice !== undefined) this.note(plain(notice), "muted")
+    const chosen = this.pending()
+    if (chosen !== undefined && chosen !== asked) await this.setMode(chosen)
     return session.id
   }
 
-  // Reads the mode of the chat's session and shows it. A server older than the mode routes, a read that fails and an
-  // answer that is no mode state each show `unknown`, with one line in the log (class 7).
+  // Reads the mode of the chat's session and shows it, and returns the state's notice: why the configured starting mode
+  // could not be used. A server older than the mode routes, a read that fails and an answer that is no mode state each
+  // show `unknown`, with one line in the log (class 7).
   private async readMode() {
     const sessionID = this.session
     if (!sessionID) return
     if (!(await this.usable())) return this.showMode(sessionID, "unknown")
     const read = await this.queueMode(() =>
       this.client.session.permissionMode.get({ sessionID }, { signal: AbortSignal.timeout(this.wait.read) }).then(
-        (state) => ({ view: modeView(state), reason: "the answer is not a permission mode state" }),
-        (error: unknown) => ({ view: "unknown" as const, reason: message(error) }),
+        (state) => ({
+          view: modeView(state),
+          notice: noticeOf(state),
+          reason: "the answer is not a permission mode state",
+        }),
+        (error: unknown) => ({ view: "unknown" as const, notice: undefined, reason: message(error) }),
       ),
     )
     if (read.view === "unknown") this.emit({ type: "log", text: `could not read the permission mode: ${read.reason}` })
     this.showMode(sessionID, read.view)
+    return read.notice
   }
 
   private queueMode<T>(task: () => Promise<T>) {
@@ -644,11 +670,17 @@ export class Controller {
     this.emit({
       type: "mode",
       view: {
-        mode: this.chosen ?? "default",
+        mode: this.pending() ?? "default",
         available: modes.filter((mode) => mode !== "auto" && (mode !== "bypass" || allowBypass)),
         allowBypass,
       },
     })
+  }
+
+  // The mode the create asks for. Bypass only while the person's own setting allows it: a create that names bypass starts
+  // the session in it even without `allow_bypass`, so a choice made before the setting was turned off must not go (class 8).
+  private pending() {
+    return this.chosen === "bypass" && !this.options.allowBypass() ? undefined : this.chosen
   }
 
   // The stream carries every session on the server, including the TUI's, so keep only this chat's session and the
@@ -974,6 +1006,12 @@ function modeView(state: unknown): ModeView {
   const mode = modes.find((known) => known === value.mode)
   if (!mode || typeof value.allow_bypass !== "boolean" || !Array.isArray(available)) return "unknown"
   return { mode, available: modes.filter((known) => available.includes(known)), allowBypass: value.allow_bypass }
+}
+
+// The state's notice, when it is one: a configured starting mode that the server could not use.
+function noticeOf(state: unknown) {
+  if (typeof state !== "object" || state === null || !("notice" in state)) return undefined
+  return typeof state.notice === "string" ? state.notice : undefined
 }
 
 // A server older than workspace trust has no trust route, and answers 404.

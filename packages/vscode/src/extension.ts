@@ -491,6 +491,12 @@ class Chat implements vscode.WebviewViewProvider {
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("orbit.context.includeOpenFile"))
           this.post({ type: "workspace", workspace: editor.workspace() })
+        // The menu before the first session offers bypass only while the person's own setting allows it.
+        if (event.affectsConfiguration("orbit.allowDangerouslySkipPermissions"))
+          void this.controller?.then(
+            (controller) => controller.refresh(),
+            () => undefined,
+          )
       }),
     )
   }

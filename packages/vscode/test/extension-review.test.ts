@@ -756,6 +756,58 @@ test.each([
   60_000,
 )
 
+// Class 8: the menu before the first session follows `orbit.allowDangerouslySkipPermissions` while the chat is open. The
+// person turns it on, picks Skip all prompts from the menu, and turns it off: the menu loses bypass and goes back to Ask
+// first, and turning it on again offers bypass without choosing it. Control: a change of another setting draws nothing.
+// Mutation: drop the extension's listener for the setting, and the first row's menu keeps Skip all prompts.
+test.each([
+  ["the setting", "orbit.allowDangerouslySkipPermissions", true],
+  ["another setting", "orbit.context.includeOpenFile", false],
+] as const)(
+  "a change of %s draws the menu before the first session again",
+  async (name, key, follows) => {
+    const service = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("Not Found", { status: 404 }),
+    })
+    await orb(name === "the setting" ? "bin-refresh" : "bin-refresh-other", service.port)
+    program.allow = { globalValue: true }
+    chat().controller = undefined
+    const shown = () => (chat() as unknown as { mode: ModeView }).mode
+    const change = async (allow: boolean) => {
+      program.allow = { globalValue: allow }
+      for (const listener of configured) listener({ affectsConfiguration: (changed) => changed === key })
+      // The listener reaches the controller through its promise, whose callbacks run in the order they were added.
+      await chat().controller
+    }
+    try {
+      await chat().send("hello")
+      await chat().receive({ type: "mode", mode: "bypass" })
+      expect(shown()).toMatchObject({ mode: "bypass", allowBypass: true })
+
+      await change(false)
+      expect(shown()).toEqual(
+        follows
+          ? { mode: "default", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false }
+          : { mode: "bypass", available: ["default", "accept-edits", "plan", "bypass", "dont-ask"], allowBypass: true },
+      )
+      await change(true)
+      expect(shown()).toEqual({
+        mode: follows ? "default" : "bypass",
+        available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+        allowBypass: true,
+      })
+    } finally {
+      program.allow = undefined
+      const controller = (await chat().controller) as { dispose(): void } | undefined
+      controller?.dispose()
+      await service.stop(true)
+    }
+  },
+  60_000,
+)
+
 // A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint of the service on `port` as
 // `orb service start --json` does. The person's `orbit.executable` names it.
 async function orb(name: string, port: number | undefined) {

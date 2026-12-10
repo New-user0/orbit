@@ -515,15 +515,18 @@ function started(name: "mode" | "managed") {
 /**
  * A chat on one of those servers whose client writes down every request it makes, so a row can see what was sent.
  * `allow` is the person's `orbit.allowDangerouslySkipPermissions`; `rewrite` may change an answer before the client reads
- * it.
+ * it; `folder` is the chat's folder when it is not the server's workspace.
  */
 async function modeChat(
   name: "mode" | "managed" = "mode",
   allow = false,
   rewrite?: (request: Logged, response: Response) => Promise<Response>,
+  folder?: string,
 ) {
   const running = await started(name)
   const requests: Logged[] = []
+  // The server subscribes the stream before it sends `server.connected`, so once that frame arrives no event is missed.
+  const stream = { connected: false }
   const client = Orbit.make({
     baseUrl: running.url,
     headers: { authorization: `Basic ${btoa("orbit:secret")}` },
@@ -536,7 +539,22 @@ async function modeChat(
       }
       requests.push(logged)
       const response = await fetch(request)
-      return rewrite ? rewrite(logged, response) : response
+      const answered = rewrite ? await rewrite(logged, response) : response
+      if (logged.path !== "/api/event" || !answered.body) return answered
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      return new Response(
+        answered.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: answered.status, headers: answered.headers },
+      )
     }) as typeof fetch,
   })
   const items = new Map<string, Item>()
@@ -544,7 +562,7 @@ async function modeChat(
   const views: ModeView[] = []
   const controller = new Controller(
     client,
-    running.workspace,
+    folder ?? running.workspace,
     (update) => {
       if (update.type === "busy") return void busy.push(update.busy)
       if (update.type === "mode") return void views.push(update.view)
@@ -555,7 +573,8 @@ async function modeChat(
     { allowBypass: () => allow },
   )
   // The event stream must be connected before the first prompt so no event is missed.
-  await Bun.sleep(500)
+  if ((await until(() => stream.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
   const session = async () => (await controller.sessions())[0]?.id ?? ""
   return {
     running,
@@ -567,8 +586,10 @@ async function modeChat(
     session,
     mark: () => busy.length,
     // The run that began after `from` has ended.
-    settled: (from: number) =>
-      until(() => (busy.slice(from).includes(true) && busy.at(-1) === false ? true : undefined)),
+    settled: async (from: number) => {
+      if ((await until(() => (busy.slice(from).includes(true) && busy.at(-1) === false ? true : undefined))) !== true)
+        throw new Error("The run did not end")
+    },
     state: async () => running.client.session.permissionMode.get({ sessionID: await session() }),
     permissions: () => [...items.values()].filter((item) => item.type === "permission"),
     last: () => views.at(-1),
@@ -695,8 +716,8 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
 }, 90_000)
 
 // Class 13: a mode chosen before the first session that the server refuses at the create costs that prompt: one error
-// note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it), no
-// session and no prompt, and the menu back on Ask first. The next prompt asks for no mode and runs. The 403 row is bypass,
+// note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it) and the
+// prompt's text to send again, as the trust notes give it, no session and no prompt, and the menu back on Ask first. The next prompt asks for no mode and runs. The 403 row is bypass,
 // which the organization turned off; the 400 row is auto, which nothing here can decide.
 test.each([
   ["bypass", 403],
@@ -727,6 +748,10 @@ test.each([
     expect(notes()).toEqual([expect.stringMatching(/^The message was not sent: /)])
     expect(notes()[0]).not.toContain(added)
     expect(notes()[0]).toContain(plain(added))
+    // The webview cleared the input when it sent the prompt, so the note is the only place left with its text.
+    expect(notes()[0]).toEndWith(` Send it again: ${JSON.stringify("Say hello for the refused create")}`)
+    // The server's sentence is closed by one full stop, whether or not it ends with one.
+    expect(notes()[0]).toMatch(/[^.]\. Send it again: /)
     expect(chat.last()).toEqual({
       mode: "default",
       available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
@@ -745,6 +770,44 @@ test.each([
       available: ["default", "accept-edits", "plan", "dont-ask"],
       allowBypass: false,
     })
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// Class 7: a starting mode the person's config names that the server cannot use (auto, which nothing runs in M6) starts the
+// session in default, and the state's notice says why. The chat that created the session shows it once, as a muted note
+// written out by `plain`, and not again when the mode is read after a change. Control: a folder that configures no
+// starting mode shows nothing. Mutations: drop the note, and the first row has none; make it in every read, and the
+// change adds a second.
+test.each([
+  ["a configured auto", { permission_mode: "auto" }, 1],
+  ["no configured mode", {}, 0],
+] as const)(
+  "a starting mode the server could not use is said once (%s)",
+  async (name, config, shown) => {
+    const running = await started("mode")
+    const folder = path.join(root, "mode", name.replaceAll(" ", "-"))
+    await fs.mkdir(folder, { recursive: true })
+    const init = Bun.spawn(["git", "init", "--quiet", folder], { stdout: "ignore", stderr: "ignore" })
+    if ((await init.exited) !== 0) throw new Error("git init failed")
+    await Bun.write(path.join(folder, "orbit.json"), JSON.stringify(config))
+    await running.client.location.trust.get({ location: { directory: folder } })
+    const chat = await modeChat("mode", false, undefined, folder)
+    const first = chat.mark()
+    await chat.controller.send(`Say hello for the notice (${name})`)
+    await chat.settled(first)
+    const notices = () =>
+      [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "muted" ? [item.text] : []))
+    const state = await chat.state()
+    expect(state.mode).toBe("default")
+    expect(notices()).toEqual(state.notice === undefined ? [] : [plain(state.notice)])
+    expect(notices()).toHaveLength(shown)
+
+    await chat.controller.setMode("accept-edits")
+    const accepted = () => chat.views.filter((view) => modeOf(view) === "accept-edits").length
+    expect(await until(() => (accepted() >= 2 ? true : undefined))).toBe(true)
+    expect(notices()).toHaveLength(shown)
     chat.controller.dispose()
   },
   60_000,

@@ -139,7 +139,7 @@ test("a program is started in one place, and a session only by Controller.send",
   const controller = sources.get("controller.ts") ?? ""
   const send = controller.slice(controller.indexOf("async send("))
   expect(send.indexOf("await this.gate()")).toBeGreaterThan(-1)
-  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create()"))
+  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create(text)"))
   expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("session.prompt("))
 })
 
