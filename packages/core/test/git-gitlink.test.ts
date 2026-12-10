@@ -30,6 +30,7 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Classes 1 and 3 (M4 verification round 9): a folder `sub` that a person trusted is a repository of its own, inside a
 // repository `clone` that nobody trusted. The index of `sub` holds a gitlink `inner`, and `inner/.git` names the git
@@ -54,7 +55,7 @@ import { host } from "./plugin/host"
 // `-c diff.ignoreSubmodules=all` fails the row of the checkout.
 
 const it = testEffect(Layer.empty)
-const SLOW = 120_000
+const SLOW = CORE_STALL_LIMIT
 const abs = AbsolutePath.make
 
 const output = async (cwd: string, ...args: string[]) =>

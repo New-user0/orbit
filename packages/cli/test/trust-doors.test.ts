@@ -8,6 +8,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { model, runs, root, hooked, bare, orb, succeeded, askedAs } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The overlay and schema doors (--settings as a value and as a file, --mcp-config, --agents, --json-schema, and from
 // clients-ux-3-p2 --add-dir and --append-system-prompt, C2) add a private server and a value to a start; they must add no
@@ -55,7 +56,7 @@ test.each(printDoors)(
     expect(trusted.stderr).not.toContain("is not trusted")
     expect(runs).toBeGreaterThan(before)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test.each([...runDoors, ...loopDoors])(
@@ -85,7 +86,7 @@ test.each([...runDoors, ...loopDoors])(
     expect(trusted.stdout + trusted.stderr).not.toContain("is not trusted")
     expect(runs).toBeGreaterThan(before)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 // clients-ux-3-p2 C2, the interface's row (§4.2, §5.0 row 16; class 12): `orb --add-dir <folder>` starts the interface on
@@ -142,7 +143,8 @@ test("the interface hands --add-dir and --append-system-prompt to its private se
 
 /**
  * Starts the interface (`orb <args>`, no -p) from source in `folder`, as the harness's `orb` starts a command, and reads
- * what it draws until `done` holds over it or 120 s pass; then stops it. The interface never ends by itself.
+ * what it draws until `done` holds over it or it comes to 10 s under the stall limit; then stops it. The interface never
+ * ends by itself.
  */
 function drawn(folder: string, args: string[], done: (text: string) => boolean) {
   return startSlot(async () => {
@@ -171,7 +173,7 @@ function drawn(folder: string, args: string[], done: (text: string) => boolean) 
         for await (const chunk of child.stderr) err.push(new TextDecoder().decode(chunk))
       })(),
     ])
-    const deadline = Date.now() + 120_000
+    const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
     while (child.exitCode === null && !done(out.join("")) && Date.now() < deadline) await Bun.sleep(100)
     child.kill()
     await child.exited

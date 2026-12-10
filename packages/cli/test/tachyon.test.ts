@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Headless runs against a local Tachyon stand-in, configured only through the TACHYON_* variables the Python SDK
 // reads. The first agent step answers 401, which must trigger one fresh token exchange and a retry.
@@ -57,7 +58,7 @@ test("a headless run reaches Tachyon with the gateway headers and recovers from 
   const body = JSON.parse(second?.body ?? "{}")
   expect(body.model).toBe("claude-opus-4-5@20251101")
   expect(body).not.toHaveProperty("max_completion_tokens")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb doctor reports Tachyon settings by name and probes the configured model", async () => {
   const mock = gateway({ rejectFirstStep: false })
@@ -71,7 +72,7 @@ test("orb doctor reports Tachyon settings by name and probes the configured mode
 
   const probed = await run(origin, {}, ["doctor", "--standalone", "--model", "tachyon/claude-opus-4-5@20251101"])
   expect(probed.stdout).toMatch(/ok tachyon\/claude-opus-4-5@20251101\s+\d+ ms: ok/)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("a gateway behind a private CA is reachable only once ORBIT_CA_CERTS trusts it", async () => {
   const mock = gateway({
@@ -94,7 +95,7 @@ test("a gateway behind a private CA is reachable only once ORBIT_CA_CERTS trusts
   expect({ code: trusted.code, stderr: trusted.code === 0 ? "" : trusted.stderr }).toEqual({ code: 0, stderr: "" })
   expect(mock.calls.some((call) => call.path === "/oauth/token")).toBe(true)
   expect(mock.calls.some((call) => call.path === "/v1/chat/completions")).toBe(true)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 function gateway(options: { tls?: { cert: string; key: string }; rejectFirstStep?: boolean } = {}) {
   const calls: Array<{ path: string; headers: Headers; body: string }> = []

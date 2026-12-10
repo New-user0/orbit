@@ -34,6 +34,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const sessionID = Session.ID.make("ses_share_lock_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -164,7 +165,7 @@ describe.skipIf(process.platform !== "win32")("file tools lock a file only after
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // The spelling is ordinary and only the real place is a share, so a lock key resolved before FileAccess checked
@@ -205,6 +206,6 @@ describe.skipIf(process.platform !== "win32")("file tools lock a file only after
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })

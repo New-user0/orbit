@@ -255,10 +255,10 @@ test("names a file below the home or the location's folder from there, and any o
 
 // A server that names its imports in a loop (a bug, or a server that is not Orbit's) still gets a dialog: the depth of an
 // import stops at the number of files. The case runs in a child process with a deadline, since a depth that followed the
-// loop would block the event loop and the runner's own timeout would never fire. The deadline is measured: the child
-// takes 1.9 to 3.5 s on a Windows runner, but a runner that stalls its process starts took 10.2 s (run 46871119125) and
-// ran past the old 20 s deadline (run 46927403899, where the /editor row's child took 15.4 s instead of its usual 1 s).
-// Twice the worst, rounded up to 5 s, is 45 s; the row's own limit leaves room to read the killed child's output.
+// loop would block the event loop and the runner's own timeout would never fire. The child takes 1.9 to 3.5 s on a
+// Windows runner, but a stall of the runner's C: disk holds its start: it took 10.2 s in run 46871119125, and in run
+// 48594845986 it was killed at the 45 s deadline it then had, inside a stall of 120 s (core/test/fixture/runner-stall.ts).
+// The deadline is 10 s under the package's stall limit, which leaves room to read the killed child's output.
 test(
   "draws a listing whose imports name each other without looping",
   async () => {

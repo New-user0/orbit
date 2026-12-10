@@ -27,6 +27,7 @@ import {
   succeeded,
   setShowDelay
 } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test.each([50, 250, 700])(
   "orb flow run --trust runs a permissions: auto workflow on its default model when /api/show takes %i ms",
@@ -44,7 +45,7 @@ test.each([50, 250, 700])(
     }
     expect(runs).toBeGreaterThan(before)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test("a YAML workflow that sets permissions to auto is not run in an untrusted folder that holds nothing back, and runs with --trust", async () => {

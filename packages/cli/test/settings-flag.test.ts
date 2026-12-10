@@ -11,6 +11,7 @@ import { shortName } from "../../core/test/fixture/short-name"
 import { canLinkFile } from "../../core/test/fixture/symlink"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // --settings takes a config file or the JSON itself. The value's shape decides which, never the disk (a folder can ship
 // a file named after the text a person types). A file travels by path so that the references inside it resolve beside
@@ -480,7 +481,7 @@ describe("what the private server loads", () => {
   const project = path.join(home, "work", "project")
   const managed = path.join(home, "managed")
   const base = { ORBIT_CONFIG_CONTENT: undefined, ORBIT_CONFIG: undefined }
-  const run = (args: string[], env: Record<string, string | undefined> = {}, cwd = project, timeout = 120_000) =>
+  const run = (args: string[], env: Record<string, string | undefined> = {}, cwd = project, timeout = CLI_STALL_LIMIT - 10_000) =>
     orb(args, env, cwd, timeout, home)
 
   beforeAll(async () => {
@@ -619,12 +620,12 @@ describe("what the private server loads", () => {
     await Bun.write(path.join(home, "other", "typed-here.json"), "{ not json")
     const result = await run([path.join(home, "other"), "--settings", "typed-here.json"], base, project, 20_000)
     expect(result.stdout + result.stderr).not.toContain("--settings")
-  }, 90_000)
+  }, stallLimit(20.09))
 
   test("a refused value starts no server and leaves no overlay", async () => {
     const before = await fs.readdir(path.join(home, "state", "orbit", "overlays")).catch(() => [])
     for (const value of ["missing.json", '{"shell":', "NUL"]) {
-      const result = await run(["debug", "config", "--settings", value], base, project, 30_000)
+      const result = await run(["debug", "config", "--settings", value], base)
       expect({ value, code: result.code }).toEqual({ value, code: 1 })
       expect(result.stderr).toContain("--settings")
     }
@@ -657,7 +658,7 @@ async function orb(
   args: string[],
   env: Record<string, string | undefined> = {},
   cwd = path.join(import.meta.dir, ".."),
-  timeout = 120_000,
+  timeout = CLI_STALL_LIMIT - 10_000,
   home = root,
 ) {
   // The preload that compiles the interface's JSX comes from the package's bunfig.toml, which Bun reads from the

@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-5: `orb run --rewind-files <prompt id>` and `orb -p --rewind-files <prompt id>` put back the files that the
 // session's own file tools changed since that prompt's work began, through the server's code-only rewind, and exit. It
@@ -157,11 +158,11 @@ async function orb(args: string[]) {
     stdout: "pipe",
     stderr: "pipe",
   })
-  return finished(child, `orb ${args.join(" ")}`, 120_000)
+  return finished(child, `orb ${args.join(" ")}`, CLI_STALL_LIMIT - 10_000)
 }
 
 const spawned = (command: string[], cwd: string) =>
-  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), 60_000)
+  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), CLI_STALL_LIMIT - 10_000)
 
 // Waits for a child for `limit` milliseconds at most, and names the command and what it printed when it does not end.
 async function finished(child: Bun.Subprocess<"ignore", "pipe", "pipe">, command: string, limit: number) {

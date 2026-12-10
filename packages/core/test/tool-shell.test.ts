@@ -64,7 +64,7 @@ import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+import { CORE_STALL_LIMIT, stallLimit } from "./fixture/runner-stall"
 
 type ManagedNetwork = NonNullable<ConfigManaged.Restrictions["network"]>
 
@@ -1085,7 +1085,7 @@ describe("ShellTool ordinary shell syntax", () => {
   // PowerShell on a runner is waited for here, not counted against the parser (test/fixture/pwsh-started.ts).
   beforeAll(async () => {
     if (pwsh) await pwshStarted(pwsh)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
   for (const portable of [false, true]) {
     // A statement that is not a pipeline of commands (an assignment, a conditional, a loop, a definition) is asked about by
     // its own text, which no saved grant for the commands inside it covers.
@@ -3627,7 +3627,7 @@ describe("ShellTool timeouts", () => {
           }
         }),
       ),
-    { timeout: 125_000 },
+    { timeout: stallLimit(23.14) },
   )
 
   // The command outlives its 200 ms deadline, so the timer moves it, and it ends before the call looks at the move. The
@@ -4359,7 +4359,7 @@ describe("ShellTool guard (PowerShell)", () => {
   const test = pwsh ? permissionIt.live : permissionIt.live.skip
   beforeAll(async () => {
     if (pwsh) await pwshStarted(pwsh)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
   // Rule matching is case-insensitive only on Windows (Orbit's wildcard), so the rows that write a rule in one case for a
   // command written in another run there.
   const windows = pwsh && isWindows ? permissionIt.live : permissionIt.live.skip
@@ -4828,7 +4828,7 @@ describe("ShellTool: a location cmdlet spelled as a path", () => {
             }).pipe(Effect.scoped),
           pwsh ?? "powershell",
         ),
-      { timeout: 120_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })
 

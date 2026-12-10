@@ -23,6 +23,7 @@ import {
   succeeded,
   readOnNextReview
 } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb -p --trust false` once sent "false ..." as the message with the folder trusted, where `orb run --trust false`
 // refuses it. A word after a bare flag that widens what runs is a usage error before anything starts.
@@ -400,5 +401,5 @@ test.each([
     expect(trusted.stderr).toContain(`No run ${absent} in this repository`)
     expect(await Bun.file(store).exists()).toBe(true)
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )

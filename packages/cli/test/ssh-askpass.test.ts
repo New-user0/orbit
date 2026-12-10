@@ -3,6 +3,7 @@ import { createServer } from "node:net"
 import path from "node:path"
 import { sharedTranspilerCache } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The child runs src/index.ts from source, whose imports load the whole CLI before the askpass branch answers. On a loaded
 // runner with no transpiler cache that start alone took longer than the test's 30 s. It now shares the run's transpiler
@@ -53,4 +54,4 @@ test("the executable askpass branch returns only the response, without CLI outpu
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-}, 180_000)
+}, CLI_STALL_LIMIT)

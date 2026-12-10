@@ -115,7 +115,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
       expect(item?.dropped).toBeGreaterThan(0)
       expect(item?.cpu).toBeLessThan(500)
     }
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   test("keeps what it had kept when the work allowance runs out, and waits when that is nothing", () => {
     const anchor = `s: &s "${"{,}".repeat(340)}"\n`
@@ -180,7 +180,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
     // `body.replace(/\/+$/, "")` in `compile` takes the three rule rows, and `raw.replace(/_+$/, "")` in `tokens` the
     // import row, from a few milliseconds to between 1.8 and 6.6 seconds each, while their controls stay at a few.
     expect(report.filter((item) => item.hostile.ms >= item.control.ms * 4 + 250).map((item) => item.name)).toEqual([])
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   // A front matter line whose value starts after a long run of spaces or tabs and holds a lone CR, U+2028, U+2029 or
   // U+0085, and a block with a long run of empty lines, each against a control of letters as long that takes the same
@@ -203,7 +203,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
     const rows = report.filter((item) => item.name.startsWith("rulePatterns"))
     expect(rows).toHaveLength(17)
     expect(rows.filter((item) => item.hostile >= item.control * 4 + 250)).toEqual([])
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   test("reads the paths of a line that ends in U+2028 or U+2029", () => {
     // Mutation: dropping the `s` flag of the line match in `ConfigMarkdown.sanitize` leaves the line as it was written,
@@ -248,7 +248,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
     for (const item of report) expect(item.ms).toBeLessThan(100)
     expect(report.find((item) => item.name === "control")?.matched).toBe(true)
     expect(report.find((item) => item.name === "twentyStarAThenB")?.matched).toBe(false)
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   test("keeps a rule whose patterns were all dropped as a rule that waits, and counts what it dropped", () => {
     const dropped = ConfigInstructionFile.rulePatterns(front(`paths: "${"x".repeat(1_025)}"`))

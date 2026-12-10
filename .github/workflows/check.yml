@@ -59,7 +59,7 @@ jobs:
     name: test (${{ matrix.package }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     # In the parallel packages (core, cli, tui, server, vscode) a stuck test file fails the run within its deadline
-    # (tools/test/watchdog.ts, ten minutes by default). A serial package's run has no watchdog, so a stuck file there
+    # (tools/test/watchdog.ts, `FILE_DEADLINE` by default). A serial package's run has no watchdog, so a stuck file there
     # holds the job until this limit.
     timeout-minutes: 45
     strategy:

@@ -25,6 +25,7 @@ import {
   spawned,
   succeeded
 } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 test("orb run stops with guidance in an untrusted repository, and lists nothing of it, since nothing of it was read", async () => {
   const repository = await hooked("refused")
@@ -41,7 +42,7 @@ test("orb run stops with guidance in an untrusted repository, and lists nothing 
   expect(result.stderr).toContain("--trust")
   // It stopped before any work: the model heard nothing.
   expect(runs).toBe(before)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb run reports the refusal in the format it was asked for, as it does any error before a session exists", async () => {
   const repository = await hooked("refused-json")
@@ -64,7 +65,7 @@ test("orb run reports the refusal in the format it was asked for, as it does any
     error: expect.stringContaining("is not trusted"),
   })
   expect(runs).toBe(before)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb run --trust runs once, and the next plain run stops again", async () => {
   const repository = await hooked("one-run")
@@ -83,7 +84,7 @@ test("orb run --trust runs once, and the next plain run stops again", async () =
   const again = await orb(repository, ["run", "--standalone", "--model", model, "say ok"])
   expect(again.code).toBe(1)
   expect(again.stderr).toContain("is not trusted")
-}, 180_000)
+}, stallLimit(23.56))
 
 test("the hook of a repository trusted for a run is in force from the first step, as it is once trusted for good", async () => {
   const repository = await hooked("in-force")
@@ -102,7 +103,7 @@ test("the hook of a repository trusted for a run is in force from the first step
 
   expect(toolAnswers.slice(stored).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
-}, 240_000)
+}, stallLimit(22.2))
 
 test("orb -p is a door that starts work: it stops in an untrusted repository, in the format it was asked for, and --trust runs it", async () => {
   const repository = await hooked("print-refused")
@@ -243,7 +244,7 @@ describe("orb -p stops in an untrusted folder that holds nothing back, asks no m
     expect(result.stdout).toBe("")
     expect(result.stderr).toContain("is not trusted")
     expect(result.stderr).toContain("--trust")
-  }, 120_000)
+  }, stallLimit(28.62))
 
   // The control: the same start runs once the folder is trusted for the run.
   test("the same start runs with --trust", async () => {
@@ -253,7 +254,7 @@ describe("orb -p stops in an untrusted folder that holds nothing back, asks no m
     succeeded(trusted)
     expect(trusted.stdout).toContain("ran fine")
     expect(runs).toBeGreaterThan(before)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 
   // And so does stream input, which takes its first message from the command line when no program feeds it.
   test("stream input runs with --trust", async () => {
@@ -271,7 +272,7 @@ describe("orb -p stops in an untrusted folder that holds nothing back, asks no m
     ])
     succeeded(streamed)
     expect(streamed.stdout).toContain("ran fine")
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 })
 
 test("orb -p cannot ask a server older than workspace trust whether a clean folder is trusted, so it stops", async () => {
@@ -295,7 +296,7 @@ test("orb -p cannot ask a server older than workspace trust whether a clean fold
   } finally {
     await old.stop(true)
   }
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("after orb trust a plain orb run proceeds, and orb trust --revoke takes the grant back", async () => {
   const repository = await hooked("granted")
@@ -321,7 +322,7 @@ test("after orb trust a plain orb run proceeds, and orb trust --revoke takes the
   const refused = await orb(repository, ["run", "--standalone", "--model", model, "say ok"])
   expect(refused.code).toBe(1)
   expect(refused.stderr).toContain("is not trusted")
-}, 240_000)
+}, stallLimit(30.32))
 
 // A grant for a folder covers the folders inside it, so revoking one of those leaves it trusted. The answer names the
 // grant that still covers it, which is the one to end, rather than putting it down to the server (class 3).
@@ -347,7 +348,7 @@ test("orb trust --revoke of a folder that a parent's grant covers names that par
   const folders = listed.stdout.split(EOL).map((line) => line.split("  ")[0])
   expect(folders).toContain(child)
   expect(folders).not.toContain(parent)
-}, 240_000)
+}, stallLimit(25.13))
 
 test("orb trust --revoke on a server that trusts every folder says that is why: the control for the row above", async () => {
   const folder = await quiet("implicit-revoke")
@@ -356,7 +357,7 @@ test("orb trust --revoke on a server that trusts every folder says that is why: 
 
   succeeded(revoked)
   expect(revoked.stdout).toContain(`${folder} is still trusted: this server trusts every folder`)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb trust refuses the home directory, which is never trusted for good", async () => {
   const repository = await hooked("elsewhere")
@@ -375,7 +376,7 @@ test("orb trust refuses the home directory, which is never trusted for good", as
   const listed = await orb(repository, ["trust", "--standalone", "--list"])
   succeeded(listed)
   expect(listed.stdout.split(/\r?\n/).map((line) => line.split("  ")[0])).not.toContain(root)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb trust names a folder that is not there instead of passing a server error on", async () => {
   const repository = await hooked("typo")
@@ -385,7 +386,7 @@ test("orb trust names a folder that is not there instead of passing a server err
   expect(result.code).toBe(1)
   expect(result.stdout).toBe("")
   expect(result.stderr).toContain(`Not a folder: ${path.join(repository, "porject")}`)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb trust --list takes no folder and no --revoke, and changes nothing when given either", async () => {
   const repository = await hooked("list-combined")
@@ -403,7 +404,7 @@ test("orb trust --list takes no folder and no --revoke, and changes nothing when
   const listed = await orb(repository, ["trust", "--standalone", "--list"])
   succeeded(listed)
   expect(listed.stdout).not.toContain(repository)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // trust-first: a repository is refused whatever it holds, because nothing of a folder loads and no work starts there until
 // it is trusted, and --bare, which only leaves the config unread, is refused the same way.
@@ -423,7 +424,7 @@ test("a repository with nothing withheld stops without being trusted, as does --
   expect(runs).toBe(before)
   // Home holds nothing a grant would let through, so what this shows is that the explicit grant for it is accepted.
   succeeded(await orb(root, ["run", "--trust", "--standalone", "--model", model, "say ok"]))
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a server older than workspace trust cannot say that a folder is trusted: orb run stops and says so, orb trust says why it cannot help, and a flow or eval that would run the folder's files stops", async () => {
   const requests: string[] = []
@@ -541,7 +542,7 @@ test("a server older than workspace trust cannot say that a folder is trusted: o
   } finally {
     await old.stop(true)
   }
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("--trust cannot be combined with --server", async () => {
   const repository = await hooked("server")
@@ -557,7 +558,7 @@ test("--trust cannot be combined with --server", async () => {
     expect(result.code).toBe(1)
     expect(result.stderr).toContain("--trust and --server cannot be combined")
   }
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb loop, orb eval and orb flow stop in an untrusted repository before doing any work", async () => {
   const repository = await hooked("siblings")
@@ -574,4 +575,4 @@ test("orb loop, orb eval and orb flow stop in an untrusted repository before doi
   // The loop never started its first run.
   expect(looped.stderr).not.toContain("Loop run")
   expect(runs).toBe(before)
-}, 180_000)
+}, CLI_STALL_LIMIT)

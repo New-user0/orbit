@@ -4,6 +4,7 @@ import path from "node:path"
 import { isolatedEnv } from "./environment"
 import { scriptedModel, type ScriptedReply } from "./scripted-model"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 export type Line = Record<string, any>
 
@@ -91,7 +92,7 @@ export function controller(
       return reader.cancel()
     },
     /** Waits for the first line that matches at or after `from`, and returns it with the index to continue from. */
-    async until(match: (line: Line) => boolean, from = 0, ms = 90_000) {
+    async until(match: (line: Line) => boolean, from = 0, ms = CLI_STALL_LIMIT - 10_000) {
       const deadline = Date.now() + ms
       while (true) {
         const index = lines.findIndex((line, at) => at >= from && match(line))
@@ -104,7 +105,7 @@ export function controller(
         await Promise.race([new Promise<void>((resolve) => waiters.push(resolve)), Bun.sleep(250)])
       }
     },
-    async finish(ms = 120_000) {
+    async finish(ms = CLI_STALL_LIMIT - 10_000) {
       const code = await Promise.race([
         child.exited,
         Bun.sleep(ms).then(() => {
@@ -135,7 +136,7 @@ export async function scripted<T>(
 }
 
 /** Waits until the model has been asked for this many steps, so an interrupt lands while a call is in flight. */
-export async function modelAsked(own: ReturnType<typeof scriptedModel>, steps: number, ms = 90_000) {
+export async function modelAsked(own: ReturnType<typeof scriptedModel>, steps: number, ms = CLI_STALL_LIMIT - 10_000) {
   const deadline = Date.now() + ms
   while (own.steps.length < steps) {
     if (Date.now() > deadline) throw new Error(`The model was asked for ${own.steps.length} of ${steps} steps`)

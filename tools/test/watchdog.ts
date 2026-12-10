@@ -14,11 +14,18 @@ import path from "node:path"
 // Only a parallel run preloads the heartbeat (tools/test/args.ts). A serial run (`--serial` or ORBIT_TEST_WORKERS=1)
 // writes nothing to the folder, so the watchdog never finds a stuck file in it and the run ends when bun ends it.
 //
-// The deadline of a file is ORBIT_TEST_FILE_DEADLINE_MS (ten minutes by default) or three times its entry in the
+// The deadline of a file is ORBIT_TEST_FILE_DEADLINE_MS (FILE_DEADLINE by default) or three times its entry in the
 // timings file the run balances by, whichever is longer.
 //
 // `output` says where the run's own report and bun's output go: the job log for a real run, elsewhere for a run that a
 // test starts in its own process, so a stand-in file stopped or failed on purpose never reads as a real one in CI.
+// A row that hangs must fail by its own limit, not here, so a file's deadline holds its other rows and the limit of the
+// hung one. Measured in the Windows JUnit of the ten green runs 48489115858 to 48510111811 against the row limits of
+// packages/core/test/fixture/runner-stall.ts: twice a file's slowest time and its longest row limit, rounded up to 5 s,
+// is at most 2 x 422.47 + 600 = 1,444.94 s (cli trust-workflows.test.ts, whose 'a workflow or suite that defines
+// commands, approvals or agents ...' row has 600 s). runner-stall-policy.test.ts holds it against every file's timings.
+export const FILE_DEADLINE = 1_445_000
+
 export async function runTests(
   args: string[],
   env: Record<string, string | undefined> = process.env,
@@ -57,7 +64,7 @@ export async function runTests(
   const terminate = signal("SIGTERM")
   process.once("SIGINT", interrupt)
   process.once("SIGTERM", terminate)
-  const base = Number(env.ORBIT_TEST_FILE_DEADLINE_MS) || 600_000
+  const base = Number(env.ORBIT_TEST_FILE_DEADLINE_MS) || FILE_DEADLINE
   const measured = timings(args)
   // Files are named as the timings name them: relative to the package, with forward slashes.
   const relative = (file: string) => path.relative(cwd, file).split(path.sep).join("/")

@@ -7,6 +7,7 @@ import { Env } from "../src/env"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
 import { takeStartSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // ORBIT_CONFIG names a file, and a relative name means a file in the folder the person started `orb` in. The CLI that
 // starts a server makes the name absolute against that folder, and a server never reads a relative name from its own
@@ -75,7 +76,7 @@ describe("ORBIT_CONFIG is read from the folder orb started in, and a server neve
       expect({ code: result.exitCode, stderr: result.stderr }).toEqual({ code: 0, stderr: "" })
       expect(marker(result.stdout)).toBe(row.private)
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 
   // A server started with a value it inherited, as from a unit file or a process that did not resolve it: the folder
@@ -92,7 +93,7 @@ describe("ORBIT_CONFIG is read from the folder orb started in, and a server neve
       expect(marker(served.config)).toBe("none")
       expect(served.stderr.match(ignored) ?? []).toHaveLength(1)
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -119,7 +120,7 @@ test("orb serve uses no relative name it inherits, of any variable that names a 
   expect(marker(served.config)).toBe("none")
   const lines = [...served.stderr.matchAll(/ignoring (\w+): not an absolute path/g)].map((match) => match[1])
   expect(lines.sort()).toEqual(Object.keys(Env.located).sort())
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // `orb serve` in `server-dir` with ORBIT_CONFIG set to `value`, asked for the config of its default Location.
 async function serve(value: string, others: Record<string, string> = {}) {

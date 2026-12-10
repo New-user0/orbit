@@ -6,6 +6,7 @@ import path from "node:path"
 import { autoload } from "../script/autoload"
 import { runtimeRequires, verifyRuntimeRequires } from "../script/runtime-requires"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Bun resolves a name that a compiled binary does not bundle from the folder the binary starts in, and that folder can
 // be a repository that is not trusted yet. The bundler cannot follow every require, so a dependency can leave a name to
@@ -111,7 +112,7 @@ test("a binary built with the runtime-requires plugin runs nothing that the fold
   // The plugin took effect on the modules of this build, and the program ran to the end.
   expect(() => verifyRuntimeRequires(replaced)).not.toThrow()
   expect(started).toMatchObject({ code: 0, ran: [], found: null })
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Without this the test above could pass because the folder never had a way to run its files at all. Only the names
 // that a dependency looks up run: ws and utf-8-validate are modules of Bun, and nothing asks for bufferutil.
@@ -122,7 +123,7 @@ test("the same folder runs esprima, the package that browserslist extends and a 
   // does not say `$bunfs`, which is Windows. Elsewhere it starts next to the binary.
   if (process.platform === "win32")
     expect(started.found).toEqual(path.join("node_modules", fffPackages[0], fffLibrary))
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("the build fails when a module that runtime-requires replaces is not in its graph", () => {
   expect(() => verifyRuntimeRequires(new Set(["js-yaml js/function"]))).toThrow(

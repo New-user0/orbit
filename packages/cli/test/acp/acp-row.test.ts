@@ -11,7 +11,7 @@ import { runOrb } from "../fixture/orb"
 import { takeStartSlot, withGate } from "../fixture/start-gate"
 import { tmpdir } from "../fixture/tmpdir"
 import { CLEANUP, limits, measured, row, startAcp } from "./acp-row"
-import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../../core/test/fixture/runner-stall"
 
 const answerInitialize = `if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\\n")`
 
@@ -80,8 +80,6 @@ const marking = (marker: string) => [
   `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started")`,
 ]
 
-const roundUp5 = (seconds: number) => Math.ceil(seconds / 5) * 5
-
 // What a wait came to within `LATE`: "answered", the error it rejected with, or "still waiting". A wait that is bound
 // to the abort ends within milliseconds of it; one that is not waits its own 60 s, or for ever. 10 s leaves the first
 // room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
@@ -95,9 +93,9 @@ const settle = (work: Promise<unknown>, bound = 0) =>
     Bun.sleep(bound + LATE).then(() => "still waiting"),
   ])
 
-/** Waits, up to 30 s, for `file` to appear: the moment a child has reached the point a row aborts at. */
+/** Waits, up to 10 s under the stall limit, for `file` to appear: the moment a child has reached the point a row aborts at. */
 async function appears(file: string) {
-  const deadline = Date.now() + 30_000
+  const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
   while (!existsSync(file) && Date.now() < deadline) await Bun.sleep(50)
   expect(existsSync(file)).toBe(true)
 }
@@ -425,7 +423,7 @@ describe("a subprocess row of additional directories", () => {
       await using tmp = await tmpdir()
       expect(await cell(tmp.path)).toBe(expected)
     },
-    90_000,
+    CLI_STALL_LIMIT,
   )
 
   // Forced: the child never answers `initialize`, so that request times out (here at 0.5 s). The child is killed before
@@ -483,12 +481,13 @@ describe("a subprocess row of additional directories", () => {
     expect(rows).not.toMatch(/mapDrive\(|unmap\(/)
   })
 
-  // The limits are at least twice the slowest loaded time of what each kind of row starts, rounded up to 5 s (AGENTS.md,
-  // Testing). Mutation: lower either limit.
+  // The limits are at least the stall limit of the slowest loaded time of what each kind of row starts, twice the runner's
+  // measured stall and that time, rounded up to 5 s (AGENTS.md, Testing; core/test/fixture/runner-stall.ts). Mutation:
+  // lower either limit.
   test.each([
     ["one orb acp", limits.acp, measured.acp],
     ["orb acp with an import and an export", limits.import, measured.acp + measured.orbPair],
-  ] as const)("R6: the limit of a row with %s is twice its measured time", (_kind, limit, seconds) => {
-    expect(limit).toBeGreaterThanOrEqual(roundUp5(2 * seconds) * 1000)
+  ] as const)("R6: the limit of a row with %s is the stall limit of its measured time", (_kind, limit, seconds) => {
+    expect(limit).toBeGreaterThanOrEqual(stallLimit(seconds))
   })
 })
