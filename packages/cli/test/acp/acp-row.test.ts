@@ -49,6 +49,19 @@ const holding = (pidFile: string) => [
   }`,
 ]
 
+// A child that answers `initialize` and keeps running after its input ends, as an `orb acp` that does not exit on it.
+const stubborn = [
+  process.execPath,
+  "-e",
+  // The end of the input reads as an empty line, which is skipped rather than parsed (a parse error would end the child).
+  `for await (const line of console) {
+    if (!line.trim()) continue
+    const message = JSON.parse(line)
+    ${answerInitialize}
+  }
+  setInterval(() => {}, 60_000)`,
+]
+
 // A child that reads its input and answers nothing, as an `orb acp` that hangs as it starts.
 const mute = [process.execPath, "-e", `for await (const line of console) {}`]
 
@@ -70,15 +83,15 @@ const roundUp5 = (seconds: number) => Math.ceil(seconds / 5) * 5
 
 // What a wait came to within `LATE`: "answered", the error it rejected with, or "still waiting". A wait that is bound
 // to the abort ends within milliseconds of it; one that is not waits its own 60 s, or for ever. 10 s leaves the first
-// room on a loaded runner and still tells it from the second.
+// room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
 const LATE = 10_000
-const settle = (work: Promise<unknown>) =>
+const settle = (work: Promise<unknown>, bound = 0) =>
   Promise.race([
     work.then(
       () => "answered",
       (error: Error) => error.message,
     ),
-    Bun.sleep(LATE).then(() => "still waiting"),
+    Bun.sleep(bound + LATE).then(() => "still waiting"),
   ])
 
 /** Waits, up to 30 s, for `file` to appear: the moment a child has reached the point a row aborts at. */
@@ -156,6 +169,31 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
         return settle(takeStartSlot().then((release) => release()))
       }),
     "answered",
+  ],
+  // A wait the abort ended gives back no slot, as it held none: with the only slot still held, the next take waits.
+  // Mutation: end the gone waiter's wait by answering it in place of rejecting it (`takeStartSlot` then gives back a
+  // slot it never took, and the next take answers while the slot is held).
+  [
+    "W1c: a wait the row's abort ended gives back no slot",
+    () =>
+      withGate(undefined, 1, async () => {
+        const held = await takeStartSlot()
+        const abort = new AbortController()
+        const gone = settle(takeStartSlot(abort.signal))
+        abort.abort(new Error(abortReason))
+        await gone
+        const next = takeStartSlot()
+        // The right answer does not depend on this wait: the slot is held, so the take cannot answer before `held()`.
+        const outcome = await Promise.race([
+          next.then(() => "took the held slot"),
+          Bun.sleep(200).then(() => "waiting"),
+        ])
+        held()
+        const release = await next
+        release()
+        return outcome
+      }),
+    "waiting",
   ],
   // The runner's mode: the slots are files every worker shares. Mutation: drop the aborted check of the poll in
   // `takeStartSlot` (the start polls until a slot frees).
@@ -279,6 +317,21 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
       abort.abort(new Error(abortReason))
       const outcome = await settle(acp.close())
       await endHolder(pidFile)
+      return outcome
+    },
+    "answered",
+  ],
+  // `close` with no abort, of a child that keeps running after its input ends: it gets 5 s, then is killed. Mutation:
+  // drop the kill after the 5 s (`close` waits for an exit that never comes).
+  [
+    "W11: `close` of a child that keeps running after its input ends, once its 5 s have passed,",
+    async (root) => {
+      const abort = new AbortController()
+      const acp = await startAcp({ root, signal: abort.signal, command: stubborn })
+      const outcome = await settle(acp.close(), 5_000)
+      // Under the mutation the child is still running: the abort kills it.
+      abort.abort(new Error(abortReason))
+      await acp.exited
       return outcome
     },
     "answered",
