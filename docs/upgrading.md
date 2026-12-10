@@ -2859,6 +2859,88 @@ to these flags, a schema file over 1 MiB, and programs that match the old error 
 
 **What to do:** Pass a regular file on a local drive; copy a file from a share first.
 
+### `--add-dir` gives a run another folder to work in
+
+`orb`, `orb -p` and `orb run` take `--add-dir <folder>`: the file tools and the shell work in that folder for this run
+without the question about a folder outside the project. Give the flag once for each folder (up to 20); in `orb -p`
+the words after the flags are the message, so one flag takes one folder. A relative name, or one that starts with `~`,
+is read from the folder you typed the command in. A folder that is not there is skipped without a word; a file is
+skipped with one line on standard error that names the folder holding it. A network share or device path, or a name
+holding `*`, `?` or, outside Windows, `\`, is a usage error: the run prints one line naming `--add-dir` and exits 1
+before any server starts. So is a folder that leads to one, such as a folder on a mapped network drive or, outside
+Windows, a link to a folder whose name holds `*`: the run's server would skip it, and every read in it would ask.
+The folders are config of a private server started for the run, like `--settings`, so the
+flag cannot be combined with `--server`, and a later run, or the same session resumed without the flag, has none of
+them. Nothing is written to the session. A folder that is not trusted still stops the run, as before.
+
+**Affects:** people who approve the same outside folder in every run.
+
+**What to do:** Nothing. To keep a folder for every run, add it to `additional_directories` in your own config.
+
+### `--append-system-prompt` adds text to the main agent's system prompt for one run
+
+`orb`, `orb -p` and `orb run` take `--append-system-prompt <text>`, and `--append-system-prompt-file <file>`, which the
+help does not list. The text goes at the end of the main agent's system prompt, whatever base prompt is in use, and
+replaces an `append_system_prompt` from config; subagents do not get it. It lasts for the run: it is config of a
+private server started for the run, so the flags cannot be combined with `--server`, and a later run of the same
+session without them does not carry it. Giving both flags is a usage error. The file is read with the reader the other
+file flags use: a relative name is read from the folder you typed the command in, UTF-8 and UTF-16 with a byte order
+mark are read, a file over 4 MiB is refused, a directory, device, share path or FIFO is refused, and a file that is not
+there is reported with the full path it was looked for at. Empty text is ignored. A folder that is not trusted still
+stops the run before anything reaches a model.
+
+**Affects:** scripts that add instructions to a run.
+
+**What to do:** Nothing.
+
+### ACP additional directories are the session's own working directories
+
+An ACP client's `additionalDirectories` used to become `external_directory` allow rules on the session, named in its
+`orbit.acp.additionalDirectories` metadata. They are now the session's own working directories: `session/new`
+creates the session with them, and `session/load`, `session/resume` and `session/fork` replace the session's list with
+the request's, which may be empty. A fork starts with none of its source's. A session that an older Orbit gave such
+rules loses them, and the metadata key, the first time an ACP client opens it; other rules and metadata stay.
+`session/list` lists only the session's own directories, so the key in an imported session file is never listed. Taking
+those rules off reads a name in the key only through its links: a name that is a share or a device, or whose links lead to
+one, is never opened, and a name that cannot be resolved no longer fails the load or fork. Outside Windows a directory
+whose name holds a backslash is refused, as names holding `*` or `?` were.
+
+An additional directory that is a network share or device path (`\\host\share`, `\\.\…`, `\\?\…`, with either
+separator), or a local name whose links lead to one, now refuses `session/new`, `session/load`, `session/resume` and
+`session/fork` with invalid params (`-32602`) whose `data` names it as `additionalDirectory`, with `reason` `share`,
+before anything opens it; it used to fail them with an internal error (`-32603`), or, for an admin share, to be looked
+up over the network. The same `data` carries `reason` `relative` for a name that is not absolute and `wildcard` for
+one holding `*`, `?` or, outside Windows, `\`, and the same reasons for a directory that really leads to such a place: a
+folder on a mapped network drive (`share`) or, outside Windows, a link to a folder whose name holds `*` (`wildcard`).
+A directory that is not there (a link that points nowhere too), or that is
+a file, refuses them with invalid params (`-32602`, `data.field` `directories`) whose message names it, as the server's
+create and `PUT /api/session/:sessionID/directories` refuse it, before the server is asked about it. Nothing is
+created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`). The server
+still decides the list: when it refuses a `session/fork`'s directories, or setting them fails, the fork it made is
+removed and the editor gets the server's refusal (`-32602`, `data.field` `directories`) or the failure; such a fork
+used to stay behind without an ID the editor knew.
+
+**Affects:** ACP clients that send `additionalDirectories`, and sessions an older Orbit gave them to.
+
+**What to do:** Nothing. A client that wants a session to keep its directories sends them on every load and resume, and
+leaves out a folder that is gone.
+
+### A session's working directories can be set over HTTP and the SDK
+
+`PUT /api/session/:sessionID/directories` (`session.directories.set` in the SDK) replaces a session's own working
+directories with `{ "directories": [...] }` and answers 204. A subagent's ID sets its top-level session's list. The
+session's folder must be trusted (403 `UntrustedFolderError`), and an entry that is not a folder that is there, that is
+a network share or device path or a local name whose links lead to one, or whose name holds `*`, `?` or, outside
+Windows, `\`, refuses the whole list with a 400 `InvalidRequestError` whose `field` is `directories` and whose message
+names the entry; nothing is written and nothing opens the entry. `POST /api/session` takes the same `directories` and writes them with the
+session, so its first prompt already works in them; a create with `parentID` and `directories` is a 400, and a bad
+entry creates nothing. A folder question that is waiting when a `PUT` adds its folder is answered once, as allowed, and
+the tool runs; a reply sent to it after that finds nothing (404).
+
+**Affects:** SDK and HTTP callers.
+
+**What to do:** Nothing.
+
 ### The VS Code chat chooses a permission mode, and Build/Plan is gone
 
 The Build/Plan button beside the model picker is now a menu of permission modes: Ask first, Accept edits, Plan, Skip all
@@ -4083,7 +4165,8 @@ and after the session moves; a fork and an imported session start with none. A s
 the one before, when one entry is not a folder that is there, names a network share or device path, holds `*` or `?`
 (outside Windows also `\`) as written or where it leads, or holds a null byte or is relative to another drive. Setting
 the list the session already has, in any spelling of its folders, records nothing. The model is told the folders in an
-update to its history, so the start of the prompt does not change. No client sets the list in this release.
+update to its history, so the start of the prompt does not change. `PUT /api/session/:sessionID/directories`, the SDK
+and ACP set the list.
 
 **Affects:** code built on `@orbit/core`, and clients that read sessions or their events: a session has a new optional
 `directories` field and a new event. The database gains a `directories` column when this build first opens it.

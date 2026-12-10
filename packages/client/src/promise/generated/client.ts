@@ -37,6 +37,8 @@ import type {
   SessionStatsOutput,
   SessionCreateInput,
   SessionCreateOutput,
+  SessionDirectoriesSetInput,
+  SessionDirectoriesSetOutput,
   SessionPermissionModeGetInput,
   SessionPermissionModeGetOutput,
   SessionPermissionModeSetInput,
@@ -725,6 +727,7 @@ export function make(options: ClientOptions) {
               permissions: input?.["permissions"],
               permission_mode: input?.["permission_mode"],
               allow_bypass: input?.["allow_bypass"],
+              directories: input?.["directories"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 403, 404],
@@ -732,6 +735,20 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
+      directories: {
+        set: (input: SessionDirectoriesSetInput, requestOptions?: RequestOptions) =>
+          request<SessionDirectoriesSetOutput>(
+            {
+              method: "PUT",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/directories`,
+              body: { directories: input["directories"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
       permissionMode: {
         get: (input: SessionPermissionModeGetInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: SessionPermissionModeGetOutput }>(

@@ -5,7 +5,7 @@ import { LinkShare } from "@orbit/util/link-share"
 
 /**
  * Reads a file a person names on the command line (`-f`, the `files` of a stream-json `user` line, a `--json-schema`
- * file), resolved against `directory`, the folder the run works in. The order is what keeps it from blocking or reaching
+ * file, an `--append-system-prompt-file`), resolved against `directory`, the folder the run works in. The order is what keeps it from blocking or reaching
  * a host (class 4, class 7):
  * 1. a share or device spelling (`\\host\…`, `\\?\…`, `\\.\…`, which names a Windows pipe) is refused before anything
  *    touches the disk, because opening it connects to whatever it names; so is a path that a link on the way leads to a
@@ -24,8 +24,9 @@ export async function readInputFile(name: string, directory: string, limit: numb
   const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)).catch(
     (error: NodeJS.ErrnoException) => {
       // By the error's code alone: its message can name more than the input.
-      const missing = error.code === "ENOENT" || error.code === "ENOTDIR"
-      throw new Error(missing ? `${name} was not found` : `${name} could not be opened (${error.code})`)
+      if (error.code === "ENOENT" || error.code === "ENOTDIR")
+        throw new MissingInputError(`${name} was not found`, file)
+      throw new Error(`${name} could not be opened (${error.code})`)
     },
   )
   try {
@@ -42,6 +43,16 @@ export async function readInputFile(name: string, directory: string, limit: numb
     return { file, bytes: content.subarray(0, offset) }
   } finally {
     await handle.close()
+  }
+}
+
+/** Nothing is at the path an input resolved to, which `file` names for the inputs whose error says where they looked. */
+export class MissingInputError extends Error {
+  constructor(
+    message: string,
+    readonly file: string,
+  ) {
+    super(message)
   }
 }
 
