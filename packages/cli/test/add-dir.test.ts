@@ -157,23 +157,37 @@ test("a missing folder is skipped silently and a file is skipped with one line",
 // name holding `*`, `?` or (outside Windows) a backslash, and on Windows a name relative to another drive, is a usage
 // error before any server starts: exit 1, the flag named, no model request. Mutation: pass the value on to the overlay
 // (the run starts and the model is asked). A null byte cannot reach a process in its arguments, so its row runs in
-// process (config-overlay.test.ts).
+// process (config-overlay.test.ts). The coordinator decision of 10 Dec adds every share and device spelling (UNC,
+// device, `\\?\`, `\\?\UNC\`, forward slashes, a local folder in its `\\?\` spelling), each naming the pipe that counts
+// its connections, so the row also says that nothing looked the name up. Mutation: drop `FolderName.refusalAt` from
+// `addDirError` (every row starts a run; without its `LinkShare.ofSync` step only the two link rows below fail).
+const pipeBare = pipeName.slice("\\\\.\\pipe\\".length)
 test.each([
   ["a share", "\\\\orbit-add-dir.invalid\\share\\x"],
   ["a device", "\\\\.\\pipe\\orbit-add-dir"],
   ["a name holding *", path.join(home, "outside", "sha*")],
   ["a name holding ?", path.join(home, "outside", "sha?ed")],
   ...(windows
-    ? [["a name relative to another drive", `${otherDrive}outside`] as const]
+    ? ([
+        ["a name relative to another drive", `${otherDrive}outside`],
+        ["the counted pipe as a UNC share", `\\\\localhost\\pipe\\${pipeBare}`],
+        ["the counted pipe as a device", pipeName],
+        ["the counted pipe in its \\\\?\\ spelling", `\\\\?\\pipe\\${pipeBare}`],
+        ["the counted pipe as a \\\\?\\UNC share", `\\\\?\\UNC\\localhost\\pipe\\${pipeBare}`],
+        ["the counted pipe with forward slashes", `//./pipe/${pipeBare}`],
+        ["the shared folder in its \\\\?\\ spelling", `\\\\?\\${shared}`],
+      ] as const)
     : [["a name holding a backslash", `${home}/outside/a\\b`] as const]),
 ])(
   "%s is a usage error before any server starts",
   async (_label, value) => {
+    const opened = connections.length
     const result = await run(["--add-dir", value, "read the shared notes"])
     expect(result.code).toBe(1)
     expect(result.stdout + result.stderr).toContain("--add-dir")
     expect(result.stdout + result.stderr).not.toContain("Unrecognized flag")
     expect(result.requests).toBe(0)
+    expect(connections.length - opened).toBe(0)
   },
   300_000,
 )

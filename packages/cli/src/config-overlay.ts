@@ -2,6 +2,7 @@ export * as ConfigOverlay from "./config-overlay"
 
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigMCP } from "@orbit/schema/config/mcp"
+import { FolderName } from "@orbit/util/folder-name"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
@@ -475,9 +476,9 @@ function addDirFolders(values: ReadonlyArray<string>, cwd: string) {
 
 function addDirError(value: string, folder: string | undefined) {
   if (folder === undefined) return `--add-dir: ${shown(value)} holds a null byte or is relative to another drive`
-  if (process.platform === "win32" && (LinkShare.isShare(value) || LinkShare.ofSync(folder) !== undefined))
-    return `--add-dir: ${shown(value)} is a network share or device path; give a local folder`
-  if ([value, folder].some((name) => /[*?]/.test(name) || (process.platform !== "win32" && name.includes("\\"))))
+  const refused = FolderName.refusalAt(value, folder)
+  if (refused === "share") return `--add-dir: ${shown(value)} is a network share or device path; give a local folder`
+  if (refused === "wildcard")
     return `--add-dir: ${shown(value)} holds "*", "?" or, outside Windows, "\\", which a folder named here cannot`
   return undefined
 }
@@ -598,7 +599,8 @@ function merge(base: Json, layer: Json, at = ""): Json {
       const left = base[key]
       const right = layer[key]
       if (!(key in layer)) return [key, left]
-      if (isObject(left) && isObject(right) && !WHOLE_ENTRIES.has(at)) return [key, merge(left, right, at ? `${at}.${key}` : key)]
+      if (isObject(left) && isObject(right) && !WHOLE_ENTRIES.has(at))
+        return [key, merge(left, right, at ? `${at}.${key}` : key)]
       // Rules and working directories add up across documents, as the config layers do, so a flag's do not drop the
       // inherited ones.
       if ((key === "permissions" || key === "additional_directories") && Array.isArray(left) && Array.isArray(right))

@@ -2900,10 +2900,15 @@ those rules off reads a name in the key only through its links: a name that is a
 one, is never opened, and a name that cannot be resolved no longer fails the load or fork. Outside Windows a directory
 whose name holds a backslash is refused, as names holding `*` or `?` were.
 
-An additional directory that is not there now refuses `session/new`, `session/load`, `session/resume` and
-`session/fork` with invalid params (`-32602`, `data.field` `directories`) whose message names the folder, as the
-server's create and `PUT /api/session/:sessionID/directories` refuse it, and nothing is created, forked or set. It used
-to fail them with an internal error (`-32603`).
+An additional directory that is a network share or device path (`\\host\share`, `\\.\…`, `\\?\…`, with either
+separator), or a local name whose links lead to one, now refuses `session/new`, `session/load`, `session/resume` and
+`session/fork` with invalid params (`-32602`) whose `data` names it as `additionalDirectory`, with `reason` `share`,
+before anything opens it; it used to fail them with an internal error (`-32603`), or, for an admin share, to be looked
+up over the network. The same `data` carries `reason` `relative` for a name that is not absolute and `wildcard` for
+one holding `*`, `?` or, outside Windows, `\`. A directory that is not there (a link that points nowhere too), or that is
+a file, refuses them with invalid params (`-32602`, `data.field` `directories`) whose message names it, as the server's
+create and `PUT /api/session/:sessionID/directories` refuse it, before the server is asked about it. Nothing is
+created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`).
 
 **Affects:** ACP clients that send `additionalDirectories`, and sessions an older Orbit gave them to.
 
@@ -2914,9 +2919,10 @@ leaves out a folder that is gone.
 
 `PUT /api/session/:sessionID/directories` (`session.directories.set` in the SDK) replaces a session's own working
 directories with `{ "directories": [...] }` and answers 204. A subagent's ID sets its top-level session's list. The
-session's folder must be trusted (403 `UntrustedFolderError`), and an entry that is not a folder that is there, or
-whose name holds `*`, `?` or, outside Windows, `\`, refuses the whole list with a 400 `InvalidRequestError` whose
-`field` is `directories`; nothing is written. `POST /api/session` takes the same `directories` and writes them with the
+session's folder must be trusted (403 `UntrustedFolderError`), and an entry that is not a folder that is there, that is
+a network share or device path or a local name whose links lead to one, or whose name holds `*`, `?` or, outside
+Windows, `\`, refuses the whole list with a 400 `InvalidRequestError` whose `field` is `directories` and whose message
+names the entry; nothing is written and nothing opens the entry. `POST /api/session` takes the same `directories` and writes them with the
 session, so its first prompt already works in them; a create with `parentID` and `directories` is a 400, and a bad
 entry creates nothing. A question about a folder that is waiting when the list changes stays waiting until it is
 answered.

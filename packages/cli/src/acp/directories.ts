@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { OrbitClient, PermissionRule, SessionInfo, SessionMetadata } from "@orbit/client/promise"
+import { FolderName } from "@orbit/util/folder-name"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
 import { Effect, Option, Result, Schema } from "effect"
@@ -13,37 +14,56 @@ const key = "orbit.acp.additionalDirectories"
 const decodeStored = Schema.decodeUnknownOption(Schema.Array(Schema.String))
 
 /**
- * Normalizes additional workspace roots without following symlinks, keeping the spelling tools will see, and
- * drops duplicates and roots that resolve to cwd. A name holding `*` or `?`, or outside Windows a backslash, is
- * rejected: the server places an allow for each folder, which reads those as wildcards or as a separator, so such a
- * name would open folders beside it (the server refuses them too). The ACP SDK has already dropped entries that are
- * not strings and replaced a value that is not an array with `[]`.
+ * The request's additional workspace roots, checked in an order that opens nothing a name chose before it is refused
+ * (classes 4, 5 and 13), each step for every name before the next step reads anything:
+ *
+ * 1. The spelling alone (`FolderName.refusal`, which `--add-dir` and the server ask too), as written and as the absolute
+ *    path it is read as: a name that is a share or device spelling, holds `*` or `?` (outside Windows also `\`), or is
+ *    not absolute is invalid params naming it and why.
+ * 2. On Windows, its links, read one part at a time and never followed (`LinkShare.ofSync`): a name whose links lead to
+ *    a share or a device, or do not end, is refused as a share.
+ * 3. Whether it is there, by a stat that can now follow only local links: one that is not there (a dangling link too)
+ *    or is not a folder is invalid params with `field: "directories"`, as the server's create and `PUT …/directories`
+ *    refuse it, and the server is not asked about it.
+ *
+ * Then repeats and roots that resolve to `cwd` are dropped, keeping the spelling tools will see. The ACP SDK has already
+ * dropped entries that are not strings and replaced a value that is not an array with `[]`.
  */
 export const parse = Effect.fnUntraced(function* (cwd: string, directories: readonly string[] = []) {
-  const invalid = directories.find(
-    (directory) =>
-      !isAbsolute(directory) || /[*?]/.test(directory) || (process.platform !== "win32" && directory.includes("\\")),
+  const named = [...new Set(directories)].map((directory) => ({
+    directory,
+    folder: resolve(FSUtil.windowsPath(directory)),
+  }))
+  const spelled = named
+    .map((item) => ({
+      directory: item.directory,
+      reason:
+        FolderName.refusal(item.directory) ??
+        FolderName.refusal(item.folder) ??
+        (isAbsolute(item.directory) ? undefined : ("relative" as const)),
+    }))
+    .find((item) => item.reason !== undefined)
+  if (spelled?.reason !== undefined)
+    return yield* new ACPError.InvalidAdditionalDirectoryError({ directory: spelled.directory, reason: spelled.reason })
+  const linked = named.find((item) => LinkShare.ofSync(item.folder) !== undefined)
+  if (linked !== undefined)
+    return yield* new ACPError.InvalidAdditionalDirectoryError({ directory: linked.directory, reason: "share" })
+  const found = yield* Effect.forEach(named, (item) =>
+    Effect.promise(() =>
+      stat(item.folder).then(
+        (info) => ({ ...item, info }),
+        () => ({ ...item, info: undefined }),
+      ),
+    ),
   )
-  if (invalid !== undefined) return yield* new ACPError.InvalidAdditionalDirectoryError({ directory: invalid })
+  const absent = found.find((item) => item.info?.isDirectory() !== true)
+  if (absent !== undefined)
+    return yield* new ACPError.InvalidRequestError({
+      field: "directories",
+      message: `${absent.directory} cannot be a working directory: ${absent.info === undefined ? "it is not there" : "it is not a folder"}`,
+    })
   const root = FSUtil.resolve(cwd)
-  return [...new Set(directories.map((directory) => resolve(FSUtil.windowsPath(directory))))].filter(
-    (directory) => FSUtil.resolve(directory) !== root,
-  )
-})
-
-/**
- * Refuses a directory that is not there as the server's create and `PUT …/directories` refuse such an entry: invalid
- * params, `field: "directories"`, the folder named (class 13). The server opens no Location for a folder that is not
- * there, so its trust answer for one is a failure that names nothing; a caller asks this after that failure, and any
- * other failure stays what it was.
- */
-export const requireThere = Effect.fnUntraced(function* (directory: string) {
-  const there = yield* Effect.promise(() => stat(directory).then(Boolean, () => false))
-  if (there) return
-  return yield* new ACPError.InvalidRequestError({
-    field: "directories",
-    message: `${directory} cannot be a working directory: it is not there`,
-  })
+  return [...new Set(named.map((item) => item.folder))].filter((folder) => FSUtil.resolve(folder) !== root)
 })
 
 /** The session's own working directories, which are all `session/list` reports. */

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { countedPipe, folderSpellings } from "../../core/test/fixture/folder-spellings"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { Orbit, Session } from "../src"
 
@@ -38,7 +39,10 @@ test("Promise event streams support cancellation", async () => {
   await using directory = await tmpdir("orbit-promise-stream-")
   const config = join(directory.path, "config")
   await mkdir(config)
-  await using orbit = await Orbit.create({ config: { directory: config, project: false, content: "{}" } , trust: { implicit: true } })
+  await using orbit = await Orbit.create({
+    config: { directory: config, project: false, content: "{}" },
+    trust: { implicit: true },
+  })
   const controller = new AbortController()
   const events = orbit.events.subscribe({ signal: controller.signal })[Symbol.asyncIterator]()
   expect(await events.next()).toMatchObject({ value: { type: "server.connected" }, done: false })
@@ -54,7 +58,10 @@ test("closing cancels active Promise event streams", async () => {
   await using directory = await tmpdir("orbit-promise-stream-close-")
   const config = join(directory.path, "config")
   await mkdir(config)
-  const orbit = await Orbit.create({ config: { directory: config, project: false, content: "{}" } , trust: { implicit: true } })
+  const orbit = await Orbit.create({
+    config: { directory: config, project: false, content: "{}" },
+    trust: { implicit: true },
+  })
   const events = orbit.events.subscribe()[Symbol.asyncIterator]()
   expect(await events.next()).toMatchObject({ value: { type: "server.connected" }, done: false })
   // The stream can reject before close resolves, so the handler goes on first or the runner reports it as unhandled.
@@ -90,4 +97,44 @@ test("session directories round-trip through the client", async () => {
     .catch((error: unknown) => error)
   expect(refused).toMatchObject({ _tag: "InvalidRequestError", field: "directories" })
   expect((await orbit.sessions.get({ sessionID: created.id })).directories).toEqual([docs])
+})
+
+// The coordinator decision of 10 Dec (classes 4, 6 and 13) for the SDK door: through the generated client, a create
+// and a set refuse each share or device spelling, local link to one, dangling link, missing folder and file with the
+// server's typed `InvalidRequestError` for `directories`, keep the list the session had, and look none of the names up
+// (each share and device spelling names a pipe that counts its connections). The control, a local folder, is set.
+// Mutations: skip `WorkingDirectories.inspect`'s spelling check (a row is set); skip its refusal of an entry that leads
+// to a share (the share, device and link rows open the pipe).
+test("session directories refuse every share, device, link and missing spelling through the client", async () => {
+  await using directory = await tmpdir("orbit-promise-directory-spellings-")
+  const config = join(directory.path, "config")
+  const project = join(directory.path, "project")
+  const spelled = join(directory.path, "spellings")
+  await Promise.all([config, project, spelled].map((folder) => mkdir(folder)))
+  await using pipe = await countedPipe("sdk-directories")
+  const spellings = await folderSpellings(spelled, pipe)
+  await using orbit = await Orbit.create({
+    config: { directory: config, project: false, content: "{}" },
+    trust: { implicit: true },
+  })
+  const created = await orbit.sessions.create({ location: { directory: project }, directories: [spellings.local] })
+  const connections = pipe?.connections ?? 0
+
+  const answers = []
+  for (const row of spellings.rows) {
+    const set = await orbit.sessions.directories.set({ sessionID: created.id, directories: [row.directory] }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    const made = await orbit.sessions.create({ location: { directory: project }, directories: [row.directory] }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    answers.push({ row: row.name, set, made })
+  }
+
+  const refused = { _tag: "InvalidRequestError", field: "directories" }
+  expect(answers).toMatchObject(spellings.rows.map((row) => ({ row: row.name, set: refused, made: refused })))
+  expect((await orbit.sessions.get({ sessionID: created.id })).directories).toEqual([spellings.local])
+  expect((pipe?.connections ?? 0) - connections).toBe(0)
 })

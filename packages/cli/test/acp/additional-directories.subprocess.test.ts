@@ -447,10 +447,11 @@ describe("acp additional directories subprocess", () => {
     IMPORT_ROW_LIMIT,
   )
 
-  // Spec §4.5 (class 13). The server opens no Location for a folder that is not there, so its trust answer for one is a
-  // failure that names nothing; every door that takes additional directories answers it as the server's create and
-  // `PUT …/directories` answer such an entry: invalid params, `field: "directories"`, the folder named. Nothing is created,
-  // forked or set. Mutation: drop the mapping in `additional()` (each door answers -32603 "Internal error").
+  // Spec §4.5 (class 13). Every door that takes additional directories refuses a folder that is not there as the
+  // server's create and `PUT …/directories` refuse such an entry: invalid params, `field: "directories"`, the folder
+  // named, before the server is asked about it (its trust answer for a folder that is not there is a failure that names
+  // nothing). Nothing is created, forked or set. Mutation: drop the stat step of `ACPDirectories.parse` (each door
+  // answers -32603 "Internal error").
   test(
     "a missing additional directory is refused as invalid params by new, load, resume and fork, and nothing changes",
     async () => {

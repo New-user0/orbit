@@ -176,21 +176,11 @@ export function make(input: {
   // An additional directory is one of the session's own working directories, so the editor's choice opens it to the
   // model as the session's own folder is. Each has to be trusted as well, decided by the server for that folder, and the
   // first that is not is refused with the same typed error before anything is created or set (class 3, class 12). The
-  // server's trust answer for a folder that is not there is an untyped failure, so after one the folder is looked at:
-  // one that is not there is refused as the server's create and PUT refuse it, and any other failure stays as it was
-  // (class 13).
+  // server is asked only about local folders that are there: `ACPDirectories.parse` has refused every other name typed
+  // before anything opened it (classes 4 and 13).
   const additional = Effect.fnUntraced(function* (cwd: string, requested: Parameters<typeof ACPDirectories.parse>[1]) {
     const directories = yield* ACPDirectories.parse(cwd, requested)
-    yield* Effect.forEach(
-      directories,
-      (directory) =>
-        requireTrusted(directory).pipe(
-          Effect.catchDefect((defect) =>
-            ACPDirectories.requireThere(directory).pipe(Effect.andThen(Effect.die(defect))),
-          ),
-        ),
-      { discard: true },
-    )
+    yield* Effect.forEach(directories, requireTrusted, { discard: true })
     return directories
   })
 

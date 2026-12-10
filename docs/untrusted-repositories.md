@@ -1658,14 +1658,24 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
   `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
   first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
-  entry that is not a folder that is there or whose name holds `*`, `?` or, outside Windows, `\` (400, field
-  `directories`); a create writes the list with the session, so a bad entry creates nothing (class 4, class 7,
-  class 12). ACP checks the same names on its side, asks the server about each folder's trust, and never reads the
-  `orbit.acp.additionalDirectories` metadata key that older builds wrote, which an imported session file can carry: the
-  key and the rules it names are only taken away (class 5, class 8). Proof:
-  `packages/server/test/session-directories.test.ts`, `packages/cli/test/acp/additional-directories.test.ts`,
-  `packages/cli/test/acp/trust-first.test.ts` and `packages/sdk/test/promise.test.ts` ("session directories round-trip
-  through the client").
+  entry that is not a folder that is there, that is a share or device spelling or leads to one, or whose name holds
+  `*`, `?` or, outside Windows, `\` (400, field `directories`); a create writes the list with the session, so a bad
+  entry creates nothing (class 4, class 7, class 12). Every door that names a working folder (`--add-dir`, ACP and these
+  routes) asks one spelling rule, `FolderName` (`packages/util/src/folder-name.ts`), before anything reads the disk, and
+  then reads a name's links one part at a time without following them, so a share, a device or a local link to one is
+  refused without being looked up (class 4, class 6). ACP refuses such a name, one that is not there (a dangling link
+  too) and one that is not a folder as invalid params naming it, in that order and before it asks the server anything
+  about the folder; it then asks the server about each folder's trust. A list already stored on a session is never
+  looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
+  session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
+  metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
+  only taken away (class 5, class 8). Proof: `packages/server/test/session-directories.test.ts` ("PUT and create refuse
+  every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
+  device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
+  before anything looks it up" for `session/new`, `load`, `resume` and `fork`), `packages/cli/test/acp/trust-first.test.ts`
+  and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
+  refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
+  that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file

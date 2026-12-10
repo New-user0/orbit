@@ -11,6 +11,7 @@ import path from "node:path"
 import { Session } from "@orbit/core/session"
 import { Effect } from "effect"
 import { TestLLM } from "../../ai/src/testing"
+import { countedPipe, folderSpellings } from "../../core/test/fixture/folder-spellings"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, type ModeServer, startModeServer } from "./fixture/mode-http"
 
@@ -186,6 +187,128 @@ test("PUT directories refuses a missing folder, a file and a wildcard name, and 
       // Nothing was written: the list the session had stays, and `other`, which passed, was not added.
       expect((await sessionInfo(server, sessionID)).directories).toEqual([folders.working])
     }
+  })
+})
+
+// The coordinator decision of 10 Dec (classes 4, 5, 6 and 13), for the two routes that name a session's working
+// directories: `PUT …/directories` and `POST /api/session` refuse, each, a share or device spelling, a local link to one,
+// a dangling link, a missing folder and a file with a 400 naming the field and the entry, write or create nothing, and
+// look none of the names up: every share and device spelling names a named pipe that counts its connections, and a
+// stat of the pipe in any of them, or through a link to one, connects. The control, a local folder, is taken by both.
+// Mutations: skip `WorkingDirectories.inspect`'s spelling check (`FolderName.refusal` of the entry and of its absolute
+// reading: a row is taken); skip its refusal of an entry that leads to a share (the share, device and link rows connect
+// to the pipe).
+test("PUT and create refuse every share, device, link and missing spelling, and look none of them up", async () => {
+  await withServer(async (server, folders) => {
+    await using pipe = await countedPipe("server-directories")
+    await fs.mkdir(path.join(folders.root, "spellings"))
+    const spellings = await folderSpellings(path.join(folders.root, "spellings"), pipe)
+    const sessionID = await createSession(server)
+    expect((await put(server, sessionID, [spellings.local])).status).toBe(204)
+    const listed = async () =>
+      (
+        ((await server.request("GET", `/api/session?directory=${encodeURIComponent(server.repo)}`)).body.data ??
+          []) as unknown as ReadonlyArray<unknown>
+      ).length
+    const sessions = await listed()
+    const connections = pipe?.connections ?? 0
+
+    const answers = []
+    for (const row of spellings.rows) {
+      const set = await put(server, sessionID, [folders.working, row.directory])
+      const created = await server.request("POST", "/api/session", {
+        location: { directory: server.repo },
+        directories: [folders.working, row.directory],
+      })
+      answers.push(
+        ...[set, created].map((answer, door) => ({
+          row: row.name,
+          door: door === 0 ? "PUT" : "create",
+          status: answer.status,
+          field: answer.body.field,
+          named: String(answer.body.message).includes(row.directory),
+        })),
+      )
+    }
+
+    expect(answers).toEqual(
+      spellings.rows.flatMap((row) =>
+        ["PUT", "create"].map((door) => ({ row: row.name, door, status: 400, field: "directories", named: true })),
+      ),
+    )
+    // Nothing was written or created, and nothing opened the pipe.
+    expect((await sessionInfo(server, sessionID)).directories).toEqual([spellings.local])
+    expect(await listed()).toBe(sessions)
+    expect((pipe?.connections ?? 0) - connections).toBe(0)
+    // The control: a local folder is taken by the create as by the PUT above.
+    const created = await server.request("POST", "/api/session", {
+      location: { directory: server.repo },
+      directories: [spellings.local],
+    })
+    expect([created.status, created.body.data?.directories]).toEqual([200, [spellings.local]])
+  })
+})
+
+// The same decision, for the lists a person did not type: a session file's `info.directories`, and a list already stored
+// on a session (written into the database the running server reads, as an older build or another tool could leave it).
+// The import keeps none of the file's list. A stored list's bad entries are skipped without being looked up when a tool
+// asks about a place, the local entry beside them still counts (a read in it asks nothing), a PUT that replaces the list
+// compares the old entries without opening them, and a fork starts with no directories. Mutations: compare the stored
+// entries with `FSUtil.normalizePath` alone in `WorkingDirectories.set` (the PUT opens the pipe through each share
+// spelling: 8 connections, as the code before this row did); `FolderName.refusal` without its share branch (the same PUT
+// connects); skip `WorkingDirectories.inspect`'s refusal of an entry that leads to a share (the read's check of the
+// stored list connects). The import and the fork have no deciding line of this unit: their rows pin that neither
+// carries a list.
+test("an imported or stored list of share, device and link spellings is never looked up", async () => {
+  await withServer(async (server, folders) => {
+    await using pipe = await countedPipe("server-stored-directories")
+    await fs.mkdir(path.join(folders.root, "spellings"))
+    const spellings = await folderSpellings(path.join(folders.root, "spellings"), pipe)
+    // The database keeps only absolute names, and outside Windows the share spellings are not absolute.
+    const hostile = spellings.rows.map((row) => row.directory).filter((directory) => path.isAbsolute(directory))
+    const connections = pipe?.connections ?? 0
+
+    const importedID = "ses_0123456789abImportedDirsX1"
+    const imported = await server.request("POST", "/api/experimental/session/import", {
+      info: {
+        id: importedID,
+        projectID: "global",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: 1, updated: 2 },
+        title: "Imported session",
+        location: { directory: server.repo },
+        directories: [...hostile, spellings.local],
+      },
+      messages: [{ id: "msg_importeddirs01", type: "user", text: "First", time: { created: 1 } }],
+      location: { directory: server.repo },
+    })
+    expect(imported.status).toBe(200)
+    expect((await sessionInfo(server, importedID)).directories ?? []).toEqual([])
+
+    const sessionID = await createSession(server)
+    const stored = new Database(path.join(folders.root, "orbit.sqlite"))
+    try {
+      stored.run("PRAGMA busy_timeout = 5000")
+      stored.run("UPDATE session_v2 SET directories = ? WHERE id = ?", [
+        JSON.stringify([...hostile, spellings.local].map((directory) => directory.replaceAll("\\", "/"))),
+        sessionID,
+      ])
+    } finally {
+      stored.close()
+    }
+    expect((await sessionInfo(server, sessionID)).directories).toHaveLength(hostile.length + 1)
+    const file = path.join(spellings.local, "notes.txt")
+    await Bun.write(file, "local notes")
+    expect(await readThrough(server, sessionID, "stored", file)).toEqual([])
+
+    const forked = await server.request("POST", `/api/session/${sessionID}/fork`, {})
+    expect(forked.status).toBe(200)
+    expect(forked.body.data?.directories ?? []).toEqual([])
+
+    expect((await put(server, sessionID, [folders.working])).status).toBe(204)
+    expect((await sessionInfo(server, sessionID)).directories).toEqual([folders.working])
+    expect((pipe?.connections ?? 0) - connections).toBe(0)
   })
 })
 

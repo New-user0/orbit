@@ -5,10 +5,11 @@
 // loses those rules and the key once, in one update, and is never granted anything by them; `session/list` reads the
 // session's directories only. Each row drives the ACP agent over the wire against a server that answers as the real
 // routes do.
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import type { PermissionRule } from "@orbit/client/promise"
+import { countedPipe, folderSpellings } from "../../../core/test/fixture/folder-spellings"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { tmpdir } from "../fixture/tmpdir"
 import { makeSession, rpcError, startWire, type Wire } from "./wire-fixture"
@@ -21,9 +22,41 @@ const grant = (directory: string): PermissionRule => ({
   effect: "allow",
 })
 
-const sharedLib = path.resolve("/shared/lib")
-const productDocs = path.resolve("/product-docs")
+// The agent refuses a folder that is not there before the server is asked, so the request's folders are real ones.
+const places = await tmpdir()
+afterAll(() => places[Symbol.asyncDispose]())
+const root = await fs.realpath(places.path)
+const sharedLib = path.join(root, "shared", "lib")
+const productDocs = path.join(root, "product-docs")
+const workspace = path.join(root, "workspace")
+await Promise.all(
+  [sharedLib, productDocs, workspace, path.join(root, "docs")].map((folder) => fs.mkdir(folder, { recursive: true })),
+)
+// Only a legacy key names this one, which is never looked at.
 const old = path.resolve("/old")
+
+// The names no door may look up, each share and device spelling naming a pipe that counts its connections.
+const pipe = await countedPipe("acp-directories")
+afterAll(() => pipe?.[Symbol.asyncDispose]())
+await fs.mkdir(path.join(root, "spellings"))
+const spellings = await folderSpellings(path.join(root, "spellings"), pipe)
+
+const methods = ["session/new", "session/load", "session/resume", "session/fork"] as const
+
+/** The door `method` with `additionalDirectories`, on a new session or on `ses_saved`. */
+const call = (acp: Wire, method: (typeof methods)[number], additionalDirectories: readonly string[]) =>
+  method === "session/new"
+    ? acp.request(method, { cwd: "/workspace", mcpServers: [], additionalDirectories: [...additionalDirectories] })
+    : acp.request(method, {
+        cwd: "/workspace",
+        sessionId: "ses_saved",
+        mcpServers: [],
+        additionalDirectories: [...additionalDirectories],
+      })
+
+/** A request that asks the server about a folder or changes a session: none may follow a refused name. */
+const serverWork = (request: Wire["server"]["requests"][number]) =>
+  request.path === "/api/location/trust" || request.method !== "GET"
 
 const userGrant: PermissionRule = { action: "external_directory", resource: "/x/**", effect: "allow" }
 
@@ -58,19 +91,25 @@ describe("acp additional directories over the wire", () => {
     await acp.initialize()
 
     const created = await acp.request("session/new", {
-      cwd: "/workspace",
-      additionalDirectories: ["/shared/lib/", "/workspace", "/docs/../product-docs", "/shared/lib", "/workspace/"],
+      cwd: workspace,
+      additionalDirectories: [
+        `${sharedLib}${path.sep}`,
+        workspace,
+        `${root}${path.sep}docs${path.sep}..${path.sep}product-docs`,
+        sharedLib,
+        `${workspace}${path.sep}`,
+      ],
       mcpServers: [],
     })
 
     expect(creates(acp).map((request) => request.body)).toEqual([
-      { location: { directory: "/workspace" }, directories: [sharedLib, productDocs] },
+      { location: { directory: workspace }, directories: [sharedLib, productDocs] },
     ])
     const session = acp.server.sessions.get(created.sessionId)
     expect(session?.directories).toEqual([sharedLib, productDocs])
     expect(session?.permissions).toBeUndefined()
     expect(session?.metadata?.[key]).toBeUndefined()
-    expect((await acp.request("session/list", { cwd: "/workspace" })).sessions).toEqual([
+    expect((await acp.request("session/list", { cwd: workspace })).sessions).toEqual([
       expect.objectContaining({
         sessionId: created.sessionId,
         additionalDirectories: [sharedLib, productDocs],
@@ -109,25 +148,28 @@ describe("acp additional directories over the wire", () => {
   // The client half of the refusal (the server refuses the same names, permissions-6-p2). Row 28: outside Windows a
   // backslash is part of a name, and the placed allow reads it as a separator, so `/x/a\b` would allow `/x/a/b`.
   // Mutation: drop the backslash from the client check (the session is created with `/x/a\b`).
-  test.each(["shared/lib", "", "/shared/*", "/shared/lib?", ...(process.platform === "win32" ? [] : ["/x/a\\b"])])(
-    "rejects %p before creating a session",
-    async (directory) => {
-      await using acp = await startWire()
-      await acp.initialize()
+  test.each([
+    ["shared/lib", "relative"],
+    ["", "relative"],
+    ["/shared/*", "wildcard"],
+    ["/shared/lib?", "wildcard"],
+    ...(process.platform === "win32" ? [] : [["/x/a\\b", "wildcard"] as const]),
+  ])("rejects %p before creating a session", async (directory, reason) => {
+    await using acp = await startWire()
+    await acp.initialize()
 
-      expect(
-        await rpcError(
-          acp.request("session/new", {
-            cwd: "/workspace",
-            additionalDirectories: ["/shared/ok", directory],
-            mcpServers: [],
-          }),
-        ),
-      ).toMatchObject({ code: -32602, data: { additionalDirectory: directory } })
-      expect(acp.server.sessions.size).toBe(0)
-      expect(creates(acp)).toEqual([])
-    },
-  )
+    expect(
+      await rpcError(
+        acp.request("session/new", {
+          cwd: "/workspace",
+          additionalDirectories: [sharedLib, directory],
+          mcpServers: [],
+        }),
+      ),
+    ).toMatchObject({ code: -32602, data: { additionalDirectory: directory, reason } })
+    expect(acp.server.sessions.size).toBe(0)
+    expect(creates(acp)).toEqual([])
+  })
 
   // Rows 25 and 26. A session an older ACP granted folders to holds rules and the metadata key; load removes those rules
   // and the key in one update and then sets the request list, and later requests replace the list without another
@@ -145,7 +187,7 @@ describe("acp additional directories over the wire", () => {
     await acp.request("session/load", {
       cwd: "/workspace",
       sessionId: "ses_saved",
-      additionalDirectories: ["/shared/lib", "/product-docs"],
+      additionalDirectories: [sharedLib, productDocs],
       mcpServers: [],
     })
     expect(updates(acp).map((request) => request.body)).toEqual([
@@ -163,7 +205,7 @@ describe("acp additional directories over the wire", () => {
     await acp.request("session/resume", {
       cwd: "/workspace",
       sessionId: "ses_saved",
-      additionalDirectories: ["/product-docs"],
+      additionalDirectories: [productDocs],
     })
     expect(acp.server.sessions.get("ses_saved")?.directories).toEqual([productDocs])
 
@@ -194,7 +236,7 @@ describe("acp additional directories over the wire", () => {
     const granted = await acp.request("session/fork", {
       cwd: "/workspace",
       sessionId: "ses_source",
-      additionalDirectories: ["/shared/lib"],
+      additionalDirectories: [sharedLib],
     })
 
     expect(acp.server.sessions.get(plain.sessionId)).toMatchObject({ metadata: {}, permissions: other })
@@ -294,38 +336,53 @@ describe("acp additional directories over the wire", () => {
     })
   })
 
-  // Spec §4.5 (class 13). The server answers the trust question for a folder that is not there with a failure that
-  // names nothing; the agent refuses such a folder as invalid params naming it, as the server's create refuses it, and
-  // creates nothing. The control, a folder that is there whose trust answer fails, stays an internal error. Mutations:
-  // drop the mapping (the missing folder is an internal error); refuse every folder after a failure (the control is
-  // invalid params).
-  test("a failed trust answer for a missing folder is invalid params, and for a folder that is there an internal error", async () => {
-    await using tmp = await tmpdir()
-    const gone = path.join(tmp.path, "gone")
-    await using acp = await startWire({
-      fetch: (request) =>
-        request.path === "/api/location/trust" && request.query["location[directory]"] !== "/workspace"
-          ? new Response("failed", { status: 500 })
-          : undefined,
-    })
+  // The coordinator decision of 10 Dec (classes 4, 5, 6 and 13): each door that takes an additional directory, on
+  // `session/new`, `session/load`, `session/resume` and `session/fork`, refuses a share or device spelling, a local link
+  // to one, a dangling link, a missing folder and a file as typed invalid params naming it, before the server is asked
+  // anything about it (no trust question, create, fork, update or PUT) and before anything looks the name up: every share
+  // and device spelling names a named pipe that counts its connections, and a stat of the pipe in any of them, or
+  // through a link to one, connects. The control, a local folder, is set by each door. Mutations: drop the spelling step
+  // of `ACPDirectories.parse` (the `\\?\` local folder is set; on Windows the links step still refuses the other share
+  // spellings, which outside Windows are wildcard rows); drop the links step (the links to a share and to a device
+  // connect to the pipe through the stat); drop the stat step (the dangling link, the missing folder and the file reach
+  // the server's trust question). On the code before this row the share spellings answered -32603.
+  test.each(methods.flatMap((method) => spellings.rows.map((row) => [method, row.name, row] as const)))(
+    "%s refuses %s before anything looks it up",
+    async (method, _name, row) => {
+      await using acp = await startWire()
+      acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+      await acp.initialize()
+      const asked = acp.server.requests.length
+      const connections = pipe?.connections ?? 0
+
+      const refused = await rpcError(call(acp, method, [spellings.local, row.directory]))
+
+      const reason = { missing: "it is not there", "not-directory": "it is not a folder" } as const
+      expect(refused).toMatchObject(
+        row.expected === "share" || row.expected === "wildcard"
+          ? { code: -32602, data: { additionalDirectory: row.directory, reason: row.expected } }
+          : {
+              code: -32602,
+              data: { field: "directories" },
+              message: expect.stringContaining(
+                `${row.directory} cannot be a working directory: ${reason[row.expected]}`,
+              ),
+            },
+      )
+      expect(acp.server.requests.slice(asked).filter(serverWork)).toEqual([])
+      expect((pipe?.connections ?? 0) - connections).toBe(0)
+    },
+  )
+
+  test.each(methods)("control: %s sets a local folder", async (method) => {
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
     await acp.initialize()
 
-    const refused = await rpcError(
-      acp.request("session/new", { cwd: "/workspace", additionalDirectories: [gone], mcpServers: [] }),
-    )
-    const failed = await rpcError(
-      acp.request("session/new", { cwd: "/workspace", additionalDirectories: [tmp.path], mcpServers: [] }),
-    )
+    await call(acp, method, [spellings.local])
 
-    expect([refused, failed]).toMatchObject([
-      {
-        code: -32602,
-        message: expect.stringContaining(`${gone} cannot be a working directory: it is not there`),
-        data: { field: "directories" },
-      },
-      { code: -32603 },
-    ])
-    expect(creates(acp)).toEqual([])
+    const sent = method === "session/new" ? creates(acp)[0]?.body : directorySets(acp).at(-1)?.body
+    expect(sent).toMatchObject({ directories: [spellings.local] })
   })
 
   // Row 30 (classes 12 and 13): an untrusted folder refuses `session/new` with its directories as a typed error, and
@@ -352,7 +409,7 @@ describe("acp additional directories over the wire", () => {
     await acp.initialize()
 
     const refused = await rpcError(
-      acp.request("session/new", { cwd: "/untrusted", additionalDirectories: ["/shared/lib"], mcpServers: [] }),
+      acp.request("session/new", { cwd: "/untrusted", additionalDirectories: [sharedLib], mcpServers: [] }),
     )
     expect(refused.data).toMatchObject({ type: "untrusted_folder", directory: "/untrusted" })
     expect(acp.server.sessions.size).toBe(0)
