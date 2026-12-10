@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import { randomUUID } from "node:crypto"
@@ -381,6 +381,7 @@ test("an appended file over the overlay's limit is refused, and one at the limit
     (error: Error) => error.message,
   )
   // The text alone is the limit, so the document around it is over the limit and refused as a whole.
+  expect(read).toContain("The config given with --append-system-prompt-file is ")
   expect(read).toContain("the most one run takes is")
 })
 
@@ -399,6 +400,43 @@ test.each([
   )
   expect(error.message).toContain(expected)
   expect(error.message).not.toContain("--server")
+})
+
+// clients-ux-3-p2 (§2a.3 step 2, class 4), in this process: add-dir.test.ts pins these through the real `orb` child; here
+// the test run records which lines ran. A share or a device spelling is refused on Windows as one, and elsewhere for the
+// backslashes it holds; a null byte names no folder. Mutations: pass a share or device on (Windows), or a null byte.
+test.each([
+  ["a share", "\\\\orbit-add-dir.invalid\\share\\x", "is a network share or device path"],
+  ["a device", "\\\\.\\pipe\\orbit-add-dir", "is a network share or device path"],
+  ["a name holding a null byte", "folder\0name", "holds a null byte or is relative to another drive"],
+] as const)("--add-dir %s is a usage error before anything is read", async (_label, value, windowsMessage) => {
+  const error = await Effect.runPromise(
+    ConfigOverlay.apply({ addDir: [value], server: undefined }).pipe(Effect.scoped, Effect.flip),
+  )
+  expect(error.message).toStartWith("--add-dir: ")
+  expect(error.message).toContain(
+    process.platform === "win32" || windowsMessage.includes("null byte") ? windowsMessage : 'holds "*", "?" or',
+  )
+})
+
+// clients-ux-3-p2 (§2a.3 step 2), in this process: a folder that is not there is skipped with no line, and a file is
+// skipped with one line that names the folder holding it; the folder that is there is the only one written. Mutations:
+// skip a file with no line; refuse the run for a missing folder; keep the file.
+test("--add-dir skips a missing folder silently and a file with one line naming its folder", async () => {
+  const folder = path.join(root, "add-dir-there")
+  const file = path.join(root, "add-dir-file.txt")
+  await fs.mkdir(folder, { recursive: true })
+  await Bun.write(file, "not a folder")
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const merged = await built({ addDir: [path.join(root, "add-dir-missing"), file, folder] }).finally(() =>
+    stderr.mockRestore(),
+  )
+  expect(merged.additional_directories).toEqual([folder])
+  expect(written).toEqual([`--add-dir: ${file} is a file, not a folder, so it is skipped; its folder is ${root}\n`])
 })
 
 // clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it

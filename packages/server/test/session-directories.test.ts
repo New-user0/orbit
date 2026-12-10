@@ -5,6 +5,7 @@
 // and, where a read runs, the real session runner with a scripted model; the oracle is the same history with no PUT,
 // whose read in the folder is asked about.
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Session } from "@orbit/core/session"
@@ -168,6 +169,29 @@ test("PUT directories with a subagent's ID writes its root, and an unknown sessi
 
     const unknown = await put(server, Session.ID.create(), [folders.working])
     expect([unknown.status, unknown.body._tag]).toEqual([404, "SessionNotFoundError"])
+  })
+})
+
+// §5.0 row 21 (class 7): a session whose parent chain loops was not written by Orbit and has no top-level session, so
+// the PUT is a 404, as for a session that is not there, and writes nothing. The loop is written into the database file
+// the running server reads. Mutation: let the core's "no top-level session" through as a defect (a 500).
+test("PUT directories on a session whose parent chain loops is not found, and writes nothing", async () => {
+  await withServer(async (server, folders) => {
+    const first = await createSession(server)
+    const second = await createSession(server)
+    const stored = new Database(path.join(folders.root, "orbit.sqlite"))
+    try {
+      stored.run("PRAGMA busy_timeout = 5000")
+      stored.run("UPDATE session_v2 SET parent_id = ? WHERE id = ?", [second, first])
+      stored.run("UPDATE session_v2 SET parent_id = ? WHERE id = ?", [first, second])
+    } finally {
+      stored.close()
+    }
+
+    const looped = await put(server, first, [folders.working])
+    expect([looped.status, looped.body._tag]).toEqual([404, "SessionNotFoundError"])
+    for (const sessionID of [first, second])
+      expect((await sessionInfo(server, sessionID)).directories ?? []).toEqual([])
   })
 })
 
