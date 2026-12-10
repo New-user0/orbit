@@ -1,9 +1,11 @@
 export * as Git from "./git.js"
 
-import { existsSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { appendFile, lstat, readdir, readFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
+import { GitPointer } from "@orbit/util/git-pointer"
 import { GitSubmodules } from "@orbit/util/git-submodules"
+import { LinkShare } from "@orbit/util/link-share"
 import { which } from "@orbit/util/which"
 
 // Worktrees give each agent its own checkout and branch, so agents running in parallel never touch the same files.
@@ -70,14 +72,24 @@ export interface Project {
  * The repository that git uses in `directory`, a folder that is trusted: `root` is its work tree, or `outside` names the
  * part of it (work tree, git directory or common directory) that lies outside `directory` and the project's folders, and
  * neither is set outside a repository. Git follows what a folder's `.git` names (a `gitdir:` pointer, a link, a
- * `commondir`) and applies the config and hooks of the directory it lands in, so it is first asked which directories it
- * would use (`rev-parse`, which starts no program that a config names), and the repository is used only when all of them
- * are inside the folders that the decision covers (class 1, class 3). Without `project`, git looks only in `directory`.
+ * `commondir`) and reads the config of the directory it lands in, includes and all, as soon as it starts, then applies
+ * its hooks. So where the `.git` leads is first read from the files (`pointer`), and git is not started unless every
+ * place is inside the folders that the decision covers. Then git is asked which directories it uses (`rev-parse`, which
+ * starts no program that a config names), and its answer is judged the same way (class 1, class 3). Without `project`,
+ * git looks only in `directory`.
  */
 export async function root(
   directory: string,
   project: Project = { directory, canonical: directory },
 ): Promise<{ readonly root?: string; readonly outside?: string }> {
+  const real = (file: string) => realpath(file).catch(() => undefined)
+  const folders = await Promise.all([directory, project.directory, project.canonical].map(real))
+  const inside = (place: string) => folders.some((folder) => folder !== undefined && within(folder, place))
+  const led = await pointer(directory, project.directory)
+  if (led === undefined) return {}
+  if ("outside" in led) return led
+  const away = led.places.find((place) => !inside(place))
+  if (away !== undefined) return { outside: away }
   const result = await spawn(
     directory,
     ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
@@ -87,34 +99,151 @@ export async function root(
   // taken apart, and a name that ends in a space keeps it.
   const lines = result.stdout.replace(/\n$/, "").split("\n")
   if (result.code !== 0 || lines.length !== 3) return {}
-  const real = (file: string) => realpath(file).catch(() => undefined)
   const places = await Promise.all(lines.map((line) => real(process.platform === "win32" ? line.replace(/\r$/, "") : line)))
-  const folders = await Promise.all([directory, project.directory, project.canonical].map(real))
   const outside = lines.find((line, index) => {
     const place = places[index]
-    return place === undefined || !folders.some((folder) => folder !== undefined && within(folder, place))
+    return place === undefined || !inside(place)
   })
   return outside === undefined ? { root: places[0] } : { outside }
 }
 
 /**
- * The folder that holds the `.git` nearest to `directory`, found with `stat` and no process, or undefined outside a
- * repository. The commands that only read the run store use it: starting git in a folder applies the config that the
- * folder ships, which can name programs to run or shares to open, and these commands run before anyone is asked about it.
- * The walk starts from where `directory` really is and goes no higher than `top`, the folder whose trust was decided
- * (the project's folder as the server resolved it), so a store above that folder is never opened (class 3, class 4).
+ * Where the git directory nearest to `directory` (`nearest`, no higher than `top`) leads, read from files with no
+ * process, as core's `GitAccess.precheck` reads it: `places` are the real paths git would read from (the folder, the git
+ * directory that a link or a `gitdir:` line reaches or the `.git` directory or bare folder itself, and the directory its
+ * `commondir` names), and `outside` names a pointer that leads to a share or a device (never opened), to a place that is
+ * not there, or that cannot be read, or an `objects` or `refs` there that is a link to a share or to nowhere. Each
+ * pointer is parsed as git parses it, which drops every line break at its end. Undefined outside a repository.
+ */
+export async function pointer(
+  directory: string,
+  top: string,
+): Promise<{ readonly places: readonly string[] } | { readonly outside: string } | undefined> {
+  const found = nearest(directory, top)
+  if (found === undefined) return undefined
+  // `lstat` takes a link for a link, so a directory here is the git directory itself. A `.git` gone since `nearest` saw
+  // it reads as a pointer that names nothing. A link is followed to where it leads (`reach`), as core's `GitLayout.leads`
+  // follows it: its own path is no pointer text, so it is never read by `GitPointer.place`, which would refuse a folder
+  // whose name it does not take (class 3).
+  const info = quietly(() => lstatSync(found.entry))
+  const target = info?.isDirectory()
+    ? found.entry
+    : info?.isSymbolicLink()
+      ? reach(found.entry)
+      : follow(found.folder, GITFILE.exec(small(found.entry) ?? "")?.[1], found.moved)
+  if (target === undefined) return { outside: found.entry }
+  const common = shared(target, found.moved)
+  if (common === undefined) return { outside: path.join(target, "commondir") }
+  // Git asks whether it may search `objects` and `refs`, which follows a link.
+  const part = ["objects", "refs"]
+    .map((name) => path.join(common, name))
+    .find((item) => quietly(() => lstatSync(item))?.isSymbolicLink() && reach(item) === undefined)
+  if (part !== undefined) return { outside: part }
+  return { places: common === target ? [found.folder, target] : [found.folder, target, common] }
+}
+
+/**
+ * The folder that holds the git directory nearest to `directory` (`nearest`), found with `lstat` and no process, or
+ * undefined outside a repository. The commands that only read the run store use it: starting git in a folder applies the
+ * config that the folder ships, which can name programs to run or shares to open, and these commands run before anyone
+ * is asked about it. The walk starts from where `directory` really is and goes no higher than `top`, the folder whose
+ * trust was decided (the project's folder as the server resolved it), so a store above that folder is never opened
+ * (class 3, class 4).
  */
 export function holder(directory: string, top: string) {
+  return nearest(directory, top)?.folder
+}
+
+// The first git directory that git started in `directory` would take, as core's `GitLayout.nearest` finds it: at each
+// folder up to `top`, a `.git` in any form but a directory that git passes over for sure (`takes`), and else the folder
+// itself when git may take it for a bare repository. A `.git` link is never followed to decide this, so a link to a
+// share is not opened and a link that leads nowhere is not passed over (class 3, class 6). `entry` is the `.git`, or the
+// folder for a bare repository, and `moved` says that `directory`, as git is started in it, is on another drive than its
+// real path (a `subst` drive), where `GitPointer.place` refuses a relative pointer.
+function nearest(directory: string, top: string) {
   const start = realOr(directory)
   const bound = realOr(top)
+  const moved = GitPointer.crossed(directory, start)
   for (let folder = start; within(bound, folder); folder = path.dirname(folder)) {
-    const marker = path.join(folder, ".git")
-    // Git passes over a `.git` directory with no HEAD and looks in the folder above, as `Git.root` does up to the
-    // project's folder.
-    if (existsSync(marker) && (!statSync(marker).isDirectory() || existsSync(path.join(marker, "HEAD")))) return folder
+    const entry = path.join(folder, ".git")
+    const info = quietly(() => lstatSync(entry))
+    if (info !== undefined && (!info.isDirectory() || takes(entry, moved))) return { folder, entry, moved }
+    if (takes(folder, moved)) return { folder, entry: folder, moved }
     if (path.dirname(folder) === folder) return undefined
   }
   return undefined
+}
+
+// Whether git may take `directory` for a git directory, by the rule of core's `GitLayout` (`takes`): only a shape that git
+// passes over for sure answers no, which is no `HEAD`, a `HEAD` file that names no ref in its first 255 bytes, and an
+// `objects` or `refs` that is not there or is a folder that may not be searched, where the shared files are. A `HEAD`
+// that is a link or past 4 KiB, a `commondir` that cannot be followed, and an `objects` or `refs` that is a link or not a
+// folder answer yes.
+function takes(directory: string, moved: boolean) {
+  const head = path.join(directory, "HEAD")
+  const info = quietly(() => lstatSync(head))
+  if (info === undefined || info.isDirectory()) return false
+  if (info.isSymbolicLink()) return true
+  const start = info.size > POINTER_LIMIT ? undefined : quietly(() => readFileSync(head))?.subarray(0, 255)
+  if (start === undefined) return true
+  if (!HEAD_TEXT.test(String.fromCharCode(...start))) return false
+  const common = shared(directory, moved)
+  if (common === undefined) return true
+  return ["objects", "refs"].every((name) => {
+    const part = path.join(common, name)
+    const found = quietly(() => lstatSync(part))
+    if (found === undefined) return false
+    return !found.isDirectory() || quietly(() => statSync(`${part}${path.sep}.`)) !== undefined
+  })
+}
+
+// The directory with the shared files of the git directory `directory`, as a real path: the one its `commondir` names,
+// read as git reads it, or `directory` itself when it has none. Undefined when its `commondir` cannot be read, or names
+// a share, a device or a place that is not there; a `commondir` that is a link to a share is not opened (class 6).
+function shared(directory: string, moved: boolean) {
+  const commondir = path.join(directory, "commondir")
+  if (quietly(() => lstatSync(commondir)) === undefined) return directory
+  if (LinkShare.ofSync(commondir) !== undefined) return undefined
+  return follow(directory, /^([^\r\n]+)[\r\n]*$/.exec(small(commondir) ?? "")?.[1], moved)
+}
+
+// The real path that the text of a pointer names against `base`, a real path, by the one reading that core's `GitLayout`
+// shares (`GitPointer.place`), which takes only a shape that names one place.
+function follow(base: string, named: string | undefined, moved: boolean) {
+  const target = GitPointer.place(base, named, moved)
+  return target === undefined ? undefined : reach(target)
+}
+
+// The real path of `file`, where the links on the way to it lead, as core's reader answers it (`files.real`), or
+// undefined where a link on the way sends it to a share, which is refused before it is opened (class 6), or nowhere.
+function reach(file: string) {
+  if (LinkShare.ofSync(file) !== undefined) return undefined
+  return quietly(() => realpathSync.native(file))
+}
+
+// A pointer file holds one path, so a file past 4 KiB is not git's.
+function small(file: string) {
+  const info = quietly(() => statSync(file))
+  if (info === undefined || !info.isFile() || info.size > POINTER_LIMIT) return undefined
+  return quietly(() => readFileSync(file, "utf8"))
+}
+
+const POINTER_LIMIT = 4096
+
+// A `.git` file as git reads one: `gitdir: ` and a path, with every line break at its end dropped.
+const GITFILE = /^gitdir: ([^\r\n]+)[\r\n]*$/
+
+// What git reads of `HEAD`: its first 255 bytes, which start with `ref:`, any spaces, tabs or line breaks, and `refs/`, or
+// with a commit ID.
+const HEAD_TEXT = /^(?:ref:[ \t\r\n]*refs\/|[0-9a-fA-F]{40})/
+
+// A question of the disk that fails (not there, not allowed, not a folder) answers as nothing.
+function quietly<A>(ask: () => A) {
+  try {
+    return ask()
+  } catch {
+    return undefined
+  }
 }
 
 // The real path of a folder, or its resolved spelling when it is not there. `native` writes a Windows 8.3 short name

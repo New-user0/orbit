@@ -139,8 +139,9 @@ A folder's `.git` can send git to another repository: a `.git` file that names a
 does, a `.git` directory whose `commondir` names one, or a `.git` that is a link or a junction. Git then applies that
 repository's config and hooks. Orbit used to treat such a folder as a project of its own and, once you trusted it, ran
 git there with the other repository's config, so a program that repository named ran although nobody had trusted it.
-Now, once you trust the folder, Orbit first asks git which work tree, git directory and common directory it would use,
-and runs nothing more unless each of them lies in a folder that is trusted. Until then the folder gets no git snapshot,
+Now, once you trust the folder, Orbit checks which work tree, git directory and common directory git would use, and
+runs nothing more unless each of them lies in a folder that is trusted. (It first asked git; it now reads the `.git`
+from the files before git starts, see "Orbit reads where a folder's `.git` leads before it starts git".) Until then the folder gets no git snapshot,
 no branch, changes or diff from the Git provider, no undo snapshot, no ignore check of language server results, no
 worktree list and no new worktree, and a line in Orbit's log names the folder to trust. A linked worktree that its
 repository lists works once its main checkout is trusted, and a submodule once the repository around it is. `orb flow
@@ -412,6 +413,8 @@ What changed:
   folder is trusted, and is not resumed after a restart until then. The same holds for a background subagent whose
   folder is no longer trusted when the server restarts: it is not resumed, its parent is not told that it failed, and
   the next start after the folder is trusted resumes it and tells the parent then.
+- Until the folder is trusted, its review shows no branch, changes or diff, because nothing is read from git there, as
+  in the reference, which asks about the folder before it reads anything from git.
 
 **Affects:** scripts, CI jobs and SDK hosts that ran in folders nobody trusted, and anyone who answered "Not now" in the
 terminal UI and kept working.
@@ -1060,6 +1063,93 @@ lands in, as any other write is.
 
 **What to do:** Nothing. An old `<tmp>/orbit` folder is no longer used; delete it once no older Orbit runs.
 
+### Orbit reads where a folder's `.git` leads before it starts git
+
+In a trusted folder whose `.git` leads into a folder nobody trusted (a `.git` file whose `gitdir:` names another
+repository, by an absolute or a relative path, a `.git` that is a link or a junction, or a `.git` directory whose
+`commondir` names another repository), Orbit used to start git to ask which repository it would use. Git read that
+repository's config, and every file the config includes, before Orbit refused it. Orbit now reads the pointer from the
+files first and starts no git at all in such a folder: not for the project, the Git provider (`GET /api/vcs`, its status
+and diff), the worktree list, the git snapshot of a prompt, the undo snapshot or the ignore check of language server
+results. A pointer that names a network share (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`) or a
+place that does not exist is refused without being opened, and so is a `commondir` file that is itself a link to a
+network share, and an `objects` or `refs` in the git directory that is a link to a share or to nowhere.
+
+Orbit reads the path in a `gitdir:` line, a `commondir` file or a worktree entry's `gitdir` file only when it has one
+of the shapes git writes, and starts no git in the folder otherwise:
+
+- On Windows, a drive letter, a colon and a separator, then the path (`C:\x\.git`, `C:/x/.git`). On Linux and macOS,
+  a path that starts with `/`.
+- A relative path (`inner/.git`, `../.git/modules/sub`, `../..`). It may start with `..` parts, and it is read against
+  the real path of the folder that holds the file, as git reads it, also when the folder was opened through a link or
+  a junction.
+
+Each part of the path must be a name the system allows. On Linux and macOS that is any name but `.` and `..` without a
+line break, so a folder whose path holds `:`, `*`, `?`, `"`, `<`, `>`, `|`, `\`, or a name that starts or ends with a
+space or ends with a dot, is read as git writes it, and a trusted linked worktree, a repository made with
+`git init --separate-git-dir` or a `.git` link there uses git as before (rows N1 to N3, and the `named` table of
+`packages/flow/test/fixture/git-pointers.ts`). Git still starts in no folder below one whose path holds a `:` outside
+Windows, because git's list of ceiling folders cannot name it (`packages/core/test/git-passed-over.test.ts`); a colon in
+the trusted folder's own name is fine (row N1 to N3's folder `w:1`). On
+Windows a part has none of `:`, `*`, `?`, `"`, `<`, `>`, `|` or a control character and does not end with a space or a
+dot, which Windows drops from a name; it may start with a space. `orb flow run` follows a `.git` link to its real path,
+as the server does, whatever the names in the folder's path (row N3, and the `named` link row whose folder name holds a
+line break).
+
+Every other spelling is refused, even when it names a folder that is trusted. That covers, everywhere, empty text, a
+`.` or an empty part, a `..` after a name (`x/../inner`, which follows a link before it climbs), a share written with
+slashes (`//host/share`) and a line break inside the path; and on Windows a path with no drive letter (`\x\.git`,
+`/x/.git`), a Git Bash, WSL or Cygwin path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`, `/c:/x`), a drive with no separator
+after it (`C:x`, `C:..\x`, which git reads against its own working folder), a network share or a device path, white
+space only, and a part that ends with a space or a dot. On Linux and macOS a backslash is part of a name, so
+`\\host\share` names a folder of that name, not a share. Before, a path with no drive letter
+was read on the drive of the folder's real path, and a `.`, `..` or empty part was taken as written. A relative path
+is also refused when the folder was opened on another drive than its real path (a `subst` drive, or a junction to
+another drive), and so a linked worktree or a submodule opened that way starts no git; open it by its real path to use
+git. That includes the relative `commondir` of a `.git` directory below the project's folder on such a drive, which is
+refused rather than passed over for the project's repository (row X4). `orb flow run` uses no git there and says so, and `orb flow clean` stops, both before git starts. A trusted folder
+with no `.git` up to its project's folder, such as one whose `.git` was removed after it was opened, starts no git
+either. These spellings are rows G0a to G18, J1, N1 to N3, X1 to X4, D1 to D14 and Q1 to Q3 of
+`packages/flow/test/fixture/git-pointers.ts`, which the route and command tests below drive, each part's rule is a row
+of `packages/util/src/git-pointer.test.ts` on Windows and elsewhere, and each surface that
+holds such a path is a row of "every surface reads its pointer with GitPointer.place" in
+`packages/core/test/git-layout.test.ts`.
+
+The same holds for a folder below its project, such as `src` in a trusted repository: Orbit looks for the folder's own
+`.git` as git looks for it, and judges the first one git may use, never the project's `.git` above it. That includes a
+`.git` file or `commondir` whose path ends in more than one line break, a `.git` directory whose `HEAD` is past 4 KiB or
+a link, a `.git` link that leads nowhere or to a network share, and a folder that is itself a git directory (a bare
+repository) whose `commondir` names another repository. `orb flow run` and `orb flow clean` used to pass over some of
+these and start git in the folder. Where Orbit cannot read such a `.git` as git does, it starts no git in the folder
+rather than guess, so a `.git` directory that git itself passes over, such as one whose `objects` is a link that leads
+nowhere, now gives the folder no git either.
+
+The log line `git not used for this folder` gives the new reason, and names the folder to trust when one would do
+(`packages/server/test/git-pointer-precheck.test.ts`, `packages/core/test/git-pointer-doors.test.ts`,
+`packages/core/test/git-layout-walk.test.ts`, `packages/core/test/git-layout.test.ts`,
+`packages/flow/test/git-pointer.test.ts`, `packages/flow/test/git-walk.test.ts`, `packages/util/src/git-pointer.test.ts`).
+
+**Affects:** people who open a submodule, a linked worktree, or another folder whose `.git` leads into a repository
+they have not trusted, and people who open a linked worktree or a submodule through a `subst` drive, or whose `.git`
+pointer was edited by hand into a spelling git does not write.
+
+**What to do:** Nothing. To use git there, trust the folder the `.git` leads to as well, open the folder by its real
+path, or write the pointer as git does (`git worktree repair` rewrites a worktree's pointers).
+
+### A git that could not be started is started again at the next use
+
+When git could not be started in a trusted folder (the system refused to start the process, or git was not on `PATH`),
+Orbit took that for "no repository here" and kept the answer until trust changed or the server restarted, so the
+folder had no branch, changes, diff or git snapshot until then. Now a failed start is not kept: the requests waiting
+on it get no answer from git, the log line `git not used for this folder` says `git could not be started` once, and the
+next request starts git again. An answer git gave, a repository or none, is still kept until trust changes. A folder
+with no `.git` up to its project's folder never asks git, so nothing is kept for it: once it becomes a repository, the
+next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages/core/test/git-trust-change.test.ts`).
+
+**Affects:** people on a loaded system or a fresh install where the first git start failed.
+
+**What to do:** Nothing.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
@@ -1276,9 +1366,8 @@ The terminal UI could not trust a folder, and it imported the `tui` entrypoint o
 about the folder of the session in view, when it starts, whenever the location, the configuration or a grant changes,
 and after it reconnects.
 
-- **The question:** when the folder in view, on Home or in a session, is untrusted and holds something of its own back,
-  a dialog lists the files and directories that hold it, by path from the folder, with what each holds, and offers
-  "Trust this folder" or "Not now". Enter on its own is "Not now", so a key typed ahead of the dialog never trusts a
+- **The question:** when the folder in view, on Home or in a session, is not trusted, a dialog offers "Trust this
+  folder" or "Not now". Enter on its own is "Not now", so a key typed ahead of the dialog never trusts a
   folder, and closing the dialog with Esc counts as "Not now". (Since trust-first the question about the folder the
   terminal UI starts in offers Exit, starts on "Trust this folder", and comes while the prompt takes no keys; see
   "Nothing in a folder loads or runs until you trust it".) Either one keeps it from opening by itself again for that
@@ -1292,9 +1381,7 @@ and after it reconnects.
   says which folder to trust for it, as the command `orb trust <folder>`. When a grant leaves such config off, the
   confirmation says so and names the same folder.
 - **The reminder:** an "Untrusted" indicator in the prompt's footer, and the `/trust` command ("Trust this folder"),
-  open the dialog again. Both show only while the folder is untrusted and holds something of its own back, so a
-  repository with no project config of its own never shows them, and neither does one whose only held-back config is
-  above it, because trusting it would turn nothing on.
+  open the dialog again. Both show while the folder is not trusted, whatever it holds.
 - **Plugins:** the plugins in a project's `.orbit/plugins` are imported only while the folder is trusted, and are
   dropped when the trust is taken away. The question for them is about the folder they are found from, which is the one
   the terminal UI was started in, whatever folder the server calls its default. The terminal UI finds its project's
@@ -1307,10 +1394,8 @@ and after it reconnects.
   so the project's plugins stay off and the terminal UI starts as usual; the next change, or a reconnect, asks again.
   The plugins in your own config directory, in `.orbit` in your home directory and in the `plugins` of your terminal UI
   settings load either way.
-- **`orb mini`:** it prints one line before the session starts when its folder is untrusted and holds something of its
-  own back, which points to `orb trust`. Config in a folder above the project is named in the same line, with the
-  `orb trust <folder>` command for the folder that holds it, whether or not the project is trusted, as `orb run` says
-  on stderr.
+- **`orb mini`:** it refuses to start in a folder that is not trusted, as every headless door does; it no longer prints
+  a line and goes on. See "Nothing in a folder loads or runs until you trust it".
 
 **Affects:** people who start the terminal UI in a clone that has plugins in `.orbit/plugins`, which stop loading until
 the folder is trusted, and everyone who now sees the dialog. Code that calls `localPluginDirectories` from
@@ -3998,6 +4083,62 @@ never runs your commands, keeps both off whatever you set. Other shells get neit
 data or release notice.
 
 **What to do:** Nothing, or set either variable yourself to keep PowerShell's own behaviour.
+
+### `--permission-mode` picks the mode a launch starts in, and the bypass flags ask the server for bypass
+
+`orb -p`, `orb run`, `orb loop` and `orb mini` take `--permission-mode` with one of `default`, `accept-edits`, `plan`,
+`bypass`, `dont-ask` and `auto`. Any other value is a usage error, and nothing starts. The server refuses `auto` in this
+build, and the launch stops with its reason and exit status 1.
+
+`--dangerously-skip-permissions` (now shown in `--help`), `--yolo` and `--auto` ask the server to start the session in
+the bypass mode, and `--allow-dangerously-skip-permissions` makes bypass available to the session without starting in
+it. `--permission-mode bypass` makes bypass available as well, so it selects bypass on a session that exists. Before, these flags made the client answer every ask with "once". The client now answers no ask on your behalf: an
+ask that bypass keeps, such as one an ask rule of yours, a project's or managed settings asks, is rejected by a run that
+prints its answer and exits, and goes to the controller of a `stream-json` input run. When the session starts in
+bypass, `--auto` prints one line saying that it skips every prompt for now and that a later release makes it select auto
+mode; `orb loop` prints it with its first run only.
+
+A launch tries a bypass flag first, then `--permission-mode`, then the configured `permission_mode`, and starts in the
+first one the server accepts. When policy turns bypass off, it prints one notice, which names no flag, and goes on with
+the next one. Every other refusal ends the launch with exit status 1 and the server's reason, and no prompt is sent. A
+server that runs as root without `ORBIT_SANDBOXED=1` names that variable in its reason, and stops `orb -p` and `orb mini`
+whenever the launch makes bypass available, `--allow-dangerously-skip-permissions` alone included (`orb run` and
+`orb loop` start a launch as `orb -p` does). On a session that exists, the launch stops before anything is selected. On
+a new session the server can say so only once the session exists, so the session is created without bypass and stays,
+and the launch stops after that. A server that has no permission mode routes ends the launch with a line saying that the
+mode cannot be confirmed. When the configured mode could not start, the run that creates the session prints the
+server's notice once. `orb mini` with a mode flag opens its first session and applies the mode before it draws anything,
+so whatever stops it is one line on stderr, with any control character in the server's reason written out, and exit
+status 1.
+
+A run that prints its answer and exits (`orb -p`, `orb run` and each run of `orb loop`) on a session that exists selects
+the flag's mode for that run only, and puts back the session's own mode and bypass availability when it ends: on its own
+end, a failure, SIGINT, SIGTERM or the end of `stream-json` input, also when the failure or the signal comes after the
+selection and before the prompt. A signal waits for every selection the run sent that the server has not answered yet,
+within the time limit below, and then puts the mode back, also for a selection whose answer was cut off; once the run
+has ended it sends no selection. A signal that comes while the run is putting the mode back at its own end waits for
+that. A `stream-json` input run selects the mode again before each message it admits. When another client changed the
+mode during the run, the run leaves that change and says so in one line. Putting the mode back has a time limit: when
+the server does not answer in time, the run says so in one line and ends, and the server undoes the run's selection
+itself. A run that is killed is undone by the server when the session's work ends, or when the server next
+starts. A fork keeps the flag's mode, and `orb mini` keeps the mode on the session it opens.
+
+The `stream-json` init line has a `permission_mode` field, and a run that prints `stream-json` lines prints a
+`{"type":"permission_mode","mode":...,"timestamp":...}` line for each mode selection of its session while it reads
+the session's events.
+
+ACP sessions have a `permission_mode` option, "Permissions", beside the agent, model and effort options. It lists the
+mode in force and the modes the server would take now, and follows the server's changes. ACP never makes bypass
+available, so choosing bypass on a session that was not given it is answered with the server's refusal.
+
+The terminal UI (`orb` without `-p`) does not apply `--permission-mode` and `--allow-dangerously-skip-permissions` yet:
+it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-skip-permissions` work as before.
+
+**Affects:** scripts and CI jobs that run `orb -p`, `orb run` or `orb loop` with `--auto`, `--yolo` or
+`--dangerously-skip-permissions`, programs that read the `stream-json` lines, and ACP editors.
+
+**What to do:** A script that relied on these flags to approve what an ask rule asks about now has that ask rejected:
+change the rule to `allow` for the commands the script needs. Otherwise nothing.
 
 ## Plugins and SDK
 

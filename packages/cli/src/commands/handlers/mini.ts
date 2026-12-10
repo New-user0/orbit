@@ -11,6 +11,7 @@ import { resolve } from "@orbit/tui/config"
 import { KeybindingsFile } from "@orbit/tui/config/keybindings-file"
 import { progress } from "@orbit/flow/plain"
 import { Global } from "@orbit/util/global"
+import { requested } from "../../permission-flags"
 
 export default Runtime.handler(Commands.commands.mini, (input) =>
   Effect.gen(function* () {
@@ -68,6 +69,7 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
         replay: Option.getOrUndefined(input.replay) ?? resolved.mini?.replay ?? true,
         replayLimit: Option.getOrUndefined(input.replayLimit) ?? resolved.mini?.replay_limit,
         demo: input.demo,
+        mode: requested(input),
         tuiConfig: resolved,
         config: {
           update: (update) => runServicePromise(config.update(update)),

@@ -64,13 +64,12 @@ type Input = {
   jsonSchema?: unknown
   /** Limits and a fallback model for this prompt; the server must echo them back or the run stops. */
   turn?: SessionTurnOptions
-  auto: boolean
   /**
    * The headless output contract of `orb -p`. With `format` "result" or "stream-json" it adds an init line before the
    * prompt is admitted and ends with exactly one enriched result line; with "default" and a schema it prints only the
    * parsed JSON. Without it the run prints what `orb run --format` always printed.
    */
-  envelope?: { cwd: string; agent?: string; model?: string; version: string }
+  envelope?: { cwd: string; agent?: string; model?: string; version: string; permissionMode?: string }
   /** With the stream-json envelope: a line for every text, reasoning and tool input fragment as it streams. */
   partial?: boolean
   /** With the text format: tool output bodies and one usage line per step, on stderr. */
@@ -136,6 +135,7 @@ export async function runNonInteractivePrompt(input: Input) {
         agent: input.envelope.agent ?? null,
         model: input.envelope.model ?? null,
         version: input.envelope.version,
+        permission_mode: input.envelope.permissionMode ?? null,
       }) + EOL,
     )
   }
@@ -340,30 +340,27 @@ export async function runNonInteractivePrompt(input: Input) {
     action: string
     resources: ReadonlyArray<string>
   }) => {
-    // Nobody can approve here. Outside V1 compatibility, reject with feedback so the tool fails
-    // as ordinary model-visible output and the model continues without the action.
-    const continuing = !input.auto && input.compatibility !== "v1"
-    if (!input.auto) {
-      if (!continuing) permissionRejected = true
-      rejected.push({ action: request.action, resources: [...request.resources] })
-      release()
-      UI.println(
-        UI.Style.TEXT_WARNING_BOLD + "!",
-        UI.Style.TEXT_NORMAL +
-          progress(`permission requested: ${request.action} (${request.resources.join(", ")}); auto-rejecting`),
-      )
-    }
+    // Nobody can approve here, so every ask is rejected: a launch that skips prompts asks the server for the bypass
+    // mode instead. Outside V1 compatibility, reject with feedback so the tool fails as ordinary model-visible output and
+    // the model continues without the action.
+    const continuing = input.compatibility !== "v1"
+    if (!continuing) permissionRejected = true
+    rejected.push({ action: request.action, resources: [...request.resources] })
+    release()
+    UI.println(
+      UI.Style.TEXT_WARNING_BOLD + "!",
+      UI.Style.TEXT_NORMAL +
+        progress(`permission requested: ${request.action} (${request.resources.join(", ")}); auto-rejecting`),
+    )
     await input.client.permission
       .reply({
         sessionID: request.sessionID,
         requestID: request.id,
-        decision: input.auto ? "once" : "reject",
+        decision: "reject",
         ...(continuing ? { message: PERMISSION_REJECTED_FEEDBACK } : {}),
       })
       .catch(() => {})
-    if (!input.auto && !continuing) {
-      await input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {})
-    }
+    if (!continuing) await input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {})
   }
 
   const cancelForm = async (request: Pick<FormRequest, "id" | "sessionID" | "metadata">) => {
@@ -464,6 +461,11 @@ export async function runNonInteractivePrompt(input: Input) {
         tally(event)
       if (!("sessionID" in event.data) || event.data.sessionID !== input.sessionID) continue
       const time = toMillis("created" in event ? event.created : undefined)
+
+      if (event.type === "session.permission.mode.selected") {
+        emit("permission_mode", time, { mode: event.data.mode })
+        continue
+      }
 
       if (event.type === "session.inbox.delivered") {
         if (event.data.inboxID === messageID) {

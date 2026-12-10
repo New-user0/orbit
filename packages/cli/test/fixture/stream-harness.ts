@@ -153,7 +153,6 @@ export function harness(
     sessionID,
     location,
     thinking: false,
-    auto: false,
     attached: true,
     turn: options.turn,
     labels: options.labels,

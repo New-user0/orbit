@@ -372,27 +372,109 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     that check leaves unverified.
   - The ceiling does not help where the folder's `.git` leads git elsewhere, because git follows it without walking up: a
     `.git` file that names another git directory (as a submodule's does), a `.git` directory whose `commondir` names one,
-    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in. So before
-    Orbit's own git does anything in a trusted folder that can start a program, git is asked which work tree, git
-    directory and common directory it would use there (`Git.repo.used`: `rev-parse` under the ceiling, which starts no
-    program that a config names), and nothing more runs unless each of the three lies in the folders of the Location's
-    decision or in a folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or
-    the directory itself (`GitAccess.check`, `packages/core/src/git/access.ts`). A linked worktree that its repository
+    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in, and it
+    reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
+    Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first git directory from the
+    folder up to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which
+    follows a link to its real path, a `gitdir:` and a `commondir` when they have a shape Orbit can read (below), and
+    the target's own `commondir`;
+    a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
+    `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
+    which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
+    or to nowhere; a `.git` link, or the place a `gitdir:` names through a folder link, that leads to a share is refused
+    before it is opened, even where what it led to would be refused all the same: rows S9 and T8 "a .git file whose gitdir:
+    names a place through a folder link to a share that answers" reach a named pipe of the test through this computer's
+    `pipe` share, which counts every open, through `GET /api/vcs/status`, `orb flow run` and `orb flow clean`; mutation:
+    flow's `pointer` follows the link, or `follow` the named place, with `realpathSync.native` alone, or core's
+    `GitLayout.leads` follows the link with `realPath` alone). Core and flow read the text of every `gitdir:`, `commondir` and worktree entry `gitdir` with one
+    function, `GitPointer.place` (`packages/util/src/git-pointer.ts`), which takes a closed list of shapes and answers
+    "cannot tell" for every other, which the precheck refuses without starting git (class 3, class 4). It takes an
+    absolute path with a drive letter and a separator on Windows (a `/` path elsewhere), and a relative path that may
+    start with `..` parts, read against the real path of the folder that holds the file, as git reads it. Every part
+    after that must be a name the platform allows, so that a folder under any name it can have is read: never `.`, `..`
+    or empty, and never with a line break, which no pointer text holds; outside Windows any other name (`a:b`, `*`, `\`,
+    ` x`, `x `, `x.` are names there, which git writes as they are); on Windows without `:`, `*`, `?`, `"`, `<`, `>`, `|`
+    or a control character and not ending with a space or a dot, which Windows drops from a name (a leading space is
+    allowed). So on Windows a rooted path with no drive (`\x`, `/x`, and the Git Bash, WSL and Cygwin spellings `/c/x`,
+    `/mnt/c/x`, `/cygdrive/c/x`), a drive with no separator (`C:x`, `C:..\x`), a share or device path and white space
+    text, and everywhere empty text, a share with slashes and a `..` after a name (which the file system climbs from
+    where a link leads) are refused, whichever folder they name. A `.git` link has no text: core and flow follow it to
+    its real path (flow's `reach`), never through `GitPointer.place` (rows N1 to N3, and the `named` table that
+    `git-layout-walk.test.ts` and `git-walk.test.ts` drive with git's answer as the oracle, a folder whose name has a
+    line break included). A relative path is refused too when the folder
+    git starts in, as it was opened, is on another drive than its real path (`GitPointer.crossed`: a `subst` drive or a
+    junction to another drive); `Project.resolve`, which starts git in the real path, judges the folder as it was opened
+    (`spelled`), the stricter answer. Copying git's resolution spelling by spelling missed one each round (a Git Bash
+    path, a drive with no separator, a rooted path read on a junction's drive), so the list is closed instead. Tests:
+    `packages/util/src/git-pointer.test.ts` (a row per spelling, and the source guard that core and flow call the one
+    function); "every surface reads its pointer with GitPointer.place" in `packages/core/test/git-layout.test.ts` (each
+    refused spelling at each of the five places a path is read); rows G0a to G18, J1, X1 to X4, D1 to D14 and Q1 to Q3
+    of the shared table through `GET /api/vcs/status` and `orb flow run`, where a row's control trusts the repository
+    git takes as well and git's own answer is the oracle (X1 is the round 5 review's folder: a junction on a `subst`
+    drive whose `gitdir:` is a real path without its drive, where git read an untrusted repository's config before
+    Orbit refused). Mutations: taking a rooted path with no drive fails G1, G2, D10, D14 and the controls of D10, D12
+    and D14; letting a part end with a space or a dot fails G14 to G16; reading a part outside Windows by the Windows
+    rule, or banning a leading space on Windows, fails N1 and N2 and the linked worktree and separate git directory rows
+    of the `named` table; sending a `.git` link's path through `GitPointer.place` in flow again fails the `named` link
+    row whose folder name has a line break (outside Windows); dropping the refusal of a relative path on a
+    moved folder fails X2 through both entry points; telling the walk's drive from `fs.resolve`, which keeps a `subst`
+    drive's letter, fails X4 and "stops the walk at a .git directory whose commondir is relative" in
+    `git-layout.test.ts`, and passing flow's walk no `moved` fails the same row of flow's `git-walk.test.ts`;
+    reading a relative pointer against the folder as spelled fails J1;
+    reading a linked worktree entry's pointers against the path the `gitdir:` spells, not its real path, fails "a
+    pointer that names the entry through a link" in `git-layout.test.ts`. Git looks at each folder's
+    `.git` and then at the folder itself as a bare repository, and goes up only when it takes neither, so the walk stops
+    at a `.git` in any form (a link that leads nowhere or to a share, a `.git` file it cannot parse) and at a `.git` directory or a folder that git may take for a git directory, and judges
+    what is there; it goes on only past a shape that git passes over for sure (no `HEAD`, a `HEAD` file that names no
+    ref, no `objects` or `refs` where the shared files are). Each pointer is parsed as git parses it, with every line
+    break at its end dropped, and a `HEAD` that is a link or past 4 KiB, which Orbit does not read as git does, stops the
+    walk. So a folder below its project never borrows the project's `.git` while git would use its own: before, a `.git`
+    there whose `commondir` or `gitdir:` ended in two line breaks, whose `HEAD` was past 4 KiB or a link to `refs/`, or a
+    folder that was itself a git directory, was passed over, and git started in the folder and read the config of the
+    repository it led to before its answer was refused (classes 3 and 6; rows S1 to S8 of the shared table through
+    `GET /api/vcs/status`, each refused row with no git started in the folder by the server's process spawner, and
+    through `orb flow run` and `orb flow clean`; the walk's table in `packages/core/test/git-layout-walk.test.ts` and
+    `packages/flow/test/git-walk.test.ts`, with git's own answer as the oracle. Mutation: passing over what `locate`
+    does not verify, as the walk did, fails rows S1, S2 and S4 to S6 and the listed row S3). Only when
+    each place passes does git start, to say which work tree, git directory and common directory it would use there
+    (`Git.repo.used`: `rev-parse` under the ceiling, which starts no program that a config names), and nothing more runs
+    unless each of the three passes too. A place passes when it lies in the folders of the Location's decision or in a
+    folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or the directory
+    itself (`GitAccess.check`, `packages/core/src/git/access.ts`; classes 1, 3, 4 and 6). Proof of the precheck:
+    `packages/server/test/git-pointer-precheck.test.ts` (rows T1 to T11 of the shared table
+    `packages/flow/test/fixture/git-pointers.ts` through `GET /api/vcs/status`, each refused row with no `rev-parse` in
+    git's trace and no mark from the file system monitor and clean filter that the outside repository's included config
+    names, and a trusted control that runs them; and T2 at every route that starts git), and
+    `packages/core/test/git-pointer-doors.test.ts` (the undo snapshot and `Lsp.ignored` through the real runner).
+    Mutation: dropping the `precheck` call in `GitAccess.check` fails every refused row. Git's own answer is still
+    judged when the files pass: a repository whose config names an untrusted work tree (`core.worktree`) is refused once
+    `rev-parse` has answered, and nothing more runs (`git-pointer-precheck.test.ts`, "judges git's own answer once the
+    files pass", and flow's `git-pointer.test.ts`). A start of git that failed is
+    not an answer: `Git.repo.used` tells it apart (`failed`), `GitAccess.check` refuses it as "git could not be started",
+    and `ProjectTrust` drops it so that the next caller starts git again (`packages/server/test/git-trust-change.test.ts`,
+    T17 and the forced T18); a failed start takes out only its own entry, so an answer git gave after a trust event stays
+    kept (the forced "a start that fails after a trust event replaced it"). A linked worktree that its repository
     lists goes on once its main checkout is trusted, and a submodule once the repository around it is. Otherwise the
     folder has no repository for Orbit's git, and a log line, `git not used for this folder`, names the folder to trust.
     `ProjectTrust.git` asks it for a Location before the git snapshot, the provider, `Lsp.ignored` and the undo snapshot
-    (its capture and comparison) start git; it keeps git's answer until trust changes, reads the trust of each
-    folder at every call, and logs a refusal once (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
+    (its capture and comparison) start git; it reads the folder's `.git` from the files at every call, keeps git's
+    answer, a repository or none, until trust changes, reads the trust of each folder at every call, and logs a refusal
+    once. A folder with no `.git` up to its project never asks git, so it keeps no answer, and once it becomes a
+    repository the next call finds it ("starts no git while the folder has no .git, and uses the repository it becomes
+    at the next call") (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
     a revoke of the folder after a call that ran git, and a revoke of the repository above a granted folder whose `.git`
     leads there, start no further git; a trust event makes git be asked again and the refusal be logged again, and
     until one the kept answer stands. Mutations: answering yes for a folder for good once it has fails the four revoke
     rows; a `trust.updated` subscription that no longer clears the kept answers and refusals fails the last row).
     `Project.resolve` and `WorktreeGit` (a list or a new worktree) ask
     `GitAccess.check` themselves, and a trusted folder that it refuses keeps the project that its files name, as before
-    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: the three must lie in the run's
+    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: every place must lie in the run's
     folder or the project's folders as the server resolved them, which `orb flow run`, `orb eval` and `orb flow clean`
-    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), and every git it starts has a ceiling of its own
-    (`Git.git`). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
+    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), first where the `.git` leads, read from the files by
+    `Git.pointer` before any git starts, then git's own answer, and every git it starts has a ceiling of its own
+    (`Git.git`). Proof of `Git.pointer`: `packages/flow/test/git-pointer.test.ts` (T12, every row of the shared table
+    through `orb flow run`, and T13, `orb flow clean`; a place in a second trusted folder is refused there, the stricter
+    answer). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
     .git into an untrusted repository" (four shapes: a `.git` file that names the git directory above, a `.git` directory
     whose `commondir` names it, a `.git` junction or link to it, and a `.git` file that names a submodule's directory in
     the repository above holding that repository's config; each with the git snapshot, the provider, `Lsp.ignored`, the
@@ -465,7 +547,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   source asks `ProjectTrust.trusted()` first at every read, whatever else it knows, and starts no git for a folder that is
   not trusted, and before it captures it asks `ProjectTrust.git` whether the repository git uses there lies in trusted
   folders (the `GitAccess` bullet above). A snapshot that a session holds is removed at the next step when trust is taken away, and one is captured
-  once when trust is granted, as a durable update. A repository is told by `Location.vcs`, which `Project.resolve` reads
+  once when trust is granted, as a durable update. Trust is asked again once a capture ends, so a capture that a revoke
+  overtook reaches no model request and is not kept (`test/session-context-vcs.test.ts`, "drops a snapshot whose capture
+  outlived the folder's trust", T20 forced and its control T23; mutation: dropping that second question). A repository is told by `Location.vcs`, which `Project.resolve` reads
   from files, never by `Git.repo.discover`, which starts `git rev-parse`. `git_status` is a filter in `ConfigTrust` that keeps
   only `false`, as does the agent `context`: the later document wins, so a folder above a trusted project could
   otherwise switch the snapshot back on over the person's own `false` (`test/config/config-trust.test.ts`,
@@ -4496,12 +4580,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   passes false, and with it false the runner starts no git and finds the run store from the files; since round 6
   `resume` and `replay` refuse an untrusted folder before they open the store;
   `packages/cli/test/trust.test.ts`, the rows for `core.fsmonitor`, `filter.<driver>.clean` and `hooks/post-checkout`, each with a
-  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted); a repository with no config of its own, which shows no
-  branch, changes or diff while it is not trusted, and no dialog or indicator says why (FU-M4-003, the owner's call, as
-  for hooks and stdio MCP servers below); and the question that decides whether
-  a trusted folder's git may follow its `.git` elsewhere (`Git.repo.used` and `Git.root` of the flow, which run `rev-parse`):
-  git reads the config of the repository it lands in, includes and all, before Orbit has decided anything about that
-  repository, so it can open a file or a share that an include there names. A project is still named by the remote URL in the folder's config, which a
+  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted).
+  Two gaps listed here are closed: a folder that is not trusted shows no branch, changes or diff, and the trust question
+  and the footer's "Untrusted" mark now show for every such folder, whatever it holds (FU-M4-003; the reference reads
+  nothing from git before trust either), and the question whether a trusted folder's git may follow its `.git`
+  elsewhere is now answered from the files before git starts, so git no longer reads the config of an untrusted
+  repository, includes and all, to answer it (FU-M4-344, the `GitAccess` bullet in the inventory). A project is still named by the remote URL in the folder's config, which a
   clone can write (Shared approvals, above). Mercurial was never part of this gap: neither `Project.resolve` nor the
   Mercurial VCS provider starts an `hg` in a folder that `WorkspaceTrust` does not trust
   (`packages/core/test/project-hg-trust.test.ts` and `test/vcs-hg-trust.test.ts`, each with a trusted control that does

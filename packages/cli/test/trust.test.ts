@@ -158,6 +158,10 @@ const cleanStarts = {
   "stream-json": ["-p", "--standalone", "--output-format", "stream-json", "--model", model, "say ok"],
   bare: ["-p", "--bare", "--model", model, "say ok"],
   continue: ["-p", "--standalone", "--continue", "--model", model, "say ok"],
+  // clients-ux-19 T12 (row 20): a mode flag changes nothing about the order. The folder's trust is decided first, so the
+  // launch stops with the trust error before any session or mode is written (class 12).
+  "permission-mode plan": ["-p", "--standalone", "--permission-mode", "plan", "--model", model, "say ok"],
+  "dangerously-skip-permissions": ["-p", "--standalone", "--dangerously-skip-permissions", "--model", model, "say ok"],
   // Stream input starts work as well, through either door, so it is stopped before it reads a line (class 12).
   "stream-json input with -p": [
     "-p",

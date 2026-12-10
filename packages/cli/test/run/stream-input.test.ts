@@ -259,15 +259,19 @@ test("a data URL attachment reaches the model, and a bad one costs only itself",
   })
 }, 240_000)
 
-test("--yolo approves the ask without showing it to the controller", async () => {
+// --yolo asks the server for the bypass mode, which the init line reports, and the client answers no ask by itself: an
+// ask that a rule keeps (this workspace's `edit: "ask"`) goes to the controller like any other (clients-ux-19 §2.4).
+test("--yolo runs in bypass, and an ask that a rule keeps goes to the controller", async () => {
   await scripted([write("yolo.txt"), "done"], async (own, home) => {
     const run = controller(home, own, ["--yolo"])
     run.send({ type: "user", text: "write it" })
-    await run.until((line) => line.type === "result")
+    const asked = await run.until((line) => line.type === "permission_request")
+    run.send({ type: "permission_reply", requestID: asked.line.request.id, decision: "once" })
+    await run.until((line) => line.type === "result", asked.next)
     run.end()
     await run.finish()
 
-    expect(run.lines.filter((line) => line.type === "permission_request")).toEqual([])
+    expect(run.lines[0]).toMatchObject({ type: "init", permission_mode: "bypass" })
     expect(await Bun.file(path.join(workspace, "yolo.txt")).exists()).toBe(true)
   })
 }, 240_000)

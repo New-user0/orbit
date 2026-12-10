@@ -20,7 +20,13 @@ const turns: Array<{
   updates: string[]
   request: unknown[]
 }> = []
+// The requests that continue a step's tool call, by member, with the instruction updates the server froze into the
+// session's history after the tool result (a date that changed, a git snapshot taken late). They are no turn of their own.
+const continued: Array<{ member: string; updates: string[] }> = []
 const failures = { reviewer: 0 }
+// A row that moves the running server to another time zone while the coder's first step waits: the file it writes, which
+// the child's preload (`fixture/zone-switch.ts`) reads, and the zone.
+const zone: { switch?: { file: string; to: string } } = {}
 // A lead request that the server holds: `arrived` resolves when the lead's first turn asks, and the answer waits for
 // `answer`, so a test can stop the process while that turn is still running.
 const held: { lead?: { arrived: PromiseWithResolvers<void>; answer: PromiseWithResolvers<void> } } = {}
@@ -62,8 +68,21 @@ const ollama = Bun.serve({
     const member = users[0]?.match(/You are \\"(\w+)\\"/)?.[1] ?? "unknown"
     const turn = users.length
     const prompt = users.at(-1) ?? ""
-    if (messages.at(-1)?.role === "tool") return reply('<message to="reviewer">Done: answer.txt has 42.</message>')
+    // An update the server froze into history after the tool result comes after it in the request, so the step is told
+    // from the last message that is not an update.
+    const last = messages.findLast((message) => message.role !== "user" || !isUpdate(JSON.stringify(message.content)))
+    if (last?.role === "tool") {
+      continued.push({ member, updates })
+      return reply('<message to="reviewer">Done: answer.txt has 42.</message>')
+    }
     turns.push({ member, turn, prompt, history: messages.length, users, updates, request: messages })
+    const moved = member === "coder" && turn === 1 ? zone.switch : undefined
+    if (moved) {
+      zone.switch = undefined
+      await Bun.write(moved.file, moved.to)
+      // The server writes `.done` once it moved. One that never does sends no date update, which fails the row.
+      for (let tries = 0; tries < 1000 && !(await Bun.file(`${moved.file}.done`).exists()); tries++) await Bun.sleep(10)
+    }
     const hold = member === "lead" && turn === 1 ? held.lead : undefined
     if (hold) {
       held.lead = undefined
@@ -377,6 +396,45 @@ test.skipIf(process.platform === "win32")(
     ])
     expect(turns.at(-1)?.updates).toHaveLength(1)
     expect(turns.at(-1)?.updates[0]).toContain("Today's date is now:")
+  },
+  240_000,
+)
+
+// The date changes between the coder's first step and the step that carries its tool result, as it did when CI ran the
+// main row across midnight (UTC): the server freezes "Today's date is now" into the coder's history after the tool
+// result, so that request ends with an update. It continues the coder's turn and counts none of its own. The server moves
+// to a zone 26 hours away while the mock holds the coder's first step, so the date differs whatever the time of day.
+// Mutation: tell a continuation by the request's last message (`messages.at(-1)?.role === "tool"`), as the mock did
+// before; the coder then counts two turns, "coder#1" twice, as in that CI run.
+// Not on Windows: Bun there takes no time zone from `TZ`.
+test.skipIf(process.platform === "win32")(
+  "a member told of a new date after its tool result still counts one turn",
+  async () => {
+    const repository = await repo("team-midnight")
+    const file = path.join(flows, "team-midnight.ts")
+    await Bun.write(file, resumable)
+    turns.length = 0
+    continued.length = 0
+    failures.reviewer = 0
+    const marker = path.join(root, "zone-switch")
+    zone.switch = { file: marker, to: "Etc/GMT+12" }
+
+    // The date is read in the standalone server, a process of its own that `orb` starts, which takes the preload from
+    // `BUN_OPTIONS`.
+    const result = await orb(repository, ["flow", "run", "--standalone", "--model", "ollama/tiny:1b", file], {
+      TZ: "Etc/GMT-14",
+      ORBIT_TEST_ZONE_SWITCH: marker,
+      BUN_OPTIONS: `--preload=${path.join(import.meta.dir, "fixture", "zone-switch.ts")}`,
+    })
+    zone.switch = undefined
+
+    expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+    expect(JSON.parse(result.stdout)).toEqual({ done: true, turns: 4 })
+    expect(turns.map((item) => `${item.member}#${item.turn}`)).toEqual(["lead#1", "coder#1", "reviewer#1", "lead#2"])
+    // The row means nothing unless the update came after the coder's tool result.
+    expect(
+      continued.filter((item) => item.member === "coder").flatMap((item) => item.updates),
+    ).toEqual([expect.stringContaining("Today's date is now:")])
   },
   240_000,
 )

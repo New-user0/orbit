@@ -220,8 +220,10 @@ test("reads no run store of an untrusted folder or above the project's folder, a
   const above = dir.path
   const directory = path.join(above, "inner")
   await fs.mkdir(directory, { recursive: true })
-  // A repository above the folder in view, which holds a run waiting at a gate.
+  // A repository above the folder in view, which holds a run waiting at a gate. It has the shape git takes for one: a
+  // HEAD naming a ref, and `objects` and `refs` folders.
   await fs.mkdir(path.join(above, ".git", "objects"), { recursive: true })
+  await fs.mkdir(path.join(above, ".git", "refs"), { recursive: true })
   await Bun.write(path.join(above, ".git", "HEAD"), "ref: refs/heads/main\n")
   const run = "run_20260101000009_0a1b2c"
   const seeded = Store.at(above)
