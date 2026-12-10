@@ -1,6 +1,7 @@
 import type { CloseSessionResponse, PromptResponse } from "@agentclientprotocol/sdk"
 import { describe, expect, test } from "bun:test"
 import { createAcpFixture, expectOk, initialize, newSession } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // The mock model holds any completion whose request mentions "hold" until the test releases it,
 // so cancellation can be exercised while the model turn is genuinely in flight.
@@ -42,7 +43,7 @@ describe("acp cancel subprocess", () => {
       }),
     )
     expect(next.stopReason).toBe("end_turn")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("session/close settles the active prompt before responding and leaves other sessions alone", async () => {
     const model = heldModel()
@@ -80,5 +81,5 @@ describe("acp cancel subprocess", () => {
       }),
     )
     expect(next.stopReason).toBe("end_turn")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })

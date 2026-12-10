@@ -10,6 +10,7 @@ import path from "node:path"
 import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, sharedTranspilerCache } from "./fixture/environment"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test("managed service ports are stable per installation channel", () => {
   expect(ServiceConfig.defaultPort("latest")).toBe(0xc0de)
@@ -195,7 +196,7 @@ test("deleting a managed service registration stops its owner", async () => {
   } finally {
     await stopManagedService(service)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("deleting a failed service registration stops its owner", async () => {
   const service = await startManagedService("orbit-service-failed-delete-", true)
@@ -207,7 +208,7 @@ test("deleting a failed service registration stops its owner", async () => {
   } finally {
     await stopManagedService(service)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("corrupting a managed service registration stops its owner", async () => {
   const service = await startManagedService("orbit-service-corrupt-")
@@ -219,7 +220,7 @@ test("corrupting a managed service registration stops its owner", async () => {
   } finally {
     await stopManagedService(service)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("replacing a managed service registration stops its owner and preserves the foreign owner", async () => {
   const service = await startManagedService("orbit-service-foreign-")
@@ -232,7 +233,7 @@ test("replacing a managed service registration stops its owner and preserves the
   } finally {
     await stopManagedService(service)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("clean managed service shutdown removes its registration", async () => {
   const service = await startManagedService("orbit-service-clean-")
@@ -243,7 +244,7 @@ test("clean managed service shutdown removes its registration", async () => {
   } finally {
     await stopManagedService(service)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("concurrent service processes elect one server", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-service-election-"))
@@ -341,7 +342,7 @@ test("configured managed service port overrides the channel default", async () =
     await owner.exited
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test.each([
   { args: [], origins: ["http://192.0.2.10:3001", "https://configured.example.com"] },
@@ -382,7 +383,7 @@ test.each([
       await fs.rm(root, { recursive: true, force: true })
     }
   },
-  30_000,
+  CLI_STALL_LIMIT,
 )
 
 test("unrelated managed port occupancy reports an actionable conflict", async () => {
@@ -409,7 +410,7 @@ test("unrelated managed port occupancy reports an actionable conflict", async ()
     await contender.exited
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("unresponsive managed port occupancy reports a bounded conflict", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-service-unresponsive-conflict-"))
@@ -457,7 +458,7 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
     await contender.exited
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 45_000)
+}, CLI_STALL_LIMIT)
 
 test("port contender recognizes an incumbent registered during the bind race", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-service-bind-race-"))
@@ -515,7 +516,7 @@ test("port contender recognizes an incumbent registered during the bind race", a
     await contender.exited
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 45_000)
+}, CLI_STALL_LIMIT)
 
 test("service registration replaces a stale owner with the bound address", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-service-stale-"))
@@ -580,7 +581,7 @@ test("a failed service stays registered and owns the selected port until stopped
     await owner.exited
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // `children` are the processes that were started to register: when every one of them has exited without a registration,
 // none will come, so the wait ends with their exit codes and what they wrote to stderr instead of running out its time.
@@ -673,7 +674,8 @@ async function stopManagedService(service: Awaited<ReturnType<typeof startManage
   await fs.rm(service.root, { recursive: true, force: true })
 }
 
-function waitForExit(process: Bun.Subprocess, timeout = 10_000) {
+// The owner's exit does disk work on the runner's C: disk, which a stall holds (core/test/fixture/runner-stall.ts).
+function waitForExit(process: Bun.Subprocess, timeout = CLI_STALL_LIMIT - 10_000) {
   return Promise.race([process.exited.then(() => true), Bun.sleep(timeout).then(() => false)])
 }
 

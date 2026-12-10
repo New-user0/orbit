@@ -60,6 +60,7 @@ import { waitingClock } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 /**
  * prompts-context-7: the durable producers for a file changed outside the conversation, the output style and the
@@ -198,7 +199,7 @@ const graph = AppNodeBuilder.build(
 // Every row runs the real tools, a database and file system work, and none of its claims is about how fast that is: on
 // a Windows machine running eight copies of this file beside busy loops, rows that take half a second alone ran past
 // Bun's 5 s default (m5-flakes). Rows with more work set their own limit.
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 // `config` is one layer, built once, so `Config.Test` sets the entries the production node reads.
 const it = testEffect(Layer.merge(graph, config))
 // The rows whose claim is what a step reports, not how its budget is spent, run with a budget that load cannot use up.
@@ -2054,7 +2055,7 @@ describe("the rebuild after a restart", () => {
           "file.unread",
         )
       }),
-    40_000,
+    CORE_STALL_LIMIT,
   )
 
   // The row above relies on the budget a producer is given. Each read here is slower than the default budget, and the
@@ -2092,7 +2093,7 @@ describe("the rebuild after a restart", () => {
           { done: true, reported: [expect.stringContaining("written-10000.txt")], seeded: true },
         ])
       }),
-    40_000,
+    CORE_STALL_LIMIT,
   )
 
   // A producer built with no budget reads `FileChangeReminder.Budget` when it runs, for the rebuild and for the watched
@@ -2132,7 +2133,7 @@ describe("the rebuild after a restart", () => {
           { done: true, reported: [expect.stringContaining("written-set-10000.txt")], seeded: true },
         ])
       }),
-    40_000,
+    CORE_STALL_LIMIT,
   )
 
   // Review fix loop 8: the rebuild's reads and the watched files' checks each start while their budget lasts and keep
@@ -2179,7 +2180,7 @@ describe("the rebuild after a restart", () => {
             .toSorted(),
         ).toEqual(written.toSorted().map((file) => `Changed lines of ${file}`))
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   calm.live("refuses a device or pipe spelling in history before it opens anything", () =>
@@ -2488,7 +2489,7 @@ describe("a collection that ends early (class 7)", () => {
         }),
       // Five tool calls and, should a budget break, the producer's own deadline; a loaded machine needs more than the
       // default five seconds.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // The review's case without stubs: a formatter rewrites every line of files the agent wrote while the person changes
@@ -2841,7 +2842,7 @@ describe("a budget smaller than one pass over the files (class 7)", () => {
             })
           yield* row.check({ h, files, steps, lookups })
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 

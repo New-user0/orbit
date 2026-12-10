@@ -38,6 +38,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // One node per tool, each registered against the real registry, as the tool suites register theirs.
 const writeNode = makeLocationNode({
@@ -654,7 +655,7 @@ describe("a Patch that takes a key out of team memory", () => {
       expect(yield* read(file)).toBe(`${[...lines.slice(0, -1), "changed"].join("\n")}\n`)
       expect(elapsed).toBeLessThan(8_000)
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 

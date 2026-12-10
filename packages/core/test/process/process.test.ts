@@ -9,6 +9,7 @@ import { ChildProcess } from "effect/unstable/process"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AppProcess } from "@orbit/util/process"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 
@@ -175,7 +176,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
 
       it.live(
@@ -196,7 +197,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
     }
   })

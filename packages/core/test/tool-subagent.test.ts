@@ -55,6 +55,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const childText = "child final response"
 const completedOutput = (sessionID: Session.ID) =>
@@ -1362,7 +1363,7 @@ describe("SubagentTool in Plan mode", () => {
       }),
     ),
     // A loaded Windows host needs more than the default limit.
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // clients-ux-26 part 2, classes 8 and 12 (coordinator decision of 9 Dec, after review round 5): a call that continues
@@ -1587,7 +1588,7 @@ describe("SubagentTool in Plan mode", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1665,9 +1666,9 @@ describe("SubagentTool and the child's shells", () => {
       ),
     )
 
-  it.live("kills the child's shells when its run ends: a foreground run", () => childShells({ title: "done", background: false }), 30_000)
-  it.live("kills the child's shells when its run ends: a failed run", () => childShells({ title: "fail", background: false }), 30_000)
-  it.live("kills the child's shells when its run ends: a background run", () => childShells({ title: "detached", background: true }), 30_000)
+  it.live("kills the child's shells when its run ends: a foreground run", () => childShells({ title: "done", background: false }), CORE_STALL_LIMIT)
+  it.live("kills the child's shells when its run ends: a failed run", () => childShells({ title: "fail", background: false }), CORE_STALL_LIMIT)
+  it.live("kills the child's shells when its run ends: a background run", () => childShells({ title: "detached", background: true }), CORE_STALL_LIMIT)
 
   // shell-safety-6: with background tasks off, a call that still asks for a background run gets the subagent's final
   // response, as a foreground call does. Fails when the flag is read whatever the setting: the call returns `running`.
@@ -1706,7 +1707,7 @@ describe("SubagentTool and the child's shells", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1780,7 +1781,7 @@ describe("SubagentTool and the move-to-background signal", () => {
         const moved = yield* signalled({ tool: "Agent", tasks: true })
         expect(moved.result.metadata).toMatchObject({ status: "running" })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1791,7 +1792,7 @@ describe("SubagentTool and the move-to-background signal", () => {
         expect(kept.result.metadata).toMatchObject({ status: "completed" })
         expect(kept.result.content).toEqual([{ type: "text", text: completedOutput(kept.child.id) }])
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1804,7 +1805,7 @@ describe("SubagentTool and the move-to-background signal", () => {
           error: { message: expect.stringContaining("moved to the background") },
         })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1817,7 +1818,7 @@ describe("SubagentTool and the move-to-background signal", () => {
           content: [{ type: "text", text: expect.stringContaining(childText) }],
         })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1884,7 +1885,7 @@ completionIt.live(
         }),
       ),
     ),
-  30_000,
+  CORE_STALL_LIMIT,
 )
 
 const shellSubagentSupervisor = makeLocationNode({
@@ -1996,6 +1997,6 @@ describe("SubagentTool and the child's shell notifications", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })

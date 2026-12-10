@@ -15,6 +15,7 @@ import { runV1Bridge } from "../src/run/v1"
 import { ServiceConfig } from "../src/services/service-config"
 import { selfCommand } from "../src/util/process"
 import { entry, sourceEnv } from "./fixture/source-run"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-in-process-")))
 const A = path.join(home, "start-a")
@@ -153,7 +154,7 @@ describe("the command a source run starts its own server with", () => {
     expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" })
     expect(stdout).toMatch(/^orb v\S+/)
     expect(await Bun.file(marker).exists()).toBe(false)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })
 
 // Class 10. Bun reads a bunfig.toml and the .env files from the folder a process starts in, before any of Orbit's code
@@ -234,6 +235,6 @@ describe("the command a source run starts itself with reads nothing from the fol
         control: file,
       })
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })

@@ -4,6 +4,7 @@ import path from "node:path"
 import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // On Windows a program that is started by its name is looked for in the working folder before PATH, unless
 // NoDefaultCurrentDirectoryInExePath is in the environment of the process that starts it. The working folder can be a
@@ -40,7 +41,7 @@ windows(
     // The real git ran, or none was found, and said that the folder is not a repository.
     expect(stderr).toContain("orb flow clean works inside a git repository")
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )
 
 // `orb.cjs` is what npm installs as `orb`, and it runs under Node before the binary. On Windows it asks PowerShell by its
@@ -78,7 +79,7 @@ windows(
     expect(await ran()).toEqual([])
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )
 
 // The launcher's PowerShell check runs before Orbit does, so it sets PowerShell 7's usage-data and update-check

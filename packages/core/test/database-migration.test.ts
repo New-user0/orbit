@@ -30,6 +30,7 @@ import sessionDirectoriesMigration from "@orbit/core/database/migration/20261209
 import { SessionCallTable, SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const run = <A, E>(
   effect: Effect.Effect<A, E, SqlClient.SqlClient | Global.Service>,
@@ -179,7 +180,7 @@ describe("DatabaseMigration", () => {
         .nothrow()
       expect(result.exitCode, result.stderr.toString()).toBe(0)
       expect(result.stdout.toString()).toContain("No schema changes, nothing to migrate")
-    }, 30_000)
+    }, CORE_STALL_LIMIT)
   }
 
   test("bootstraps the current schema and records the migration registry", async () => {

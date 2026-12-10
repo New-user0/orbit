@@ -21,6 +21,7 @@ import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
 import { webSearchHost } from "./plugin/host"
 import { TestWebSearch } from "./lib/websearch"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const webSearchToolNode = makeLocationNode({
   name: "test/websearch-tool-plugin",
@@ -804,7 +805,7 @@ describe("WebSearchTool consent stays a user decision", () => {
         expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
         expect(fixture.events.filter((event) => event === "query")).toHaveLength(1)
       }),
-    1_000,
+    CORE_STALL_LIMIT,
   )
 
   // Now that a shown form has no time limit, a form one session leaves open must not hold another session's search: each

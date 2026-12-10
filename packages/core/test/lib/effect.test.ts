@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // A row that Bun's time limit ends is reported as failed, but Bun cannot stop the Effect behind it. When that Effect went
 // on, it recorded into what the next row then read, and the next row failed with an assertion that looked like a
@@ -21,4 +22,4 @@ test("a row that passes its time limit stops before the next row runs", async ()
   expect(report).not.toContain("(fail) the next row reads only what it recorded")
   expect(report).toContain("\n 1 pass\n 1 fail\n")
   expect(report).not.toContain("Unhandled error")
-}, 60_000)
+}, CORE_STALL_LIMIT)

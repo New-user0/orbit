@@ -18,6 +18,7 @@ import { trustedProject } from "./fixture/project-trust"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
@@ -238,6 +239,6 @@ describeHg("Vcs mercurial", () => {
           expect(diff[0].patch).toContain("+two")
         }),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 })

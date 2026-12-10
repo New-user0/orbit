@@ -105,7 +105,7 @@ test("steady triggers against a slow run still give at most about three runs per
   // Without the throttle on the trailing run this was 40 runs; one per 300 ms is 7.
   expect(test.calls.length).toBeLessThanOrEqual(9)
   expect(test.calls.length).toBeGreaterThanOrEqual(4)
-}, 10_000)
+}, TUI_STALL_LIMIT)
 
 test("a trigger during a run does not start another run after the status line is disposed", async () => {
   const test = harness({ delay: -1 })
@@ -262,7 +262,7 @@ test("a run is stopped at its time limit, and an earlier run's limit leaves a la
     count: 4,
     line: "one",
   })
-}, 10_000)
+}, TUI_STALL_LIMIT)
 
 test("the interval starts a new run once a hanging run was stopped at its limit", async () => {
   const runs: AbortSignal[] = []

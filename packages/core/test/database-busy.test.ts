@@ -6,6 +6,7 @@ import { Database } from "@orbit/core/database/database"
 import { Global } from "@orbit/util/global"
 import { sqliteLayer } from "../src/database/sqlite.node"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // A server that `orb`, `orb acp` or the TUI starts opens the data folder's orbit.db while the server that the previous
 // command started may still be closing it: that command exits when its pipe to the server closes, without waiting for
@@ -60,7 +61,7 @@ test("opening a database that another process is still closing waits for its loc
   await holder.exited
 
   expect(opened).toBe("opened")
-}, 30_000)
+}, CORE_STALL_LIMIT)
 
 // The build that runs on Node opens orbit.db through node:sqlite, which Bun also provides, so its driver is held to the
 // same wait here.
@@ -84,7 +85,7 @@ test("the Node driver also waits for the lock of a database another process is s
   await holder.exited
 
   expect(opened).toBe("opened")
-}, 30_000)
+}, CORE_STALL_LIMIT)
 
 test("the same database opens when nobody holds it: the control for the row above", async () => {
   await using tmp = await tmpdir()

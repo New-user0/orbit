@@ -6,6 +6,7 @@ import os from "os"
 import path from "path"
 import { fileLogger } from "@orbit/util/observability/logging"
 import { resource } from "@orbit/util/observability/otlp"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const otelResourceAttributes = process.env.OTEL_RESOURCE_ATTRIBUTES
 
@@ -85,7 +86,7 @@ test("falls back to local logging when OTLP initialization fails", async () => {
   // The child transpiled into the run's shared cache (test/preload.ts), not into a cache folder of its own.
   if (process.env.ORBIT_TEST_TRANSPILER_CACHE)
     expect(await fs.readdir(path.join(dir, "cache", "bun")).catch(() => [])).toEqual([])
-}, 20_000)
+}, CORE_STALL_LIMIT)
 
 test("file logger appends concurrent runs with a run on every line", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-log-test-"))
