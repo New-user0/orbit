@@ -1589,7 +1589,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
   `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
   terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
-  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
   `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
   padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
   and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
@@ -1803,7 +1803,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   (`PromptSuggestionProvider` in `src/context/prompt-suggestion.tsx`, classes 1, 3 and 12), and only with
   `prompt.suggestions` on in the person's own `cli.json` (class 8).
   Mini asks for its own session, never for a subagent's (`createRuntimeLifecycle`), and checks no folder itself: `orb
-  mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
+mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
   server, whose `UntrustedFolderError` refuses the ask before any model call, so the stricter answer wins (class 3). The
   server stays the authority for both clients, and a refusal, a failure or an answer of another shape draws nothing and
   writes one log line (`createPromptSuggestions` in `src/prompt-suggestion.ts`, class 7). Both clients ask only after a
@@ -2414,9 +2414,9 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/cli/test/acp/trust-first.test.ts` 'every door that takes additional directories refuses one that is not
   trusted, and grants a trusted one'); a resumed flow or eval run uses a worktree that its run store names only when its
   real path is below the repository's own `.orbit/worktrees` (`Git.owns`; proof: `packages/flow/test/
-  runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
+runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
   project's folder the server resolved, from where the folder really is (`Git.holder` with a bound, used by every `orb
-  flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
+flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
   folder trust was decided for, and walks up from where the folder really is'); and the terminal UI's runs dialog reads
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
@@ -3013,6 +3013,99 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the agent, skill and command readers and `parseOption`, at levels 6 to 8 against an alias-free control; the
   `ParsedSize.within` and `ConfigMarkdown` rows), the rule rows named in "Where each surface is gated", and the alias rows of
   `packages/flow/test/load.test.ts`.
+- Bound the work of matching a pattern a repository writes, and never test one with a backtracking regular expression,
+  since a check runs on the event loop. A native Read or Edit rule (`PathRules`) is run only when its pattern is at most
+  256 characters long and holds at most 8 wildcards (each `*` or run of them, `?`, or class), as
+  `packages/core/test/permission/rules-units.test.ts` "a pattern at either cap is run, and one past it is over the
+  budget" pins. Each `rules-*.test.ts` named here is in that folder, and a row named without a file is in
+  `rules-deadline.test.ts`. A pattern past either cap, or one whose expression holds a choice, a group or a repeat that
+  a person wrote with an escaped backslash before `|`, `(`, `)`, `*` or `+` or a `*` after a `[` that is not closed
+  before it, is over the budget (`PathRules.over`): lint reports it once (`rules-lint.test.ts` "permissions-3a test 9"),
+  and the rows of `rules-units.test.ts` "PermissionMatch.last: a native rule over the budget" pin what its rule does
+  instead: an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny; a
+  `!` allow takes back every path the allows before it match; a `!` deny takes back nothing. A pattern under the caps
+  runs in `Gitignore`, which writes the expression the `ignore` library writes, each of its replacers in one pass
+  (`rules-differential.test.ts` "Gitignore writes the expression the library writes"; "patterns of 128 KB of each
+  backtracking shape are written and compiled inside the deadline"), and runs it as an automaton that keeps one set of
+  places per character: runs of one loop side by side are one loop, a place a later live loop stands in for is dropped,
+  plain characters run as the bits of one number, and a pattern that needs more characters or `/` than the path has is
+  not run. The rows of "Gitignore: the work of a check, per character of the subject" bound the count a character of
+  thirteen shapes, and the mutation of each reduction their comment names makes one of them count past it. The states a
+  pattern meets are kept with it: at most 16 new ones a check and 128 a pattern ("a check keeps at most 16 new states,
+  and a pattern at most 128"), and at most `Gitignore.HELD` units for every pattern together ("the states every pattern
+  keeps stay under one cap"). The check whose state would pass `Gitignore.HELD` lets every other pattern's kept states
+  go ("what each pattern keeps is counted once, and passing the cap lets every other pattern's go"). What each character
+  of the expression reads is worked out when the pattern is compiled, by class of code unit: a pattern has as many
+  classes as its sets tell apart ("a pattern has as many classes as its sets tell apart"), and `rules-units.test.ts`
+  "Gitignore: each set reads what the engine reads (review round 7)" compares each kind of set, and the folding, with
+  the engine over every code unit. `Gitignore.work` counts the steps of a check of a native path rule: each character
+  scanned and looked up, each place read (not each halving that finds a class's bits in a place's row), each way
+  followed, each live loop tested against each place, each state hashed and compared, each pattern whose kept states are
+  let go, each code unit a literal folds and compares, and what `PathRules.list` does around them (each rule asked about
+  or read for its list's `!` rules, each character of a key it builds, each level of a subject it reads, each halving of
+  its search for a `!` rule, resolving a subject, placing it below an anchor, a Location's folders and a rule's
+  document). "the counter counts every step of a check" and "the counter counts every step of a list" pin the exact
+  count of one check each, which changes under each mutation their comments name, and "letting the kept states go at the
+  cap is a step for each pattern let go" pins that step. The loop of `PermissionMatch.last` that visits each rule once
+  and compares its action, and a legacy rule's wildcard, are not counted. The count does not depend on how loaded the
+  machine is, so the rows below bound it rather than time it; no single formula is stated for every check. The folder a
+  rule's document anchors a `/x` pattern at is worked out when the rule is compiled (by lint, as the loader lints, or
+  else by its first check) and kept with it, a step a character of the document's name ("a rule's document is read once,
+  when it is compiled, a step a character"). A Location's session, config and home folders are worked out the first time
+  a check meets them, a step a character, and not again ("a Location's folders are worked out once, a step a
+  character"). A check resolves a relative subject once, however many anchors its rules stand at, a step a character of
+  what it resolves to ("a relative subject is resolved once per check, however many anchors its rules stand at";
+  "resolving a relative subject costs a step a character of what it resolves to"). It names an anchor by a short key,
+  places the resolved subject below a folder only when it is at least as long as the folder, and compares a literal no
+  further than the subject goes: name an anchor by its folder, place a subject below a longer folder, or compare a
+  literal's whole length, and the deep-document rows or the literal of 100,000 characters of "a check's budget in the
+  subject as given and as resolved, its list linted and its Location met" pass their budget. With `K` = 256, the rows
+  pin these budgets for one check through `PermissionMatch.last`. At most `K` steps a character of the subject and a
+  rule of the list: in "1,000 rules of each shape, at the caps and over them", twelve shapes at the caps (runs of `**/`,
+  `**/a/`, `**/*a` and `**/a*`, `*.` parts, `*a` parts, `?` parts, a `*` then a long name, a literal name, mixed parts,
+  the costliest pattern a search found, and literals) against paths of 200 characters, six of them (runs of `**/`,
+  `**/a/` and `**/*a`, `*.` parts, the costliest found, and literals) against paths of 4,096 characters, and five shapes
+  of names outside ASCII against paths of 200 characters; in "50 generated lists of 1,000 rules", 50 seeded lists
+  against paths of 200 code units, each list in a process of its own whose first check starts from nothing kept, with
+  the heap growing by no more than 20 MB; in "1,000 rules of character classes, the first check from nothing their
+  patterns kept", ten shapes at the caps against names of 197 characters, each in a process of its own whose first check
+  starts from nothing its patterns kept, with the heap growing by no more than 20 MB over six checks; and in "a list
+  whose every rule is taken back by the ! rule after it costs no more than K and TAKERS", lists of 20,000 and 160,000
+  rules each taken back by the `!` rule after it. What the deny of `*` before them counts and two steps a rule more: six
+  lists of 1,000 rules past the caps (`**/*a` 60 and 200 times, `**/a*` 60 times, `**/a/` forty times, top-level
+  choices, and repeated groups of choices) against paths of 1,000 and 4,096 characters, and the ten shapes of classes
+  past the caps, each rule reported by lint. At most `K` × (length of the subject as given + length of what it resolves
+  to) a rule, an empty subject with no Location counting as one character, with the list linted and the Location met
+  before the check: the rows of "a check's budget in the subject as given and as resolved, its list linted and its
+  Location met" (a project document 300, 500 and 1,000 folders deep; 1,000 rules of a document 300 deep and 1,000
+  documents 300 deep; a local document, a settings file, an agent file, the person's own document, inline config, a home
+  folder and a session folder 1,000 deep; relative subjects in a session folder 1,000 deep; the root, a drive's root, a
+  literal of 100,000 characters, and 1,000 `!` rules of documents 1,000 deep), and of "the budget holds for each
+  spelling these rows list" (fourteen spellings of a subject, in a session folder 2,000 deep, against a list with a rule
+  at each anchor, a literal, `!` rules and a deny over the caps). The three rows of "the steps a check takes once,
+  beyond the budget of its subject" pin that the first check counts exactly these steps more than the same check again,
+  which stays within that budget: a step a character of the three folders, for the first check of a Location 1,000 deep;
+  compiling its pattern and a step a character of its document, for the first check of a rule no lint compiled whose
+  document is 1,000 deep; and a step for each pattern let go, for a check of a one-rule list of `*` whose kept state
+  passes `Gitignore.HELD`. A pattern over the caps is never run and takes the outcome over the budget above, and past
+  `Gitignore.HELD` a check lets every other pattern's kept states go, as above. A saved path rule (`PathRules.exact`) is
+  a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a trailing `/` for a folder
+  and what is in it), compared with the path code unit by code unit with case folded as the engine folds it: in
+  `rules.test.ts` "permissions-3a test 8", a name with each special character and whitespace at its start, middle and
+  end matches itself and no sibling, and each of 1,000 generated names matches itself and none of its 20 neighbours. A
+  pattern names a file whose name starts with `=` as `\=`, which lint keeps and its report of a `=` rule that names no
+  place gives (`rules-lint.test.ts` "PathRules.lint: a name that starts with ="). A legacy rule (`Wildcard.match`)
+  places each part between two `*`s at its first fit, and agrees with the regular expression it replaced on each pattern
+  and input `packages/core/test/util/wildcard.test.ts` draws. A list's `!` path rules are read only once one of its
+  rules matches, each is tested once per subject, and a rule that matches finds the first of them after it by halving
+  (`PathRules.list`, which `PermissionMatch.last` uses): the rows of "permissions-3a test 10" for 1,000 rules and 1,000
+  `!` rules and for 2,500 and 2,500 finish inside their Worker deadline and fail it under the mutation each names, and
+  the row of 20,000 and 160,000 rules above takes no more than `TAKERS`, which a scan for the first `!` rule after a
+  match passes. Each row that times a check runs it in a Worker or a child process and ends it at a deadline, so a check
+  that loops fails its row instead of blocking the test runner. Also timed: three backtracking shapes, and a legacy deny
+  of six `*` parts against a 400-character path ("permissions-3a test 10"). `rules-differential.test.ts` compares the
+  expression of each pattern of up to four characters the library's replacers read and of 30,000 longer ones drawn from
+  them, and the results of the patterns and lists it draws, with the library's.
 
 **How to test:**
 
@@ -3085,7 +3178,7 @@ runs" is a permission.
   session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
   `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
   holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
-  /api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
+/api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
   the mode it requests, or, when it requests none, the configured starting `permission_mode` in the person's own config
   or a trusted project's. A configured bypass gives nothing to a create that requests another mode or says
   `allow_bypass: false`. An import starts as a create that requests no mode and never reads the file's own
@@ -3354,8 +3447,8 @@ runs" is a permission.
   - the VS Code chat's card, and the title of its review or preview tab, which can answer while the card is hidden
     (`packages/vscode/test/approval-link.test.ts`, `webview-trust.test.ts`, `diff-review.test.ts`). A tab of the terminal
     UI's bridge has no warning in its title: the compact prompt beside it has it.
-  stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
-  `edit-link.test.ts`).
+    stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
+    `edit-link.test.ts`).
 - A name in those approvals cannot pass for a warning (class 9). `plainPath` (`packages/util/src/plain.ts`) writes out
   what `plain` does and every blank but one space between two words: runs of spaces, a space at either end, other
   spaces, U+2028 and U+2029, fillers and blank Braille (`packages/util/test/plain-path.test.ts`). It is the sink for the
@@ -4473,7 +4566,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   `trust.ts` and `program.ts`, which are tested. That includes the refetch of the model list when the trust check starts
   to answer after a restart of an old service. No task yet.
 - **Resuming a run in a folder that is not trusted** (M4 round 6, register row FU-M4-r6-resume-store). `orb flow
-  resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
+resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
   that a clone ships decides where a resumed run's reviewer and checks work and which sessions its team continues
   (`packages/cli/test/trust.test.ts`, the rows for a run store that the clone ships). Letting them run there again needs a
   narrower check: accept a stored worktree only when it is the folder `Git.worktree` makes for that repository, run and
@@ -4576,7 +4669,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
   running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
   source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
-  "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+"Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
   `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
   function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
   only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and

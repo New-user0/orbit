@@ -4156,6 +4156,22 @@ of an untrusted project"). Glob's question names the folder it searches as resol
 
 **What to do:** Nothing.
 
+### Read, Edit and external_directory rules ignore case on Linux and macOS too
+
+A rule for `read`, `edit` or `external_directory` now matches a path whatever the case of its letters, on every
+platform. Before, it ignored case on Windows only, so on Linux and macOS a deny of `~/.ssh/*` did not refuse a read of
+`~/.SSH/id`, which a case-insensitive volume (the macOS default) opens as the same file
+(`permission/rules.test.ts`, "native and legacy Read, Edit and external_directory rules match another case of the name").
+Rules for other actions, such as shell commands, keep their case on Linux and macOS.
+
+An allow widens the same way: on a case-sensitive volume, an allow of `src/*` now also allows `SRC/x`, a different
+folder there.
+
+**Affects:** people on Linux or macOS whose path rules rely on the case of a name.
+
+**What to do:** Nothing for denies and asks. If an allow must not reach another folder whose name differs only in case,
+add a deny for that folder after the allow.
+
 ### A session keeps its own working directories
 
 Besides `additional_directories` in the config, a top-level session now keeps a list of its own working directories:
@@ -6031,6 +6047,19 @@ created the file the link pointed at.
 **Affects:** people whose instruction file is a link out of the project, and clients that read the instruction status.
 
 **What to do:** Nothing. To load such a file, put the file itself in the project in place of the link.
+
+### A rule's `paths` reads `#` and brackets as a `.gitignore` does
+
+In the `paths` of a rule in `.orbit/rules`, a pattern that starts with `#` is a comment: it matches nothing, and it is
+left out and counted with the other patterns a rule drops. Write `\#` for a name that starts with `#`. Before, `#x`
+matched a file named `#x`. A class that opens with `!` or `^` now holds that character: `[!x]` matches `!` and `x`, and
+`[^x]` matches `^` and `x`. Before, both meant any character but `x` (`config/instruction-rules.test.ts`,
+"permissions-3a test 19").
+
+**Affects:** people whose rule patterns start with `#` or use `[!…]` or `[^…]`.
+
+**What to do:** Write `\#` where a pattern names a file that starts with `#`. To leave a character out, list the ones
+you want in the class instead.
 
 ## Shell sandbox
 
