@@ -154,11 +154,27 @@ test("a form published before the listener subscribes is still cancelled at once
   expect(started.searches).toEqual([])
 }, 30_000)
 
+// The consent form is cancelled with no message, so the tool answers as it does to a person who declined; only a question
+// gets the message that tells the model to go on. Mutation: every form cancelled with the question's message.
 test("a form published while the listener is live is cancelled at once", async () => {
   const started = await start()
   const feed = await started.server.feed()
+  const cancels: unknown[] = []
+  const client = {
+    ...started.client,
+    session: {
+      ...started.client.session,
+      form: {
+        ...started.client.session.form,
+        cancel: (input: Parameters<OrbitClient["session"]["form"]["cancel"]>[0]) => {
+          cancels.push(input)
+          return started.client.session.form.cancel(input)
+        },
+      },
+    },
+  } as OrbitClient
   const result = run({
-    client: started.client,
+    client,
     workflow,
     file: path.join(started.server.repo, "search.ts"),
     directory: started.server.repo,
@@ -177,9 +193,66 @@ test("a form published while the listener is live is cancelled at once", async (
   ])
   expect((await started.client.form.list({ location: { directory: started.server.repo } })).data).toEqual([])
   const node = finished.output as { readonly sessions: ReadonlyArray<string>; readonly text: string }
+  // The stream and a sweep can both hear the form, so the cancel may be asked for more than once, each time the same.
+  expect(cancels).toContainEqual({ sessionID: node.sessions[0], formID: created.id })
+  expect(
+    cancels.filter((input) => !Bun.deepEquals(input, { sessionID: node.sessions[0], formID: created.id })),
+  ).toEqual([])
   const messages = await started.client.message.list({ sessionID: node.sessions[0], limit: 200 })
   expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
   expect(started.searches).toEqual([])
+}, 30_000)
+
+// A cancel that fails (here because the form is already settled, as when a person answered it first) changes nothing: the
+// run keeps the stream it hears its sessions on. The run goes on for longer after its node than the runner waits before
+// it opens a stream again. Mutation: `cancelForm` without its `catch`, and the failure ends the stream, which the runner
+// then opens a second time.
+test("a cancel that fails leaves the run's stream open", async () => {
+  const started = await start()
+  let streams = 0
+  let failed = 0
+  const client = {
+    ...started.client,
+    event: {
+      ...started.client.event,
+      subscribe: (options: Parameters<OrbitClient["event"]["subscribe"]>[0]) => {
+        streams++
+        return started.client.event.subscribe(options)
+      },
+    },
+    session: {
+      ...started.client.session,
+      form: {
+        ...started.client.session.form,
+        cancel: async (input: Parameters<OrbitClient["session"]["form"]["cancel"]>[0]) => {
+          await started.client.session.form.cancel(input)
+          return started.client.session.form.cancel(input).catch((error: unknown) => {
+            failed++
+            throw error
+          })
+        },
+      },
+    },
+  } as OrbitClient
+
+  // No deadline of its own: what this row checks does not depend on how long the node takes.
+  const finished = await run({
+    client,
+    workflow: {
+      name: "search",
+      run: async (ctx) => {
+        const output = await ctx.agent("search", { prompt: "Search the web for the release notes." })
+        await Bun.sleep(2_000)
+        return output
+      },
+    },
+    file: path.join(started.server.repo, "search.ts"),
+    directory: started.server.repo,
+    trusted: false,
+  })
+  expect(finished.status).toBe("succeeded")
+  expect(failed).toBeGreaterThan(0)
+  expect(streams).toBe(1)
 }, 30_000)
 
 // A question form gets a message that tells the model to go on without an answer, so the question tool fails as output

@@ -2,6 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
+import { errorReported } from "effect/Runtime"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
@@ -10,6 +11,7 @@ import evaluate from "../src/commands/handlers/eval"
 import approve from "../src/commands/handlers/flow/approve"
 import clean from "../src/commands/handlers/flow/clean"
 import cost from "../src/commands/handlers/flow/cost"
+import { stopAtShare } from "../src/commands/handlers/flow/execute"
 import ls from "../src/commands/handlers/flow/ls"
 import replay from "../src/commands/handlers/flow/replay"
 import resume from "../src/commands/handlers/flow/resume"
@@ -217,7 +219,7 @@ test("resume, replay, eval --resume and clean open no run store above the projec
 // that opened it fails the row. Only Windows spells a share as a path, so the share rows run there; the control (a local
 // copy runs, and the run it wrote is listed) runs everywhere.
 // Mutations: the store throwing an untyped Error again (the command prints a stack, and `--format json` prints no JSON);
-// the loader's message without the fix.
+// the loader's message without the fix; the message naming a workflow file a suite, or a suite a workflow file.
 const windows = process.platform === "win32"
 const contacts: string[] = []
 const share = net.createServer((socket) => {
@@ -280,10 +282,13 @@ test.skipIf(!windows)(
   "a workflow on a share is refused with one plain line that names the fix, and the share is not contacted",
   async () => {
     contacts.length = 0
-    for (const [spelling, file] of await spellings("shared.yaml")) {
+    // A name with a line break in it is still one line, as `plain` writes it. Mutation: the line written without `plain`.
+    const broken = [["a name with a line break", `\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\line\nbreak.yaml`]] as const
+    for (const [spelling, file] of [...(await spellings("shared.yaml")), ...broken]) {
       const result = await orb(root, ["flow", "run", "--standalone", file])
       expect({ spelling, failed: result.code !== 0 }).toEqual({ spelling, failed: true })
       const line = oneLine(result.stderr)
+      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("Workflow file") })
       expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("network share") })
       expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("local folder") })
       expect(result.stdout).toBe("")
@@ -306,6 +311,10 @@ test.skipIf(!windows)(
       expect({ spelling, error: JSON.stringify(JSON.parse(lines[0])) }).toEqual({
         spelling,
         error: expect.stringContaining("network share"),
+      })
+      expect({ spelling, error: JSON.stringify(JSON.parse(lines[0])) }).toEqual({
+        spelling,
+        error: expect.stringContaining("Eval suite"),
       })
     }
     expect(contacts).toEqual([])
@@ -438,6 +447,33 @@ test.skipIf(!windows)(
   },
   240_000,
 )
+
+// The rows above run `stopAtShare` in a child process, which this process's coverage does not see, and only on Windows.
+// Here it runs in this process on every platform: a share refusal becomes a failure marked as already reported, so the
+// CLI prints nothing more for it, and any other failure of the store reaches the person as it was, through the real
+// reader. Mutations: `stopAtShare` taking every failure for a share refusal (the reader's own error is then lost), and
+// `Reported` without its marker.
+test("a share refusal is marked as reported, and any other failure of the store goes on as it was", async () => {
+  const project = path.join(root, "store-not-a-folder")
+  await fs.mkdir(project, { recursive: true })
+  await Bun.write(path.join(project, ".orbit"), "not a folder\n")
+  process.chdir(project)
+  const other = await failure(ls({ ...connection, format: "json" })).finally(() => process.chdir(root))
+  expect(other).toBeString()
+  expect(other).not.toBe("")
+  expect(other).not.toContain("network share")
+
+  const { Store } = await import("@orbit/flow")
+  const refusal = new Store.ShareError(
+    path.join(project, ".orbit", "runs.db"),
+    "The run store leads to a network share",
+  )
+  for (const format of ["json", undefined]) {
+    const reported = await Effect.runPromise(stopAtShare(format)(refusal).pipe(Effect.flip))
+    expect({ format, reported: reported instanceof Error && reported !== refusal }).toEqual({ format, reported: true })
+    expect({ format, marker: (reported as Record<string, unknown>)[errorReported] }).toEqual({ format, marker: false })
+  }
+})
 
 test("a local workflow, a local suite and a local run store are still read (control)", async () => {
   const project = path.join(root, "local-copies")
