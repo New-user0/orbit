@@ -1184,6 +1184,24 @@ describe("PathRules.list: the work of a check grows with the resolved subject al
     expect(each(far)).toBe(each(near))
   })
 
+  // Resolving a relative subject is counted, a step a character of what it resolves to. The rule's anchor is the folder
+  // of a project document deeper than the subject resolves to, so placing the subject below it costs its key alone, and a
+  // session folder 1,000 deep adds to a check exactly what it adds to the resolved subject. Mutation: count the subject
+  // as written (`subject.length` in `resolve` of `PathRules.list`); the far check then counts what the near one does.
+  test("resolving a relative subject costs a step a character of what it resolves to", () => {
+    const rules = [rule("/x", "deny", project(1_100))]
+    rules.forEach((each) => PathRules.lint(each))
+    const counted = (folders: PathRules.Folders) => {
+      PermissionMatch.last("Read", [path.join(root, "warm")], [rule("x", "deny", session)], folders)
+      const before = Gitignore.work()
+      expect(PermissionMatch.last("Read", ["y"], rules, folders)).toBeUndefined()
+      return Gitignore.work() - before
+    }
+    expect(counted(far) - counted(near)).toBe(
+      path.resolve(far.directory, "y").length - path.resolve(near.directory, "y").length,
+    )
+  })
+
   // The Location's folders are worked out once, the first time a check meets them: a step for each of their characters,
   // then none. Mutation: work them out again for each check (no `locations` WeakMap in `PathRules`); the second check
   // then counts as many as the first.
