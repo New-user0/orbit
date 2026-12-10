@@ -43,6 +43,8 @@ import type {
   SessionStatsOutput,
   SessionCreateInput,
   SessionCreateOutput,
+  SessionDirectoriesSetInput,
+  SessionDirectoriesSetOutput,
   SessionPermissionModeGetInput,
   SessionPermissionModeGetOutput,
   SessionPermissionModeSetInput,
@@ -509,11 +511,20 @@ const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: Ses
         permissions: input?.["permissions"],
         permission_mode: input?.["permission_mode"],
         allow_bypass: input?.["allow_bypass"],
+        directories: input?.["directories"],
       },
     }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),
+  )
+
+const EndpointSessionDirectoriesSet = (raw: RawClient["server.session"]) => (input: SessionDirectoriesSetInput) =>
+  preserveEffect<SessionDirectoriesSetOutput>()(
+    raw["session.directories.set"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { directories: input["directories"] },
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointSessionPermissionModeGet = (raw: RawClient["server.session"]) => (input: SessionPermissionModeGetInput) =>
@@ -957,6 +968,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   list: EndpointSessionList(raw),
   stats: EndpointSessionStats(raw),
   create: EndpointSessionCreate(raw),
+  directories: { set: EndpointSessionDirectoriesSet(raw) },
   permissionMode: { get: EndpointSessionPermissionModeGet(raw), set: EndpointSessionPermissionModeSet(raw) },
   import: EndpointSessionImport(raw),
   export: EndpointSessionExport(raw),

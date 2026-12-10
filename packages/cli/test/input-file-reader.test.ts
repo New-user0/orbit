@@ -8,7 +8,7 @@ import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { readOutputSchema } from "../src/run/output-schema"
 import { runNonInteractive } from "../src/run/run"
-import { inputText, readInputFile } from "../src/util/input-file"
+import { inputText, MissingInputError, readInputFile } from "../src/util/input-file"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-input-reader-")))
 // Text that a refusal must never print.
@@ -55,6 +55,32 @@ describe("readInputFile", () => {
       (error: Error) => error.message,
     )
     expect(error).toBe(`notes.txt is ${MARKER.length + 1} bytes, more than the 4 bytes it may have`)
+  })
+
+  // clients-ux-3-p2: an open that fails for any reason but "not found" names the code and is not a missing input, whose
+  // error says where it looked (`--append-system-prompt-file`). The name is the one input-file.test.ts uses: a link to
+  // itself on POSIX (ELOOP), a stream name NTFS refuses on a file that is there on Windows (EINVAL). Mutation: report
+  // every failed open as not found.
+  test("an open that fails for another reason names its code and is not a missing input", async () => {
+    const windows = process.platform === "win32"
+    const name = windows ? "locked.txt:x:$INDEX_ALLOCATION" : "loop.txt"
+    if (windows) await Bun.write(path.join(home, "locked.txt"), `${MARKER}\n`)
+    if (!windows) await fs.symlink(name, path.join(home, name))
+    const error = await readInputFile(name, home, 1024).then(
+      () => undefined,
+      (error: Error) => error,
+    )
+    expect(error?.message).toBe(`${name} could not be opened (${windows ? "EINVAL" : "ELOOP"})`)
+    expect(error).not.toBeInstanceOf(MissingInputError)
+  })
+
+  test("a missing input carries the path it was looked for at", async () => {
+    const error = await readInputFile("absent.txt", home, 1024).then(
+      () => undefined,
+      (error: Error) => error,
+    )
+    expect(error).toBeInstanceOf(MissingInputError)
+    expect(error instanceof MissingInputError ? error.file : undefined).toBe(path.join(home, "absent.txt"))
   })
 
   test("control: a file of exactly the limit is read", async () => {
