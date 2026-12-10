@@ -33,7 +33,15 @@ await Promise.all([
     path.join(askingOpen, "managed-settings.json"),
     JSON.stringify({ permissions: [{ action: "Bash", resource: "*", effect: "ask" }] }),
   ),
-  fs.mkdir(project, { recursive: true }),
+  // Two nodes and two tasks that each take `auto` from `--auto`, so a run meets the managed refusal twice.
+  Bun.write(
+    path.join(project, "workflow.yaml"),
+    "name: w\nnodes:\n  - id: a\n    prompt: say ok\n    worktree: false\n  - id: b\n    prompt: say ok\n    worktree: false\n",
+  ),
+  Bun.write(
+    path.join(project, "suite.json"),
+    JSON.stringify({ name: "s", tasks: ["one", "two"].map((id) => ({ id, prompt: "say ok" })) }),
+  ),
 ])
 
 afterAll(async () => {
@@ -63,10 +71,11 @@ const notice = "does not allow skipping permission prompts"
 const occurrences = (text: string) => text.split(notice).length - 1
 const useModel = ["--model", model.model]
 
-// Every door of the command line that selects the mode that skips permission prompts for the session it starts. With
-// managed settings that turn it off, each ignores the mode, prints the notice once and goes on (FU-M3-307). `orb flow
-// run` and `orb eval` are not among them: they ask for the mode for each node's session, and when policy refuses it, the
-// node runs in the default mode and its agent is told why (flow.test.ts P2-T4).
+// Every door of the command line that selects the mode that skips permission prompts. With managed settings that turn it
+// off, each ignores the mode, prints the notice once and goes on (FU-M3-307). `orb flow run` and `orb eval` ask for the
+// mode for each node's session, and when policy refuses it, the node runs without it and its agent is told why
+// (flow.test.ts P2-T4); the run prints the notice the first time, so once although both of its nodes are refused
+// (clients-ux-19-p2, class 13). Mutation: print it for each refused node, and the two rows fail.
 const doors = {
   "run --auto": ["run", "--standalone", ...useModel, "--auto", "say ok"],
   "run --yolo": ["run", "--standalone", ...useModel, "--yolo", "say ok"],
@@ -74,6 +83,8 @@ const doors = {
   "-p --auto": ["-p", "--standalone", ...useModel, "--auto", "say ok"],
   "-p --dangerously-skip-permissions": ["-p", "--standalone", ...useModel, "--dangerously-skip-permissions", "say ok"],
   "loop --auto": ["loop", "--standalone", ...useModel, "--auto", "--times", "1", "10s", "say ok"],
+  "flow run --auto": ["flow", "run", "--standalone", ...useModel, "--auto", "workflow.yaml"],
+  "eval --auto": ["eval", "--standalone", "--auto", "--models", model.model, "suite.json"],
 }
 
 describe("orb with managed settings that turn bypass off", () => {
@@ -154,4 +165,12 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
   }, 90_000)
+
+  // The controls of the flow and eval rows: their nodes run in bypass, and nothing is refused.
+  for (const name of ["flow run --auto", "eval --auto"] as const)
+    test(`${name} prints no notice when managed settings leave bypass open`, async () => {
+      const result = await orb(doors[name], open)
+      expect(occurrences(result.output)).toBe(0)
+      expect(result.code).toBe(0)
+    }, 90_000)
 })

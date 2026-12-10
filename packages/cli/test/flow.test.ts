@@ -1284,9 +1284,13 @@ test("P2-T1 control: orb flow run rejects the ask of a reject node, and its edit
 
 // P2-T4 (§5.0 row 26, §2a.4 step 4): managed settings that turn bypass off refuse the `auto` node's bypass create with
 // 403. The runner creates the node's session again in default, the ask is published, and the runner rejects it with the
-// managed feedback, which names policy and not the unattended run; the file is not written. Control: without the managed
-// switch the same node writes the file with no ask. Mutation: stop the run on the 403, or reject with the unattended
-// feedback, and the managed row fails.
+// managed feedback, which names policy and not the unattended run; the file is not written. The person running the
+// workflow is told once, on stderr, that policy turned bypass off (class 13, the coordinator decision of 10 Dec).
+// Control: without the managed switch the same node writes the file with no ask, and nothing is printed about it.
+// Mutations: stop the run on the 403, or reject with the unattended feedback, or print no notice, and the managed row
+// fails.
+const MANAGED_NOTICE =
+  "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 for (const managed of [true, false])
   test(`P2-T4 orb flow run: an auto node ${managed ? "under managed settings that turn bypass off rejects with the managed feedback" : "without the managed switch writes the file"}`, async () => {
     await using t = await modeFlow(managed ? { managed: { disable_bypass_permissions: true } } : {})
@@ -1297,6 +1301,8 @@ for (const managed of [true, false])
     const done = await t.flow(["--auto", file])
 
     expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+    const notices = done.stderr.split(/\r?\n/).filter((line) => line.includes("skipping permission prompts"))
+    expect(notices).toEqual(managed ? [MANAGED_NOTICE] : [])
     const made = t.creates().filter((create) => create.status === 200)
     expect(made).toHaveLength(1)
     const sessionID = made[0]!.id!
