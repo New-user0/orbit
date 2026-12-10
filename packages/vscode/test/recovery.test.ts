@@ -1443,3 +1443,145 @@ test.each([
     await server.stop(true)
   }
 })
+
+// Classes 7 and 13, a first message whose mode was chosen while the create was on its way, on a current server whose
+// change of that mode does not take: the server refuses it, or does not answer it in time. The message is not sent, and
+// its one note says why and what sending it again runs it in: the mode the server reads afterwards. A late answer is not
+// said to have left the mode unchanged, since giving up on it does not stop the server. The stub server holds the
+// create until the choice is made, then refuses the set with a sentence that has no full stop, or holds it past the
+// chat's limit. Mutations: drop the `late` sentence of `unsent`, and the late row says the server's refusal; drop the
+// full stop `unsent` adds to the server's sentence, and the refused row runs it into the next one.
+test.each([
+  [
+    "refused",
+    `The message was not sent: The permission mode was not changed: Plan is not available here. Send it again to run it in Ask first: "Edit the file"`,
+  ],
+  [
+    "late",
+    `The message was not sent: The Orbit service did not answer the change of mode in time. Send it again to run it in Ask first: "Edit the file"`,
+  ],
+] as const)("a first message whose chosen mode the server did not set: %s", async (answer, note) => {
+  const leaving = Promise.withResolvers<void>()
+  const releaseCreate = Promise.withResolvers<void>()
+  const releaseSet = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const wait = { read: 10_000, grant: 10_000 }
+  const posted: string[] = []
+  const prompts: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session" && request.method === "POST") {
+        leaving.resolve()
+        await releaseCreate.promise
+        return Response.json({ data: { id: "ses_new", title: "" } })
+      }
+      if (url.pathname === "/api/session/ses_new/permission-mode") {
+        if (request.method === "POST") {
+          posted.push(((await request.json()) as { mode: string }).mode)
+          if (answer === "late") await releaseSet.promise
+          if (answer === "refused") return Response.json({ message: "Plan is not available here" }, { status: 409 })
+        }
+        return Response.json({
+          data: { mode: "default", allow_bypass: false, available: ["default", "accept-edits", "plan"] },
+        })
+      }
+      if (url.pathname === "/api/session/ses_new/prompt") {
+        prompts.push(((await request.json()) as { text: string }).text)
+        return Response.json({ data: { id: "msg_new" } })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const notes: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "item" && update.item.type === "note") notes.push(update.item.text)
+      if (update.type === "trust") answered.resolve()
+    },
+    () => Promise.resolve("later"),
+    wait,
+  )
+  opened.push(controller)
+  try {
+    await answered.promise
+    // Only the held set's limit is cut short, once the trust read has answered, so no other request times out.
+    if (answer === "late") wait.grant = 200
+    const sending = controller.send("Edit the file")
+    await leaving.promise
+    await controller.setMode("plan")
+    releaseCreate.resolve()
+    await sending
+    expect(posted).toEqual(["plan"])
+    expect(prompts).toEqual([])
+    expect(notes).toEqual([note])
+    expect(views.at(-1)).toMatchObject({ mode: "default" })
+  } finally {
+    releaseCreate.resolve()
+    releaseSet.resolve()
+    await server.stop(true)
+  }
+})
+
+// Class 7, a retry that cannot open the session again: the button's retry of a session whose history did not load opens
+// it again, and when the history fails again the retry ends with one log line and the button keeps the error; it never
+// rejects into the webview's message handler. Mutation: drop the catch of the retry's open, and the retry rejects.
+test("the retry of a session whose history fails again ends with a log line", async () => {
+  const histories = { count: 0 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") {
+        histories.count++
+        return Response.json({ message: "The history could not be read" }, { status: 500 })
+      }
+      if (url.pathname === "/api/session/ses_old/permission-mode")
+        return Response.json({ data: { mode: "plan", allow_bypass: false, available: ["default", "plan"] } })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const logs: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "log") logs.push(update.text)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    const first = await controller.open("ses_old").then(
+      () => "opened",
+      () => "failed",
+    )
+    expect(first).toBe("failed")
+    const start = views.length
+    await controller.retryMode()
+    expect(histories.count).toBe(2)
+    expect(views.slice(start)).toEqual([
+      "reading",
+      { mode: "plan", available: ["default", "plan"], allowBypass: false },
+      "failed",
+    ])
+    expect(logs.filter((text) => text.startsWith("could not open the session: "))).toHaveLength(1)
+  } finally {
+    await server.stop(true)
+  }
+})
