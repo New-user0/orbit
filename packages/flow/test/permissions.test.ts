@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { loadWorkflow, workflowApprovals } from "../src/load"
 import { run } from "../src/runner"
-import type { Workflow } from "../src/workflow"
+import type { Context, Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-permissions-"))
@@ -421,6 +421,41 @@ for (const row of resumeRows)
     ])
   })
 
+// A reused turn whose stored policy is not one of the runner's keeps the policy an earlier reused turn of the same
+// session restored, rather than the member's `auto`: the session's first create found it, and the session keeps it
+// (class 5, class 13). Mutation: fall back to the member's options, and the third turn's ask gets the bypass feedback.
+test("a resumed team run keeps the policy an earlier reused turn restored when a later one stores none of the runner's", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const workflow = (maxRounds: number): Workflow => ({
+    name: "permissions",
+    run: (ctx) =>
+      ctx.team("crew", {
+        goal: "go",
+        worktree: false,
+        maxRounds,
+        onError: "continue",
+        members: { lead: { role: "lead", permissions: "auto" } },
+      }),
+  })
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const managed = refusal("PermissionModeForbiddenError", "managed")
+  const first = await run({ ...options, client: replying(server({ refusal: managed })), workflow: workflow(2) })
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  database
+    .query(
+      "UPDATE event SET data = json_set(data, '$.result.policy', 'toString') WHERE node = ? AND type = 'node.succeeded'",
+    )
+    .run("crew/lead#2")
+  database.close()
+
+  const t = server({ refusal: managed })
+  await run({ ...options, client: replying(t), workflow: workflow(3), resume: first.id })
+
+  expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
+    ["per_1", "reject", expect.stringMatching(/organization's policy/)],
+  ])
+})
+
 // clients-ux-19-p2, §2a.4 step 2 (class 7), forced timing: a run that was killed while a team member's ask was pending
 // leaves that ask, made before the resumed run's stream existed, so the stream never sends it. The ask can be the member
 // session's own, or one of a subagent the member started (a child, or a child of that child), which keeps the member busy
@@ -741,6 +776,154 @@ for (const value of [1, null, "Auto"])
     })
     expect(t.creates).toEqual([])
   }, 30_000)
+
+// Nothing starts once a node's permissions was not a policy, even when a module catches that node's failure and goes on:
+// each kind of node it then reaches ends the run with the line, records nothing, runs no command and opens no session.
+// Mutations, each `begin` of the runner made a bare claim: the gate pauses the run on `later` instead; the check runs
+// its command; the verify node and the team record that they started; the merge fails for want of a repository instead.
+const after = [
+  { kind: "a gate", start: (ctx: Context) => ctx.gate("later", { message: "Ship it?" }) },
+  { kind: "a check", start: (ctx: Context) => ctx.check("later", { command: "echo ran> marker" }) },
+  {
+    kind: "a verify node",
+    start: (ctx: Context) => ctx.verify("later", { prompt: "go", worktree: false, checks: [] }),
+  },
+  {
+    kind: "a team",
+    start: (ctx: Context) =>
+      ctx.team("later", { goal: "go", worktree: false, maxRounds: 1, members: { lead: { role: "lead" } } }),
+  },
+  { kind: "a merge", start: (ctx: Context) => ctx.merge("later", []) },
+]
+for (const row of after)
+  test(`${row.kind} a module reaches after it caught a node's permissions failure ends the run with that line`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server()
+
+    const outcome = await deadline(
+      run({
+        client: t.client,
+        directory,
+        trusted: true,
+        file: path.join(directory, "workflow.ts"),
+        workflow: {
+          name: "permissions",
+          run: async (ctx) => {
+            await ctx
+              .agent("work", { prompt: "go", worktree: false, permissions: "Auto" as unknown as "auto" })
+              .catch(() => undefined)
+            return row.start(ctx)
+          },
+        },
+      }),
+      t,
+    )
+
+    expect(outcome).toMatchObject({
+      status: "failed",
+      error: `work: permissions must be "reject" or "auto", not "Auto"`,
+    })
+    expect(laterEvents(directory)).toEqual([])
+    expect(await Bun.file(path.join(directory, "marker")).exists()).toBe(false)
+    expect(t.creates).toEqual([])
+  }, 30_000)
+
+// Forced timing: another node's permissions fails while a team member's first turn waits on its prompt, so the team's
+// next turn is the first thing to start after it. It does not start: the team fails with the line, and the member is
+// prompted once. Mutation: the turn's `begin` made a bare claim, and the member's second turn is recorded and prompted.
+test("a team member's next turn after another node's permissions failure does not start", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+  const prompted = Promise.withResolvers<void>()
+  const halted = Promise.withResolvers<void>()
+  let prompts = 0
+  const client = {
+    ...t.client,
+    session: {
+      ...t.client.session,
+      async prompt(...args: Parameters<OrbitClient["session"]["prompt"]>) {
+        prompts++
+        prompted.resolve()
+        await halted.promise
+        return t.client.session.prompt(...args)
+      },
+    },
+  } as unknown as OrbitClient
+
+  const outcome = await deadline(
+    run({
+      client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: {
+        name: "permissions",
+        run: async (ctx) => {
+          const team = ctx.team("later", {
+            goal: "go",
+            worktree: false,
+            maxRounds: 2,
+            onError: "continue",
+            members: { lead: { role: "lead" } },
+          })
+          await prompted.promise
+          await ctx
+            .agent("work", { prompt: "go", worktree: false, permissions: "Auto" as unknown as "auto" })
+            .catch(() => undefined)
+          halted.resolve()
+          return team
+        },
+      },
+    }),
+    t,
+  )
+
+  expect(outcome).toMatchObject({ status: "failed", error: `work: permissions must be "reject" or "auto", not "Auto"` })
+  expect(prompts).toBe(1)
+  expect(laterEvents(directory).filter((event) => event.node === "later/lead#2")).toEqual([])
+}, 30_000)
+
+// The client of `t`, whose sessions answer each prompt with a message of their own, so a continued session's later turn
+// has a reply as well. Each reply is a team message from the lead to itself, so the lead has something pending every
+// round and the team plays every round it is given.
+function replying(t: ReturnType<typeof server>) {
+  let prompts = 0
+  return {
+    ...t.client,
+    session: {
+      ...t.client.session,
+      async prompt(...args: Parameters<OrbitClient["session"]["prompt"]>) {
+        prompts++
+        return t.client.session.prompt(...args)
+      },
+    },
+    message: {
+      async list() {
+        return {
+          data: Array.from({ length: prompts }, (_, index) => ({
+            id: `msg_${prompts - index}`,
+            type: "assistant",
+            content: [{ type: "text", text: '<message to="lead">again</message>' }],
+            tokens: {},
+          })),
+        }
+      },
+    },
+  } as unknown as OrbitClient
+}
+
+// The events the run store of the run in `directory` holds for the node `later` and the turns of its members.
+function laterEvents(directory: string) {
+  const database = new Database(path.join(directory, ".orbit", "runs.db"))
+  const events = database
+    .query<
+      { node: string; type: string },
+      []
+    >("SELECT node, type FROM event WHERE node = 'later' OR node LIKE 'later/%' ORDER BY seq")
+    .all()
+  database.close()
+  return events
+}
 
 // A YAML workflow of node `a`, then `lines`, in a folder of its own.
 async function flowFile(lines: string[]) {
