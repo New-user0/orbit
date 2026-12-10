@@ -180,9 +180,9 @@ export const Plugin = {
                       }),
                     )
                     .pipe(
-                      // Consent is a user decision: no answer (a form that cannot be shown, or a minute without a reply)
-                      // means no search. The minute includes the wait for the permit, so a queued call can fail without
-                      // seeing a form. The timeout interrupts the pending form, which cancels it; a late reply is rejected.
+                      // Consent is a user decision: a form that cannot be shown, or one that is cancelled, means no
+                      // search. A shown form waits for the person with no time limit; a client that cannot show it (an
+                      // unattended run) cancels it at once.
                       Effect.catchIf(
                         (error): error is Form.AlreadyExistsError | Form.InvalidFormError =>
                           error instanceof Form.AlreadyExistsError || error instanceof Form.InvalidFormError,
@@ -191,10 +191,6 @@ export const Plugin = {
                             Effect.andThen(Effect.fail(notEnabled())),
                           ),
                       ),
-                      Effect.timeoutOrElse({
-                        duration: "1 minute",
-                        orElse: () => Effect.fail(notEnabled()),
-                      }),
                       Effect.flatMap(search),
                     )
                 }),

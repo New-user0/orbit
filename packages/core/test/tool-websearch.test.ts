@@ -682,11 +682,6 @@ describe("WebSearchTool consent stays a user decision", () => {
     expect(WebSearchTool.NOT_ENABLED).toContain("some other way")
   }
 
-  // A broken timeout would leave the call holding the provider lock, so the join is bounded in real time: the test
-  // fails by itself instead of cascading into every test after it.
-  const joinBounded = (fiber: Fiber.Fiber<Tool.Error, unknown>) =>
-    Fiber.join(fiber).pipe(Effect.timeout("200 millis"), TestClock.withLive, Effect.orDie)
-
   it.effect("fails not-enabled when the first form is cancelled, with or without a message", () =>
     Effect.gen(function* () {
       for (const options of [undefined, { message: "no thanks" }]) {
@@ -710,35 +705,6 @@ describe("WebSearchTool consent stays a user decision", () => {
       expectNotEnabled(yield* Fiber.join(started.fiber))
       yield* expectNothingHappened(fixture, progress)
     }),
-  )
-
-  it.effect("fails not-enabled after a minute, cancels the form and stores nothing for a late reply", () =>
-    Effect.gen(function* () {
-      const fixture = yield* setupReal
-      const started = yield* start(fixture, "call-timeout")
-      yield* TestClock.adjust("1 minute")
-      expectNotEnabled(yield* joinBounded(started.fiber))
-      expect(yield* fixture.forms.state(started.form.id)).toMatchObject({ status: "cancelled" })
-      expect(yield* fixture.forms.list({ sessionID })).toEqual([])
-      const late = yield* fixture.forms.reply({ id: started.form.id, answer: { choice: "allow" } }).pipe(Effect.flip)
-      expect(late).toBeInstanceOf(Form.AlreadySettledError)
-      yield* expectNothingHappened(fixture)
-    }),
-    1_000,
-  )
-
-  it.effect("fails not-enabled when the minute runs out during the provider form", () =>
-    Effect.gen(function* () {
-      const fixture = yield* setupReal
-      const started = yield* start(fixture, "call-timeout-2")
-      yield* fixture.forms.reply({ id: started.form.id, answer: { choice: "choose" } })
-      const second = yield* pending(fixture, [started.form.id])
-      yield* TestClock.adjust("1 minute")
-      expectNotEnabled(yield* joinBounded(started.fiber))
-      expect(yield* fixture.forms.state(second.id)).toMatchObject({ status: "cancelled" })
-      yield* expectNothingHappened(fixture)
-    }),
-    1_000,
   )
 
   it.effect("fails not-enabled when the form service closes while the form is pending", () =>

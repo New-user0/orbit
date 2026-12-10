@@ -182,6 +182,96 @@ test("a form published while the listener is live is cancelled at once", async (
   expect(started.searches).toEqual([])
 }, 30_000)
 
+// A question form gets a message that tells the model to go on without an answer, so the question tool fails as output
+// the model reads instead of ending the step. Mutation: cancel every form without a message, and the model is handed
+// the tool's bare cancellation instead.
+test("a question a node asks is cancelled at once with a message that lets the model go on", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-question-"))
+  roots.push(root)
+  await modeFiles(root)
+  const llm = await Effect.runPromise(
+    TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Done.", "text-done") }))),
+  )
+  await Effect.runPromise(
+    llm.push(
+      TestLLM.tool("call_question", "AskUserQuestion", {
+        questions: [
+          {
+            question: "Which branch?",
+            header: "Branch",
+            options: [
+              { label: "main", description: "The default branch" },
+              { label: "next", description: "The release branch" },
+            ],
+          },
+        ],
+      }),
+    ),
+  )
+  const server = await startModeServer(root, { llm })
+  servers.push(server)
+  const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
+  const feed = await server.feed()
+  const finished = await within(
+    run({
+      client,
+      workflow: { name: "ask", run: (ctx) => ctx.agent("ask", { prompt: "Ask which branch to use." }) },
+      file: path.join(server.repo, "ask.ts"),
+      directory: server.repo,
+      trusted: false,
+    }),
+    "the node after its question",
+  )
+  feed.close()
+  expect(finished.status).toBe("succeeded")
+  expect(feed.events.filter((event) => event.type === "form.cancelled")).toHaveLength(1)
+  const node = finished.output as { readonly sessions: ReadonlyArray<string>; readonly text: string }
+  expect(node.text).toBe("Done.")
+  const messages = JSON.stringify(await client.message.list({ sessionID: node.sessions[0], limit: 200 }))
+  expect(messages).toContain("nobody can answer this question")
+}, 30_000)
+
+// The run cancels only the forms of its own sessions and their subagents: a form that another session in the same folder
+// opens while the run listens is left for whoever attends that session. The other session opens it between the run's two
+// nodes, once the run's stream is live, and the run gets a second to hear it before its second node starts. Correct code
+// never cancels it, however long that takes. Mutation: `hearForm` without the `owner` walk, and the form is cancelled.
+test("a form of a session the run does not own is left pending", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-other-"))
+  roots.push(root)
+  await modeFiles(root)
+  const llm = await Effect.runPromise(
+    TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Done.", "text-done") }))),
+  )
+  const server = await startModeServer(root, { llm })
+  servers.push(server)
+  const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
+  const others: { session: string; form: string }[] = []
+
+  const finished = await run({
+    client,
+    workflow: {
+      name: "two",
+      run: async (ctx) => {
+        await ctx.agent("first", { prompt: "Say done." })
+        await Effect.runPromise(llm.push(TestLLM.tool("call_other", "WebSearch", { query: "orbit release notes" })))
+        const other = await client.session.create({ title: "other", location: { directory: server.repo } })
+        await client.session.prompt({ sessionID: other.id, text: "Search the web for the release notes." })
+        others.push({ session: other.id, form: (await consentForm(client, server.repo)).id })
+        await Bun.sleep(1_000)
+        return ctx.agent("second", { prompt: "Say done." })
+      },
+    },
+    file: path.join(server.repo, "two.ts"),
+    directory: server.repo,
+    trusted: false,
+  })
+  expect(finished.status).toBe("succeeded")
+  const pending = (await client.form.list({ location: { directory: server.repo } })).data
+  expect(pending.map((item) => item.id)).toEqual(others.map((item) => item.form))
+  await client.session.form.cancel({ sessionID: others[0].session, formID: others[0].form })
+  await client.session.wait({ sessionID: others[0].session })
+}, 30_000)
+
 test("a client that answers the consent form gets the search (control)", async () => {
   const started = await start()
   const session = await started.client.session.create({
