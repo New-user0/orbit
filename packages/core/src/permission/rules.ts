@@ -308,18 +308,25 @@ function posix(place: string) {
 
 /**
  * A `//` pattern that matches the absolute path `place` and nothing else: every character the matcher reads as more than
- * itself is escaped, and every whitespace character is written as a class of itself. A `!` or `#` is a name anywhere but
- * at the start of a pattern, which this one never is. A folder is saved as the result followed by `/**`. Lint reads
- * the result as the reference reads a saved rule, so a name with a `*` mid-name (`a\*b`) is dropped, and its save asks
- * again.
+ * itself is escaped, a `*` that ends a name and every whitespace character are written as a class of themselves. A `!`
+ * or `#` is a name anywhere but at the start of a pattern, which this one never is. A folder is saved as the result
+ * followed by `/**`. Lint reads the result as the reference reads a saved rule, so a name with a `*` mid-name (`a\*b`)
+ * or at its end (`a[\*]`) is dropped, and its save asks again.
  */
 export function exact(place: string) {
   // The library drops whitespace (any `\s`: a tab, a no-break space, a byte order mark) that ends a pattern, and reads a
-  // backslash before whitespace as a space, so `\` cannot escape it; in a class it is itself.
+  // backslash before whitespace as a space, so `\` cannot escape it; in a class it is itself. It reads an escaped `*`
+  // that ends a pattern as any name (`a\*` matches `a-b`), and a name saved as a folder ends one once the matcher takes
+  // its `/**` off, so a `*` that ends a name is a class too.
   const parts = posix(path.resolve(place))
     .split("/")
     .slice(1)
-    .map((part) => part.replace(/[\\*?[\]]/g, "\\$&").replace(/\s/g, "[$&]"))
+    .map((part) =>
+      part
+        .replace(/[\\*?[\]]/g, "\\$&")
+        .replace(/\\\*$/, "[\\*]")
+        .replace(/\s/g, "[$&]"),
+    )
   // On Windows one part after `//c/` is a name at any depth of the drive, so a place at the top of a drive is written
   // from the drive's root: `//c//x`.
   if (process.platform === "win32" && parts.length === 2 && parts[1] !== "") return `//${parts[0]}//${parts[1]}`

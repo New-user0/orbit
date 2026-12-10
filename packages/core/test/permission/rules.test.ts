@@ -566,6 +566,12 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
     ...(process.platform === "win32"
       ? []
       : whitespace.filter((char) => char !== " ").map((char) => [`b\\${char}c`, "b\\ c"] as const)),
+    // Review round 8 (class 8): the library reads an escaped `*` that ends a pattern as any name, so `notes\*` matched
+    // `notes-secret` and `\*` every name of the folder and what is below it. Each sibling is one the unescaped name
+    // matches. Mutation: write a `*` that ends a name as `\*` (drop the `[\*]` class); these rows then match the sibling.
+    ["notes*", "notes-secret.txt"],
+    ["*", path.join(".ssh", "id_rsa")],
+    ["a**", "a*b"],
   ]
   // A title in printable ASCII, so each whitespace row is told apart in the report.
   const shown = (name: string) =>
@@ -589,6 +595,40 @@ describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)"
       inside: PathRules.matches(saved, path.join(base, "[d]", "f")),
       sibling: PathRules.matches(saved, path.join(base, "d", "f")),
     }).toEqual({ inside: true, sibling: false })
+  })
+
+  // Review round 8 (class 8): the matcher takes a folder's `/**` off, so a name that ends in `*` ends the pattern, which
+  // the library reads as any name when the `*` is escaped. Mutation: write a `*` that ends a name as `\*`; each folder
+  // then covers its sibling.
+  const folders: ReadonlyArray<readonly [string, string]> = [
+    ["d*", "docs"],
+    ["d*", "d"],
+    ["d**", "d*x"],
+  ]
+  for (const [name, sibling] of folders)
+    test(`a folder saved as exact(${shown(name)}) + /** covers what is in it and not ${shown(sibling)}`, async () => {
+      const PathRules = await pathRules()
+      const saved = native("Read", `${PathRules.exact(path.join(base, name))}/**`, "allow", { source: "saved" })
+      expect({
+        inside: PathRules.matches(saved, path.join(base, name, "f")),
+        sibling: PathRules.matches(saved, path.join(base, sibling, "f")),
+        lint: PathRules.lint(saved),
+      }).toEqual({ inside: true, sibling: false, lint: [] })
+    })
+
+  // A name that ends in `*` is saved as a class, which lint reads as the reference does, with no notion of an escape: a
+  // `*` that neither ends the pattern nor sits after a `/`, before a `.` or in `**`. So the rule is dropped and its save
+  // asks again, as a `*` mid-name is. A `*` before a `.` is still escaped as `\*`, which the library reads as itself, so
+  // lint keeps `a\*.txt` and it saves. Mutation: write the `*` that ends a name as `\*`; lint then keeps `notes*`. Write
+  // every `*` as a class; lint then drops `a*.txt`.
+  test("lint drops a file saved as exact(notes*), so its save asks again, and keeps exact(a*.txt)", async () => {
+    const PathRules = await pathRules()
+    const lint = (name: string) =>
+      PathRules.lint(native("Read", PathRules.exact(path.join(base, name)), "allow", { source: "saved" }))
+    expect({ ends: lint("notes*"), dot: lint("a*.txt") }).toEqual({
+      ends: [expect.objectContaining({ kind: "wildcard" })],
+      dot: [],
+    })
   })
 
   for (const char of ["\t", " ", "﻿"])
