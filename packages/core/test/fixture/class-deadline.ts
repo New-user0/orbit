@@ -22,6 +22,15 @@ const size = 200 - folders.directory.length - 1
 // A name of `size` code units from `code(k)`.
 const name = (code: (k: number) => number) => Array.from({ length: size }, (_, k) => char(code(k))).join("")
 
+// `count` ranges, each after a `*` of its own, that end at one of `ends` places of the CJK range 200 apart, so each is a
+// run of its own whose row lists the classes below its end; and names that take a character of a different class at
+// each place, new to each check.
+const runs = (count: number, ends: number) => ({
+  rule: (n: number) =>
+    Array.from({ length: count }, (_, k) => `*[一-${char(0x4e00 + ((k + n) % ends) * 200 + 199)}]`).join(""),
+  subject: (check: number) => name((k) => 0x4e00 + (k % ends) * 200 + check * 10 + (k % 7)),
+})
+
 // Each shape: the classes of rule `n` and the six subjects. The ranges reach every subject character, so each check
 // reads every place of every rule; the subjects are new to each check.
 const shapes: Record<string, { readonly rule: (n: number) => string; readonly subject: (check: number) => string }> = {
@@ -43,10 +52,12 @@ const shapes: Record<string, { readonly rule: (n: number) => string; readonly su
   },
   // 88 such ranges each after a `*` of its own, so each is a run of its own whose row lists the classes below its end:
   // about 3,900 entries, just under the table's cap.
-  "split runs": {
-    rule: (n) => Array.from({ length: 88 }, (_, k) => `*[一-${char(0x4e00 + ((k + n) % 88) * 200 + 199)}]`).join(""),
-    subject: (check) => name((k) => 0x4e00 + (k % 88) * 200 + check * 10 + (k % 7)),
-  },
+  "split runs": runs(88, 88),
+  // More such runs over fewer ends: 168 runs of 20 ends, 140 of 24 and 120 of 32, the longest of them near the 1,024
+  // characters lint keeps.
+  "168 runs of 20 ends": runs(168, 20),
+  "140 runs of 24 ends": runs(140, 24),
+  "120 runs of 32 ends": runs(120, 32),
   // 250 classes of `!` and one character each (the library reads `[!x]` and `[^x]` as such classes, not as all but `x`),
   // against names of those characters.
   "two-character classes": {
@@ -93,17 +104,20 @@ const problems = rules.flatMap((rule) => PathRules.lint(rule))
 const lengths = rules.slice(1).map((rule) => rule.resource.length)
 // Nothing has run yet, so no pattern keeps anything.
 const kept = Gitignore.cached()
-// The runtime compiles the code a check runs once it has run a while, as in any process that has checked before. So a
-// list of other rules runs first, against other names, with the legacy matcher beside it; the shape's own patterns keep
-// nothing from it.
-const warm = [native("*"), ...Array.from({ length: 300 }, (_, n) => native(`*${"[ab一-鿿]".repeat(100)}y${n}`))]
+// The runtime compiles the code a check runs once it has run a while, as in any process that has checked before. So 300
+// other rules of the shape's own kind run first, against four other names of its kind, with the legacy matcher beside
+// them (review round 8: the list that ran here before was of another kind, so it ran code the shape's checks do not).
+// The shape's own patterns keep nothing from them.
+const warm = [native("*"), ...Array.from({ length: 300 }, (_, n) => native(`*${shape.rule(1_000 + n)}x${1_000 + n}`))]
 Array.from({ length: 4 }, (_, check) => {
-  const subject = path.join(
-    folders.directory,
-    name((k) => 0x9000 + check * size + k),
-  )
+  const subject = path.join(folders.directory, shape.subject(6 + check))
   PermissionMatch.last("Read", [subject], warm, folders)
-  PermissionMatch.last("Read", [subject], legacy.slice(0, 300), folders)
+  PermissionMatch.last(
+    "Read",
+    [subject],
+    warm.map((rule) => ({ action: rule.action, resource: rule.resource, effect: rule.effect })),
+    folders,
+  )
 })
 const before = heap()
 // Each check once, beside the legacy matcher before and after it (the slower of the two is the one compared), with the

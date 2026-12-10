@@ -5,11 +5,13 @@ export * as Gitignore from "./gitignore.js"
 // (class 7): writing the expression runs replacers that backtrack (a 1 KB pattern takes milliseconds, a list of them
 // seconds), and the engine backtracks when it tests (`*.*.*.*.*.*.*.*.x` against one long name runs for minutes). So this
 // writes the expression the library writes, each replacer in one pass over the text, and runs it as an automaton that
-// keeps one set of places in the expression per character of the path (a Pike machine). Four things keep that work
+// keeps one set of places in the expression per character of the path (a Pike machine). Five things keep that work
 // small for the loops the library writes: repeats of one loop side by side are one loop; a place is dropped while a later
-// loop that can wait for anything it reads is live; the places in a run of plain characters are the bits of one number;
-// and a pattern that needs more characters, or more `/`, than the path has is not run. They do not reach a choice or a
-// loop a person writes (`Pattern.bounded`), which `PathRules` never runs.
+// loop that can wait for anything it reads is live; the places in a run of plain characters, and of the `*` before them,
+// are the bits of one number; the places of a match that starts again, the same at every character, are read without
+// being kept; and a pattern that needs more characters, or more `/`, than the path has is not run. They do not reach a
+// choice or a loop a person writes (`Pattern.bounded`), which `PathRules` never runs. What a place reaches without
+// reading a character is worked out when the pattern is compiled (`followOf`), not each time it is reached.
 // What a character of the expression reads is worked out once, when the pattern is compiled, and never asked of the
 // engine while a path is tested: each set of characters the expression holds is read as the engine reads it, folded as
 // its `i` flag folds case, and the code units that no set of the pattern tells apart are one class (`Alphabet`). Each run
@@ -32,7 +34,7 @@ export interface Pattern {
   readonly program: Program
   /**
    * Whether the reductions below bound the work of a check: the expression holds no choice, group or repeat but those the
-   * library writes for `*`, `?`, `**` and the start of a part, each a loop that `drop` can stand in for or one it needs
+   * library writes for `*`, `?`, `**` and the start of a part, each a loop that can stand in for places or one it needs
    * not. Another comes from an escaped backslash before `|`, `(`, `)`, `*` or `+` (`a\\|b` is the name `a\` or the name
    * `b`), or from a `*` after a `[` that is not closed before it (the class then takes in the `[^\/` written for the `*`,
    * and loops), and its places are ones no later loop stands in for: each choice of the whole expression starts again at
@@ -67,10 +69,12 @@ const DONE = 4
 // where it goes, for a jump `x`, and for the end of a choice of the whole expression `x` is 1 when the end belongs to it.
 // Characters that follow one another with no other way in are run together, up to `RUN` of them (`run`, `runStart`,
 // `runLength`): the places live in a run are the bits of one number, so a long name after a `*`, which a match may have
-// started at many of its characters, costs one step per character, not one per place. `key[run]` marks a run of one
-// character that shows a loop live (`loops`): the loop's index times two, plus which of its two characters it is. `x`,
-// `y` and `run` hold numbers no larger than the count of instructions, so they take two bytes each below 32,768 of them,
-// which keeps the automata of a list of 1,000 long rules small (class 7).
+// started at many of its characters, costs one step per character, not one per place. A loop of one character that a
+// character follows (`X*Y`, as the library writes for each `*` before a name) begins the run of what follows it (`head`):
+// its place stays live while it reads and lets the next one through, so `*[a]*[b]*[c]` is three runs, not six. `key[run]`
+// marks a run whose first character shows a loop live (`loops`): the loop's index times two, plus which of its two
+// characters it is. `x`, `y` and `run` hold numbers no larger than the count of instructions, so they take two bytes
+// each below 32,768 of them, which keeps the automata of a list of 1,000 long rules small (class 7).
 interface Program {
   readonly code: Uint8Array
   readonly x: Int16Array | Int32Array
@@ -78,8 +82,16 @@ interface Program {
   readonly run: Int16Array | Int32Array
   readonly runStart: Int32Array
   readonly runLength: Int32Array
-  // The run a run goes on to from its last character when nothing else can follow it there (a run cut at `RUN`), or -1.
-  readonly next: Int16Array | Int32Array
+  readonly head: Uint8Array
+  // What a run reaches from past its last character without reading one (`followOf`): the runs it reaches and the bits
+  // of their characters, `follow[followStart[r]]` and `followBits` up to `followStart[r + 1]`, and whether a choice of
+  // the expression ends there (`ends[r]`: 1 for one without the end, 2 for the one with it). After the runs, the same
+  // from the expression's start at a character after the first (`runs`), where a `^` lets nothing through, and at the
+  // first (`runs + 1`).
+  readonly follow: Int16Array | Int32Array
+  readonly followBits: Int32Array
+  readonly followStart: Int32Array
+  readonly ends: Uint8Array
   readonly key: Int32Array
   readonly loops: ReadonlyArray<Loop>
   // Whether a match can begin after the first character; when none can and nothing is live, the rest is not read.
@@ -89,17 +101,7 @@ interface Program {
   // it is first run (`PathRules` never runs one).
   table: Table | undefined
   readonly later?: () => Table
-  // The places a match that starts again after the first character reaches before it reads one: the same at every
-  // character, so worked out once, when the pattern is first run.
-  restart: Restart | undefined
   readonly cache: Cache
-}
-
-interface Restart {
-  readonly runs: Int32Array
-  readonly bits: Int32Array
-  readonly free: boolean
-  readonly bound: boolean
 }
 
 // The classes of code units: those below 128 by `low`, the others by the span they are in (`starts`, each span to the
@@ -545,14 +547,15 @@ function program(options: ReadonlyArray<Node>): Program {
       if (low === item.first) return
       const at = loops.length
       loops.push({ low, start: item.first, need: kind === "name" ? 1 : 3 })
-      // The loop's characters, each a run of its own: `[^/]` of a `[^/]*`; the `\/` and the `[^\/]` of a
-      // `(?:\/[^\/]+)*`.
+      // The loop's characters, each the first of a run: `[^/]` of a `[^/]*`, the head of the run of what follows it;
+      // the `\/` and the `[^\/]` of a `(?:\/[^\/]+)*`, each a run of its own.
       key[runs.of[item.first + 1]!] = at * 2
       if (kind === "parts") key[runs.of[item.first + 2]!] = at * 2 + 1
     })
   })
   const classes = classesOf(readers)
   const table = tableOf(readers, classes, groups, runs.start.length, ENTRIES)
+  const follow = followOf(ops, runs)
   return {
     code: new Uint8Array(ops.map((op) => op.code)),
     x: small(ops.map((op) => op.x)),
@@ -560,7 +563,11 @@ function program(options: ReadonlyArray<Node>): Program {
     run: small(Array.from(runs.of)),
     runStart: new Int32Array(runs.start),
     runLength: new Int32Array(runs.length),
-    next: small(runs.next),
+    head: Uint8Array.from(runs.head),
+    follow: small(follow.runs),
+    followBits: Int32Array.from(follow.bits),
+    followStart: Int32Array.from(follow.start),
+    ends: Uint8Array.from(follow.ends),
     key,
     loops,
     restarts: restarts(ops),
@@ -568,7 +575,6 @@ function program(options: ReadonlyArray<Node>): Program {
     table,
     // A pattern whose table is over `ENTRIES` keeps what building it needs, for a run that `PathRules` never makes.
     ...(table === undefined ? { later: later(readers, classes, groups, runs.start.length) } : {}),
-    restart: undefined,
     cache: { states: new Map(), kept: 0, units: 0, held: false, first: undefined },
   }
 }
@@ -578,7 +584,10 @@ const small = (values: ReadonlyArray<number>) =>
   values.length < 32_768 ? new Int16Array(values) : new Int32Array(values)
 
 // The runs of characters: a character starts one when it can be reached otherwise than from the character before it, or
-// when the run before it is full. `of[pc]` is the run a character starts, -1 for any other instruction.
+// when the run before it is full; the character after a loop of one character (`X*Y`: a choice, the loop's character, a
+// jump back, and `Y`) goes on the loop's run, since the loop leads to it only from its own place (`head`). `of[pc]` is
+// the run a character starts, -1 for any other instruction; `runOf[pc]` the run of any character, and `bit[pc]` its place
+// in it, whose instruction is `runStart + bit`, one more past the head's jump.
 function runsOf(ops: ReadonlyArray<Op>) {
   const entered = new Uint8Array(ops.length + 1)
   entered[0] = 1
@@ -587,25 +596,84 @@ function runsOf(ops: ReadonlyArray<Op>) {
     if (op.code === JUMP) entered[op.x] = 1
     if (op.code !== CHAR) entered[pc + 1] = 1
   })
+  // `Y` of each `X*Y`: the instruction after a jump back over one character to the choice of its loop (`emit`).
+  // Whatever else leads to `Y` reaches it as a place of the loop's run (`followOf`).
+  const after = new Uint8Array(ops.length + 1)
+  ops.forEach((op, pc) => {
+    if (op.code === JUMP && op.x === pc - 2) after[pc + 1] = 1
+  })
   const of = new Int32Array(ops.length).fill(-1)
+  const runOf = new Int32Array(ops.length).fill(-1)
+  const bit = new Int32Array(ops.length)
   const start: number[] = []
   const length: number[] = []
-  const next: number[] = []
+  const head: number[] = []
   ops.forEach((op, pc) => {
     if (op.code !== CHAR) return
     const last = start.length - 1
-    if (entered[pc] === 1 || length[last] === RUN) {
-      // A run that starts only because the one before it is full goes on from that one's last character alone.
-      if (entered[pc] !== 1) next[last] = start.length
+    if (after[pc] === 1) head[last] = 1
+    else if (entered[pc] === 1 || length[last] === RUN) {
       of[pc] = start.length
+      runOf[pc] = start.length
       start.push(pc)
       length.push(1)
-      next.push(-1)
+      head.push(0)
       return
     }
+    runOf[pc] = last
+    bit[pc] = length[last]!
     length[last] = length[last]! + 1
   })
-  return { of, start, length, next }
+  return { of, runOf, bit, start, length, head }
+}
+
+// The instruction of the place `bit` of run `run`.
+const placeOf = (runs: ReturnType<typeof runsOf>, run: number, bit: number) =>
+  runs.start[run]! + bit + (runs.head[run] === 1 && bit > 0 ? 1 : 0)
+
+// For each run, then from the expression's start at a character after the first and at the first, the runs reached
+// without reading a character, with the bits of their characters reached, and the ends of choices met on the way
+// (`Program.follow`). Worked out once, when the pattern is compiled, so a step joins a list instead of walking the
+// instructions each time a place leaves its run. A run cut at `RUN` reaches the next one alone. Each walk stops at a
+// character, so it is at most as long as the program between two characters; `simplify` keeps loops of one thing from
+// standing side by side, so few runs are reached.
+function followOf(ops: ReadonlyArray<Op>, runs: ReturnType<typeof runsOf>) {
+  const seen = new Int32Array(ops.length).fill(-1)
+  // The walk a run was last reached in, and where.
+  const reached = new Int32Array(runs.start.length).fill(-1)
+  const where = new Int32Array(runs.start.length)
+  const found = { runs: [] as number[], bits: [] as number[], start: [0], ends: [] as number[] }
+  const walk = (first: number, mark: number, atStart: boolean) => {
+    const stack = [first]
+    let ends = 0
+    while (stack.length > 0) {
+      const pc = stack.pop()!
+      if (seen[pc] === mark) continue
+      seen[pc] = mark
+      const op = ops[pc]!
+      if (op.code === CHAR) {
+        // A head and the character after it are one run reached at two places.
+        const run = runs.runOf[pc]!
+        if (reached[run] === mark) found.bits[where[run]!] = found.bits[where[run]!]! | (1 << runs.bit[pc]!)
+        else {
+          reached[run] = mark
+          where[run] = found.runs.length
+          found.runs.push(run)
+          found.bits.push(1 << runs.bit[pc]!)
+        }
+      }
+      if (op.code === SPLIT) stack.push(op.y, op.x)
+      if (op.code === JUMP) stack.push(op.x)
+      if (op.code === START && atStart) stack.push(pc + 1)
+      if (op.code === DONE) ends |= op.x === 1 ? 2 : 1
+    }
+    found.start.push(found.runs.length)
+    found.ends.push(ends)
+  }
+  runs.start.forEach((_, run) => walk(placeOf(runs, run, runs.length[run]! - 1) + 1, run, false))
+  walk(0, runs.start.length, false)
+  walk(0, runs.start.length + 1, true)
+  return found
 }
 
 // For each run, its sets, each once, with the bits of the characters each is the set of.
@@ -613,10 +681,10 @@ function groupsOf(ops: ReadonlyArray<Op>, runs: ReturnType<typeof runsOf>) {
   const start: number[] = []
   const set: number[] = []
   const mask: number[] = []
-  runs.start.forEach((first, run) => {
+  runs.start.forEach((_, run) => {
     start.push(set.length)
     const at = new Map<number, number>()
-    Array.from({ length: runs.length[run]! }, (_, bit) => ops[first + bit]!.x).forEach((x, bit) => {
+    Array.from({ length: runs.length[run]! }, (_, bit) => ops[placeOf(runs, run, bit)]!.x).forEach((x, bit) => {
       const known = at.get(x)
       if (known !== undefined) return void (mask[known] = mask[known]! | (1 << bit))
       at.set(x, set.length)
@@ -1219,8 +1287,9 @@ function transfer(node: Node, kind: Kind): Transfer {
 
 /**
  * How many live runs the machine has read and reached, over every character it worked out a state for, since it
- * started: the work that a check costs beyond one look-up per character. `test/permission/rules-deadline.test.ts`
- * bounds it per character for each long shape (class 7).
+ * started: the work that a check costs beyond one look-up per character, and beyond the runs of a match that starts
+ * again, which are the same at every character. `test/permission/rules-deadline.test.ts` bounds it per character for
+ * each long shape (class 7).
  */
 export const work = () => room.work
 
@@ -1289,9 +1358,11 @@ export function hits(pattern: Pattern, subject: string) {
 }
 
 // Reads the subject a character at a time, from state to state, working out a state the first time it is reached. A
-// subject that meets more new states than `FRESH` reads on without keeping any more (`loose`), so one path that leads
-// through many states neither costs more than the automaton itself nor pushes out the states other paths come back to.
+// subject that meets more new states than `FRESH` reads on without keeping any more (`read` to its end), so one path
+// that leads through many states neither costs more than the automaton itself nor pushes out the states other paths come
+// back to.
 function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8Array) {
+  fit(program)
   let state = program.cache.first ?? start(program)
   let fresh = 0
   for (let at = 0; ; at++) {
@@ -1304,8 +1375,8 @@ function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8A
       state = known
       continue
     }
-    if (fresh++ === FRESH) return loose(program, subject, at, state, free, bound)
-    const next = keep(program, step(program, state.runs, state.bits, state.runs.length, id))
+    if (fresh++ === FRESH) return void read(program, subject, at, subject.length, state, free, bound)
+    const next = keep(program, read(program, subject, at, at + 1, state, free, bound))
     state.next ??= new Map()
     state.next.set(id, next)
     hold(program.cache, 2)
@@ -1313,70 +1384,209 @@ function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8A
   }
 }
 
-// Reads the subject on from character `from` with the places of `state`, keeping no state.
-function loose(program: Program, subject: string, from: number, state: State, free: Uint8Array, bound: Uint8Array) {
-  // The list read from, with room for every run; `step` writes the next one in `room`, which is copied back.
-  const runs = new Int32Array(program.runStart.length)
-  const bits = new Int32Array(program.runStart.length)
-  runs.set(state.runs)
-  bits.set(state.bits)
-  let length = state.runs.length
-  // A class whose character left the list as it was, and whether a choice ended there: another character of that class
-  // leaves it so again (a long name of one class after places that all read it, such as a run of classes after a `*`).
-  const steady = { id: -1, free: false, bound: false }
-  for (let at = from; at < subject.length && (length > 0 || program.restarts); at++) {
-    const id = classOf(program.alphabet, subject.charCodeAt(at))
-    if (id === steady.id) {
-      if (steady.free) free[at + 1] = 1
-      if (steady.bound) bound[at + 1] = 1
-      continue
-    }
-    const before = length
-    length = step(program, runs, bits, length, id)
-    if (room.free) free[at + 1] = 1
-    if (room.bound) bound[at + 1] = 1
-    let same = length === before
-    for (let index = 0; index < length; index++) {
-      const run = room.list[index]!
-      if (runs[index] !== run || bits[index] !== room.bits[run]) same = false
-      runs[index] = run
-      bits[index] = room.bits[run]!
-    }
-    steady.id = same ? id : -1
-    steady.free = room.free
-    steady.bound = room.bound
-  }
+// The state at the first character: the places reachable from the start, where a `^` lets a match through.
+function start(program: Program) {
+  const state = keep(program, read(program, "", -1, 0, undefined, UNMARKED, UNMARKED))
+  program.cache.first = state
+  return state
 }
 
-// Room the machine reuses from one call to the next; a call never runs inside another. A list of live runs is the runs
-// (`list`), the bits live in each (`bits`, by run) and the mark of the list a run is in (`marks`, by run). The marks are
-// stamps that only grow, held as doubles: they stay exact for 2^53 lists, more than any process makes, so no mark is
-// ever cleared.
+/**
+ * Reads the characters of `subject` from `from` up to `to` with the places of `state`, keeping no state, and gives the
+ * length of the list it ends with, in `room.runs` and `room.bits`. Each character's places go on from the places before
+ * it: each place that reads it goes on, a match may start again, as `RegExp.test` tries each character, and each place
+ * that a live loop stands in for (`Loop`) is left out. From -1 (with no state) it reads nothing and gives the places at
+ * the first character, where a `^` lets a match through. One function works out every list, so a check runs one piece
+ * of code whether it keeps states or not.
+ */
+function read(
+  program: Program,
+  subject: string,
+  from: number,
+  to: number,
+  state: State | undefined,
+  free: Uint8Array,
+  bound: Uint8Array,
+) {
+  const table = program.table!
+  const runStart = program.runStart
+  const runLength = program.runLength
+  const head = program.head
+  const follow = program.follow
+  const followBits = program.followBits
+  const followStart = program.followStart
+  const ends = program.ends
+  const key = program.key
+  const loops = program.loops
+  const restartAt = followStart[runStart.length]!
+  const restart = followStart[runStart.length + 1]! - restartAt
+  const placed = room.placed
+  const marks = room.marks
+  const loopMarks = room.loopMarks
+  const loopBits = room.loopBits
+  const live = room.live
+  // The list read (`runs`, `bits`, the first `length`) and the list written (`list`, `listBits`), which the next
+  // character reads.
+  let runs = room.runs
+  let bits = room.bits
+  let list = room.list
+  let listBits = room.listBits
+  let length = 0
+  if (state !== undefined) {
+    runs.set(state.runs)
+    bits.set(state.bits)
+    length = state.runs.length
+  }
+  // A class whose character left the list as it was, and whether a choice ended there: another character of that class
+  // leaves it so again (a long name of one class after places that all read it, such as a run of classes after a `*`).
+  let steady = -1
+  let steadyEnds = 0
+  let work = 0
+  for (let at = from; at < to && (at === -1 || length > 0 || program.restarts); at++) {
+    const id = at === -1 ? -1 : classOf(program.alphabet, subject.charCodeAt(at))
+    if (id === steady && id !== -1) {
+      if ((steadyEnds & 1) !== 0) free[at + 1] = 1
+      if ((steadyEnds & 2) !== 0) bound[at + 1] = 1
+      continue
+    }
+    const stamp = ++room.stamp
+    let count = 0
+    let met = 0
+    // The places of a match that starts again at this character are the same at every character, so they are read here
+    // as if they were in the list (`again` of them, before it), and never kept in it; at the first character the list
+    // holds them too.
+    const again = at === -1 ? 0 : restart
+    for (let index = 0; index <= again + length; index++) {
+      // Past the list, the expression's start: at the first character the places it reaches, and at any other whether a
+      // choice ends where a match starts again.
+      if (index === again + length && at !== -1) {
+        met |= ends[runStart.length]!
+        continue
+      }
+      let source = runStart.length + 1
+      if (index < again + length) {
+        const run = index < again ? follow[restartAt + index]! : runs[index - again]!
+        const read = (index < again ? followBits[restartAt + index]! : bits[index - again]!) & bitsOf(table, run, id)
+        if (read === 0) continue
+        const size = runLength[run]!
+        // A place goes on to the next character of its run, and one at its end past it; a head that reads also stays.
+        const on = ((read << 1) | (read & head[run]!)) & ((1 << size) - 1)
+        if (on !== 0) {
+          if (marks[run] === stamp) placed[run] = placed[run]! | on
+          else {
+            marks[run] = stamp
+            placed[run] = on
+            list[count++] = run
+          }
+        }
+        if ((read & (1 << (size - 1))) === 0) continue
+        source = run
+      }
+      // What `source` reaches without reading a character (`Program.follow`).
+      met |= ends[source]!
+      const last = followStart[source + 1]!
+      for (let place = followStart[source]!; place < last; place++) {
+        const next = follow[place]!
+        if (marks[next] === stamp) placed[next] = placed[next]! | followBits[place]!
+        else {
+          marks[next] = stamp
+          placed[next] = followBits[place]!
+          list[count++] = next
+        }
+      }
+    }
+    // The loops live in the list written: a loop's characters each begin a run, so a loop is live once the first place
+    // of each of its runs is.
+    let alive = 0
+    for (let index = 0; index < count; index++) {
+      const run = list[index]!
+      const mark = key[run]!
+      if (mark < 0 || (placed[run]! & 1) === 0) continue
+      const loop = mark >> 1
+      loopBits[loop] = (loopMarks[loop] === stamp ? loopBits[loop]! : 0) | (1 << (mark & 1))
+      loopMarks[loop] = stamp
+      if (loopBits[loop] === loops[loop]!.need) live[alive++] = loop
+    }
+    // The list written without the places the live loops stand in for, and whether it is the list read. Place `bit` of a
+    // run is its instruction `runStart + bit`, one more past a head's jump.
+    let kept = 0
+    let same = true
+    for (let index = 0; index < count; index++) {
+      const run = list[index]!
+      let left = placed[run]!
+      if (alive > 0) {
+        const first = runStart[run]!
+        const skip = head[run]!
+        for (let each = 0; each < alive && left !== 0; each++) {
+          const loop = loops[live[each]!]!
+          const lower = Math.max(loop.low - first - skip, skip)
+          const upper = Math.min(loop.start - first - skip, runLength[run]!)
+          if (lower < upper) left &= ~(((1 << (upper - lower)) - 1) << lower)
+          if (skip === 1 && first >= loop.low && first < loop.start) left &= ~1
+        }
+        placed[run] = left
+        if (left === 0) continue
+      }
+      if (runs[kept] !== run || bits[kept] !== left) same = false
+      list[kept] = run
+      listBits[kept++] = left
+    }
+    if (at !== -1) {
+      work += length + kept
+      if ((met & 1) !== 0) free[at + 1] = 1
+      if ((met & 2) !== 0) bound[at + 1] = 1
+    }
+    steady = same && kept === length ? id : -1
+    steadyEnds = met
+    const read = runs
+    const readBits = bits
+    runs = list
+    bits = listBits
+    list = read
+    listBits = readBits
+    length = kept
+  }
+  room.runs = runs
+  room.bits = bits
+  room.list = list
+  room.listBits = listBits
+  room.work += work
+  room.met = steadyEnds
+  return length
+}
+
+// Where the state at the first character marks no end: it reads no character.
+const UNMARKED = new Uint8Array(0)
+
+// Room the machine reuses from one call to the next; a call never runs inside another. Two lists of live runs (`runs`
+// and `list`, with the bits live in each in `bits` and `listBits`), which `read` reads and writes in turn; while it
+// writes one, `placed` holds the bits of each run (by run) and `marks` the mark of the list a run is in (by run). The
+// marks are stamps that only grow, held as doubles: they stay exact for 2^53 lists, more than any process makes, so no
+// mark is ever cleared. `met` says whether a choice of the expression without the end (1), or the one with it (2), ends
+// at the last list written.
 const room = {
-  seen: new Float64Array(0),
-  stack: new Int32Array(0),
-  list: new Int32Array(0),
+  runs: new Int32Array(0),
   bits: new Int32Array(0),
+  list: new Int32Array(0),
+  listBits: new Int32Array(0),
+  placed: new Int32Array(0),
   marks: new Float64Array(0),
   loopMarks: new Float64Array(0),
   loopBits: new Int32Array(0),
   live: new Int32Array(0),
   stamp: 0,
   work: 0,
-  free: false,
-  bound: false,
+  met: 0,
 }
 
 function fit(program: Program) {
-  const size = program.code.length
-  if (room.seen.length < size) {
-    room.seen = new Float64Array(size)
-    room.stack = new Int32Array(size * 2 + 2)
-  }
   const runs = program.runStart.length
-  if (room.list.length < runs) {
-    room.list = new Int32Array(runs)
+  if (room.runs.length < runs) {
+    room.runs = new Int32Array(runs)
     room.bits = new Int32Array(runs)
+    room.list = new Int32Array(runs)
+    room.listBits = new Int32Array(runs)
+    room.placed = new Int32Array(runs)
     room.marks = new Float64Array(runs)
   }
   const loops = program.loops.length
@@ -1385,136 +1595,34 @@ function fit(program: Program) {
     room.loopBits = new Int32Array(loops)
     room.live = new Int32Array(loops)
   }
-  room.free = false
-  room.bound = false
-  return ++room.stamp
 }
 
-// The state at the first character: the places reachable from the start, where a `^` lets a match through.
-function start(program: Program) {
-  const stamp = fit(program)
-  const state = keep(program, drop(program, add(program, 0, 0, true, stamp), stamp))
-  program.cache.first = state
-  return state
-}
-
-// The places after the live `runs` (with their `bits`, the first `length` of them) read a character of class `id`, in
-// `room.list`: each place that reads it goes on, and a match may start again, as `RegExp.test` tries each character.
-// Gives the list's length.
-function step(program: Program, runs: ArrayLike<number>, bits: ArrayLike<number>, length: number, id: number) {
-  const table = program.table!
-  const stamp = fit(program)
-  let count = 0
-  for (let index = 0; index < length; index++) {
-    const run = runs[index]!
-    const live = bits[index]!
-    const read = live & bitsOf(table, run, id)
-    if (read === 0) continue
-    const size = program.runLength[run]!
-    // A place at the end of its run goes on past it; the others go on to the next character of the run.
-    if ((read & (1 << (size - 1))) !== 0)
-      count =
-        program.next[run]! === -1
-          ? add(program, count, program.runStart[run]! + size, false, stamp)
-          : join(count, program.next[run]!, 1, stamp)
-    const on = (read << 1) & ((1 << size) - 1)
-    if (on !== 0) count = join(count, run, on, stamp)
-  }
-  const restart = (program.restart ??= restartOf(program))
-  for (let index = 0; index < restart.runs.length; index++)
-    count = join(count, restart.runs[index]!, restart.bits[index]!, stamp)
-  if (restart.free) room.free = true
-  if (restart.bound) room.bound = true
-  const reached = drop(program, count, stamp)
-  room.work += length + reached
-  return reached
-}
-
-// Adds to the list the places reachable from `first` without reading a character, each once per list: a character as
-// the first bit of its run, and the end of a choice as `room.free` or `room.bound`. A `^` lets a match through only at
-// the subject's first character (`atStart`).
-function add(program: Program, length: number, first: number, atStart: boolean, stamp: number) {
-  const code = program.code
-  const x = program.x
-  const seen = room.seen
-  const stack = room.stack
-  let count = length
-  let top = 0
-  stack[top++] = first
-  while (top > 0) {
-    const pc = stack[--top]!
-    if (seen[pc] === stamp) continue
-    seen[pc] = stamp
-    const op = code[pc]
-    if (op === CHAR) count = join(count, program.run[pc]!, 1, stamp)
-    else if (op === SPLIT) {
-      stack[top++] = program.y[pc]!
-      stack[top++] = x[pc]!
-    } else if (op === JUMP) stack[top++] = x[pc]!
-    else if (op === START) {
-      if (atStart) stack[top++] = pc + 1
-    } else if (x[pc] === 1) room.bound = true
-    else room.free = true
-  }
-  return count
-}
-
-// What `add` adds from the expression's start at a character after the first, where a `^` lets nothing through.
-function restartOf(program: Program): Restart {
-  const seen = new Uint8Array(program.code.length)
-  const stack = [0]
-  const runs: number[] = []
-  const flags = { free: false, bound: false }
-  while (stack.length > 0) {
-    const pc = stack.pop()!
-    if (seen[pc] === 1) continue
-    seen[pc] = 1
-    const op = program.code[pc]
-    if (op === CHAR) runs.push(program.run[pc]!)
-    if (op === SPLIT) stack.push(program.y[pc]!, program.x[pc]!)
-    if (op === JUMP) stack.push(program.x[pc]!)
-    if (op === DONE && program.x[pc] === 1) flags.bound = true
-    if (op === DONE && program.x[pc] !== 1) flags.free = true
-  }
-  return { runs: Int32Array.from(runs), bits: Int32Array.from(runs, () => 1), ...flags }
-}
-
-// Adds the bits `on` of `run` to the list, the run itself if it is not in the list yet; gives the list's new length.
-function join(count: number, run: number, on: number, stamp: number) {
-  if (room.marks[run] === stamp) {
-    room.bits[run] = room.bits[run]! | on
-    return count
-  }
-  room.marks[run] = stamp
-  room.bits[run] = on
-  room.list[count] = run
-  return count + 1
-}
-
-// The state the list is, kept with the program so the next time it is reached it is read, not worked out again.
+// The state the list `read` ended with is (the first `count` of `room.runs`), kept with the program so the next time it
+// is reached it is read, not worked out again.
 function keep(program: Program, count: number) {
   const stamp = room.stamp
-  const free = room.free
-  const bound = room.bound
+  const list = room.runs
+  const bits = room.bits
+  const free = (room.met & 1) !== 0
+  const bound = (room.met & 2) !== 0
   // A hash that does not depend on the order of the list, and a state that is the list when each of its runs is in the
   // list (`room.marks`) with the same bits. The bits are in the hash, so the states of one long name after a `*`, which
   // differ only in their bits, do not share a bucket; checking them again only guards against two lists that collide.
   let hash = (free ? 1 : 0) | (bound ? 2 : 0) | (count << 2)
-  for (let index = 0; index < count; index++) {
-    const run = room.list[index]!
-    hash = (hash + Math.imul(Math.imul(run + 1, 0x9e3779b1) ^ room.bits[run]!, 0x85ebca6b)) | 0
-  }
+  for (let index = 0; index < count; index++)
+    hash = (hash + Math.imul(Math.imul(list[index]! + 1, 0x9e3779b1) ^ bits[index]!, 0x85ebca6b)) | 0
   const cache = program.cache
-  const known = cache.states
-    .get(hash)
-    ?.find(
-      (state) =>
-        state.free === free &&
-        state.bound === bound &&
-        state.runs.length === count &&
-        state.runs.every((run, index) => room.marks[run] === stamp && room.bits[run] === state.bits[index]),
+  for (const state of cache.states.get(hash) ?? []) {
+    if (state.free !== free || state.bound !== bound || state.runs.length !== count) continue
+    let index = 0
+    while (
+      index < count &&
+      room.marks[state.runs[index]!] === stamp &&
+      room.placed[state.runs[index]!] === state.bits[index]
     )
-  if (known !== undefined) return known
+      index++
+    if (index === count) return state
+  }
   // A program keeps a bounded number of states: once it holds `STATES`, it lets them all go and starts again.
   if (cache.kept >= STATES) {
     cache.states = new Map()
@@ -1524,53 +1632,16 @@ function keep(program: Program, count: number) {
     cache.units = 0
   }
   const runs: number[] = []
-  const bits: number[] = []
+  const live: number[] = []
   for (let index = 0; index < count; index++) {
-    runs.push(room.list[index]!)
-    bits.push(room.bits[room.list[index]!]!)
+    runs.push(list[index]!)
+    live.push(bits[index]!)
   }
-  const state: State = { runs, bits, free, bound, next: undefined }
+  const state: State = { runs, bits: live, free, bound, next: undefined }
   hold(cache, 2 + 2 * count)
   const bucket = cache.states.get(hash)
   if (bucket === undefined) cache.states.set(hash, [state])
   else bucket.push(state)
   cache.kept++
   return state
-}
-
-// Leaves out of the list each place that a live loop stands in for (`Loop`), and gives the list's new length.
-function drop(program: Program, count: number, stamp: number) {
-  if (program.loops.length === 0) return count
-  const list = room.list
-  const bits = room.bits
-  let live = 0
-  for (let index = 0; index < count; index++) {
-    const run = list[index]!
-    const key = program.key[run]!
-    if (key < 0 || (bits[run]! & 1) === 0) continue
-    const loop = key >> 1
-    if (room.loopMarks[loop] !== stamp) {
-      room.loopMarks[loop] = stamp
-      room.loopBits[loop] = 0
-    }
-    room.loopBits[loop] = room.loopBits[loop]! | (1 << (key & 1))
-    if (room.loopBits[loop] === program.loops[loop]!.need) room.live[live++] = loop
-  }
-  if (live === 0) return count
-  let kept = 0
-  for (let index = 0; index < count; index++) {
-    const run = list[index]!
-    const start = program.runStart[run]!
-    const end = start + program.runLength[run]!
-    let left = bits[run]!
-    for (let at = 0; at < live && left !== 0; at++) {
-      const loop = program.loops[room.live[at]!]!
-      const from = Math.max(loop.low, start)
-      const to = Math.min(loop.start, end)
-      if (from < to) left &= ~(((1 << (to - from)) - 1) << (from - start))
-    }
-    bits[run] = left
-    if (left !== 0) list[kept++] = run
-  }
-  return kept
 }

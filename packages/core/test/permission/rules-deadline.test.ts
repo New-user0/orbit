@@ -387,16 +387,19 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // Review round 7 (class 7; coordinator decision of 10 Dec): lists of many character classes, against names of
 // characters no check met before. `class-deadline.ts` lints a deny of `*` and 1,000 native denies of `*` then the shape's
 // classes, then checks the list through `PermissionMatch.last` against six names of 197 characters new to each check, in
-// a process of its own, so the first check starts from nothing kept (`kept`: `Gitignore.cached()` is 0 before it). Each
-// check is timed once, beside the legacy matcher, and must stay within max(100 ms, 2x legacy); the heap may grow by no
-// more than 20 MB over the six. The shapes: the reviewer's 160 classes of a CJK range and one character each, no two
-// alike in the list, and the same 160 in every rule; 190 ranges whose ends cut the CJK range apart, against names that
-// take a different class at each place; 88 such ranges each after a `*` (a table of 4,007 entries, just under the cap);
-// 250 classes of `!` and one character; 100 classes against names of Latin, Greek, Cyrillic, CJK and the halves of
-// astral characters; 300 astral characters; and classes of `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign and `µ` with Greek
-// ranges, against names of Greek and Cyrillic letters of both cases. The children run one at a time.
+// a process of its own, so the first check starts from nothing kept (`kept`: `Gitignore.cached()` is 0 before it); 300
+// other rules of the shape's own kind run first, so the runtime has compiled the code the checks run, as in a process
+// that has checked before (review round 8: they were of another kind before). Each check is timed once, beside the
+// legacy matcher, and must stay within max(100 ms, 2x legacy); the heap may grow by no more than 20 MB over the six. The shapes: the reviewer's 160 classes of a CJK range and one character each, no two alike in the
+// list, and the same 160 in every rule; 190 ranges whose ends cut the CJK range apart, against names that take a
+// different class at each place; 88 such ranges each after a `*` (a table of 4,007 entries, just under the cap), and
+// 168 of them over 20 ends, 140 over 24 and 120 over 32 (review round 8); 250 classes of `!` and one character; 100
+// classes against names of Latin, Greek, Cyrillic, CJK and the halves of astral characters; 300 astral characters; and
+// classes of `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign and `µ` with Greek ranges, against names of Greek and Cyrillic
+// letters of both cases. The children run one at a time.
 // Mutation: the code at fe4aaee8 (answers kept by code point): the first shape's first check takes 1.5 s and its heap
-// grows by gigabytes. Measured on Windows, idle and beside 12 busy loops: see the PR body.
+// grows by gigabytes. The work per character of the runs after a `*` is pinned by count in the next describe. Measured
+// on Windows and on Linux in Docker, idle and loaded: see the PR body.
 const CLASS_CHILD = 30_000
 
 describe("permissions-3a: 1,000 rules of character classes, each check from nothing kept (review round 7)", () => {
@@ -417,6 +420,9 @@ describe("permissions-3a: 1,000 rules of character classes, each check from noth
     "shared ranges",
     "split ranges",
     "split runs",
+    "168 runs of 20 ends",
+    "140 runs of 24 ends",
+    "120 runs of 32 ends",
     "two-character classes",
     "wide subjects",
     "astral",
@@ -479,11 +485,12 @@ describe("permissions-3a: 1,000 rules of character classes, each check from noth
 // fails on the line it pins whatever the machine's load. `Gitignore.work` counts the live runs read and reached for each
 // character the machine works out a state for; a character it has a state for costs one look-up and counts nothing. Each
 // row bounds that count per character of the subject, on the first check and on a second check of the same subject.
-// Mutations: leave runs of one loop apart (`simplify`; the `**/` row reads 5.4 per character); let no later loop stand
-// in for a place (`drop` returning the list as it is; the `**/a/` forty times row reads 142, and the `*.` and `*a` rows
-// 266); read each place of a run on its own (`RUN` of 1; the long-name rows read about 1,000); run a pattern the subject
-// is too short for or has too few `/` for (`min`, `slashes`; those rows read more than 0); keep no state (`FRESH` of 0;
-// the second check of the `**/` row reads again).
+// Mutations (measured again in review round 8): leave runs of one loop apart (`simplify`; the `**/` row reads 5.3 per
+// character); let no later loop stand in for a place (the list `read` writes left as it is; the `**/a/` forty times row
+// reads 160, and the `*.` and `*a` rows 64); read the places of a run two at a time (`RUN` of 2, the least that holds a
+// `*` and the character after it; the `*` then 90 `a` and 1,018 `a` rows read 21.8 and 127); run a pattern the subject
+// is too short for or has too few `/` for (`min`, `slashes`;
+// those rows read more than 0); keep no state (`FRESH` of 0; the second check of the `**/` row reads again).
 describe("Gitignore: the work of a check, per character of the subject", () => {
   const longest = (unit: string, tail = "x") => `${unit.repeat(Math.floor((1_024 - tail.length) / unit.length))}${tail}`
   const deep = (length: number) => {
@@ -523,8 +530,8 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       again: 80,
     },
     { name: "a literal name, a long name", pattern: longest("a"), subject: "a".repeat(4_096), first: 4, again: 4 },
-    // A character of the class that left the list as it was is skipped (`loose`): 0.6 per character. Mutation: read
-    // each such character again; the row then reads 17.7.
+    // A character of the class that left the list as it was is skipped (`read`): 0.4 per character. Mutation: read
+    // each such character again; the row then reads 13.7.
     {
       name: "200 [a-z] after a *, a long name of one letter",
       pattern: `*${"[a-z]".repeat(200)}x`,
@@ -533,6 +540,18 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       again: 2,
     },
     { name: "? parts, a long name of dots", pattern: longest("?"), subject: ".".repeat(4_096), first: 4, again: 4 },
+    // Review round 8: 88 ranges each after a `*` of its own (the class row's split runs), against a name that takes a
+    // character of a different class at each place. Each `*` begins the run of the range after it, and the places of a
+    // match that starts again are read without being kept, so one run is live past a place and the work is 2 per
+    // character. Mutations: give each `*` a run of its own (no `after` in `runsOf`); keep the places of a match that
+    // starts again in the list, as the code before round 8 did; either row then reads 4.
+    {
+      name: "88 ranges each after a *, a name of a different class at each place",
+      pattern: `*${Array.from({ length: 88 }, (_, k) => `*[一-${String.fromCharCode(0x4e00 + k * 200 + 199)}]`).join("")}x`,
+      subject: Array.from({ length: 197 }, (_, k) => String.fromCharCode(0x4e00 + (k % 88) * 200 + (k % 7))).join(""),
+      first: 2.1,
+      again: 2.1,
+    },
     // Not run: the first pattern needs 1,024 characters, and the second 204 `/`.
     { name: "a literal name, a path too short for it", pattern: longest("a"), subject: deep(400), first: 0, again: 0 },
     { name: "**/a/ repeated, a long name", pattern: longest("**/a/"), subject: "a".repeat(4_096), first: 0, again: 0 },
