@@ -118,10 +118,19 @@ describe("PathRules.matches", () => {
     // A `/x` rule stands for its document's folder, which needs the folders too. Mutation: drop the check for that
     // anchor; the row then throws a TypeError.
     expect(PathRules.matches(native("Read", "/a.txt", "deny", session), at("a.txt"))).toBe(false)
+    // A `!` rule anchored at a Location folder takes nothing back without one, so a `//` rule before it still matches.
+    // Mutation: list it among the `!` rules all the same (`takersOf`); the row then throws a TypeError.
+    expect(
+      PathRules.matches(native("Read", "//**/a.txt", "deny", session), at("a.txt"), undefined, [
+        native("Read", "!/a.txt", "deny", session),
+        native("Read", "!a.txt", "deny", session),
+      ]),
+    ).toBe(true)
   })
 
-  // Each document's `/x` rules stand for that document's folder, worked out once per check for each document. Mutation:
-  // key that work by the rule's source and scope alone; the second document's rule then reads the first one's folder.
+  // Each document's `/x` rules stand for that document's folder, worked out once for each rule when it is compiled.
+  // Mutation: key the places of folders by the folder's length (`folderPlace`); the second document's rule then reads the
+  // first one's folder.
   test("two documents of one scope in a list each anchor their own /x rules", () => {
     const rule = (holder: string) =>
       native("Read", "/a.txt", "deny", {
@@ -299,7 +308,8 @@ describe("PathRules.rootOf", () => {
 
   // An agent or mode file's rules are stamped with the file. Mutations: take the holder of the file's own folder (every
   // project row then names its agents or modes folder); find the agents folder by its name alone (the last row then
-  // names `elsewhere`, whose `agents` folder is not in a config folder).
+  // names `elsewhere`, whose `agents` folder is not in a config folder); take the shallowest agents folder in a config
+  // folder rather than the deepest (`findIndex` for `findLastIndex` in `folderOf`; the `twice` row then names `repo`).
   test("an agent or mode file's rules take the folder that holds the config folder of its agents folder", () => {
     const file = (scope: string, ...parts: string[]) =>
       PathRules.rootOf({ source: "agent", scope, document: at(...parts) }, folders)
@@ -307,6 +317,7 @@ describe("PathRules.rootOf", () => {
       agents: file("project", "repo", ".orbit", "agents", "x.md"),
       agent: file("local", "repo", ".orbit", "agent", "x.md"),
       nested: file("project", "repo", ".orbit", "agents", "agents", "team", "x.md"),
+      twice: file("project", "repo", ".orbit", "agents", "inner", ".orbit", "agents", "x.md"),
       modes: file("project", "repo", ".orbit", "modes", "m.md"),
       mode: file("project", "repo", ".orbit", "mode", "m.md"),
       compat: file("project", "repo", CompatNames.vendor.directory, "agents", "x.md"),
@@ -317,6 +328,7 @@ describe("PathRules.rootOf", () => {
       agents: at("repo"),
       agent: at("repo"),
       nested: at("repo"),
+      twice: at("repo", ".orbit", "agents", "inner"),
       modes: at("repo"),
       mode: at("repo"),
       compat: at("repo"),
@@ -375,7 +387,13 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
       same: taken([native("Read", "!/src/secret.txt", "deny", project)], rooted),
       other: taken([native("Read", "!/src/secret.txt", "deny", user)], rooted),
       folder: taken([native("Read", "!src/secret.txt", "deny", user)], native("Read", "src", "deny", user)),
-    }).toEqual({ same: false, other: true, folder: true })
+      // The config folder the person's own document stands for is the folder of a settings file in it. Mutation: give
+      // the Location's config folder a place of its own rather than the one of its path (`locationOf`); the row then
+      // keeps the deny, as the `same` row does for the session folder.
+      config: PathRules.matches(native("Read", "/x", "deny", user), at("config", "x"), folders, [
+        native("Read", "!/x", "deny", { source: "config", scope: "flag", document: at("config", "s.json") }),
+      ]),
+    }).toEqual({ same: false, other: true, folder: true, config: false })
   })
 
   // A `!` with no pattern after it (nothing, spaces the library drops, or `./`) is a `.gitignore` line whose expression is

@@ -42,12 +42,27 @@ export const WILDCARDS = 8
 /** What starts a literal rule, after a leading `!` (`exact`). */
 export const LITERAL = "="
 
-type Anchor = "root" | "drive" | "home" | "origin" | "session"
+type Kind = "root" | "drive" | "home" | "origin" | "session"
+
+/**
+ * Where a rule is anchored in a check: `key` names the place in a check's keys and is short whatever the folder, and
+ * `root` is the folder, resolved (nothing for the filesystem root).
+ */
+interface Place {
+  readonly key: string
+  readonly root?: string
+}
+
+/** The Location folders an anchor stands for when the rule names no folder of its own (`Compiled.base`). */
+type Base = "home" | "session" | "config" | "directory"
 
 interface Compiled {
-  readonly anchor: Anchor
-  /** For a `drive` anchor, the drive's letter in lower case. */
-  readonly drive?: string
+  /** The anchor's place when the rule alone decides it: the root, a drive's root, the folder of a rule's document. */
+  readonly place?: Place
+  /** Otherwise, which folder of the Location the anchor stands for (`locationOf`). */
+  readonly base?: Base
+  /** The rule's action, by its canonical name. */
+  readonly action: string
   readonly negative: boolean
   /** The automaton of a pattern, nothing for a literal and for a pattern over the budget (`over`), which is never run. */
   readonly pattern?: Gitignore.Pattern
@@ -62,32 +77,36 @@ interface Compiled {
  * over the budget (`over`) is compiled without; for a literal, its place. Nothing for a pattern that is no rule (a
  * comment) and for a literal that names no place (`lint`), which match nothing. The compiled form is kept with the rule
  * itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists hold
- * together (class 7).
+ * together (class 7). What the rule supplies besides its pattern is worked out here too, once: the folder its document
+ * anchors a `/x` pattern at, however deep the document, and its action's canonical name. A check then reads them in a
+ * step, so its work does not grow with them.
  */
 export function compile(rule: Permission.Rule): Compiled | undefined {
   const known = compiled.get(rule)
   if (known !== undefined) return known ?? undefined
-  const result = build(rule.resource)
+  const result = build(rule)
   compiled.set(rule, result ?? null)
   return result
 }
 
 const compiled = new WeakMap<Permission.Rule, Compiled | null>()
 
-function build(pattern: string): Compiled | undefined {
+function build(rule: Permission.Rule): Compiled | undefined {
+  const pattern = rule.resource
+  const action = ToolNames.canonical(rule.action)
   const negative = pattern.startsWith("!")
   const rest = negative ? pattern.slice(1) : pattern
   if (rest.startsWith(LITERAL)) {
     const place = rest.slice(LITERAL.length)
     if (!literal(place)) return undefined
     const key = Gitignore.fold(place.slice(1).replaceAll("?", QUESTION))
-    if (process.platform !== "win32") return { anchor: "root", negative, literal: key }
+    if (process.platform !== "win32") return { place: ROOT, action, negative, literal: key }
     // On Windows the first part is the drive, which a `//c/` rule is anchored at too, so a `!` literal takes back what
     // one of those matched, as it does a `//` rule's elsewhere.
-    return { anchor: "drive", drive: place[1]!.toLowerCase(), negative, literal: key.slice(2) }
+    return { place: driveOf(place[1]!), action, negative, literal: key.slice(2) }
   }
   const drive = process.platform === "win32" ? /^\/\/([a-z])\//i.exec(rest) : null
-  const [anchor, body]: readonly [Anchor, string] =
+  const [anchor, body]: readonly [Kind, string] =
     drive !== null
       ? ["drive", rest.slice(4)]
       : rest.startsWith("//")
@@ -97,7 +116,15 @@ function build(pattern: string): Compiled | undefined {
           : rest.startsWith("/")
             ? ["origin", rest]
             : ["session", rest.startsWith("./") ? rest.slice(2) : rest]
-  const placed = { anchor, ...(drive === null ? {} : { drive: drive[1]!.toLowerCase() }), negative }
+  const at =
+    anchor === "drive"
+      ? driveOf(drive![1]!)
+      : anchor === "root"
+        ? ROOT
+        : anchor === "origin"
+          ? originOf(rule.origin)
+          : anchor
+  const placed = { ...(typeof at === "string" ? { base: at } : { place: at }), action, negative }
   // Over a cap, the pattern is never written as an expression, compiled or run.
   if (pattern.length > LENGTH || wildcards(pattern) > WILDCARDS) return { ...placed, over: "cap" }
   // A folder pattern already covers what is below it, so a trailing `/**` goes, unless nothing is before it.
@@ -111,6 +138,56 @@ function build(pattern: string): Compiled | undefined {
   // A pattern over the budget keeps no automaton, since it is never run.
   return { ...placed, ...(result.over === undefined ? { pattern: result } : { over: result.over }) }
 }
+
+// The filesystem root, which a `//` pattern is anchored at.
+const ROOT: Place = { key: "root" }
+
+// A drive's root, which a `//c/` pattern and a literal on Windows are anchored at.
+function driveOf(letter: string): Place {
+  const drive = letter.toLowerCase()
+  return { key: `drive\0${drive}`, root: `${drive}:\\` }
+}
+
+/**
+ * The place of the folder `folder`, the same one for every spelling that resolves to the same path, however many rules
+ * and Locations name it: a `!` rule takes back what the rules anchored at the same folder matched, and a check tells
+ * them apart by the short key alone. Kept for as long as the process runs, one for each folder a rule's document or a
+ * Location names.
+ */
+function folderPlace(folder: string): Place {
+  const root = path.resolve(folder)
+  const known = placesByFolder.get(root)
+  if (known !== undefined) return known
+  // Of one width however many folders came before it, so what a check counts for a key does not depend on them.
+  const made = { key: `origin\0${placesByFolder.size.toString(36).padStart(6, "0")}`, root }
+  placesByFolder.set(root, made)
+  return made
+}
+
+const placesByFolder = new Map<string, Place>()
+
+/**
+ * The places a Location's folders stand for (`Base`), worked out the first time a check meets the Location's folders
+ * and kept with them: a step for each character of its session, config and home folders (`Gitignore.spend`), and none
+ * in a later check.
+ */
+function locationOf(location: Folders) {
+  const known = locations.get(location)
+  if (known !== undefined) return known
+  Gitignore.spend(location.directory.length + location.config.length + location.home.length)
+  const home = path.resolve(location.home)
+  const directory = path.resolve(location.directory)
+  const made: Readonly<Record<Base, Place>> = {
+    home: { key: "home", root: home },
+    session: { key: "session", root: directory },
+    config: folderPlace(location.config),
+    directory: folderPlace(location.directory),
+  }
+  locations.set(location, made)
+  return made
+}
+
+const locations = new WeakMap<Folders, Readonly<Record<Base, Place>>>()
 
 /**
  * The wildcards of a pattern (`WILDCARDS`), as the library reads them: a backslash makes the character after it itself,
@@ -188,30 +265,20 @@ export function matches(
  * and a rule that matches finds the first of them after it by halving, so they add to the cost of a check instead of
  * multiplying it (class 7). Each step it takes is counted in `Gitignore.work` (`Gitignore.spend`): one a rule asked
  * about, one a rule read for the `!` rules, each character of a key it builds, each level of a subject it reads, each
- * halving, three a character of the key when it places a subject below an anchor, and a character of a document's name
- * for each folder above it when it works out that document's folder.
+ * halving, and three a character of the key when it places a subject below an anchor. A rule's anchor is compiled with
+ * it (`compile`) and a Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor
+ * and the subject, and no step of a check grows with a rule's document, a literal's length or a folder's.
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
   const taken = new Map<string, Taken>()
-  // Where each anchor stands and what a subject is below it, worked out once per check rather than once per rule.
-  const roots = new Map<string, string>()
+  const location = folders === undefined ? undefined : locationOf(folders)
+  // Where a rule is anchored in this Location; nothing for a Location folder when there is no Location.
+  const placeOf = (own: Compiled) => own.place ?? (location === undefined ? undefined : location[own.base!])
+  // What a subject is below each anchor, worked out once per check rather than once per rule.
   const places = new Map<string, string | undefined>()
-  const anchorOf = (rule: Permission.Rule, own: Compiled) => {
-    if (own.anchor !== "origin") return own.anchor === "drive" ? `drive\0${own.drive}` : own.anchor
-    if (folders === undefined) return "origin"
-    const document = `${rule.origin?.source}\0${rule.origin?.scope}\0${rule.origin?.document}`
-    Gitignore.spend(document.length)
-    const known = roots.get(document)
-    if (known !== undefined) return known
-    // Working out the folder walks the document's name once for each folder above it.
-    Gitignore.spend(document.length * document.split(/[\\/]/).length)
-    const root = `origin\0${rootOf(rule.origin, folders)}`
-    roots.set(document, root)
-    return root
-  }
-  const below = (anchor: string, subject: string) => {
-    const key = `${anchor}\0${subject}`
+  const below = (anchor: Place, subject: string) => {
+    const key = `${anchor.key}\0${subject}`
     Gitignore.spend(key.length)
     if (places.has(key)) return places.get(key)
     // Resolving the subject, writing it from the anchor's folder and reading the result.
@@ -238,14 +305,15 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     if (own === undefined) return false
     // Over the budget, an allow matches nothing and a deny or an ask every subject, which no `!` rule takes back (`over`).
     if (own.over !== undefined) return rule.effect !== "allow"
-    const anchor = anchorOf(rule, own)
+    const anchor = placeOf(own)
+    if (anchor === undefined) return false
     const place = below(anchor, subject)
     if (place === undefined) return false
     const hits = hitsOf(own, place)
     Gitignore.spend(hits.length)
     if (!hits.includes(true)) return false
-    made.takers ??= takersOf(rules, anchorOf)
-    const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchor}`
+    made.takers ??= takersOf(rules, placeOf)
+    const group = `${rule.effect}\0${own.action}\0${anchor.key}`
     const takers = made.takers.get(group) ?? []
     const key = `${group}\0${place}`
     Gitignore.spend(group.length + key.length)
@@ -317,7 +385,7 @@ function takenFrom(
 
 // The native `!` path rules of a list, in its order, by the effect, action and anchor whose matches they take back: the
 // rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for and a `//c/` one by its drive.
-function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permission.Rule, own: Compiled) => string) {
+function takersOf(rules: ReadonlyArray<Permission.Rule>, placeOf: (own: Compiled) => Place | undefined) {
   Gitignore.spend(rules.length)
   const found = rules.flatMap((rule, index) => {
     if (rule.origin?.syntax !== "native") return []
@@ -325,72 +393,75 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permis
     if (taker?.negative !== true) return []
     // Over the budget, a `!` deny or ask takes nothing back (`over`).
     if (taker.over !== undefined && rule.effect !== "allow") return []
-    const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchorOf(rule, taker)}`
+    // A rule anchored at a folder of no Location matches nothing, so there is nothing for it to take back.
+    const anchor = placeOf(taker)
+    if (anchor === undefined) return []
+    const group = `${rule.effect}\0${taker.action}\0${anchor.key}`
     Gitignore.spend(group.length)
     return [{ index, own: taker, group }]
   })
   return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>
 }
 
-// The subject from the anchor's folder (`anchorOf` in `list`), with `/` between its parts, or nothing when it is not
-// below that folder.
-function relative(anchor: string, subject: string, folders: Folders | undefined) {
+// The subject from the anchor's folder, with `/` between its parts, or nothing when it is not below that folder.
+function relative(anchor: Place, subject: string, folders: Folders | undefined) {
   const place = path.isAbsolute(subject)
     ? path.resolve(subject)
     : folders === undefined
       ? undefined
       : path.resolve(folders.directory, subject)
   if (place === undefined) return undefined
-  if (anchor === "root") return posix(place).slice(1)
-  const root = anchor.startsWith("drive\0")
-    ? `${anchor.slice(6)}:\\`
-    : folders === undefined || anchor === "origin"
-      ? undefined
-      : anchor === "home"
-        ? folders.home
-        : anchor === "session"
-          ? folders.directory
-          : anchor.slice(7)
-  if (root === undefined) return undefined
-  // The platform's own `relative`, which ignores case on Windows. What is not below the root (empty, `..` first, or
-  // another drive) the caller's `isPathValid` refuses.
-  const inside = path.relative(root, place)
+  if (anchor.root === undefined) return posix(place).slice(1)
+  // The platform's own `relative` ignores the case of ASCII letters alone on Windows, so case never changes a length,
+  // and a subject shorter than the folder is not below it. Asked first, so placing a subject walks the folder only when
+  // the subject is at least as long, and costs what the subject's length does however long the folder is (class 7).
+  if (anchor.root.length > place.length) return undefined
+  Gitignore.spend(anchor.root.length)
+  // What is not below the root (empty, `..` first, or another drive) the caller's `isPathValid` refuses.
+  const inside = path.relative(anchor.root, place)
   return process.platform === "win32" ? inside.replaceAll("\\", "/") : inside
 }
 
-/**
- * The folder a `/x` pattern of a rule from `origin` is relative to: for a project or local document the folder that holds
- * its `.orbit` folder or its file (for an agent file, the one that holds the `.orbit` folder its `agents` folder is
- * in), for the person's own document Orbit's config folder, for a settings file named on the
- * command line or in `ORBIT_CONFIG` that file's folder, and for everything else (inline config, managed rules, a
- * session's rules, saved approvals, built-in rules) the session folder.
- */
+/** The folder a `/x` pattern of a rule from `origin` stands for in the Location of `folders` (`originOf`). */
 export function rootOf(origin: Permission.Origin | undefined, folders: Folders) {
-  const document = origin?.document
-  if (origin?.source !== "config" && origin?.source !== "agent") return folders.directory
-  if (origin.scope === "user") return folders.config
-  // A document read from no file is named by its place in the load, which is not a path.
-  if (document === undefined || !path.isAbsolute(document)) return folders.directory
-  if (origin.scope === "project" || origin.scope === "local") return ConfigTrust.holder(folderOf(document))
-  if (origin.scope === "flag") return path.dirname(document)
-  return folders.directory
+  const at = originOf(origin)
+  if (at === "config") return folders.config
+  if (at === "directory") return folders.directory
+  return at.root!
 }
 
-// The config folder a document was read in: for an agent or mode file (`.orbit/agents/team/x.md`) the one that holds its
-// `agents` folder, as `AgentFile` scans it, and for anything else the document's own folder.
+/**
+ * The folder a `/x` pattern of a rule from `origin` is relative to, worked out once when the rule is compiled: for a
+ * project or local document the folder that holds its `.orbit` folder or its file (for an agent file, the one that holds
+ * the `.orbit` folder its `agents` folder is in), for the person's own document Orbit's config folder (`config`), for a
+ * settings file named on the command line or in `ORBIT_CONFIG` that file's folder, and for everything else (inline
+ * config, managed rules, a session's rules, saved approvals, built-in rules) the session folder (`directory`). Reading a
+ * document's name is a step a character (`Gitignore.spend`), counted where the rule is compiled.
+ */
+function originOf(origin: Permission.Origin | undefined): Place | "config" | "directory" {
+  const document = origin?.document
+  if (origin?.source !== "config" && origin?.source !== "agent") return "directory"
+  if (origin.scope === "user") return "config"
+  // A document read from no file is named by its place in the load, which is not a path.
+  if (document === undefined || !path.isAbsolute(document)) return "directory"
+  if (origin.scope !== "project" && origin.scope !== "local" && origin.scope !== "flag") return "directory"
+  Gitignore.spend(document.length)
+  if (origin.scope === "flag") return folderPlace(path.dirname(document))
+  return folderPlace(ConfigTrust.holder(folderOf(path.resolve(document))))
+}
+
+// The config folder a resolved document was read in: for an agent or mode file (`.orbit/agents/team/x.md`) the one that
+// holds its `agents` folder, as `AgentFile` scans it, and for anything else the document's own folder. One pass over the
+// document's parts finds the deepest such folder.
 function folderOf(document: string) {
-  const source = ancestors(path.dirname(document)).find(
-    (folder) => sources.has(path.basename(folder)) && ConfigTrust.holder(path.dirname(folder)) !== path.dirname(folder),
+  const parts = path.dirname(document).split(path.sep)
+  const source = parts.findLastIndex(
+    (part, index) => sources.has(part) && ConfigTrust.holder(parts[index - 1]!) !== parts[index - 1],
   )
-  return path.dirname(source ?? document)
+  return source === -1 ? path.dirname(document) : parts.slice(0, source).join(path.sep)
 }
 
 const sources = new Set(["agent", "agents", "mode", "modes"])
-
-function ancestors(folder: string): string[] {
-  const parent = path.dirname(folder)
-  return parent === folder ? [folder] : [folder, ...ancestors(parent)]
-}
 
 // A path as a `//` pattern reads it: `/` between parts, and on Windows the drive as a lower-case first part.
 function posix(place: string) {

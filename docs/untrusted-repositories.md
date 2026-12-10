@@ -2926,10 +2926,16 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   takes: each character scanned and looked up, each place read, each way followed, each live loop tested against each
   place, each state hashed and compared, each code unit a literal folds and compares, and what `PathRules.list` does
   around them (each rule asked about or read for its list's `!` rules, each character of a key it builds, each level of
-  a subject it reads, each halving, placing a subject below an anchor and working out a document's folder). The loop of
-  `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard, are not
-  counted. The bound is that count: at most `K` (256) a character of the path for each rule of the list, which does not
-  depend on how loaded the machine is. A search over patterns at the caps found at most about 100. A saved path rule
+  a subject it reads, each halving, and placing a subject below an anchor). The loop of `PermissionMatch.last` that
+  visits each rule once and compares its action, and a legacy rule's wildcard, are not counted. The bound is that count:
+  at most `K` (256) a character of the path for each rule of the list, which does not depend on how loaded the machine
+  is. A search over patterns at the caps found at most about 100. What a rule supplies besides its pattern is worked out
+  once, when the rule is compiled, and kept with it: the folder its document anchors a `/x` pattern at (a step a
+  character of the document's name, in one pass), and its action's canonical name. A Location's session, config and home
+  folders are worked out the first time a check meets them (a step a character) and kept with them. A check names an
+  anchor by a short key, places a subject below a folder only when the subject is at least as long as the folder, and
+  compares a literal no further than the subject goes, so no step of a check grows with a document's depth, a folder's
+  length or a literal's. A saved path rule
   (`PathRules.exact`) is a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a
   trailing `/` for a folder and what is in it), compared with the path code unit by code unit with case folded as the
   engine folds it, so no character of a name makes it match another place and it costs a step a character. A pattern
@@ -2940,7 +2946,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   instead of multiplying it. Each row that times a check runs it in a Worker or a child process with a deadline set at
   least twice the worst time measured under load, rounded up to 5 s, which stops only a check that has lost its bound.
   Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted: the exact count of one check, and of one check
-  of a list through `PermissionMatch.last`, each of which changes when any step is left out; 20,000 and 160,000 rules
+  of a list through `PermissionMatch.last`, each of which changes when any step is left out; each anchor kind and each
+  scope of document (project, local, a settings file, an agent file, the person's own, inline) with documents and
+  Location folders 300, 500 and 1,000 folders deep, 1,000 rules of one deep document and of 1,000 deep documents, 1,000
+  `!` rules of deep documents and a literal of 100,000 characters, each checked against a subject of a few characters
+  within `K`; a Location's folders and a rule's document each counted once, a step a character; 20,000 and 160,000 rules
   each taken back by the `!` rule after it, within `K` and timed in a child process; 1,000 rules of each shape at the
   caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a`, `?`, a long name, mixed parts, the costliest found, names
   outside ASCII and literals) checked through `PermissionMatch.last` against 200- and 4,096-character paths, each within

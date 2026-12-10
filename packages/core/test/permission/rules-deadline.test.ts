@@ -869,6 +869,8 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       const found = PermissionMatch.last("Read", [subject], list, folders)
       return { found: found?.resource, effect: found?.effect, work: Gitignore.work() - before }
     }
+    // The first check that meets the Location works out its folders (`PathRules.list`); both counts are of later ones.
+    counted([deny("*")])
     const alone = counted([deny("*")])
     expect(counted(rules)).toEqual({ found: "*", effect: "deny", work: alone.work + 2 * 1_000 })
   })
@@ -881,12 +883,14 @@ const TAKERS_CHILD = 90_000
 
 // The steps `PathRules.list` takes around the engine (class 7; review round 10). The counter counts every step a check of
 // a native path rule takes (`Gitignore.work`), including those of the list: one for each rule it is asked about, one for
-// each rule read for the `!` rules, each character of a key it builds (the anchor and the subject, a document, a group,
-// a group and its place), each level of a subject it reads (twice for a rule that matches, once for each `!` rule tested)
-// and each halving of the search for the first `!` rule after a match. The rows use literals and a `!` allow over the
-// caps, whose counts are the same on every run however much the engine keeps, so the count is exact. Mutations, each
-// changing a count: drop any one `Gitignore.spend` of `PathRules.list`, `after`, `takenFrom` or `takersOf`; find the
-// first `!` rule with `findIndex` again (no halving counted).
+// each rule read for the `!` rules, each character of a key it builds (the anchor's short name and the subject, a group,
+// a group and its place), each character of an anchor's folder it compares a subject with (a drive's root, on Windows),
+// each level of a subject it reads (twice for a rule that matches, once for each `!` rule tested) and each halving of
+// the search for the first `!` rule after a match. The rows use literals and a `!` allow over the
+// caps, whose counts are the same on every run however much the engine keeps, so the count is exact; the Location is met
+// once before them, so its folders are already worked out. Mutations, each changing a count: drop any one
+// `Gitignore.spend` of `PathRules.list`, `after`, `takenFrom` or `takersOf`; find the first `!` rule with `findIndex`
+// again (no halving counted).
 describe("PathRules.list: the steps of a check around the engine (class 7)", () => {
   const windows = process.platform === "win32"
   const root = path.parse(process.cwd()).root
@@ -897,6 +901,7 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
     effect: Permission.Effect,
     origin: Omit<Permission.Origin, "syntax"> = { source: "session" },
   ): Permission.Rule => ({ action: "Read", resource, effect, origin: { ...origin, syntax: "native" } })
+  PermissionMatch.last("Read", [subject], [rule("x", "deny")], folders)
   const counted = (rules: ReadonlyArray<Permission.Rule>) => {
     rules.forEach((each) => PathRules.lint(each))
     const before = Gitignore.work()
@@ -915,7 +920,7 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
         rule(literal, "allow"),
         rule(`!${windows ? `//${literal[2]}/` : "//"}${"a".repeat(300)}`, "allow"),
       ]),
-    }).toEqual({ deny: { found: null, work: windows ? 282 : 243 }, allow: { found: null, work: windows ? 139 : 110 } })
+    }).toEqual({ deny: { found: null, work: windows ? 169 : 137 }, allow: { found: null, work: windows ? 142 : 110 } })
   })
 
   // Coordinator decision of 9 Dec (after review round 2): a list's `!` rules must not multiply the cost of a check. In
@@ -960,4 +965,226 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
       { name: "160,000 pairs", rules: 320_000, found: null, work: true, ms: true },
     ])
   }, 120_000)
+})
+
+// Review round 11 (class 7): what a rule supplies besides its pattern (the document it came from, at any depth; a
+// literal of any length; how its action is spelled) and the folders of the Location are worked out once, for the rule
+// when it is compiled and for the Location the first time a check meets it, and never again for a check. So the work of
+// a check through `PermissionMatch.last` is at most `K` a character of the subject for each rule of the list, whatever the
+// depth of the documents or the length of the folders: each anchor kind and each scope of document, against a subject of
+// a few characters outside the anchor's folder and one inside it. Each list is linted first, as the loader does, and the
+// Location met once before it is counted. Mutations: work out the document's folder again in each check (the round-10
+// walk in `list`), or name an anchor in a check's keys by its folder (`origin\0${root}`); the deep rows then pass `K`.
+// Count a literal's whole length (`key.length` in `Gitignore.literal`); the long literal row passes it.
+describe("PathRules.list: the work of a check grows with the subject alone (class 7)", () => {
+  const windows = process.platform === "win32"
+  const root = path.parse(process.cwd()).root
+  const deep = (depth: number, from = root) => path.join(from, ...Array.from({ length: depth }, () => "a"))
+  const short = path.join(root, "y")
+  const rule = (resource: string, effect: Permission.Effect, origin: Omit<Permission.Origin, "syntax">) =>
+    ({ action: "Read", resource, effect, origin: { ...origin, syntax: "native" } }) as Permission.Rule
+  const project = (depth: number, name = "orbit.json") => ({
+    source: "config" as const,
+    scope: "project",
+    document: path.join(deep(depth), ".orbit", name),
+  })
+  const agent = {
+    source: "agent" as const,
+    scope: "project",
+    document: path.join(deep(1_000), ".orbit", "agents", "team", "x.md"),
+  }
+  const session = { source: "session" as const }
+  const near = { directory: path.join(root, "s"), config: path.join(root, "cfg"), home: path.join(root, "home") }
+  const far = {
+    directory: deep(1_000),
+    config: deep(1_000, path.join(root, "c")),
+    home: deep(1_000, path.join(root, "h")),
+  }
+  const drive = windows ? `//${root[0]!.toLowerCase()}/` : "//"
+  const rows: ReadonlyArray<{
+    readonly name: string
+    readonly rules: ReadonlyArray<Permission.Rule>
+    readonly subject: string
+    readonly folders: PathRules.Folders
+    readonly found: string | null
+  }> = [
+    ...[300, 500, 1_000].map((depth) => ({
+      name: `a project document ${depth} deep, a subject outside it`,
+      rules: [rule("/x", "deny", project(depth))],
+      subject: short,
+      folders: near,
+      found: null,
+    })),
+    {
+      name: "a project document 1,000 deep, a subject inside it",
+      rules: [rule("/x", "deny", project(1_000))],
+      subject: path.join(deep(1_000), "x"),
+      folders: near,
+      found: "/x",
+    },
+    {
+      name: "1,000 rules of a document 300 deep, a subject outside it",
+      rules: Array.from({ length: 1_000 }, (_, n) => rule(`/x${n}`, "deny", project(300))),
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "1,000 documents 300 deep, a rule each, a subject outside them",
+      rules: Array.from({ length: 1_000 }, (_, n) =>
+        rule("/x", "deny", { ...project(300), document: path.join(deep(300), `p${n}`, ".orbit", "orbit.json") }),
+      ),
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "a local document 1,000 deep",
+      rules: [rule("/x", "deny", { ...project(1_000, "orbit.local.json"), scope: "local" })],
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "a settings file named on the command line, 1,000 deep",
+      rules: [rule("/x", "deny", { source: "config", scope: "flag", document: path.join(deep(1_000), "s.json") })],
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "an agent file 1,000 deep",
+      rules: [rule("/x", "deny", agent)],
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "an agent file 1,000 deep, a subject inside its project",
+      rules: [rule("/x", "deny", agent)],
+      subject: path.join(deep(1_000), "x"),
+      folders: near,
+      found: "/x",
+    },
+    {
+      name: "the person's own document in a config folder 1,000 deep",
+      rules: [rule("/x", "deny", { source: "config", scope: "user", document: path.join(far.config, "orbit.json") })],
+      subject: short,
+      folders: far,
+      found: null,
+    },
+    {
+      name: "inline config, a session folder 1,000 deep",
+      rules: [rule("/x", "deny", { source: "config", scope: "inline" })],
+      subject: short,
+      folders: far,
+      found: null,
+    },
+    {
+      name: "a home folder 1,000 deep",
+      rules: [rule("~/x", "deny", session)],
+      subject: short,
+      folders: far,
+      found: null,
+    },
+    {
+      name: "a session rule, a session folder 1,000 deep",
+      rules: [rule("x", "deny", session)],
+      subject: short,
+      folders: far,
+      found: null,
+    },
+    {
+      name: "the filesystem root",
+      rules: [rule("//y", "deny", session)],
+      subject: short,
+      folders: far,
+      found: windows ? null : "//y",
+    },
+    {
+      name: "a drive's root",
+      rules: [rule(`${drive}y`, "deny", session)],
+      subject: short,
+      folders: far,
+      found: `${drive}y`,
+    },
+    {
+      name: "a literal of 100,000 characters",
+      rules: [rule(PathRules.exact(path.join(deep(50_000), "x")), "deny", session)],
+      subject: short,
+      folders: near,
+      found: null,
+    },
+    {
+      name: "a ! rule of a document 1,000 deep takes back a rule of it",
+      rules: [rule("/x", "deny", project(1_000)), rule("!/x", "deny", project(1_000))],
+      subject: path.join(deep(1_000), "x"),
+      folders: near,
+      found: null,
+    },
+    {
+      name: "1,000 ! rules of documents 1,000 deep after a rule that matches",
+      rules: [
+        rule(`${drive}y`, "deny", session),
+        ...Array.from({ length: 1_000 }, (_, n) => rule(`!/x${n}`, "deny", project(1_000))),
+      ],
+      subject: short,
+      folders: near,
+      found: `${drive}y`,
+    },
+  ]
+  for (const row of rows)
+    test(row.name, () => {
+      row.rules.forEach((each) => PathRules.lint(each))
+      // The Location is worked out the first time a check meets it, as `permission.ts` keeps one for each Location.
+      PermissionMatch.last("Read", [path.join(root, "warm")], [rule("x", "deny", session)], row.folders)
+      const before = Gitignore.work()
+      const found = PermissionMatch.last("Read", [row.subject], row.rules, row.folders)
+      const work = Gitignore.work() - before
+      const bound = K * row.subject.length * row.rules.length
+      expect({ found: found?.resource ?? null, within: work <= bound }).toEqual({ found: row.found, within: true })
+    })
+
+  // The Location's folders are worked out once, the first time a check meets them: a step for each of their characters,
+  // then none. Mutation: work them out again for each check (no `locations` WeakMap in `PathRules`); the second check
+  // then counts as many as the first.
+  test("a Location's folders are worked out once, a step a character", () => {
+    const folders = { ...far }
+    const check = () => {
+      const before = Gitignore.work()
+      PermissionMatch.last("Read", [short], [rule("~/x", "deny", session)], folders)
+      return Gitignore.work() - before
+    }
+    const first = check()
+    const again = check()
+    expect(first - again).toBe(folders.directory.length + folders.config.length + folders.home.length)
+  })
+
+  // A rule's document is read once, when the rule is compiled: a step a character, beside what compiling its pattern
+  // costs, and nothing in a check. Mutation: count nothing for it (`originOf`); compiling a rule recompiled for each check
+  // then counts nothing a check would show, and this row fails.
+  test("a rule's document is read once, when it is compiled, a step a character", () => {
+    const document = project(1_000).document
+    const counted = (origin: Omit<Permission.Origin, "syntax">) => {
+      const before = Gitignore.work()
+      PathRules.compile(rule("/x", "deny", origin))
+      return Gitignore.work() - before
+    }
+    counted(session)
+    expect(counted(project(1_000)) - counted(session)).toBe(document.length)
+  })
+
+  // A subject shorter than an anchor's folder is not below it (`relative`), which holds because the platform's `relative`
+  // folds the case of ASCII letters alone, so case changes no length: a folder of three `i̇` (two code units each) is not
+  // the folder of three `İ`, whose lower case they are, and `É` is not `é`. Should the platform start to fold those, this
+  // row fails before the length check could leave out a subject that is below its folder.
+  test("an anchor's folder and a subject differ in case outside ASCII", () => {
+    const home = path.join(root, "i̇".repeat(3))
+    const folders = { ...near, home, directory: path.join(root, "É") }
+    expect([
+      PathRules.matches(rule("~/x", "deny", session), path.join(root, "İ".repeat(3), "x"), folders),
+      PathRules.matches(rule("x", "deny", session), path.join(root, "é", "x"), folders),
+      PathRules.matches(rule("~/x", "deny", session), path.join(home, "x"), folders),
+    ]).toEqual([false, false, true])
+  })
 })

@@ -1319,16 +1319,18 @@ export function fold(text: string) {
 /**
  * For each folder above `subject` and then for `subject` itself (as `hits` lists them), whether it is the place `key`
  * names, both folded (`fold`) and relative to one root. A key that ends in `/` names a folder: the level that is that
- * folder, and the subject when it is the folder itself. Any other key names the subject alone. Only the one level as long
- * as the key is compared, so a check costs a step per level and per code unit of the key (`work`).
+ * folder, and the subject when it is the folder itself. Any other key names the subject alone. Only a level as long as
+ * the key is compared, and no further than the subject goes, so a check costs a step per level and per code unit of the
+ * subject, however long the key is (`work`, class 7).
  */
 export function literal(key: string, subject: string) {
   const ends = levels(subject)
-  room.work += subject.length + ends.length + key.length
+  room.work += subject.length + ends.length + Math.min(key.length, subject.length + 1)
+  const folder = key.endsWith("/")
   // A level above the subject ends in `/`, so only a folder's key can be one.
   return ends.map((end) =>
     end === subject.length
-      ? subject === (key.endsWith("/") ? key.slice(0, -1) : key)
+      ? subject.length === key.length - (folder ? 1 : 0) && key.startsWith(subject)
       : end === key.length && subject.slice(0, end) === key,
   )
 }
