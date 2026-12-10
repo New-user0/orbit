@@ -243,7 +243,8 @@ describe("acp additional directories over the wire", () => {
   // cannot be resolved (a null byte) costs only its own second rule. The control, a local link to a local folder, loses
   // both its rules. Mutations: resolve every name with `FSUtil.resolve` again (the share, the pipe and the null byte fail
   // the load); drop the links-only answer (the rule for the share a link leads to stays); drop the per-name catch (the
-  // null byte fails the load).
+  // null byte fails the load); read the links of the Git Bash spelling as it is written, not as a drive path (the rule
+  // for the share it leads to stays).
   test("a load takes off the legacy rules of hostile names without resolving them, one bad name costing only itself", async () => {
     await using tmp = await tmpdir()
     const root = await fs.realpath(tmp.path)
@@ -257,10 +258,14 @@ describe("acp additional directories over the wire", () => {
     const pipe = `\\\\.\\pipe\\orbit-acp-legacy-wire-${process.pid}-${Date.now()}`
     const pipeLink = path.join(root, "pipe-link")
     const shareLink = path.join(root, "share-link")
+    const bashLink = path.join(root, "bash-share-link")
+    // A link named in its Git Bash spelling (`/c/…`), whose links are read only once the spelling is a drive path.
+    const bashShareLink = `/${bashLink[0]!.toLowerCase()}${bashLink.slice(2).replaceAll("\\", "/")}`
     // The share the link leads to is not in the key itself, so only reading the link takes off the rule for it.
     if (windows && canLinkFile) {
       await fs.symlink(`${pipe}-linked`, pipeLink, "dir")
       await fs.symlink(`${share}-linked`, shareLink, "dir")
+      await fs.symlink(`${share}-bash`, bashLink, "dir")
     }
     // Each name in the key, with the rules the older ACP placed for it: its own and the one for where it leads.
     const named: ReadonlyArray<readonly [string, ...string[]]> = [
@@ -269,7 +274,9 @@ describe("acp additional directories over the wire", () => {
       ...(links ? [[linked, folder] as const] : []),
       ...(windows ? [[share] as const, [pipe] as const] : []),
       // A link to a pipe resolved to itself (the pipe is no folder), so that is the one rule it had.
-      ...(windows && canLinkFile ? [[pipeLink] as const, [shareLink, `${share}-linked`] as const] : []),
+      ...(windows && canLinkFile
+        ? [[pipeLink] as const, [shareLink, `${share}-linked`] as const, [bashShareLink, `${share}-bash`] as const]
+        : []),
     ]
     await using acp = await startWire()
     acp.server.sessions.set("ses_imported", {
