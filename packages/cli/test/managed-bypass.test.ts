@@ -33,11 +33,7 @@ await Promise.all([
     path.join(askingOpen, "managed-settings.json"),
     JSON.stringify({ permissions: [{ action: "Bash", resource: "*", effect: "ask" }] }),
   ),
-  Bun.write(path.join(project, "workflow.ts"), `export default { name: "w", run: () => "done" }`),
-  Bun.write(
-    path.join(project, "suite.ts"),
-    `export default { name: "s", tasks: [{ id: "task", prompt: "say ok", checks: [] }] }`,
-  ),
+  fs.mkdir(project, { recursive: true }),
 ])
 
 afterAll(async () => {
@@ -67,8 +63,10 @@ const notice = "does not allow skipping permission prompts"
 const occurrences = (text: string) => text.split(notice).length - 1
 const useModel = ["--model", model.model]
 
-// Every door of the command line that can select the mode that skips permission prompts. With managed settings that
-// turn it off, each ignores the mode, prints the notice once and goes on (FU-M3-307).
+// Every door of the command line that selects the mode that skips permission prompts for the session it starts. With
+// managed settings that turn it off, each ignores the mode, prints the notice once and goes on (FU-M3-307). `orb flow
+// run` and `orb eval` are not among them: they ask for the mode for each node's session, and when policy refuses it, the
+// node runs in the default mode and its agent is told why (flow.test.ts P2-T4).
 const doors = {
   "run --auto": ["run", "--standalone", ...useModel, "--auto", "say ok"],
   "run --yolo": ["run", "--standalone", ...useModel, "--yolo", "say ok"],
@@ -76,8 +74,6 @@ const doors = {
   "-p --auto": ["-p", "--standalone", ...useModel, "--auto", "say ok"],
   "-p --dangerously-skip-permissions": ["-p", "--standalone", ...useModel, "--dangerously-skip-permissions", "say ok"],
   "loop --auto": ["loop", "--standalone", ...useModel, "--auto", "--times", "1", "10s", "say ok"],
-  "flow run --auto": ["flow", "run", "--standalone", "--auto", "workflow.ts"],
-  "eval --auto": ["eval", "--standalone", "--auto", "--models", model.model, "suite.ts"],
 }
 
 describe("orb with managed settings that turn bypass off", () => {
@@ -148,13 +144,13 @@ describe("orb with managed settings that turn bypass off", () => {
   }, 90_000)
 
   test("a run that does not ask to skip prompts prints no notice", async () => {
-    const result = await orb(["flow", "run", "--standalone", "workflow.ts"], closed)
+    const result = await orb(["run", "--standalone", ...useModel, "say ok"], closed)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
   }, 90_000)
 
   test("the same flags print no notice when managed settings leave bypass open", async () => {
-    const result = await orb(["flow", "run", "--standalone", "--auto", "workflow.ts"], open)
+    const result = await orb(["run", "--standalone", ...useModel, "--auto", "say ok"], open)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
   }, 90_000)

@@ -50,7 +50,10 @@ export interface AgentOptions {
   readonly retry?: Retry
   /** `fail` (default) fails the run; `continue` returns a failed result and lets the workflow decide. */
   readonly onError?: "fail" | "continue"
-  /** `reject` (default) refuses actions that need approval, with feedback; `auto` approves them once. */
+  /**
+   * `reject` (default) refuses actions that need approval, with feedback; `auto` starts the agent's session in the bypass
+   * permission mode, and what is still asked there is refused as well.
+   */
   readonly permissions?: "reject" | "auto"
   /** Milliseconds before an attempt is interrupted and counted as a timeout. */
   readonly timeout?: number

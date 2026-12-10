@@ -1322,3 +1322,32 @@ for (const managed of [true, false])
     expect(await t.file("marker.txt")).toBe(false)
     await feed.close()
   }, 180_000)
+
+// Class 12, the `orb eval --auto` door (§2.8): the command hands the run `auto`, so each task's session is created in the
+// bypass mode with bypass available, and without `--auto` it is not. Mutation: hand the run `reject` whatever `--auto`
+// says, and the first row fails.
+test("orb eval --auto creates each task's session in bypass, and without it none", async () => {
+  const repository = await repo("eval-bypass")
+  await Bun.write(
+    path.join(repository, "bypass.json"),
+    JSON.stringify({ name: "bypass-eval", models: ["ollama/tiny:1b"], tasks: [{ id: "task", prompt: "write t.txt" }] }),
+  )
+
+  for (const auto of [true, false]) {
+    const done = await orb(repository, ["eval", "--standalone", ...(auto ? ["--auto"] : []), "bypass.json"])
+    expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+  }
+
+  // The private server has stopped, so its database can be read: the one that every test of this file shares.
+  const database = new Database(path.join(root, "orbit.db"), { readonly: true })
+  const sessions = database
+    .query(
+      "SELECT permission_mode, allow_bypass FROM session_v2 WHERE title LIKE 'eval:bypass-eval%' ORDER BY time_created",
+    )
+    .all()
+  database.close()
+  expect(sessions).toEqual([
+    { permission_mode: "bypass", allow_bypass: 1 },
+    { permission_mode: null, allow_bypass: null },
+  ])
+}, 180_000)

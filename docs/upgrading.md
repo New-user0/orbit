@@ -4039,6 +4039,31 @@ it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-ski
 **What to do:** A script that relied on these flags to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for the commands the script needs. Otherwise nothing.
 
+### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask
+
+A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` (an agent or verify node, a team
+member, or a node that takes the run's default from `--auto`) now has its session created in the bypass permission mode,
+with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
+with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
+is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
+node that sets no `auto`.
+
+When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
+it would have had without the request, and each of its asks is rejected with feedback that names that policy. Flow and
+eval no longer ask `config.effective` first, so they no longer print the managed notice for `--auto`. Any other refusal
+of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's reason.
+
+A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
+stream stops before that, the run fails with one line that says so.
+
+The `--auto` help text of these commands now names the bypass mode.
+
+**Affects:** workflows and eval suites that use `permissions: auto` or `--auto`, and organizations whose managed
+settings turn bypass off.
+
+**What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
+change the rule to `allow` for what the workflow needs. Otherwise nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

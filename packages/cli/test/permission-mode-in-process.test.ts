@@ -940,10 +940,12 @@ test("orb with a mode flag stops before it connects, and orb --auto says when by
   expect(linesOf(auto.stderr, /does not allow skipping permission prompts here/)).toHaveLength(1)
 })
 
-// `orb flow run` reaches the workflow after its bypass decision; an empty workflow runs and ends. Mutation: none beyond
-// the rename; the row runs the line that prints the decision's notice.
-test("orb flow run goes on past its bypass decision", async () => {
-  await using t = await launch()
+// `orb flow run --auto` leaves bypass to each node's session create: under managed settings that turn bypass off, it asks
+// nothing of `config.effective`, prints no notice and runs the workflow; an empty one runs and ends without a word about
+// permissions. The nodes' modes are pinned in flow.test.ts (P2-T1, P2-T4). Mutation: ask the server first and print its
+// notice, as the command did before.
+test("orb flow run --auto reaches the workflow without asking the server about bypass", async () => {
+  await using t = await launch({ managed: { disable_bypass_permissions: true } })
   const file = path.join(process.cwd(), "empty.yaml")
   await Bun.write(file, "name: empty\nnodes: []\n")
   // A run records the commit it started from.
@@ -952,9 +954,10 @@ test("orb flow run goes on past its bypass decision", async () => {
     { stdout: "ignore", stderr: "ignore" },
   )
   expect(await commit.exited).toBe(0)
-  const done = await t.door(["flow", "run", file])
+  const done = await t.door(["flow", "run", "--auto", file])
   expect(failure(done.result)).toBeUndefined()
   expect(done.stderr).not.toContain("permission")
+  expect(t.seen.filter((request) => request.path.endsWith("/config/effective"))).toEqual([])
 })
 
 // `orb mini -s X --permission-mode accept-edits` selects the mode on the session it opens, once, with no run scope.
