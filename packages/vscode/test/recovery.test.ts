@@ -3,7 +3,7 @@ import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { Controller } from "../src/controller"
-import type { Item, ModeView } from "../src/protocol"
+import type { Item, ModeView, Todo } from "../src/protocol"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -24,11 +24,13 @@ afterEach(() => {
 
 function chat(baseUrl = "http://127.0.0.1:9") {
   const items = new Map<string, Item>()
+  const plans: ReadonlyArray<Todo>[] = []
   const controller = new Controller(
     Orbit.make({ baseUrl }),
     "/tmp/none",
     (update) => {
       if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "plan") plans.push(update.todos)
     },
     () => Promise.resolve("later"),
   )
@@ -42,7 +44,7 @@ function chat(baseUrl = "http://127.0.0.1:9") {
       data: { sessionID: session, ...data },
     } as unknown as OrbitEvent)
   const notes = () => [...items.values()].filter((item) => item.type === "note")
-  return { controller, send, notes, items }
+  return { controller, send, notes, items, plans }
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
@@ -90,6 +92,80 @@ test.each(["text", "reasoning"] as const)("streamed %s is written out as it arri
   send(`session.${kind}.delta`, { ...part, delta: "one\nx‮" })
   send(`session.${kind}.delta`, { ...part, delta: "\x9by" })
   expect(items.get(`${kind}:msg_stream:0`)).toMatchObject({ type: kind, text: "one\nx\\u{202e}\\x9by" })
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): a stream can split a CRLF across two deltas. While the part streams, the pair is one line break,
+// as `body` draws it in the whole text, and only a carriage return that is alone is written out. Mutation: drop the
+// held return from the next delta, and "a return alone" draws "onetwo"; keep the trailing return in the delta it ends,
+// and "a CRLF split in two" draws "one\x0d" before the line break.
+test.each([
+  ["a CRLF split in two", ["one\r", "\ntwo"], "one\ntwo"],
+  ["a CRLF in one delta", ["one\r\n", "two"], "one\ntwo"],
+  ["a return alone", ["one\r", "two"], "one\\x0dtwo"],
+  ["two returns before a line break", ["a\r", "\r", "\nb"], "a\\x0d\nb"],
+  ["a return that ends what came so far", ["one\r"], "one"],
+] as const)("a streamed part draws %s as the whole text does", (_, deltas, drawn) => {
+  for (const kind of ["text", "reasoning"] as const) {
+    const { controller, send, items } = chat()
+    const part = { assistantMessageID: "msg_crlf", ordinal: 0 }
+    deltas.forEach((delta) => send(`session.${kind}.delta`, { ...part, delta }))
+    expect(items.get(`${kind}:msg_crlf:0`)).toMatchObject({ type: kind, text: drawn })
+    controller.dispose()
+  }
+})
+
+// A new chat forgets a return the last one held back. Mutation: keep `returns` across `clear`, and the delta after the
+// reset starts with a written-out return.
+test("a new chat does not draw a return the last chat held back", () => {
+  const { controller, send, items } = chat()
+  const part = { assistantMessageID: "msg_reset", ordinal: 0 }
+  send("session.text.delta", { ...part, delta: "one\r" })
+  controller.reset()
+  controller["session"] = session
+  send("session.text.delta", { ...part, delta: "two" })
+  expect(items.get("text:msg_reset:0")).toMatchObject({ text: "two" })
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): a workflow's agents are named by its script and a plan's entries by the model, and each is drawn
+// on one line, written out: the description, agent, phase and model of every agent, and the text of every to-do. Control:
+// plain text is drawn as it is. Mutation: drop `plain` from any of the five in `agents` or `todos`, and its expectation
+// fails.
+test("a workflow's agents and a plan's to-dos are drawn written out", () => {
+  const { controller, send, items, plans } = chat()
+  const hostile = "a‮b\x9bc"
+  const written = "a\\u{202e}b\\x9bc"
+  send("session.tool.input.started", { id: "wf", name: "Workflow" })
+  send("session.tool.progress", {
+    id: "wf",
+    metadata: {
+      agents: [
+        { sessionID: "ses_a", description: hostile, agent: hostile, status: "running", phase: hostile, model: hostile },
+        { sessionID: "ses_b", description: "Review", agent: "reviewer", status: "running", phase: "Check", model: "m" },
+      ],
+    },
+  })
+  expect(items.get("tool:wf")).toMatchObject({
+    agents: [
+      { sessionID: "ses_a", description: written, agent: written, phase: written, model: written },
+      { sessionID: "ses_b", description: "Review", agent: "reviewer", phase: "Check", model: "m" },
+    ],
+  })
+  send("session.tool.input.started", { id: "td", name: "TodoWrite" })
+  send("session.tool.called", {
+    id: "td",
+    input: {
+      todos: [
+        { content: hostile, status: "pending" },
+        { content: "Plain", status: "completed" },
+      ],
+    },
+  })
+  expect(plans.at(-1)).toEqual([
+    { content: written, status: "pending" },
+    { content: "Plain", status: "completed" },
+  ])
   controller.dispose()
 })
 

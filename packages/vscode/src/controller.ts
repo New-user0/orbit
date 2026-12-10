@@ -89,6 +89,9 @@ export class Controller {
   private unloaded: string | undefined
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
+  // The streamed parts whose last delta ended in a carriage return. A stream can split a CRLF across two deltas, so that
+  // return waits for the next delta: `body` reads the pair as one line break, and writes out only a return that is alone.
+  private readonly returns = new Set<string>()
   // A failed step waits here: a later step of the same run usually recovers from it, and then it is not shown.
   private held: { readonly id: string; readonly text: string } | undefined
   private readonly owned = new Map<string, Promise<boolean>>()
@@ -523,6 +526,7 @@ export class Controller {
     this.items.clear()
     this.owned.clear()
     this.started.clear()
+    this.returns.clear()
   }
 
   // Whether a call that boots the folder's location may go out: the server has answered a trust read, and it is new enough
@@ -969,7 +973,9 @@ export class Controller {
         const kind = event.type === "session.text.delta" ? "text" : "reasoning"
         const id = `${kind}:${event.data.assistantMessageID}:${event.data.ordinal}`
         const current = this.items.get(id)
-        const text = (current && "text" in current ? current.text : "") + body(event.data.delta)
+        const delta = (this.returns.delete(id) ? "\r" : "") + event.data.delta
+        if (delta.endsWith("\r")) this.returns.add(id)
+        const text = (current && "text" in current ? current.text : "") + body(delta.replace(/\r$/, ""))
         this.update({ type: kind, id, text })
         return
       }
@@ -1163,14 +1169,16 @@ function agents(value: unknown): ReadonlyArray<WorkflowAgent> | undefined {
     if (typeof item.sessionID !== "string" || typeof item.description !== "string" || typeof item.agent !== "string")
       return []
     if (status !== "running" && status !== "completed" && status !== "failed") return []
+    // A workflow script names its agents and phases, and the model writes a subagent's description: each is drawn on one
+    // line, written out (class 9).
     return [
       {
         sessionID: item.sessionID,
-        description: item.description,
-        agent: item.agent,
+        description: plain(item.description),
+        agent: plain(item.agent),
         status,
-        phase: typeof item.phase === "string" && item.phase ? item.phase : undefined,
-        model: typeof item.model === "string" ? item.model : undefined,
+        phase: typeof item.phase === "string" && item.phase ? plain(item.phase) : undefined,
+        model: typeof item.model === "string" ? plain(item.model) : undefined,
         started: number(item.started),
         ended: number(item.ended),
         tokens: number(item.tokens),
@@ -1179,7 +1187,8 @@ function agents(value: unknown): ReadonlyArray<WorkflowAgent> | undefined {
   })
 }
 
-// The todo tool's input as the model sent it; malformed entries are dropped.
+// The todo tool's input as the model sent it, each entry on one line, written out (class 9); malformed entries are
+// dropped.
 function todos(value: unknown): ReadonlyArray<Todo> | undefined {
   if (!Array.isArray(value)) return undefined
   return value.flatMap((item: unknown) =>
@@ -1189,7 +1198,7 @@ function todos(value: unknown): ReadonlyArray<Todo> | undefined {
     typeof item.content === "string" &&
     "status" in item &&
     (item.status === "pending" || item.status === "in_progress" || item.status === "completed")
-      ? [{ content: item.content, status: item.status }]
+      ? [{ content: plain(item.content), status: item.status }]
       : [],
   )
 }

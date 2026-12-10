@@ -7,6 +7,8 @@ import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { Controller, limits } from "../src/controller"
 import type { Item, ModeView } from "../src/protocol"
+import { legacyToolName } from "../src/tool-name"
+import { describe } from "../src/webview/present"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { serve } from "./fixture/serve"
 
@@ -41,6 +43,7 @@ const llm = Bun.serve({
     // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
     if (asked.includes("BIDI-TEXT")) return sse([{ delta: { content: hostileBody } }], "stop")
     if (asked.includes("BIDI-TOOL")) return sse([call("Read", { file_path: hostileFile })], "tool_calls")
+    if (asked.includes("PLAIN-TOOL")) return sse([call("Read", { file_path: "plain-tool.txt" })], "tool_calls")
     // The model's thinking, and a file whose text a tool reads back, carry the same characters.
     if (asked.includes("BIDI-THINK"))
       return sse([{ delta: { reasoning_content: hostileBody } }, { delta: { content: "Thought." } }], "stop")
@@ -1264,6 +1267,43 @@ test.each([
     )
     await other.open(sessionID)
     expect(drawn(replayed)).toBe(live)
+    other.dispose()
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// FU-M2-083 (class 9): the row that says what a tool did names the file the model's Read call asked for, written out on
+// one line, in the live chat and in a chat that opens the session later. Control: a plain file name is drawn as it is.
+// Mutation: drop `plain` from the target in `describe`, and the hostile row fails.
+test.each([
+  ["a file name with a right-to-left override", "BIDI-TOOL", "gone-\\u{202e}\\x9b.txt"],
+  ["a plain file name", "PLAIN-TOOL", "plain-tool.txt"],
+] as const)(
+  "the tool row draws the model's call written out (%s)",
+  async (_, marker, target) => {
+    const chat = await watched()
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const row = (items: ReadonlyMap<string, Item>) =>
+      [...items.values()]
+        .flatMap((item) => (item.type === "tool" && legacyToolName(item.name) === "read" ? [item] : []))
+        .map((item) => describe(item, path.basename(workspace)))
+        .at(-1)
+    expect(await until(() => row(chat.items))).toMatchObject({ verb: "Read", target })
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(row(replayed)).toMatchObject({ verb: "Read", target })
     other.dispose()
     chat.controller.dispose()
   },

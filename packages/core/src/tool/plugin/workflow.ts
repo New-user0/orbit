@@ -3,6 +3,7 @@ export * as WorkflowTool from "./workflow.js"
 import { ToolFailure } from "@orbit/ai"
 import { CodeMode, Tool } from "@orbit/codemode"
 import type { Context } from "@orbit/plugin/effect/plugin"
+import { plain } from "@orbit/util/plain"
 import { Effect, Ref, Schema, Semaphore } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeTool } from "../../codemode/tool.js"
@@ -142,7 +143,8 @@ export const Plugin = {
                       const child = yield* sessions
                         .create({
                           parentID: context.sessionID,
-                          title: call.description,
+                          // The script the model wrote names the agent, so the title is stored written out (class 9).
+                          title: plain(call.description),
                           agent: admitted.agent.id,
                           model,
                         })

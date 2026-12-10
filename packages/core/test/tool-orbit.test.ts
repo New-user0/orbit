@@ -136,3 +136,38 @@ it.effect("groups available models by provider with paging", () =>
     expect(yield* run({ provider: "other", query: "alpha" })).toEqual({ providers: [], total: 0, next: null })
   }),
 )
+
+// clients-ux-21 part 2, FU-M2-023 (class 9): a title the model renames a session to is stored on one line, with the
+// escape that sets a terminal's title, the right-to-left override and the line break written out, so no client and no
+// later reader of the store gets them raw. Control: a plain title is stored trimmed and as it is. Mutation: store
+// `input.title.trim()` instead of `plain(input.title)` in `session_rename`, and the first expectation fails.
+it.effect("stores a title the model renames a session to written out", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    const pluginHost = yield* PluginHost.make(plugins)
+    yield* OrbitTools.Plugin.effect(pluginHost)
+    const session = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const registry = yield* Tool.Service
+    const rename = (title: string) =>
+      executeTool(registry, {
+        sessionID: session.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: `call-rename-${title.length}`,
+          name: "Execute",
+          input: { code: `return await tools.orbit.session_rename(${JSON.stringify({ title })})` },
+        },
+      }).pipe(
+        Effect.flatMap((result) => {
+          expect(result.status).toBe("completed")
+          return sessions.get(session.id)
+        }),
+        Effect.map((info) => info.title),
+      )
+    expect(yield* rename("Fix \x1b]0;owned\x07 the ‮build\nnow")).toBe("Fix \\x1b]0;owned\\x07 the \\u{202e}build\\nnow")
+    expect(yield* rename("  Plain title  ")).toBe("Plain title")
+  }),
+)

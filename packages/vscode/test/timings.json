@@ -25,6 +25,7 @@
     "test/trust-text.test.ts": 3,
     "test/trust.test.ts": 20157,
     "test/webview-mode.test.ts": 30,
+    "test/webview-tool.test.ts": 18,
     "test/webview-trust.test.ts": 8
   }
 }
