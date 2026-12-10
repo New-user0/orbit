@@ -178,6 +178,27 @@ const OverlayParams = {
     ),
     Flag.optional,
   ),
+  // One folder for each flag: in `orb -p` the words after the flags are the message.
+  addDir: Flag.string("add-dir").pipe(
+    Flag.withDescription(
+      "Another folder the tools may work in without asking about a folder outside the project, for this run only. Repeat the flag to add more. A relative name or one that starts with ~ is taken from the folder you typed the command in; a folder that is not there is skipped. Runs on a private server and cannot be combined with --server",
+    ),
+    Flag.atMost(20),
+  ),
+  appendSystemPrompt: Flag.string("append-system-prompt").pipe(
+    Flag.withDescription(
+      "Text added at the end of the main agent's system prompt, for this run only; subagents do not get it. It replaces an append_system_prompt from config. Runs on a private server and cannot be combined with --server",
+    ),
+    Flag.optional,
+  ),
+  // The file form of --append-system-prompt, left out of the help.
+  appendSystemPromptFile: Flag.string("append-system-prompt-file").pipe(
+    Flag.withHidden,
+    Flag.withDescription(
+      "A file whose text is added at the end of the main agent's system prompt, for this run only. A relative name is taken from the folder you typed the command in. Cannot be combined with --append-system-prompt",
+    ),
+    Flag.optional,
+  ),
 }
 
 // What the interface takes as well as `orb -p`, so a plain `orb` run does not refuse them.
@@ -1006,6 +1027,9 @@ export const RootValueFlags = {
     "settings",
     "mcp-config",
     "agents",
+    "add-dir",
+    "append-system-prompt",
+    "append-system-prompt-file",
     "output-format",
     "input-format",
     "json-schema",
