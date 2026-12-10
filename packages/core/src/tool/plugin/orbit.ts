@@ -10,6 +10,7 @@ import { trustCommand } from "@orbit/util/trust-advice"
 import { Effect, Schema } from "effect"
 import { FileAccess } from "../../file-access.js"
 import { Session } from "../../session.js"
+import { StoredTitle } from "../../session/stored-title.js"
 import { WorkspaceTrust } from "../../workspace-trust.js"
 
 export const RenameInput = Schema.Struct({
@@ -102,9 +103,8 @@ export const Plugin = {
           traits: { readOnly: false, concurrencySafe: false },
           execute: (input, context) => {
             const sessionID = input.sessionID ?? context.sessionID
-            // The model wrote the title, and every client and the session list show it, so it is stored on one line with
-            // its control and format characters written out, as `plain` writes them (class 9).
-            const title = plain(input.title)
+            // The answer names the title as the session stores it: on one line, written out (class 9).
+            const title = StoredTitle.of(input.title)
             if (!title) return Effect.fail(new ToolFailure({ message: "Session title must not be empty" }))
             return ctx.session.update({ sessionID, title }).pipe(
               Effect.as({

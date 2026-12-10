@@ -1355,16 +1355,16 @@ describe("SessionTransfer.import: session directories", () => {
   )
 })
 
-// clients-ux-21 part 2 round 2, FU-M2-023 (class 9): a session file chooses its title, and every client and the session
-// list show it, so an import stores it written out, as `plain` writes it: the escape that sets a terminal's title and the
-// right-to-left override come back as text. Control: a plain title is stored as it is. Mutation: store the file's title
-// without `plain`, and the first row stores the raw characters.
+// clients-ux-21 part 2, FU-M2-023 (class 9): a session file chooses its title, and every client and the session list
+// show it, so an import stores it written out (StoredTitle.of): the escape that sets a terminal's title, the one that
+// clears a line, U+009B and the right-to-left override come back as text. Control: a plain title is stored as it is.
+// Mutation: publish the file's title without `StoredTitle.of`, and the first row stores the raw characters.
 describe("SessionTransfer.import: the title", () => {
   for (const [name, title, stored] of [
     [
       "a title with control and format characters",
-      "Fix \x1b]0;owned\x07 the ‮build",
-      "Fix \\x1b]0;owned\\x07 the \\u{202e}build",
+      "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build",
+      "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build",
     ],
     ["a plain title (control)", "Fix the build", "Fix the build"],
   ] as const)

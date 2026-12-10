@@ -8,7 +8,6 @@ import { Context, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
-import { plain } from "@orbit/util/plain"
 import { isExactRootFallback } from "@orbit/util/session-title-fallback"
 import { llmClient } from "../effect/app-node-platform.js"
 import { SessionCall } from "./call.js"
@@ -20,6 +19,7 @@ import type { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
+import { StoredTitle } from "./stored-title.js"
 import { Token } from "../util/token.js"
 
 const MAX_LENGTH = 100
@@ -166,9 +166,8 @@ export const layer = Layer.effect(
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
-      // A model or a plugin wrote the title, and every client and the session list show it, so it is stored on one line
-      // with its control and format characters written out, as `plain` writes them (class 9).
-      const title = truncate(plain(generated ?? ""))
+      // The title is cut once it is written out, so the stored title is at most MAX_LENGTH characters (class 9).
+      const title = truncate(StoredTitle.of(generated ?? ""))
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)

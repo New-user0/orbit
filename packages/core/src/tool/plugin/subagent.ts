@@ -3,7 +3,6 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@orbit/ai"
 import type { Context } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
-import { plain } from "@orbit/util/plain"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
@@ -301,8 +300,7 @@ export const Plugin = {
                 (yield* sessions
                   .create({
                     parentID: context.sessionID,
-                    // The model wrote the description that names the child, so it is stored written out (class 9).
-                    title: plain(input.description),
+                    title: input.description,
                     agent: Agent.ID.make(input.agent),
                     model: override ?? agent.model ?? (yield* inherited),
                   })

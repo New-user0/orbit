@@ -138,11 +138,11 @@ it.effect("groups available models by provider with paging", () =>
 )
 
 // clients-ux-21 part 2, FU-M2-023 (class 9): a title the model renames a session to is stored on one line, with the
-// escape that sets a terminal's title, the right-to-left override and the line break written out, so no client and no
-// later reader of the store gets them raw, and the tool's answer to the model names the title as it was stored. Control:
-// a plain title is stored trimmed and as it is. Mutation: use `input.title.trim()` instead of `plain(input.title)` in
-// `session_rename`, and the answer names the raw title (the plugin host's `session.update` still stores it written
-// out); pass the title on raw in the host's `session.update` too, and the stored title is raw.
+// escape that sets a terminal's title, the one that clears a line, U+009B, the right-to-left override and the line break
+// written out, so no client and no later reader of the store gets them raw, and the tool's answer to the model names the
+// title as it was stored. Control: a plain title is stored trimmed and as it is. Mutation: publish the raw title in
+// Session.rename, and the stored title is raw; use `input.title.trim()` instead of `StoredTitle.of(input.title)` in
+// `session_rename`, and the answer names the raw title.
 it.effect("stores a title the model renames a session to written out", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
@@ -169,8 +169,8 @@ it.effect("stores a title the model renames a session to written out", () =>
           return sessions.get(session.id).pipe(Effect.map((info) => [answer.title, info.title]))
         }),
       )
-    const written = "Fix \\x1b]0;owned\\x07 the \\u{202e}build\\nnow"
-    expect(yield* rename("Fix \x1b]0;owned\x07 the ‮build\nnow")).toEqual([written, written])
+    const written = "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build\\nnow"
+    expect(yield* rename("Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build\nnow")).toEqual([written, written])
     expect(yield* rename("  Plain title  ")).toEqual(["Plain title", "Plain title"])
   }),
 )

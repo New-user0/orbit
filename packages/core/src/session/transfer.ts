@@ -32,6 +32,7 @@ import { ReminderText } from "./reminder-text.js"
 import { SessionProjector } from "./projector.js"
 import { SessionProviderContext } from "./provider-context.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
+import { StoredTitle } from "./stored-title.js"
 
 export const Data = SessionTransfer.Data
 export type Data = SessionTransfer.Data
@@ -201,8 +202,7 @@ const layer = Layer.effect(
               projectID: project.id,
               location: input.location,
               subpath,
-              // The imported file chose the title, so it is stored written out, as `plain` writes it (class 9).
-              title: input.data.info.title === undefined ? undefined : plain(input.data.info.title),
+              title: StoredTitle.of(input.data.info.title),
               agent: start?.mode === "plan" ? PlanMode.agent : agent,
               metadata: input.data.info.metadata,
             },

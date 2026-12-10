@@ -40,7 +40,6 @@ import { PluginHooks } from "./hooks.js"
 import type { Interface } from "../plugin.js"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
-import { plain } from "@orbit/util/plain"
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
 type RpcEvent = Event.Payload & {
@@ -582,9 +581,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
         yield* requireTrusted(works)
         return yield* sessions.create({
           id: input?.id,
-          // A plugin chose the title, and every client and the session list show it, so it is stored on one line with
-          // its control and format characters written out, as the `session.title` hook's title is (class 9).
-          title: input?.title === undefined ? undefined : plain(input.title),
+          title: input?.title,
           agent: input?.agent,
           model: input?.model,
           metadata: input?.metadata,
@@ -609,7 +606,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
       compact: (input) => requireSessionTrusted(input.sessionID).pipe(Effect.andThen(() => sessions.compact(input))),
       update: Effect.fn(function* (input) {
         yield* sessions.get(input.sessionID)
-        if (input.title !== undefined) yield* sessions.rename({ sessionID: input.sessionID, title: plain(input.title) })
+        if (input.title !== undefined) yield* sessions.rename({ sessionID: input.sessionID, title: input.title })
         if (input.metadata !== undefined)
           yield* sessions.setMetadata({ sessionID: input.sessionID, metadata: input.metadata })
         if (input.permissions !== undefined)

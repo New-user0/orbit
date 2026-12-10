@@ -812,11 +812,11 @@ for (const [name, end, cap] of [
   )
 
 // clients-ux-21 part 2, P2-T1, FU-M2-023 (class 9): a generated title is text a model or a plugin wrote, and every client
-// and the session list show it, so it is stored written out, as `plain` writes it: the escape that sets a terminal's
-// title and the right-to-left override come back as text, never as the characters. Both sources reach the one write.
-// Control: a plain title is stored as it was generated (the first test of this file). Mutation: publish the title
-// without `plain`, and both rows store the raw characters.
-const hostileTitle = "Evil \x1b]0;x\x07 ‮title"
+// and the session list show it, so it is stored written out (StoredTitle.of): the escape that sets a terminal's title,
+// the one that clears a line, U+009B and the right-to-left override come back as text, never as the characters. Both
+// sources reach the one write. Control: a plain title is stored as it was generated (the first test of this file).
+// Mutation: publish the title without `StoredTitle.of`, and both rows store the raw characters.
+const hostileTitle = "Evil \x1b]0;x\x07 \x1b[2K\x9b ‮title"
 for (const source of ["model", "hook"] as const)
   it.effect(`a title from the ${source} is stored written out`, () =>
     Effect.gen(function* () {
@@ -842,7 +842,7 @@ for (const source of ["model", "hook"] as const)
       yield* title.generate(sessionID)
 
       const store = yield* SessionStore.Service
-      expect((yield* store.get(sessionID))?.title).toBe("Evil \\x1b]0;x\\x07 \\u{202e}title")
+      expect((yield* store.get(sessionID))?.title).toBe("Evil \\x1b]0;x\\x07 \\x1b[2K\\x9b \\u{202e}title")
     }),
   )
 

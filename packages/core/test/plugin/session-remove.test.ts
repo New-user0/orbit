@@ -60,13 +60,13 @@ it.live("Promise plugins can remove sessions and their children", () =>
   }),
 )
 
-// clients-ux-21 part 2 round 2, FU-M2-023 (class 9): a plugin chooses the title of a session it creates or renames, and
-// every client and the session list show it, so the host stores it written out, as `plain` writes it, as it stores the
-// `session.title` hook's title. Control: a plain title is stored as it is. Mutation: pass the plugin's title on raw at
-// `session.create` or at `session.update`, and that door's first row stores the raw characters.
+// clients-ux-21 part 2, FU-M2-023 (class 9): a plugin chooses the title of a session it creates or renames, and every
+// client and the session list show it, so Session.create and Session.rename store it written out (StoredTitle.of), as
+// the `session.title` hook's title is. Control: a plain title is stored as it is. Mutation: publish the raw title in
+// Session.create or in Session.rename, and that door's first row stores the raw characters.
 for (const [door, title, stored] of [
-  ["create", "Fix \x1b]0;owned\x07 the ‮build", "Fix \\x1b]0;owned\\x07 the \\u{202e}build"],
-  ["update", "Fix \x1b]0;owned\x07 the ‮build", "Fix \\x1b]0;owned\\x07 the \\u{202e}build"],
+  ["create", "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build", "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build"],
+  ["update", "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build", "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build"],
   ["create", "Fix the build", "Fix the build"],
   ["update", "Fix the build", "Fix the build"],
 ] as const)
