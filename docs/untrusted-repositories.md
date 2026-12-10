@@ -1860,14 +1860,18 @@ every other extension):
   and `test/manifest.test.ts`.
 - The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
   session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
-  repository's `.vscode/settings.json` cannot turn it on. Without it no create or mode change carries `allow_bypass` and
-  the menu offers no bypass. A create names bypass only while the setting is on, since a create that names it starts the
-  session in it even without `allow_bypass`, so a bypass chosen before the setting was turned off never goes. The button shows only a mode the server answered, and a server that cannot say leaves it
-  disabled; a refusal's sentence is written out with `plain`. Proof: `test/manifest.test.ts` ("has application scope"),
-  `test/extension-review.test.ts` ("only the person's own setting offers bypass"), `test/controller.test.ts` ("bypass is
-  offered only with the setting", "a refused %s is a note"), `test/extension-mode.test.ts`, `test/recovery.test.ts`
-  ("leaves the mode view as the server says", "a bypass chosen before the first session"),
-  `test/extension-review.test.ts` ("draws the menu before the first session again").
+  repository's `.vscode/settings.json` cannot turn it on. Without it no create carries `allow_bypass`, so a session the
+  chat starts while it is off is not offered bypass; a session started while it was on keeps the server's offer, as the
+  allowance is fixed per session. A create names bypass only while the setting is on, since a create that names it
+  starts the session in it even without `allow_bypass`, so a bypass chosen before the setting was turned off never goes.
+  The button shows only a mode the server answered: a session opened from history shows none until its mode is read,
+  and a server that cannot say leaves it disabled. A mode other than Ask first chosen before the first message that the
+  server does not confirm costs that message, which is not sent. A refusal's sentence is written out with `plain`. Proof:
+  `test/manifest.test.ts` ("has application scope"), `test/extension-review.test.ts` ("only the person's own setting
+  offers bypass", "draws the menu before the first session again"), `test/controller.test.ts` ("bypass is offered only
+  with the setting", "a refused %s is a note"), `test/extension-mode.test.ts`, `test/recovery.test.ts` ("leaves the mode
+  view as the server says", "a bypass chosen before the first session", "opening a session shows no mode until the
+  server names it", "a mode chosen before the first session on a server without the mode routes").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 

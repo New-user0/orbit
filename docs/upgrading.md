@@ -2782,14 +2782,18 @@ says why and repeats the message so you can send it again, and the menu goes bac
 request is on its way is set once the session exists. If your config's `permission_mode` could not be used, so the new
 session started in Ask first, the chat says why once. The button follows a change of mode made anywhere, such as in the
 terminal UI or by entering plan. Skip all prompts and Don't ask are drawn in the error colour while they are on. Against
-an Orbit service too old to report modes, the button is disabled and says so. A permission card asked in a mode other
-than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches the session to
-the plan agent, and leaving it switches back to build.
+an Orbit service too old to report modes, the button is disabled and says so; there, a mode other than Ask first chosen
+before the first message cannot take effect, so that message is not sent and the note repeats it, and sending it again
+runs it in the service's own mode. A session opened from history shows no mode until the server names its mode. A
+mode change the server does not answer in time is one note saying so, and the button shows the mode the server reports
+afterwards. A permission card asked in a mode other than Ask first names that mode on a muted line ("Asked in Plan").
+Plan is a mode now: choosing it switches the session to the plan agent, and leaving it switches back to build.
 
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
-the chat starts, and is sent when you choose it. Without it the menu does not offer that mode. Before the chat has a
-session the menu follows a change of the setting at once, and turning it off drops a Skip all prompts you had chosen.
-Only your user settings count; a workspace cannot set it. Your organization's managed settings can still turn the mode off.
+the chat starts, and is sent when you choose it. Sessions the chat starts while it is off are not offered that mode; a
+session started while it was on keeps it. Before the chat has a session the menu follows a change of the setting at
+once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace cannot set
+it. Your organization's managed settings can still turn the mode off.
 
 **Affects:** VS Code users.
 
