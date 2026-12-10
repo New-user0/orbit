@@ -5,11 +5,14 @@
 // and the third row fails; ask again without a bound, and the fourth row fails; stop the search from 4096 at the first
 // refusal, and the fifth row fails.
 import { NodeHttpServer } from "@effect/platform-node"
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Effect, Exit, Option } from "effect"
 import { createServer, type Server } from "node:http"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
+
+// Each first attempt binds a real server, so the file takes the limit row-limits.test.ts sets for one that does.
+setDefaultTimeout(30_000)
 
 const hostname = "127.0.0.1"
 
