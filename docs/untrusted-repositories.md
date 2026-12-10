@@ -2835,34 +2835,38 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   when the pattern is compiled: each set (a character, an escape, a class, `.`) is read as the engine reads it without
   its `u` flag, folded as its `i` flag folds case (from the engine's own tables), and the code units no set of the
   pattern tells apart are one class. Each run then has, for each class, the bits that read it, in a table of at most
-  4,096 entries (`Gitignore.ENTRIES`), so a check never asks the engine and learns nothing: a character costs one look-up
-  of its class and one per live run, on the first check as on any later one, whatever code it is. Round 6 kept answers by
-  code point instead, so a subject of 197 codes no check had met asked the engine again: the reviewer's 1,000 rules of
-  160 classes of a CJK range took 1.5 to 2.1 s a check and grew the heap by gigabytes. A pattern whose sets need a larger
-  table is over the budget too. Those reductions do not reach a choice or a loop that a person writes with an
-  escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it: each
-  choice of the whole expression starts again at every character, and 1,000 rules of 100 such choices took 1.3 to 3.8 s
-  a check. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
+  4,096 entries (`Gitignore.ENTRIES`), so a check never asks the engine: a character's class is one look-up, whatever
+  code it is. What a check works out is a pattern's next state for a character, and `Gitignore.work` counts that work
+  (the live runs read and reached); a state already kept costs one look-up and counts nothing, so the first check of a
+  subject can work more than a later one, and the counted rows below bound both per character. A pattern whose sets
+  need a larger table is over the budget too. Those reductions do not reach a choice or a loop that a person writes
+  with an escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it:
+  each choice of the whole expression starts again at every character, so its work grows with the path times the
+  choices. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
   source, and its rule takes an outcome that never widens what its list allows. An allow is not applied; a deny or an
   ask asks for every path of its tool, unless the rules before it deny; a `!` allow takes back every path the allows
   before it match; a `!` deny or ask takes back nothing. The compiled form is kept with each rule, so a list is compiled
   once, when lint reads it. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A
   list's `!` path rules are read only once one of its rules matches, and each is tested once per subject, so they add to
-  the cost of a check instead of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses).
-  Proof: `packages/core/test/permission/rules-deadline.test.ts` (Workers with a deadline: the backtracking shapes of a
-  native rule; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path; 1,000
-  rules of up to 1,024 characters of each long shape and of top-level choices, linted and then checked against 200- and
-  4,096-character paths; the lists of characters outside ASCII against names and paths of `é`, `文` and different CJK
-  characters; patterns of 128 KB written and compiled; the work of a check counted per character for each shape, and
-  none for the choices; the classes of a pattern, a later name of new characters going through the states the first
-  kept, the units every pattern keeps staying under `HELD`, and a table over 4,096 entries putting a pattern over the
-  budget; eight lists of 1,000 rules of character classes, the reviewer's 160 classes of a CJK range among them, each in
-  a process of its own and checked from nothing kept against six names of characters no check met, every check within
-  max(100 ms, 2x the legacy matcher) and the heap growing by no more than 20 MB over the six; and 50 seeded lists of
-  1,000 rules that mix every syntax feature and characters from the whole range (Latin-1, CJK, astral pairs and lone
-  halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign) among their tokens and paths, each in a child
-  process that times each check once, from nothing kept, within max(100 ms, 2x the legacy matcher), the heap growing by
-  no more than 20 MB), `packages/core/test/permission/rules-units.test.ts` (each kind of set, and the folding, against
+  the cost of a check instead of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses). The bound is the
+  counted work, which does not depend on how loaded the machine is; a row that times a check holds it to a deadline
+  measured under load, which catches only a check that has lost its bound.
+  Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted (`Gitignore.work` and `Gitignore.cached`):
+  the work per character of the subject for each long shape, on a first check and on a second check of the same
+  subject; no work for 1,000 rules of top-level choices; six names of 197 characters no check met, against 160 classes
+  of a CJK range, at most 12 a character on the first and less on each later one, which goes through the states the
+  first kept; the classes of a pattern; at most 16 new states a check and 128 a pattern; the units every pattern keeps
+  staying under `HELD`; and a table over 4,096 entries putting a pattern over the budget. Timed, in Workers or child
+  processes with a deadline: the backtracking shapes of a native rule; 1,000 rules with 1,000 `!` rules; a legacy deny
+  of six `*` parts against a 400-character path; 1,000 rules of up to 1,024 characters of each long shape and of
+  top-level choices, linted and then checked against 200- and 4,096-character paths; the lists of characters outside
+  ASCII against names and paths of `é`, `文` and different CJK characters; patterns of 128 KB written and compiled;
+  eight lists of 1,000 rules of character classes, the 160 classes of a CJK range among them, each in a process of its
+  own and checked from nothing kept against six names of characters no check met, the heap growing by no more than
+  20 MB over the six; and 50 seeded lists of 1,000 rules that mix every syntax feature and characters from the whole
+  range (Latin-1, CJK, astral pairs and lone halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign) among
+  their tokens and paths, each in a child process that times each check once from nothing kept, the heap growing by no
+  more than 20 MB. Also `packages/core/test/permission/rules-units.test.ts` (each kind of set, and the folding, against
   the engine over every code unit; what a rule over the budget does, by effect and `!`, with `rules.test.ts`),
   `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the library's)
   and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it
