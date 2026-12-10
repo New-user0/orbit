@@ -1,3 +1,10 @@
+// clients-ux-3-p2 C9 (§2.7, §2a.5, §5.0 rows 25 to 28 and 30; classes 3, 4, 5, 8, 12 and 13): ACP's
+// `additionalDirectories` are the session's own working directories. `session/new` creates the session with them in the
+// same request; `session/load`, `session/resume` and `session/fork` replace them through
+// `PUT /api/session/:sessionID/directories`; a session that an older ACP granted folders with rules and a metadata key
+// loses those rules and the key once, in one update, and is never granted anything by them; `session/list` reads the
+// session's directories only. Each row drives the ACP agent over the wire against a server that answers as the real
+// routes do.
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -27,8 +34,25 @@ const other: PermissionRule[] = [
 const updates = (acp: Wire) =>
   acp.server.requests.filter((request) => request.method === "PATCH" && request.path.startsWith("/api/session/"))
 
+const directorySets = (acp: Wire, sessionID?: string) =>
+  acp.server.requests.filter(
+    (request) =>
+      request.method === "PUT" &&
+      request.path.endsWith("/directories") &&
+      (sessionID === undefined || request.path === `/api/session/${sessionID}/directories`),
+  )
+
+const creates = (acp: Wire) =>
+  acp.server.requests.filter((request) => request.method === "POST" && request.path === "/api/session")
+
+// No rule an ACP request leaves behind allows a folder outside: the directories are the session's own list now.
+const allows = (rules: readonly PermissionRule[] | undefined) =>
+  (rules ?? []).filter((rule) => rule.action === "external_directory" && rule.effect === "allow")
+
 describe("acp additional directories over the wire", () => {
-  test("session/new grants normalized unique directories other than cwd and lists them", async () => {
+  // Row 25. Mutation: keep granting rules and a metadata key (the create carries `permissions` and `metadata`, and has no
+  // `directories`).
+  test("session/new creates the session with normalized unique directories other than cwd and lists them", async () => {
     await using acp = await startWire()
     await acp.initialize()
 
@@ -38,10 +62,13 @@ describe("acp additional directories over the wire", () => {
       mcpServers: [],
     })
 
-    expect(acp.server.sessions.get(created.sessionId)).toMatchObject({
-      permissions: [grant(sharedLib), grant(productDocs)],
-      metadata: { [key]: [sharedLib, productDocs] },
-    })
+    expect(creates(acp).map((request) => request.body)).toEqual([
+      { location: { directory: "/workspace" }, directories: [sharedLib, productDocs] },
+    ])
+    const session = acp.server.sessions.get(created.sessionId)
+    expect(session?.directories).toEqual([sharedLib, productDocs])
+    expect(session?.permissions).toBeUndefined()
+    expect(session?.metadata?.[key]).toBeUndefined()
     expect((await acp.request("session/list", { cwd: "/workspace" })).sessions).toEqual([
       expect.objectContaining({
         sessionId: created.sessionId,
@@ -50,7 +77,9 @@ describe("acp additional directories over the wire", () => {
     ])
   })
 
-  test("grants both the written and real spelling of a symlinked root and drops links to cwd", async () => {
+  // The written spelling is the one the session keeps; the server finds where it really leads (permissions-6), so no
+  // second spelling is sent. A link to cwd is dropped.
+  test("keeps the written spelling of a linked root and drops links to cwd", async () => {
     await using tmp = await tmpdir()
     const root = await fs.realpath(tmp.path)
     const cwd = path.join(root, "workspace")
@@ -69,16 +98,17 @@ describe("acp additional directories over the wire", () => {
       mcpServers: [],
     })
 
-    expect(acp.server.sessions.get(created.sessionId)).toMatchObject({
-      permissions: [grant(path.join(root, "shared-link")), grant(shared)],
-      metadata: { [key]: [path.join(root, "shared-link")] },
-    })
+    expect(acp.server.sessions.get(created.sessionId)?.directories).toEqual([path.join(root, "shared-link")])
+    expect(allows(acp.server.sessions.get(created.sessionId)?.permissions)).toEqual([])
     expect((await acp.request("session/list", { cwd })).sessions[0]?.additionalDirectories).toEqual([
       path.join(root, "shared-link"),
     ])
   })
 
-  test.each(["shared/lib", "", "/shared/*", "/shared/lib?"])(
+  // The client half of the refusal (the server refuses the same names, permissions-6-p2). Row 28: outside Windows a
+  // backslash is part of a name, and the placed allow reads it as a separator, so `/x/a\b` would allow `/x/a/b`.
+  // Mutation: drop the backslash from the client check (the session is created with `/x/a\b`).
+  test.each(["shared/lib", "", "/shared/*", "/shared/lib?", ...(process.platform === "win32" ? [] : ["/x/a\\b"])])(
     "rejects %p before creating a session",
     async (directory) => {
       await using acp = await startWire()
@@ -94,10 +124,15 @@ describe("acp additional directories over the wire", () => {
         ),
       ).toMatchObject({ code: -32602, data: { additionalDirectory: directory } })
       expect(acp.server.sessions.size).toBe(0)
+      expect(creates(acp)).toEqual([])
     },
   )
 
-  test("load and resume replace ACP grants and keep other session rules and metadata", async () => {
+  // Rows 25 and 26. A session an older ACP granted folders to holds rules and the metadata key; load removes those rules
+  // and the key in one update and then sets the request list, and later requests replace the list without another
+  // update. Other rules and metadata stay. Mutation: keep writing rules (the update adds grants), or remove the legacy
+  // rules on every request (a second update).
+  test("load and resume set the session's directories, and a legacy session loses its rules and key once", async () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_saved", {
       ...makeSession("ses_saved"),
@@ -112,32 +147,45 @@ describe("acp additional directories over the wire", () => {
       additionalDirectories: ["/shared/lib", "/product-docs"],
       mcpServers: [],
     })
+    expect(updates(acp).map((request) => request.body)).toEqual([
+      { permissions: [userGrant, ...other], metadata: { host: "tui" } },
+    ])
     expect(acp.server.sessions.get("ses_saved")).toMatchObject({
-      metadata: { host: "tui", [key]: [sharedLib, productDocs] },
-      permissions: [grant(sharedLib), grant(productDocs), userGrant, ...other],
+      metadata: { host: "tui" },
+      permissions: [userGrant, ...other],
+      directories: [sharedLib, productDocs],
     })
+    expect(directorySets(acp, "ses_saved").map((request) => request.body)).toEqual([
+      { directories: [sharedLib, productDocs] },
+    ])
 
     await acp.request("session/resume", {
       cwd: "/workspace",
       sessionId: "ses_saved",
-      additionalDirectories: ["/shared/lib", "/product-docs"],
+      additionalDirectories: ["/product-docs"],
     })
-    expect(updates(acp)).toHaveLength(1)
+    expect(acp.server.sessions.get("ses_saved")?.directories).toEqual([productDocs])
 
+    // The list replaces the stored one, so a resume with none leaves none.
     await acp.request("session/resume", { cwd: "/workspace", sessionId: "ses_saved" })
-    expect(acp.server.sessions.get("ses_saved")?.metadata).toEqual({ host: "tui" })
+    expect(acp.server.sessions.get("ses_saved")?.directories).toEqual([])
+    expect(updates(acp)).toHaveLength(1)
     expect(acp.server.sessions.get("ses_saved")?.permissions).toEqual([userGrant, ...other])
     expect((await acp.request("session/list", { cwd: "/workspace" })).sessions[0]).not.toHaveProperty(
       "additionalDirectories",
     )
   })
 
-  test("forks replace inherited grants with the requested list", async () => {
+  // Row 25: the fork starts with no directories of its own (the server's fork drops them) and gets only the request's
+  // list; a legacy source's copied rules and key are removed from the fork, and the source keeps what it had.
+  // Mutation: copy the source's directories to the fork, or leave the copied legacy rules on it.
+  test("forks have only the requested list", async () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_source", {
       ...makeSession("ses_source"),
       metadata: { [key]: [old] },
       permissions: [grant(old), ...other],
+      directories: [old],
     })
     await acp.initialize()
 
@@ -149,11 +197,74 @@ describe("acp additional directories over the wire", () => {
     })
 
     expect(acp.server.sessions.get(plain.sessionId)).toMatchObject({ metadata: {}, permissions: other })
+    expect(acp.server.sessions.get(plain.sessionId)?.directories ?? []).toEqual([])
     expect(acp.server.sessions.get(granted.sessionId)).toMatchObject({
-      metadata: { [key]: [sharedLib] },
-      permissions: [grant(sharedLib), ...other],
+      metadata: {},
+      permissions: other,
+      directories: [sharedLib],
     })
-    expect(acp.server.sessions.get("ses_source")?.permissions).toEqual([grant(old), ...other])
+    expect(acp.server.sessions.get("ses_source")).toMatchObject({
+      metadata: { [key]: [old] },
+      permissions: [grant(old), ...other],
+      directories: [old],
+    })
+  })
+
+  // Row 27 (coordinator note of 3 Dec; classes 5 and 8): a session file is as untrusted as a clone, and an import keeps
+  // its metadata, so a key naming folders must neither be listed nor, echoed back by a client on load, allow anything.
+  // Mutation: read the legacy key in `session/list` (the import's folder is listed and the echoed load grants it).
+  test("an imported session's metadata is never listed, and a load with what the list gave allows nothing", async () => {
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_imported", {
+      ...makeSession("ses_imported"),
+      metadata: { [key]: [old] },
+    })
+    await acp.initialize()
+
+    const listed = (await acp.request("session/list", { cwd: "/workspace" })).sessions
+    expect(listed.map((session) => session.additionalDirectories)).toEqual([undefined])
+
+    await acp.request("session/load", {
+      cwd: "/workspace",
+      sessionId: "ses_imported",
+      ...(listed[0]?.additionalDirectories ? { additionalDirectories: listed[0].additionalDirectories } : {}),
+      mcpServers: [],
+    })
+    const session = acp.server.sessions.get("ses_imported")
+    expect(session?.directories ?? []).toEqual([])
+    expect(allows(session?.permissions)).toEqual([])
+    expect(session?.metadata?.[key]).toBeUndefined()
+  })
+
+  // Row 30 (classes 12 and 13): an untrusted folder refuses `session/new` with its directories as a typed error, and
+  // nothing is created. The server answers the create as the real route does (403 before it looks at the directories).
+  test("session/new with directories in an untrusted folder is refused typed, and nothing is created", async () => {
+    await using acp = await startWire({
+      fetch: (request) => {
+        if (request.method === "GET" && request.path === "/api/location/trust")
+          return Response.json({
+            directory: "/untrusted",
+            trusted: request.query["location[directory]"] !== "/untrusted",
+            persistent: true,
+            withheld: [],
+            changed: [],
+          })
+        if (request.method === "POST" && request.path === "/api/session")
+          return Response.json(
+            { _tag: "UntrustedFolderError", directory: "/untrusted", persistent: true, message: "not trusted" },
+            { status: 403 },
+          )
+        return undefined
+      },
+    })
+    await acp.initialize()
+
+    const refused = await rpcError(
+      acp.request("session/new", { cwd: "/untrusted", additionalDirectories: ["/shared/lib"], mcpServers: [] }),
+    )
+    expect(refused.data).toMatchObject({ type: "untrusted_folder", directory: "/untrusted" })
+    expect(acp.server.sessions.size).toBe(0)
+    expect(directorySets(acp)).toEqual([])
   })
 
   test("leaves sessions alone without additional directories", async () => {
@@ -169,10 +280,15 @@ describe("acp additional directories over the wire", () => {
     await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [] })
     await acp.request("session/resume", { cwd: "/workspace", sessionId: "ses_saved", additionalDirectories: [] })
 
-    const create = acp.server.requests.find((request) => request.method === "POST" && request.path === "/api/session")
-    expect(create?.body).toEqual({ location: { directory: "/workspace" } })
+    const create = creates(acp)[0]
+    expect(create?.body).toMatchObject({ location: { directory: "/workspace" } })
+    expect((create?.body as { directories?: unknown } | undefined)?.directories ?? []).toEqual([])
     expect(acp.server.sessions.get(created.sessionId)?.permissions).toBeUndefined()
     expect(updates(acp)).toEqual([])
+    expect(acp.server.sessions.get("ses_saved")).toMatchObject({
+      metadata: { host: "tui" },
+      permissions: [userGrant, ...other],
+    })
     expect(
       (await acp.request("session/list", { cwd: "/workspace" })).sessions.map(
         (session) => session.additionalDirectories,

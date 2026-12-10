@@ -4,11 +4,14 @@
 // ORBIT_TRUST_PROJECT, so a folder is trusted only when a grant says so, and each test uses a repository of its own.
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { model, runs, root, hooked, bare, orb } from "./fixture/trust-harness"
+import { isolatedEnv } from "./fixture/environment"
+import { startSlot } from "./fixture/start-gate"
+import { model, runs, root, hooked, bare, orb, succeeded } from "./fixture/trust-harness"
 
-// The overlay and schema doors (--settings as a value and as a file, --mcp-config, --agents, --json-schema) add a private
-// server and a value to a start; they must add no trust (class 12). `orb -p` is strict, so a folder that holds nothing back
-// still stops it. `orb run` and `orb loop` are strict only about what a folder holds back, so their rows use a folder with
+// The overlay and schema doors (--settings as a value and as a file, --mcp-config, --agents, --json-schema, and from
+// clients-ux-3-p2 --add-dir and --append-system-prompt, C2) add a private server and a value to a start; they must add no
+// trust (class 12). The --add-dir value is a folder outside every repository here. `orb -p` is strict, so a folder that
+// holds nothing back still stops it. `orb run` and `orb loop` are strict only about what a folder holds back, so their rows use a folder with
 // a plugin that leaves a marker when it loads. Each row has a trusted control through --trust, which gets past the check
 // (what the scripted model answers afterwards is not this test's concern).
 const settingsFile = path.join(root, "door-settings.json")
@@ -18,6 +21,8 @@ const doors = [
   ["--mcp-config", ["--mcp-config", '{"servers":{}}']],
   ["--agents", ["--agents", "{}"]],
   ["--json-schema", ["--json-schema", '{"type":"object"}', "--standalone"]],
+  ["--add-dir", ["--add-dir", root]],
+  ["--append-system-prompt", ["--append-system-prompt", "APPENDED-BY-THE-DOOR"]],
 ] as const
 const printDoors = doors.map(([name, flags]) => [`-p ${name}`, ["-p", ...flags, "--model", model, "say ok"]] as const)
 const runDoors = doors.map(([name, flags]) => [`run ${name}`, ["run", ...flags, "--model", model, "say ok"]] as const)
@@ -81,3 +86,69 @@ test.each([...runDoors, ...loopDoors])(
   },
   120_000,
 )
+
+// clients-ux-3-p2 C2, the interface's row (§4.2, §5.0 row 16; class 12): `orb --add-dir <folder>` starts the interface on
+// a private server that holds the folder as flag config, and the folder the interface starts in is still asked about
+// before anything runs. The interface draws to its output even when that is not a terminal, so the row reads the trust
+// question from what it drew. `--prompt` would send a message as soon as the interface is past the question, so the model
+// hearing nothing shows nothing ran. The control: the same start in a folder trusted for good sends the prompt.
+// Mutation: grant trust on the overlay path (the question never shows and the model is asked).
+test("orb --add-dir asks about an untrusted folder before anything runs, and runs once it is trusted", async () => {
+  const folder = await bare("door-tui-add-dir")
+  const before = runs
+
+  const refused = await drawn(folder, ["--add-dir", root, "--prompt", "say ok"], (text) =>
+    text.includes("Trust this folder?"),
+  )
+
+  expect(refused.stdout).toContain("Trust this folder?")
+  expect(refused.stdout + refused.stderr).not.toContain("Unrecognized flag")
+  expect(runs).toBe(before)
+
+  const trustedFolder = await bare("door-tui-add-dir-trusted")
+  succeeded(await orb(trustedFolder, ["trust", "--standalone"]))
+  const ran = await drawn(trustedFolder, ["--add-dir", root, "--prompt", "say ok"], () => runs > before)
+
+  expect(ran.stdout).not.toContain("Trust this folder?")
+  expect(runs).toBeGreaterThan(before)
+}, 300_000)
+
+/**
+ * Starts the interface (`orb <args>`, no -p) from source in `folder`, as the harness's `orb` starts a command, and reads
+ * what it draws until `done` holds over it or 120 s pass; then stops it. The interface never ends by itself.
+ */
+function drawn(folder: string, args: string[], done: (text: string) => boolean) {
+  return startSlot(async () => {
+    const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
+      cwd: path.join(import.meta.dir, ".."),
+      env: isolatedEnv(root, {
+        USERPROFILE: root,
+        ORBIT_DEV_DIRECTORY: folder,
+        ORBIT_TRUST_PROJECT: undefined,
+        ORBIT_CONFIG: undefined,
+        ORBIT_CONFIG_CONTENT: undefined,
+        OLLAMA_CONTEXT_LENGTH: undefined,
+      }),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const decoder = new TextDecoder()
+    const out: string[] = []
+    const err: string[] = []
+    const reading = Promise.all([
+      (async () => {
+        for await (const chunk of child.stdout) out.push(decoder.decode(chunk, { stream: true }))
+      })(),
+      (async () => {
+        for await (const chunk of child.stderr) err.push(new TextDecoder().decode(chunk))
+      })(),
+    ])
+    const deadline = Date.now() + 120_000
+    while (child.exitCode === null && !done(out.join("")) && Date.now() < deadline) await Bun.sleep(100)
+    child.kill()
+    await child.exited
+    await reading
+    return { stdout: out.join(""), stderr: err.join("") }
+  })
+}
