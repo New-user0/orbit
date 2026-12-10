@@ -87,9 +87,10 @@ const refusal = (tag: string, reason: string) =>
 // granted: the node runs in it, and an ask that bypass keeps is rejected, never approved, with feedback that says the
 // node skips prompts. Policy turns bypass off (403 `managed`): the node is created again without a mode, and its asks are
 // rejected with feedback that names policy, not the unattended run. Any other refusal (403 `not_allowed`, the root guard's
-// 400 `environment`) is not mapped here: the attempt fails with the server's reason, and no second create is sent.
-// Mutations: answer `once` for an `auto` node, and the first row fails; stop on the 403 `managed`, or reject its asks
-// with the unattended feedback, and the second row fails; create again after any refusal, and the last two rows fail.
+// 400 `environment`, and a 400 whose reason reads `managed`) is not mapped here: the attempt fails with the server's
+// reason, and no second create is sent. Mutations: answer `once` for an `auto` node, and the first row fails; stop on the
+// 403 `managed`, or reject its asks with the unattended feedback, and the second row fails; create again after any
+// refusal, and the last three rows fail; read the reason without the 403's tag, and the last row fails.
 const cases = [
   {
     name: "the server starts it in bypass",
@@ -113,6 +114,12 @@ const cases = [
     refusal: refusal("PermissionModeUnavailableError", "environment"),
     creates: [{ mode: "bypass", allowBypass: true }],
     failed: "bypass refused: environment",
+  },
+  {
+    name: "a refusal that is not the 403 names managed",
+    refusal: refusal("PermissionModeUnavailableError", "managed"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: managed",
   },
 ]
 
