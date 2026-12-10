@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Vim } from "../../src/component/prompt/vim-state"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+import { afterReady } from "../../../core/test/fixture/after-ready"
 
 // An in-memory editor over a plain string. `|` in a fixture marks the cursor, before the character it precedes.
 // A fixture may mark prompt parts with `[[` and `]]` (removed from the text).
@@ -847,11 +849,13 @@ describe("visual mode", () => {
 // A loop that never advances blocks the event loop, so these run in a child process with a deadline.
 describe("loops", () => {
   test("a huge count, a bracket search and a word motion next to a part finish at once", async () => {
-    const child = Bun.spawn(
+    // The motions have their 10 s once the child has loaded the vim state; the start has the stall wait.
+    const child = await afterReady(
       [
         process.execPath,
         "-e",
         `const { Vim } = await import(${JSON.stringify(path.join(import.meta.dir, "../../src/component/prompt/vim-state.ts"))})
+console.log("ready")
 const press = (text, cursor, parts, keys) => {
   let state = { ...Vim.initial, mode: "normal" }
   let at = cursor
@@ -871,9 +875,8 @@ press("a-".repeat(30000), 0, [], "10000f-")
 press("(".repeat(20000), 0, [], "%d%")
 console.log("done")`,
       ],
-      { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      { start: TUI_STALL_LIMIT - 20_000, timed: 10_000 },
     )
-    expect(await new Response(child.stdout).text()).toBe("done\n")
-    expect(await child.exited).toBe(0)
+    expect(child).toMatchObject({ stdout: "done\n", code: 0, killed: undefined })
   })
 })

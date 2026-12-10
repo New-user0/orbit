@@ -1,6 +1,7 @@
 import type { PromptResponse, SessionNotification } from "@agentclientprotocol/sdk"
 import { describe, expect, test } from "bun:test"
 import { createAcpFixture, expectOk, initialize, newSession } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 describe("acp retry subprocess", () => {
   test("reports provider retries during the turn and on cancellation", async () => {
@@ -31,5 +32,5 @@ describe("acp retry subprocess", () => {
     const response = expectOk(await prompt.response)
     expect(response.stopReason).toBe("cancelled")
     expect(response._meta?.["orbit/retry"]).toEqual(retry)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })

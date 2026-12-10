@@ -23,6 +23,7 @@ import {
   type TraitInput,
   until,
 } from "../lib/permission-mode-transform"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-7 T8 (forced timing, clients-ux-18 C3): after the mode of a root changes (a selection, leaving plan, a
 // revocation by policy), Permission decides each pending question of that root's family again with the inputs it kept.
@@ -33,7 +34,7 @@ import {
 
 const it = testEffect(Layer.empty)
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const posture = Agent.ID.make("t-posture")
 

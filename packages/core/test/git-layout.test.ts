@@ -17,6 +17,7 @@ import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The layout of a folder's git directory, read from files (class 1, 3, 4, 5, 6, 7). Git is the oracle where git makes the
 // layout (a repository, a linked worktree, a bare repository's worktree): the answer has to be the one `git rev-parse` and
@@ -25,7 +26,7 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, Git.node])))
 
 const abs = AbsolutePath.make
-const SLOW = 60_000
+const SLOW = CORE_STALL_LIMIT
 
 /** What git says about the folder, in the terms of a layout: where git makes it, the layout has to be this. */
 const oracle = (folder: string) =>
@@ -515,11 +516,11 @@ const substituted = (folder: string) =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       for (const letter of "ZYXWVUTSRQPONMLKJIHGFED")
-        if ((await runProgram([subst, `${letter}:`, folder], { deadline: 30_000 })).exitCode === 0)
+        if ((await runProgram([subst, `${letter}:`, folder], { deadline: CORE_STALL_LIMIT - 10_000 })).exitCode === 0)
           return `${letter}:\\`
       throw new Error(`no drive letter is free to map ${folder}`)
     }),
-    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: CORE_STALL_LIMIT - 10_000 })),
   )
 
 // sweep-m6-b-git-trust (classes 3, 4, 6): the walk of `GitAccess.precheck` stops at a `.git` link that leads nowhere, as
@@ -715,11 +716,11 @@ const texts = JSON.parse(await Bun.stdin.text())
 for (const text of texts) GitLayout.remoteUrl(text)
 console.log("done", texts.length)`
     const child = Bun.spawn([process.execPath, "-e", script], { stdin: new Blob([JSON.stringify(hostile)]), stdout: "pipe", stderr: "pipe" })
-    const deadline = setTimeout(() => child.kill(), 20_000)
+    const deadline = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(deadline)
     expect(out.trim()).toBe(`done ${hostile.length}`)
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // sweep-m6-b-git-trust (class 3, 4; the 9 and 10 Dec decisions): every place where git reads a path from a file reads it

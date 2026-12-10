@@ -15,6 +15,8 @@ import { ChildProcessSpawner } from "effect/unstable/process"
 import { testEffect } from "./lib/effect"
 import { makePdf } from "./lib/pdf"
 import { frame, gif, jfif, jpeg, png, webpLossless } from "./lib/image-bytes"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+import { afterReady } from "./fixture/after-ready"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem])))
 const fixture = Effect.gen(function* () {
@@ -619,7 +621,7 @@ describe("ReadTool directory budget", () => {
         if (pages !== undefined) expect(count).toBe(pages)
         else expect(count).toBeGreaterThan(1)
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   it.effect("keeps one entry on a page even when the heading alone passes the budget", () =>
@@ -636,19 +638,17 @@ describe("ReadTool directory budget", () => {
 describe("ReadTool a file with very long lines", () => {
   const script = path.join(import.meta.dir, "fixture", "read-long-line.ts")
   // A child process with a deadline: a quadratic loop blocks the event loop, so the test runner's own timeout never fires.
+  // The read has its 25 s once the child has loaded the driver; the start has the stall wait.
   const readInChild = (file: string, offset?: number, limit?: number) =>
     Effect.promise(async () => {
-      const child = Bun.spawn([process.execPath, script, file, String(offset ?? "-"), String(limit ?? "-")], {
+      const child = await afterReady([process.execPath, script, file, String(offset ?? "-"), String(limit ?? "-")], {
+        start: CORE_STALL_LIMIT - 35_000,
+        timed: 25_000,
         cwd: path.resolve(import.meta.dir, ".."),
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 25_000,
-        killSignal: "SIGKILL",
       })
-      const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
-      await child.exited
-      if (child.signalCode) throw new Error(`the read did not finish within its deadline (${child.signalCode}): ${err}`)
-      return JSON.parse(out.trim().split("\n").at(-1) ?? "") as {
+      if (child.killed !== undefined)
+        throw new Error(`the read did not finish within its deadline (${child.killed}): ${child.stderr}`)
+      return JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "") as {
         outcome: { type?: string; content?: string; length?: number; next?: number; error?: string }
         ms: number
         maxRssMb: number
@@ -690,7 +690,7 @@ describe("ReadTool a file with very long lines", () => {
         // Unfixed, 64 MiB took 30 s and 1 GiB; kept lines are bounded now.
         expect(result.maxRssMb).toBeLessThan(450)
       }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   it.effect("measures the child's own memory, not the peak of the process that started it", () =>
@@ -706,6 +706,6 @@ describe("ReadTool a file with very long lines", () => {
       expect(parentPeak.length).toBeGreaterThan(0)
       expect(result.maxRssMb).toBeLessThan(450)
     }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

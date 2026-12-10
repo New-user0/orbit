@@ -40,6 +40,7 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5b: the doors of the durable mode that the spec tests do not reach: a selection that policy refuses, a
 // Location that cannot start, and the projection of a run's selection that permissions-5b-p3 publishes.
@@ -48,7 +49,7 @@ const it = testEffect(Layer.empty)
 
 // Each row starts one or two servers over a new git repository. The slowest row took 1.6 s in Linux Docker (4 CPUs, two
 // workers, coverage) and 3.7 s on Windows with four busy loops beside two workers, against bun's 5 s default.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const MODE_EVENT = Event.versionedType("session.permission.mode.selected", 1)
 const AGENT_EVENT = Event.versionedType("session.agent.selected", 1)

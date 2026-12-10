@@ -6,8 +6,9 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { processNative } from "../fixture/native-watcher"
 import { withTempDir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const it = testEffect(Layer.empty)
 
 const realLayer = Watcher.layer().pipe(

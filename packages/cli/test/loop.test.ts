@@ -5,6 +5,7 @@ import path from "node:path"
 import { parseInterval } from "../src/commands/handlers/loop"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A scripted Ollama that answers every prompt with how many of the loop's prompts it has seen, so repeated loop runs in
 // one session show up as a growing count. Only the prompts count: a run that starts on a new day carries the date's
@@ -116,7 +117,7 @@ test("orb loop sends the message to one session on each run", async () => {
   expect(stdout).toContain("seen 2")
   expect(stderr).toContain("Loop run 2 of 2")
   expect(counts).toEqual([1, 2])
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 // permissions-5c T8 (FU-M3-332): once managed settings turn bypass off, the next edit is rejected, not approved, so a loop
 // started with --auto stops approving everything. clients-ux-19 moved `orb loop --auto` onto the server's bypass mode, and

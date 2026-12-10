@@ -29,6 +29,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The sessions made while a folder was untrusted follow it into the trusted project, whichever way the trusted ID is
 // chosen: a first commit (see project-trust-id.test.ts), or an ID that the folder ships in `.hg/orbit` or `.git/orbit`.
@@ -1934,11 +1935,11 @@ const substed = (target: string) =>
     Effect.promise(async () => {
       const letter = [..."QRSTUVWXYZ"].find((candidate) => !existsSync(`${candidate}:\\`))
       if (letter === undefined) throw new Error("no drive letter is free")
-      const made = await runProgram([subst, `${letter}:`, target], { deadline: 30_000 })
+      const made = await runProgram([subst, `${letter}:`, target], { deadline: CORE_STALL_LIMIT - 10_000 })
       if (!made.success) throw new Error("subst failed: " + made.stderr.toString())
       return `${letter}:\\`
     }),
-    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: CORE_STALL_LIMIT - 10_000 })),
   )
 
 // Class 4 and 6 (side fix round 2 after review round 10 of foundations-14 part 1): a project without version control is

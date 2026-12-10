@@ -5,6 +5,7 @@ import { allThemes, setCustomThemes } from "../src/theme"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first part 2: the owner's two "match refrence" decisions of 2026-10-21, in the terminal UI, drawn against a
 // scripted server.
@@ -100,7 +101,7 @@ test("a trusted folder is not asked about again, even when an older server lists
     expect(frame).not.toContain("Trust this folder?")
     expect(promptReady(frame)).toBe(true)
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a trusted project's own plugins load, even when an older server lists them as changed since the grant", async () => {
   await using folders = await layout()
@@ -112,7 +113,7 @@ test("a trusted project's own plugins load, even when an older server lists them
     await setup.waitFor(async () => (await folders.marks()).length > 0, { maxPasses: 200 }).catch(() => undefined)
     expect(await folders.marks()).toEqual(["loaded"])
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // The themes the terminal UI finds are kept in the theme module, which every app of this file shares, so each theme row
 // starts with none.
@@ -129,7 +130,7 @@ test("the start folder's themes wait for it to be trusted, and a folder above th
     expect(names).not.toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // Class 7: a trust read that fails says nothing about the folder, so the project's themes stay out, as its plugins do.
 test("the start folder's themes stay out when its trust cannot be read", async () => {
@@ -148,7 +149,7 @@ test("the start folder's themes stay out when its trust cannot be read", async (
     expect(names).not.toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a trusted start folder's own themes load, and a folder above the project still supplies none", async () => {
   setCustomThemes({})
@@ -166,4 +167,4 @@ test("a trusted start folder's own themes load, and a folder above the project s
     expect(names).toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)

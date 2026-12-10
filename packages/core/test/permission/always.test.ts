@@ -23,11 +23,12 @@ import { testEffect } from "../lib/effect"
 import { callTool, inSession } from "../lib/permission-mode-transform"
 import { build, documents, loaded, rule, slashed } from "../lib/permission-floor"
 import { waitForTool } from "../lib/tool"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
 // The test starts a server over a new git repository and runs the Read and Bash tools.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const fixturePath = path.join(import.meta.dir, "..", "fixture", "always-requests.json")
 

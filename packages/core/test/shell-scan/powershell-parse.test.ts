@@ -15,6 +15,7 @@ import { currentDirectoryOnPath, plant } from "../fixture/decoy"
 import { pwshStarted } from "../fixture/pwsh-started"
 import { runProgram } from "../fixture/run-program"
 import { tmpdir } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // Structure of PowerShell text comes from PowerShell's own parser. These rows run the real parser (Windows PowerShell 5.1
 // here, pwsh elsewhere) and pin every hiding spelling that the hand-written tokenizer lost in the reviews of #74, then
@@ -341,7 +342,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
       )
       expect(await new Response(run.stdout).text()).toContain("planted-script-ran")
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   test("only a $null target is marked as a null sink", () => {
@@ -587,13 +588,13 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     expect(PowerShellParse.fits(head + char.repeat(low + 1))).toBe(false)
     const result = await parse(head + char.repeat(low))
     expect(result.valid && result.summary.commands[0].arguments[0].value?.length).toBe(low)
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("inspect is scanned for a clean parse and opaque otherwise", async () => {
     const run = (text: string) => shared.runPromise(PowerShellInspect.inspect(text))
     expect((await run("Get-Date")).kind).toBe("scanned")
     expect(await run('Write-Output "unterminated')).toEqual({ kind: "opaque", reason: "parse-errors" })
-  }, 10_000)
+  }, CORE_STALL_LIMIT)
 
   // CI run 48262027336: a host started per text, 460 starts in one file, and three texts were lost to pwsh dying with
   // SIGABRT while it started. Texts asked of a parser at once now queue on its running host, and a text that a loaded
@@ -615,7 +616,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
       texts.map((_, index) => `a${index}`),
     )
     expect(spawned.length).toBeLessThanOrEqual(4)
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   // PowerShell 7 writes a telemetry id to its cache folder on a start that sends usage data. Windows keeps that folder
   // elsewhere, and Windows PowerShell 5.1 sends none.
@@ -641,7 +642,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     }
     expect(await Bun.file(path.join(control.path, "powershell", "telemetry.uuid")).exists()).toBe(true)
     expect(await Bun.file(path.join(quiet.path, "powershell", "telemetry.uuid")).exists()).toBe(false)
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   // An Orbit that ends closes the host's stdin, whatever way it ends, so the host must end with its input.
   test("the host's script says it is ready, answers each request under its id and ends when its input ends", async () => {
@@ -656,7 +657,7 @@ describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHo
     expect(lines.slice(1).map((line) => line.slice(0, line.indexOf(" ")))).toEqual(["7", "8"])
     const answer = PowerShellParse.interpret(0, lines[2].slice(2))
     expect(answer.valid && answer.summary.commands[0].name).toBe("remove-item")
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe("PowerShellParse normalisation", () => {
@@ -932,13 +933,13 @@ describe("PowerShellParse fails closed", () => {
     expect(host.calls).toHaveLength(2)
     expect(host.requests).toHaveLength(2)
     expect(Date.now() - started).toBeLessThan(5_000)
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 
   test("a timeout that the retry beats is a result", async () => {
     const host = fake((request) => (request === 1 ? { hang: true } : { out: ok }))
     expect((await parse("Get-Date", host.layer())).valid).toBe(true)
     expect(host.calls).toHaveLength(2)
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 
   test("the timeout comes from ORBIT_PWSH_PARSE_TIMEOUT_MS", async () => {
     const before = process.env.ORBIT_PWSH_PARSE_TIMEOUT_MS
@@ -953,7 +954,7 @@ describe("PowerShellParse fails closed", () => {
       if (before === undefined) delete process.env.ORBIT_PWSH_PARSE_TIMEOUT_MS
       else process.env.ORBIT_PWSH_PARSE_TIMEOUT_MS = before
     }
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 
   test("a host that exits with an error is exit and is not retried", async () => {
     const host = fake(() => ({ exit: 1 }))
@@ -1275,7 +1276,7 @@ describe("PowerShellParse fails closed", () => {
     expect(await run(fake(() => ({ exit: 2 })))).toEqual({ kind: "opaque", reason: "exit" })
     expect(await run(fake(() => ({ out: "" })))).toEqual({ kind: "opaque", reason: "empty" })
     expect(await run(fake(() => ({ out: "}" })))).toEqual({ kind: "opaque", reason: "json" })
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe("PowerShellParse cache", () => {
@@ -1364,7 +1365,7 @@ describe("PowerShellParse cache", () => {
     )
     expect(results[0]).toEqual({ valid: false, reason })
     expect(results[1].valid).toBe(true)
-  }, 15_000)
+  }, CORE_STALL_LIMIT)
 
   test("a cache hit refreshes the entry, so the one just used outlives the oldest", async () => {
     const host = fake(() => ({ out: ok }))
@@ -1507,7 +1508,7 @@ describe("PowerShellParse never starts a program from the working folder", () =>
       }
       expect(await ran()).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -1532,7 +1533,7 @@ describe("PowerShellParse never starts a program from the working folder", () =>
       }
       expect(await ran()).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // Without this the rows above would pass with decoys that cannot run.
@@ -1545,6 +1546,6 @@ describe("PowerShellParse never starts a program from the working folder", () =>
       await Bun.spawn([path.join(dir.path, program)], { cwd: dir.path, stdout: "ignore", stderr: "ignore" }).exited
       expect((await ran()).length).toBeGreaterThan(0)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

@@ -9,6 +9,7 @@ import { SessionMessageTable } from "@orbit/core/session/sql"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { scenario, sessionID } from "./lib/runner"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)
@@ -269,7 +270,7 @@ describe("SessionOutput.compile", () => {
 
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
   // process under a deadline, because a synchronous loop would also stop this runner's own timeout.
-  const inChild = async (script: string, deadline = 15_000) => {
+  const inChild = async (script: string, deadline = CORE_STALL_LIMIT - 10_000) => {
     const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => child.kill(), deadline)
     const code = await child.exited
@@ -304,7 +305,7 @@ describe("SessionOutput.compile", () => {
       expect(result.code).toBe(0)
       expect(JSON.parse(result.out)).toEqual([0, ["/children/0/children/0/name"]])
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // A hop from one schema to the one it refers to reads none of the answer, so it must not spend the depth that bounds
@@ -364,7 +365,7 @@ describe("SessionOutput.compile", () => {
         deep: ["is nested too deeply to check"],
       })
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Nodes that hold only a reference and annotations are followed in a loop, so their number is bounded by the schema
@@ -402,7 +403,7 @@ describe("SessionOutput.compile", () => {
         cycle: ["is checked by a schema that refers to itself without reading any of the answer"],
       })
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // The answer is checked on the server's event loop, so a hop must cost the same however far along its chain it is, and
@@ -415,9 +416,16 @@ describe("SessionOutput.compile", () => {
   test(
     "checks a long list through the longest reference chains in time that grows with the answer",
     async () => {
-      const result = await inChild(
-        `
+      // The child says when its import has loaded. Its start can wait out a stall of the runner's C: disk
+      // (fixture/runner-stall.ts) and has the stall wait; the checks after it have CHAIN_DEADLINE, which a chain walked
+      // again for every item, at more than 50 s, does not meet.
+      const child = Bun.spawn(
+        [
+          "bun",
+          "-e",
+          `
         import { SessionOutput } from ${outputModule}
+        console.log("ready")
         const chain = (length, link) => ({
           type: "object",
           properties: { list: { type: "array", items: { $ref: "#/$defs/d0" } } },
@@ -446,8 +454,20 @@ describe("SessionOutput.compile", () => {
           size: plain.size,
         }))
       `,
-        CHAIN_DEADLINE,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
       )
+      let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
+      let output = ""
+      for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+        if (!output.includes("ready\n") && (output + chunk).includes("ready\n")) {
+          clearTimeout(timer)
+          timer = setTimeout(() => child.kill(), CHAIN_DEADLINE)
+        }
+        output += chunk
+      }
+      const result = { code: await child.exited, out: output.slice(output.indexOf("ready\n") + "ready\n".length) }
+      clearTimeout(timer)
 
       expect(result.code).toBe(0)
       const measured = JSON.parse(result.out)
@@ -456,7 +476,7 @@ describe("SessionOutput.compile", () => {
       // The plain chain is as long as the schema cap lets it be.
       expect(measured.size).toBeGreaterThan(SessionOutput.MAX_SCHEMA_BYTES - 1_024)
     },
-    CHAIN_DEADLINE + 15_000,
+    CORE_STALL_LIMIT,
   )
 
   test("counts only the references on the path being checked against the reference cap", () => {
@@ -552,7 +572,7 @@ describe("SessionOutput.compile", () => {
       console.log(JSON.stringify(result.validator.validate({ a: 1 }).map((failure) => failure.reason)))
     `
       const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
-      const timer = setTimeout(() => child.kill(), 15_000)
+      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
       const code = await child.exited
       clearTimeout(timer)
 
@@ -561,7 +581,7 @@ describe("SessionOutput.compile", () => {
         /refers to itself without reading any of the answer|refused/,
       )
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 

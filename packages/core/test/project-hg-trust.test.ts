@@ -17,6 +17,7 @@ import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (M3 verification round 6): `Project.resolve` runs `hg log` in a folder that holds `.hg` to name the project, and
 // Mercurial loads the `[extensions]` (Python) and `[hooks]` of that folder's own `.hg/hgrc` into the command. It runs when
@@ -90,7 +91,7 @@ describe("Project.resolve and a folder with .hg that is not trusted", () => {
             id: result.id,
           })
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   for (const start of ["", "app"])
@@ -103,7 +104,7 @@ describe("Project.resolve and a folder with .hg that is not trusted", () => {
           yield* withCurrentDirectoryOnPath(project.resolve(AbsolutePath.make(path.join(found.project, start))))
           expect((yield* found.ran()).some((line) => line.includes("log"))).toBe(true)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -133,7 +134,7 @@ describe("a shipped .hg/orbit", () => {
           expect(result.id).not.toBe(Project.ID.make(id))
           expect(result.id).toMatch(/^[0-9a-f]{40}$/)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   // The warnings `Project.resolve` logs about a dropped `.hg/orbit`, with the ID it resolves to.
@@ -163,7 +164,7 @@ describe("a shipped .hg/orbit", () => {
           expect(result.id).toBe(Project.ID.make(id))
           expect(result.lines).toEqual([])
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   for (const [name, id] of spellings.filter(([, id]) => id !== other))
@@ -179,7 +180,7 @@ describe("a shipped .hg/orbit", () => {
             `Warn ignored a project ID of an unknown shape in ${path.join(found.project, ".hg")}`,
           ])
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -212,7 +213,7 @@ describe("a shipped .git/orbit", () => {
         expect(result.id).not.toBe(Project.ID.make(other))
         expect(result.previous).toBeUndefined()
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   trusted.live(
@@ -226,6 +227,6 @@ describe("a shipped .git/orbit", () => {
         expect(result.id).toBe(Project.ID.make(other))
         expect(result.previous).toBeUndefined()
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

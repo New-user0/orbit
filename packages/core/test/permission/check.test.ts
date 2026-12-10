@@ -23,6 +23,7 @@ import {
   slashed,
   type Stage,
 } from "../lib/permission-floor"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3-p1: `Permission.check` decides an input without asking anyone. It creates no request, publishes nothing
 // and runs no plugin hook, and it says which stage decided and, when a rule did, which rule, with the origin its loader
@@ -33,7 +34,7 @@ import {
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("permissions-3 test 4: check decides without asking", () => {
   // A plugin hook that dies is installed, so a check that reached the hooks would die. Control: `ask` with the same hook

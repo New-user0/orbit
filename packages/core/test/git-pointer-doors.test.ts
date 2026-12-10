@@ -7,6 +7,7 @@ import { plant, revParse } from "../../flow/test/fixture/git-pointers"
 import { traced } from "./fixture/git-trace"
 import { testEffect } from "./lib/effect"
 import { calls, done, resultOf, runner } from "./lib/permission-runner"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // sweep-m6-b-git-trust, FU-M4-344, row T14 (classes 1, 3, 12): the doors that start git for a Location from the real
 // runner meet the pointer precheck. The Location's folder `work` is trusted; its `.git` file leads into the runner's
@@ -52,7 +53,7 @@ describe("every door that starts git meets the precheck (runner)", () => {
         expect(yield* s.marked()).toBe(false)
         expect((yield* s.requests).length).toBe(1)
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -76,6 +77,6 @@ describe("every door that starts git meets the precheck (runner)", () => {
         // The tool answered, unfiltered: nothing is held to be ignored where git may not run.
         expect(resultOf((yield* s.requests)[1], "refs")).toContain("1 reference")
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

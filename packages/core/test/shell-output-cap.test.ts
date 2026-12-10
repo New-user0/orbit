@@ -23,6 +23,7 @@ import { tempLocationLayer } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const isWindows = process.platform === "win32"
 
@@ -98,7 +99,7 @@ it.live(
         expect(result.capture?.truncated).toBe(true)
       }),
     ),
-  { timeout: 30_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // Fails on the base: `max_bytes` bounds the tail there, so a 1,000-byte limit shows the last 1,000 bytes.
@@ -121,7 +122,7 @@ it.live(
       expect(large.capture?.output.length).toBeGreaterThan(149_000)
       expect(large.capture?.truncated).toBe(true)
     }),
-  { timeout: 60_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // Fails on the base: the tail of an odd 1,001 bytes starts inside a two-byte character, which decodes as U+FFFD.
@@ -140,7 +141,7 @@ it.live(
         }),
       { config: { tool_output: { max_bytes: 1_001 } } },
     ),
-  { timeout: 30_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // Fails on the base: a read that fails resolves to no bytes, so the result is an empty text that names nothing.
@@ -163,7 +164,7 @@ it.live(
         ),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
-  { timeout: 30_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // Class 4. Fails on the base, which reads through the link and shows the marker's text. On Linux the open refuses the
@@ -195,7 +196,7 @@ if (canLinkFile)
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
 // Class 4, the write side: the command's output file is opened without following a link, so a link at its path is never
@@ -232,7 +233,7 @@ if (process.platform === "linux")
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
 // Class 12, the person's own `!` command. Fails on the base, whose notification carries the tail.
@@ -254,7 +255,7 @@ it.live(
         expect(whole.text).not.toContain(small.file)
       }),
     ),
-  { timeout: 30_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // FU-M3-152: the service the product builds watches a moved command at 5 GB every five seconds, as the reference does,
@@ -298,7 +299,7 @@ it.live(
         }),
       { node: Shell.nodeWith({ backgroundLimit: 256 * 1024, watchInterval: Duration.millis(50) }) },
     ),
-  { timeout: 60_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // The watchdog kills with SIGKILL at once, as the reference does, rather than with SIGTERM and a 3-second grace. The
@@ -333,5 +334,5 @@ if (!isWindows)
           }),
         { node: Shell.nodeWith({ backgroundLimit: 256 * 1024, watchInterval: Duration.millis(50) }) },
       ),
-    { timeout: 60_000 },
+    { timeout: CORE_STALL_LIMIT },
   )

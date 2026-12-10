@@ -68,6 +68,7 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const requests: LLMRequest[] = []
 const options: Array<StreamOptions | undefined> = []
@@ -412,7 +413,7 @@ it.effect(
         (yield* SessionTurn.usage(db, sessionID, { seq: -1, time: DateTime.makeUnsafe(0) })).tokens,
       ).toBe(10)
     }),
-  { timeout: 15_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 it.effect("a generation lowers a prompt's hint and editor note like the main request, except on a minimal instance", () =>
@@ -568,7 +569,7 @@ it.effect(
       expect(requests[0]?.generation).toEqual(expect.objectContaining({ maxTokens: 32 }))
       expect(requests[0]?.providerOptions).toEqual({ reasoningEffort: "low" })
     }),
-  { timeout: 15_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 it.effect(
@@ -589,7 +590,7 @@ it.effect(
       expect(requests).toEqual([])
       expect(yield* durableState(db, sessionID)).toEqual(before)
     }),
-  { timeout: 15_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // Generation is background work: nobody waits on it, so an overloaded provider is asked once and the caller gets the
@@ -627,7 +628,7 @@ it.effect(
         }),
       ),
     ),
-  { timeout: 15_000 },
+  { timeout: CORE_STALL_LIMIT },
 )
 
 // clients-ux-26 part 1, round 9 (class 7, restart settle): a generation leaves a mark (SessionCall) while its request is
@@ -675,5 +676,5 @@ it.effect(
         }),
       ),
     ),
-  { timeout: 15_000 },
+  { timeout: CORE_STALL_LIMIT },
 )

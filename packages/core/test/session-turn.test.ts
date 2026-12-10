@@ -44,6 +44,7 @@ import { testEffect } from "./lib/effect"
 import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Every limit test runs with the Bus a CLI server has (it keeps no event log) and with a persisting one: a limit that
 // reads the event log counts nothing on the first, which is the setting every shipped server uses.
@@ -1124,7 +1125,7 @@ for (const { persist, it } of modes) {
           }
           expect(reads[1]).toBe(reads[0]!)
         }),
-        { timeout: 60_000 },
+        { timeout: CORE_STALL_LIMIT },
       )
 
     // FU-M2-098: a fresh prompt never inherits the spent limit of the turn before it, whatever waited beside it.
