@@ -2970,10 +2970,12 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   around them (each rule asked about or read for its list's `!` rules, each character of a key it builds, each level of
   a subject it reads, each halving, resolving a subject and placing it below an anchor). The loop of
   `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard, are not
-  counted. The bound is that count: at most `K` (256) a character of the resolved subject for each rule of the list,
-  which does not depend on how loaded the machine is. An absolute subject resolves to itself; a relative one is taken
-  from the session folder, so what it resolves to holds that folder, and its check costs a step a character of that
-  folder as well. A search over patterns at the caps found at most about 100. What a rule supplies besides its pattern is worked out
+  counted. The bound is on that count: counted work ≤ K × (length of the subject as given + length of the resolved
+  subject), per rule, with `K` = 256, for each subject a check is asked about, which does not depend on how loaded the
+  machine is. A relative subject is resolved from the session folder, so what it resolves to holds that folder; one
+  with no Location resolves to nothing, and an empty one with no Location counts as one character. A subject with `.`
+  or `..` parts or repeated separators can be far longer than what it resolves to, which is why its length as given is
+  in the bound. A search over patterns at the caps found at most about 100. What a rule supplies besides its pattern is worked out
   once, when the rule is compiled, and kept with it: the folder its document anchors a `/x` pattern at (a step a
   character of the document's name, in one pass), and its action's canonical name. A Location's session, config and home
   folders are worked out the first time a check meets them (a step a character) and kept with them. A check resolves
@@ -2996,9 +2998,13 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   scope of document (project, local, a settings file, an agent file, the person's own, inline) with documents and
   Location folders 300, 500 and 1,000 folders deep, 1,000 rules of one deep document and of 1,000 deep documents, 1,000
   `!` rules of deep documents and a literal of 100,000 characters, each checked against a subject of a few characters
-  within `K`; a relative subject of one character in a session folder 1,000 deep, within `K` a character of what it
-  resolves to, and resolved once per check: each of 50 anchors costs the same in a session folder 1,000 deep as in one
-  a folder deep; a Location's folders and a rule's document each counted once, a step a character; 20,000 and 160,000 rules
+  within the bound; a relative subject of one character in a session folder 1,000 deep, within the bound, and resolved
+  once per check: each of 50 anchors costs the same in a session folder 1,000 deep as in one a folder deep; in a session
+  folder 2,000 deep, against a list of every anchor kind with a literal, `!` rules and a deny over the caps, each
+  spelling of a subject within the bound: `../` 2,000 times (a relative lead), `./` 2,000 times, an absolute subject
+  with `/b/..` or `/.` 2,000 times, 2,000 repeated or trailing separators, `..\` 2,000 times, a drive-relative and a
+  UNC-shaped spelling, a short relative subject, an empty one with and without a Location, a lead with no Location, and
+  two spellings in one check; a Location's folders and a rule's document each counted once, a step a character; 20,000 and 160,000 rules
   each taken back by the `!` rule after it, within `K` and timed in a child process; 1,000 rules of each shape at the
   caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a`, `?`, a long name, mixed parts, the costliest found, names
   outside ASCII and literals) checked through `PermissionMatch.last` against 200- and 4,096-character paths, each within

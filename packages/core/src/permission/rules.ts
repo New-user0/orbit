@@ -33,9 +33,9 @@ export interface Folders {
 /**
  * The longest pattern a native path rule runs, in characters, and the most wildcards it may hold: each `*` or run of
  * them (`**`), each `?` and each class (`[…]`). A pattern over either is over the budget (`over`) and never run. Under
- * them a pattern's automaton has a bounded number of runs and loops, so the work of a check is at most a constant per
- * character of the resolved subject for each rule (class 7, `list`). A literal (`exact`) has neither cap: it is
- * compared, not run.
+ * them a pattern's automaton has a bounded number of runs and loops, so a check's counted work ≤ K × (length of the
+ * subject as given + length of the resolved subject), per rule, for a constant K (class 7, `list`). A literal (`exact`)
+ * has neither cap: it is compared, not run.
  */
 export const LENGTH = 256
 export const WILDCARDS = 8
@@ -270,10 +270,12 @@ export function matches(
  * subject it reads, each halving, each character of what a subject resolves to, once per check however many anchors it
  * is placed below, and, when it places the resolved subject below an anchor whose folder is no longer than it, two a
  * character of the folder and of the resolved subject (`relative`). A rule's anchor is compiled with it (`compile`) and a
- * Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor and the subject, and
- * no step of a check grows with a rule's document or a literal's length. A check's work is therefore at most a constant
- * a character of the resolved subject for each rule; a relative subject resolves to the session folder and the subject
- * together, so its work grows with the session folder's length as well.
+ * Location's folders are worked out once (`locationOf`), so a key holds a short name of the anchor and the subject as
+ * given, and no step of a check grows with a rule's document or a literal's length. Each step is therefore counted
+ * against the subject as given (a key) or what it resolves to (resolving, placing, the levels, the automaton), and a
+ * check's counted work ≤ K × (length of the subject as given + length of the resolved subject), per rule, for a
+ * constant K; an empty subject with no Location to resolve it in counts as one character. A relative subject is
+ * resolved from the session folder, and one with no Location resolves to nothing.
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
@@ -430,7 +432,7 @@ function relative(anchor: Place, place: string) {
   // The platform's own `relative` ignores the case of ASCII letters alone on Windows, so case never changes a length,
   // and a place shorter than the folder is not below it. Asked first, so a folder longer than the place costs no step
   // (class 7). Otherwise the folder is no longer than the place, so placing it costs at most four steps a character of
-  // the place: for a relative subject, of the session folder and the subject together.
+  // the place, the resolved subject (for a relative subject, resolved from the session folder).
   if (anchor.root !== undefined && anchor.root.length > place.length) return undefined
   Gitignore.spend(2 * ((anchor.root?.length ?? 0) + place.length))
   if (anchor.root === undefined) return posix(place).slice(1)

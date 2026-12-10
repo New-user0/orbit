@@ -114,10 +114,10 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
   }, 90_000)
 })
 
-// The bound on a check (class 7; coordinator decisions of 10 Dec, after review rounds 8 and 9): its counted work
-// (`Gitignore.work`, every step a check takes) is at most `K` per character of the resolved subject (for a relative
-// subject, the session folder and the subject together) for each rule of the list, plus what linting the list compiled
-// once. A pattern over the caps of 256 characters and 8 wildcards is never run, so
+// The bound on a check (class 7; coordinator decisions of 10 Dec, after review rounds 8, 9 and 13): counted work
+// (`Gitignore.work`, every step a check takes) ≤ K × (length of the subject as given + length of the resolved subject),
+// per rule, for each subject of the check, plus what linting the list compiled once. A pattern over the caps of 256
+// characters and 8 wildcards is never run, so
 // under them the automaton has a bounded number of runs and loops and its work per character is a constant. `K` is that
 // constant, set at about two and a half times the most a search found: a hill climb over patterns at the caps and
 // subjects of `a`, `b`, `c`, `.` and `/` (16 seeds, up to 5,000 steps each) found at most 101 a character, for runs of
@@ -971,15 +971,14 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
 // Review round 11 (class 7): what a rule supplies besides its pattern (the document it came from, at any depth; a
 // literal of any length; how its action is spelled) and the folders of the Location are worked out once, for the rule
 // when it is compiled and for the Location the first time a check meets it, and never again for a check. So the work of
-// a check through `PermissionMatch.last` is at most `K` a character of the resolved subject for each rule of the list,
-// whatever the depth of the documents: each anchor kind and each scope of document, against a subject of a few
-// characters outside the anchor's folder and one inside it. An absolute subject resolves to itself; a relative one is
-// taken from the session folder, so what it resolves to holds that folder, and the rows of a relative subject in a
-// session folder 1,000 deep are bounded by that length (review round 12). Each list is linted first, as the loader does,
-// and the Location met once before it is counted. Mutations: work out the document's folder again in each check (the
-// round-10 walk in `list`), or name an anchor in a check's keys by its folder (`origin\0${root}`); the deep rows then
-// pass `K`. Count a literal's whole length (`key.length` in `Gitignore.literal`); the long literal row passes it.
-describe("PathRules.list: the work of a check grows with the resolved subject alone (class 7)", () => {
+// a check through `PermissionMatch.last` stays within the bound (`bound`), whatever the depth of the documents: each
+// anchor kind and each scope of document, against a subject of a few characters outside the anchor's folder and one
+// inside it. A relative subject is taken from the session folder, so what it resolves to holds that folder (review
+// round 12). Each list is linted first, as the loader does, and the Location met once before it is counted. Mutations:
+// work out the document's folder again in each check (the round-10 walk in `list`), or name an anchor in a check's keys
+// by its folder (`origin\0${root}`); the deep rows then pass the bound. Count a literal's whole length (`key.length` in
+// `Gitignore.literal`); the long literal row passes it.
+describe("PathRules.list: the work of a check is bounded by the subject as given and as resolved (class 7)", () => {
   const windows = process.platform === "win32"
   const root = path.parse(process.cwd()).root
   const deep = (depth: number, from = root) => path.join(from, ...Array.from({ length: depth }, () => "a"))
@@ -1004,6 +1003,21 @@ describe("PathRules.list: the work of a check grows with the resolved subject al
     home: deep(1_000, path.join(root, "h")),
   }
   const drive = windows ? `//${root[0]!.toLowerCase()}/` : "//"
+  // The stated bound (`K`) of a check of `subjects` against `rules` rules: K × (length of the subject as given + length
+  // of the resolved subject), per rule, for each subject. A subject resolves to nothing when it is relative and there is
+  // no Location; an empty one with no Location counts as one character.
+  const bound = (subjects: ReadonlyArray<string>, folders: PathRules.Folders | undefined, rules: number) =>
+    K *
+    rules *
+    subjects.reduce((sum, subject) => {
+      const resolved =
+        folders !== undefined
+          ? path.resolve(folders.directory, subject).length
+          : path.isAbsolute(subject)
+            ? path.resolve(subject).length
+            : 0
+      return sum + Math.max(1, subject.length + resolved)
+    }, 0)
   const rows: ReadonlyArray<{
     readonly name: string
     readonly rules: ReadonlyArray<Permission.Rule>
@@ -1158,9 +1172,100 @@ describe("PathRules.list: the work of a check grows with the resolved subject al
       const before = Gitignore.work()
       const found = PermissionMatch.last("Read", [row.subject], row.rules, row.folders)
       const work = Gitignore.work() - before
-      const bound = K * path.resolve(row.folders.directory, row.subject).length * row.rules.length
-      expect({ found: found?.resource ?? null, within: work <= bound }).toEqual({ found: row.found, within: true })
+      expect({
+        found: found?.resource ?? null,
+        within: work <= bound([row.subject], row.folders, row.rules.length),
+      }).toEqual({ found: row.found, within: true })
     })
+
+  // Coordinator decision of 10 Dec (after review round 13): the bound holds for a subject as given, whatever its
+  // spelling, and not only for one already resolved. A subject with `.` or `..` parts, repeated or trailing separators,
+  // a drive-relative or UNC-shaped spelling is read as given before it resolves, so it can be far longer than what it
+  // resolves to, and a short relative one far shorter. Each spelling is checked through `PermissionMatch.last` in a
+  // Location whose session folder is 2,000 deep (the reviewer's), against two lists. The first holds a rule of every
+  // anchor kind (a drive, or the root outside Windows; home; the session folder; a project document's folder; the
+  // session folder a `/x` rule of inline config stands for; and `//q`), an ask of `<root>/w/x` that a `!` ask after it
+  // takes back, a deny literal of `<root>/w/x` that a `!` literal takes back, and a deny over the caps that asks for
+  // every subject, so every rule is asked about. The second is the first without the `!` literal and the deny over the
+  // caps, which shows where the subject resolved: the literal of `<root>/w/x`, the session folder (the `/x` rule of
+  // inline config), or neither. Mutations: count the subject as given 512 times for each rule that places it
+  // (`Gitignore.spend(512 * key.length)` in `below` of `PathRules.list`); the rows of a long spelling pass the bound.
+  // Count what it resolves to 512 times for each rule that places it (`relative`); the rows of a short relative
+  // subject and of an empty one pass it. Count each rule asked about 300 times; the row of an empty subject with no
+  // Location passes it.
+  describe("the bound holds for every spelling of a subject (review round 13)", () => {
+    const top = path.join(root, "w")
+    const directory = path.join(top, ...Array.from({ length: 2_000 }, () => "a"))
+    const folders = { directory, config: path.join(root, "cfg"), home: path.join(root, "home") }
+    const target = path.join(top, "x")
+    const literal = PathRules.exact(target)
+    const over = `${"**/".repeat(9)}q`
+    const kept = [
+      rule(`${drive}w/x`, "ask", session),
+      rule(literal, "deny", session),
+      rule(`!${drive}w/x`, "ask", session),
+      rule("~/x", "deny", session),
+      rule("x", "deny", session),
+      rule("/x", "deny", project(1_000)),
+      rule("/x", "deny", { source: "config", scope: "inline" }),
+      rule("//q", "deny", session),
+    ]
+    const taken = [...kept, rule(`!${literal}`, "deny", session), rule(over, "deny", session)]
+    // What each spelling resolves to in the Location: `<root>/w/x`, the session folder's `x`, or somewhere else.
+    const spellings: ReadonlyArray<{
+      readonly name: string
+      readonly subjects: ReadonlyArray<string>
+      readonly folders?: PathRules.Folders
+      readonly kept: string | null
+    }> = [
+      { name: "a relative lead that climbs out", subjects: [`${"../".repeat(2_000)}x`], kept: literal },
+      { name: "./ parts", subjects: [`${"./".repeat(2_000)}x`], kept: "/x" },
+      { name: "an absolute subject with .. parts", subjects: [`${top}${"/b/..".repeat(2_000)}/x`], kept: literal },
+      { name: "an absolute subject with . parts", subjects: [`${top}${"/.".repeat(2_000)}/x`], kept: literal },
+      { name: "repeated separators", subjects: [`${top}${"/".repeat(2_000)}x`], kept: literal },
+      { name: "trailing separators", subjects: [`${target}${"/".repeat(2_000)}`], kept: literal },
+      { name: "backslash separators", subjects: [`${"..\\".repeat(2_000)}x`], kept: windows ? literal : null },
+      { name: "a drive-relative spelling", subjects: [windows ? `${root[0]}:x` : "C:x"], kept: windows ? "/x" : null },
+      {
+        name: "a UNC-shaped spelling",
+        subjects: [`\\\\srv\\share\\${"..\\".repeat(2_000)}x`],
+        kept: null,
+      },
+      { name: "a short relative subject", subjects: ["y"], kept: null },
+      { name: "an empty subject", subjects: [""], kept: null },
+      { name: "an empty subject with no Location", subjects: [""], folders: undefined, kept: null },
+      { name: "a lead with no Location", subjects: [`${"../".repeat(2_000)}x`], folders: undefined, kept: null },
+      {
+        name: "two spellings in one check",
+        subjects: [`${"../".repeat(2_000)}x`, `${"./".repeat(2_000)}x`],
+        kept: "/x",
+      },
+    ]
+    const counted = (
+      list: ReadonlyArray<Permission.Rule>,
+      subjects: ReadonlyArray<string>,
+      at: PathRules.Folders | undefined,
+    ) => {
+      list.forEach((each) => PathRules.lint(each))
+      PermissionMatch.last("Read", [path.join(root, "warm")], [rule("x", "deny", session)], folders)
+      const before = Gitignore.work()
+      const found = PermissionMatch.last("Read", subjects, list, at)
+      return {
+        found: found === undefined ? null : `${found.effect} ${found.resource}`,
+        within: Gitignore.work() - before <= bound(subjects, at, list.length),
+      }
+    }
+    for (const row of spellings)
+      test(row.name, () => {
+        const at = "folders" in row ? row.folders : folders
+        expect({ taken: counted(taken, row.subjects, at), kept: counted(kept, row.subjects, at) }).toEqual({
+          // The `/x` deny of inline config, at the session folder, is a deny no `!` rule takes back, so it holds over
+          // the ask.
+          taken: { found: row.kept === "/x" ? "deny /x" : `ask ${over}`, within: true },
+          kept: { found: row.kept === null ? null : `deny ${row.kept}`, within: true },
+        })
+      })
+  })
 
   // Coordinator decision of 10 Dec (after review round 12): a relative subject is resolved against the session folder
   // once per check, however many anchors its rules stand at, so each further anchor costs a check the same whatever the

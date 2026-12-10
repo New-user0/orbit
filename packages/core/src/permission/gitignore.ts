@@ -1292,8 +1292,8 @@ function transfer(node: Node, kind: Kind): Transfer {
  * scanned and marked, each code unit a literal folds and compares (`fold`, `literal`), and the steps `PathRules.list`
  * takes around them (`spend`). Nothing a check of a native path rule does is left out, so a bound on it bounds the check;
  * the loop of `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard,
- * are not a native path rule's and are not counted. `test/permission/rules-deadline.test.ts` bounds it per character of
- * the subject and per rule of a list (class 7).
+ * are not a native path rule's and are not counted. `test/permission/rules-deadline.test.ts` bounds it: counted work ≤
+ * K × (length of the subject as given + length of the resolved subject), per rule (class 7).
  */
 export const work = () => room.work
 
