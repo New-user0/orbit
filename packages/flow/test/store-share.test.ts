@@ -65,7 +65,11 @@ test("a run store refused for a share is a typed Store.ShareError that names the
     () => undefined,
     (error: unknown) => error,
   )
-  expect(refused).toBeInstanceOf(Store.ShareError)
+  // Read off the class at run time, so that this test type-checks before `Store.ShareError` exists; the build that adds
+  // it writes `Store.ShareError` here.
+  const ShareError = (Store as unknown as Record<string, unknown>).ShareError
+  expect(ShareError).toBeFunction()
+  expect(refused).toBeInstanceOf(ShareError as abstract new (...args: never[]) => unknown)
   expect(refused).toMatchObject({ path: file })
   expect(connections).toEqual([])
 })
