@@ -1,6 +1,8 @@
+import type { LoadSessionResponse, PromptResponse, SessionNotification } from "@agentclientprotocol/sdk"
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import type { SessionMessageInfo } from "@orbit/client/promise"
+import { createAcpFixture, expectOk, initialize, newSession, type AcpProcess } from "./subprocess"
 import { assistantMessage, makeSession, startWire } from "./wire-fixture"
 
 describe("acp session replay over the wire", () => {
@@ -378,4 +380,92 @@ function replayFixtureMessages(): SessionMessageInfo[] {
       ],
     }),
   ]
+}
+
+// clients-ux-21 P4-T2, row 28 (FU-M2-024): a real `orb acp` with its own server and a scripted model. The reply's first
+// attempt stops at the output limit with a draft, under the runner's own output cap, and the runner asks again at the
+// model's maximum with an output-escalation notice that names the draft's message. Live, the draft was already streamed
+// and cannot be taken back; a replay of the same history skips it and shows the whole reply only.
+// Mutation: replay the assistant message the notice names, and the draft comes back.
+describe("acp session replay of a replaced attempt", () => {
+  const draft = "A draft that stopped at the output limit."
+  const whole = "The whole reply."
+
+  test("replay skips a replaced attempt", async () => {
+    const asked: number[] = []
+    await using fixture = await createAcpFixture({
+      respond: (body) => {
+        const request = body as {
+          readonly tools?: unknown
+          readonly max_tokens?: number
+          readonly max_completion_tokens?: number
+        }
+        if (!request.tools) return "Title"
+        asked.push(request.max_completion_tokens ?? request.max_tokens ?? 0)
+        return asked.length === 1 ? reply(draft, "length") : reply(whole, "stop")
+      },
+    })
+    // The runner's own output cap, below the model's limit of 10 000, is what an escalation raises.
+    const config = path.join(fixture.root, "config", "orbit.json")
+    await Bun.write(config, JSON.stringify({ ...(await Bun.file(config).json()), output_token_cap: 2_000 }))
+    const acp = fixture.spawn()
+    await initialize(acp)
+    const session = await newSession(acp, fixture.home)
+
+    const answered = expectOk(
+      await acp.request<PromptResponse>(
+        "session/prompt",
+        { sessionId: session.sessionId, prompt: [{ type: "text", text: "Write the reply" }] },
+        60_000,
+      ),
+    )
+    expect(answered.stopReason).toBe("end_turn")
+    // The second request is the escalation, at the model's maximum, not a resume under the cap.
+    expect(asked).toEqual([2_000, 10_000])
+    // Live, the draft was streamed before the notice, so the replay below is what hides it.
+    const live = messageText(await drain(acp, session.sessionId))
+    expect(live).toContain(draft)
+    expect(live).toContain(whole)
+
+    expectOk(
+      await acp.request<LoadSessionResponse>("session/load", {
+        cwd: fixture.home,
+        sessionId: session.sessionId,
+        mcpServers: [],
+      }),
+    )
+    expect(messageText(await drain(acp, session.sessionId))).toBe(whole)
+  }, 90_000)
+})
+
+// Every update the process has sent for the session and the test has not read yet, oldest first.
+async function drain(acp: AcpProcess, sessionId: string) {
+  const updates: SessionNotification["update"][] = []
+  while (true) {
+    const next = await acp
+      .waitForNotification<SessionNotification>("session/update", (params) => params.sessionId === sessionId, 1)
+      .catch(() => undefined)
+    if (!next) return updates
+    updates.push(next.params.update)
+  }
+}
+
+// The text of the model's reply in those updates.
+function messageText(updates: ReadonlyArray<SessionNotification["update"]>) {
+  return updates
+    .flatMap((update) =>
+      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : [],
+    )
+    .join("")
+}
+
+// A scripted reply that ends as `finish` says.
+function reply(text: string, finish: string) {
+  const chunks = [
+    { choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+  ]
+  return new Response(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  })
 }
