@@ -30,6 +30,8 @@ const fileUri = (fsPath: string): Uri => ({ scheme: "file", fsPath, toString: ()
 const workspaceFolders: Folder[] = []
 const documents: Array<{ uri: Uri }> = []
 const switched: Array<(editor: unknown) => void> = []
+// The extension's listeners for a change of the person's settings.
+const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
 const commands = new Map<string, (...args: unknown[]) => unknown>()
 const executed: unknown[][] = []
 const providers = new Map<string, unknown>()
@@ -135,6 +137,10 @@ const vscode = stub({
   }),
   workspace: stub({
     textDocuments: documents,
+    onDidChangeConfiguration: (listener: (typeof configured)[number]) => {
+      configured.push(listener)
+      return stub()
+    },
     workspaceFolders,
     getWorkspaceFolder: (uri: Uri) =>
       workspaceFolders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + path.sep)),
@@ -177,8 +183,9 @@ const server = Bun.serve({
   },
 })
 
-// The chat's private parts the test goes through.
+// The chat's private parts the test goes through, and the read the controller schedules after an event about trust.
 type Chat = { controller: Promise<unknown> | undefined; items: Item[]; connect(): Promise<unknown> }
+type Controller = { schedule(): void }
 const chat = () => providers.get("orbit.chat") as Chat
 type Provider = {
   getChildren(entry?: unknown): Promise<unknown[]>
@@ -645,6 +652,151 @@ test("the Runs view says orb did not start, and lists again once the chat connec
   expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
     [["flow", "ls"], same(chatRoot)],
   ])
+}, 60_000)
+
+// Class 3, what is shown goes stale: A was trusted, then a read fails and the views say the server could not say, though
+// the last answer published was "trusted". When the service answers again, as after `server.connected` or
+// `trust.updated`, the controller reads trust through its own event path, the answer is "trusted" once more, and the
+// views are drawn again without a manual refresh or a write to the run store. They list A with no message, and a read
+// with the same answer after that does not draw them again.
+// Mutation: drop `this.unanswered` from `Chat.trusting`'s condition, or the marker from `Controller.workFolder`'s refusal,
+// and the views keep saying the server could not say.
+test("the Runs view lists again once the service answers after a failed trust read", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  service.broken = true
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  await settled()
+  const before = { repaints: repaint.count, flows: (await flows()).length, reads: reads.length }
+
+  service.broken = false
+  const controller = (await chat().controller) as Controller
+  controller.schedule()
+  await until(() => reads.length > before.reads)
+  await until(() => repaint.count > before.repaints)
+  expect(repaint.count).toBeGreaterThan(before.repaints)
+  await settled()
+
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
+  await settled()
+  const repaints = repaint.count
+  const read = reads.length
+  controller.schedule()
+  await until(() => reads.length > read)
+  await settled()
+  expect(repaint.count).toBe(repaints)
+}, 60_000)
+
+// Class 3, an action's refusal is a message, not what the views show: A is trusted and listed, then an action is refused
+// because the read failed, and the service answers again. The views showed nothing stale, so they are not drawn again.
+// Mutation: record an action's refusal as the views' state too, and the answer draws them again.
+test("an action refused by a failed trust read does not draw the Runs view again", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").message).toBeUndefined()
+  const before = { messages: messages.length, reads: reads.length }
+  service.broken = true
+  await command("orbit.openTerminal")
+  expect(messages.slice(before.messages)).toEqual([
+    expect.stringContaining(`could not say whether ${plain(chatRoot)} is trusted`),
+  ])
+  await settled()
+  const repaints = repaint.count
+
+  service.broken = false
+  const read = reads.length
+  ;((await chat().controller) as Controller).schedule()
+  await until(() => reads.length > read)
+  await settled()
+  expect(repaint.count).toBe(repaints)
+}, 60_000)
+
+// The same for orb that did not start: a listing while the chat connects says so when the connection fails. Until the
+// chat connects, a listing lists the root of the file in view, so the views are drawn again when the person fixes
+// orbit.executable, and when a later connection fails too, and then list A with no message and without connecting.
+// The failed connection the views waited on leaves them saying so, and another setting, or the fix again after the views
+// listed, does not draw them.
+// Mutation: drop the redraw on a change of orbit.executable, or on a failed connection, and its row keeps saying that
+// orb did not start; drop the `this.unanswered` check from the setting, or its reset from a listing before the chat
+// connects, and the fix after the views listed draws them again; drop the check from the failed connection, and the
+// connection the views waited on draws them at once.
+test("the Runs view lists again after orb did not start, once the setting is fixed or a connection fails", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  const chosen = program.path
+  const missing = path.join(temporary, "missing", process.platform === "win32" ? "orb.exe" : "orb")
+  const change = (key: string) => {
+    for (const listener of configured) listener({ affectsConfiguration: (affected) => affected === key })
+  }
+  const rows: Array<[string, () => Promise<unknown>]> = [
+    [
+      "the setting is fixed",
+      async () => {
+        program.path = chosen
+        change("orbit.executable")
+      },
+    ],
+    [
+      "a later connection fails",
+      async () => {
+        await chat().connect()
+        program.path = chosen
+      },
+    ],
+  ]
+  for (const [row, fix] of rows) {
+    await disconnect()
+    await settled()
+    const start = repaint.count
+    program.path = missing
+    const failing = chat().connect()
+    expect({ row, listed: await runs("orbit.runs").getChildren() }).toEqual({ row, listed: [] })
+    await failing
+    expect({ row, message: shown("orbit.runs").message }).toEqual({
+      row,
+      message: expect.stringContaining("orb did not start"),
+    })
+    // The failed connection the views waited on leaves them saying so.
+    await settled()
+    expect({ row, repaints: repaint.count }).toEqual({ row, repaints: start })
+    const before = { repaints: repaint.count, flows: (await flows()).length }
+
+    change("orbit.context.includeOpenFile")
+    await settled()
+    expect({ row, repaints: repaint.count }).toEqual({ row, repaints: before.repaints })
+
+    await fix()
+    await until(() => repaint.count > before.repaints)
+    expect({ row, drawn: repaint.count > before.repaints }).toEqual({ row, drawn: true })
+    await settled()
+    await runs("orbit.runs").getChildren()
+    expect({ row, message: shown("orbit.runs").message }).toEqual({ row, message: undefined })
+    expect({
+      row,
+      listed: (await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)]),
+    }).toEqual({ row, listed: [[["flow", "ls"], same(chatRoot)]] })
+    expect({ row, controller: chat().controller }).toEqual({ row, controller: undefined })
+
+    await settled()
+    const repaints = repaint.count
+    change("orbit.executable")
+    await settled()
+    expect({ row, repaints: repaint.count }).toEqual({ row, repaints })
+  }
 }, 60_000)
 
 // Spec 2a.4 step 1: a listing never starts the chat's connection. With two roots, the editor in B and the chat not

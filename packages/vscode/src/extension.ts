@@ -475,6 +475,10 @@ class Chat implements vscode.WebviewViewProvider {
   // The trust answer the Runs view was last refreshed for, and the folder it last listed before the chat connected.
   private trustShown: string | undefined
   private listed: string | undefined
+  // The Runs view last listed a refusal that is no trust answer (the server could not say, or orb did not start), so the
+  // next trust answer, failed connection or change of orbit.executable draws it again even when the answer is the same.
+  // Every listing sets it anew, so only the refusal the view shows now counts.
+  private unanswered = false
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
   private readonly untrusted = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101)
 
@@ -514,6 +518,7 @@ class Chat implements vscode.WebviewViewProvider {
             (controller) => controller.refresh(),
             () => undefined,
           )
+        if (event.affectsConfiguration("orbit.executable") && this.unanswered) this.folderChanged.fire()
       }),
     )
   }
@@ -719,11 +724,16 @@ class Chat implements vscode.WebviewViewProvider {
   async workFolder(ask: boolean): Promise<Folder> {
     if (!ask && !this.controller) {
       this.listed = directory(this.editor)
+      this.unanswered = false
       return { directory: this.listed }
     }
     const controller = await this.connect()
-    if (!controller) return { refusal: "orb did not start, so nothing was started. Check the orbit.executable setting." }
-    return controller.workFolder(ask)
+    const folder = controller
+      ? await controller.workFolder(ask)
+      : { refusal: "orb did not start, so nothing was started. Check the orbit.executable setting.", unanswered: true }
+    // Only a listing draws the Runs view; an action shows its refusal as a message.
+    if (!ask) this.unanswered = "unanswered" in folder
+    return folder
   }
 
   // The question before the first message in a folder that holds something back, and every other time the person opens
@@ -745,7 +755,7 @@ class Chat implements vscode.WebviewViewProvider {
     this.trust = update.trust
     // Every read reports again, so the view lists again only when the answer changes: a listing reads trust too.
     const shown = update.trust ? "untrusted" : update.unchecked ? "unchecked" : "trusted"
-    if (shown !== this.trustShown) this.folderChanged.fire()
+    if (shown !== this.trustShown || this.unanswered) this.folderChanged.fire()
     this.trustShown = shown
     this.paintTrust()
     this.post({ type: "trust", trust: update.trust })
@@ -812,6 +822,8 @@ class Chat implements vscode.WebviewViewProvider {
       this.log.appendLine(`failed: ${text}`)
       this.check({ ok: false, text: `Could not start orb: ${text}` })
       this.post({ type: "status", text: `Could not start orb: ${text}. Check the orbit.executable setting.` })
+      // Until the chat connects, a listing lists the root of the file in view, not that orb did not start.
+      if (this.unanswered) this.folderChanged.fire()
       return undefined
     })
   }

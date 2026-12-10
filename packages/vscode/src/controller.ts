@@ -485,8 +485,10 @@ export class Controller {
       return {
         refusal: `This Orbit service is older than workspace trust and cannot say whether ${plain(this.directory)} is trusted, so nothing was started there. Run \`orb service restart\`.`,
       }
+    // No answer was published for this refusal, so what shows it is drawn again with the next answer.
     return {
       refusal: `The server could not say whether ${plain(this.directory)} is trusted, so nothing was started there. Try again in a moment.`,
+      unanswered: true,
     }
   }
 
