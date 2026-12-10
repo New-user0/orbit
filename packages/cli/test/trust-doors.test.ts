@@ -116,9 +116,9 @@ test("orb --add-dir asks about an untrusted folder before anything runs, and run
 
 // clients-ux-3-p2 (§2.9: the interface takes both flags through the overlay): in a trusted folder, the interface's private
 // server holds the --add-dir folder, which the model is told about among its working folders, and the appended text,
-// which ends the main thread's system prompt. The model server records the first `AGENT-<name>` a request holds, so the
-// folder and the text each carry one, in a run of their own. Mutation: leave either value out of the interface's
-// overlay (`default.ts`), and that run's request does not name it.
+// which ends the main thread's system prompt, given as text or as a file. The model server records the first
+// `AGENT-<name>` a request holds, so the folder, the text and the file each carry one, in a run of their own. Mutation:
+// leave any of the three values out of the interface's overlay (`default.ts`), and that run's request does not name it.
 test("the interface hands --add-dir and --append-system-prompt to its private server", async () => {
   const folder = await bare("door-tui-overlay-values")
   succeeded(await orb(folder, ["trust", "--standalone"]))
@@ -132,6 +132,12 @@ test("the interface hands --add-dir and --append-system-prompt to its private se
   askedAs.clear()
   await drawn(folder, ["--append-system-prompt", "AGENT-tuiappend", "--prompt", "say ok"], () => askedAs.size > 0)
   expect([...askedAs]).toEqual(["tuiappend"])
+
+  const appended = path.join(root, "tui-append.txt")
+  await Bun.write(appended, "AGENT-tuifile")
+  askedAs.clear()
+  await drawn(folder, ["--append-system-prompt-file", appended, "--prompt", "say ok"], () => askedAs.size > 0)
+  expect([...askedAs]).toEqual(["tuifile"])
 }, 300_000)
 
 /**

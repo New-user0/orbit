@@ -368,6 +368,35 @@ test("--add-dir folders add to the inherited working directories, and the append
   expect(merged.append_system_prompt).toBe("FLAG")
 })
 
+// clients-ux-3-p2: a blank --append-system-prompt-file name is no file, as a blank --mcp-config or --agents value is none
+// (a script that passes an unset variable): alone it adds no private server, so it does not meet the --server conflict,
+// and beside another flag nothing is read for it. Mutations: count the blank name as given (the --server conflict is
+// reported); read it (the run fails on a file named " ").
+test("a blank --append-system-prompt-file name is skipped", async () => {
+  const applied = await Effect.runPromise(
+    ConfigOverlay.apply({ appendSystemPromptFile: " ", server: "http://127.0.0.1:1" }).pipe(Effect.scoped),
+  )
+  expect(applied).toBe(false)
+
+  const added = path.join(root, "blank-append-folder")
+  await fs.mkdir(added, { recursive: true })
+  expect(await built({ appendSystemPromptFile: " ", addDir: [added] })).toEqual({ additional_directories: [added] })
+})
+
+// clients-ux-3-p2: a blank --add-dir value is no folder, for the same reason: alone it adds no private server, and beside
+// a folder it adds nothing (an empty name would otherwise be read as the start folder). Mutations: count a blank value
+// as given (the --server conflict is reported); read blank values as folders (the start folder is added).
+test("a blank --add-dir value is skipped", async () => {
+  const applied = await Effect.runPromise(
+    ConfigOverlay.apply({ addDir: ["", " "], server: "http://127.0.0.1:1" }).pipe(Effect.scoped),
+  )
+  expect(applied).toBe(false)
+
+  const added = path.join(root, "blank-add-dir-folder")
+  await fs.mkdir(added, { recursive: true })
+  expect(await built({ addDir: ["", added, " "] })).toEqual({ additional_directories: [added] })
+})
+
 // clients-ux-3-p2: the appended file is read with the overlay's limit, so one byte over it is refused, naming the flag,
 // and a file of exactly the limit is read. Mutation: read it with a larger limit (the larger file is taken).
 test("an appended file over the overlay's limit is refused, and one at the limit is read", async () => {
@@ -400,6 +429,35 @@ test.each([
   )
   expect(error.message).toContain(expected)
   expect(error.message).not.toContain("--server")
+})
+
+// clients-ux-3-p2 (§2a.3 step 2): an --add-dir value is checked as read as well as as typed, so a plain relative name
+// read from a start folder whose name holds `*` is refused: the folder it names would hold the wildcard. Nothing is read
+// for it, so the start folder need not exist. Mutation: check the value only as typed (the name is taken and skipped as
+// missing).
+test("an --add-dir name read from a start folder holding * is a usage error", async () => {
+  expect(await refused({ cwd: path.join(root, "star*folder"), addDir: ["sub"] })).toStartWith(
+    '--add-dir: sub holds "*", "?" or',
+  )
+})
+
+// clients-ux-3-p2 (§2a.3 step 2): of several --add-dir values that cannot name a folder, the first one given is the one
+// the usage error names. Mutation: report another (the last).
+test("the first --add-dir value that cannot name a folder is the one reported", async () => {
+  const message = await refused({ addDir: [root, path.join(root, "first*"), path.join(root, "second?")] })
+  expect(message).toStartWith("--add-dir: ")
+  expect(message).toContain("first*")
+  expect(message).not.toContain("second?")
+})
+
+// clients-ux-3-p2 (§2a.3): `build` checks the values itself, so a caller that does not come through `apply` gets the
+// same usage error before anything is read. Mutation: drop the check in `build` (it then fails reading folders it never
+// got, with a message that names no flag).
+test("build refuses a value that is wrong in itself, as apply does", async () => {
+  expect(await refused({ addDir: [path.join(root, "a*")] })).toStartWith("--add-dir: ")
+  expect(await refused({ appendSystemPrompt: "x", appendSystemPromptFile: "x.txt" })).toBe(
+    "--append-system-prompt and --append-system-prompt-file cannot be used together; give the text or the file",
+  )
 })
 
 // clients-ux-3-p2 (§2a.3 step 2, class 4), in this process: add-dir.test.ts pins these through the real `orb` child; here

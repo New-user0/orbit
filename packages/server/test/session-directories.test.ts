@@ -273,6 +273,22 @@ test("create with directories applies them in the same admission, before the fir
   })
 })
 
+// §2.6: the create writes the list as `WorkingDirectories.set` writes it, so a link (a junction on Windows, which needs no
+// privilege) is listed as it was written, not as the folder it leads to; tools compare the spelling they are given.
+// Mutation: have `WorkingDirectories.check` return where each entry leads (the create lists the linked folder).
+test("create lists a linked directory as it was written", async () => {
+  await withServer(async (server, folders) => {
+    const link = path.join(folders.root, "working-link")
+    await fs.symlink(folders.working, link, "junction")
+    const created = await server.request("POST", "/api/session", {
+      location: { directory: server.repo },
+      directories: [link],
+    })
+    expect(created.status).toBe(200)
+    expect(created.body.data?.directories).toEqual([link])
+  })
+})
+
 // §5.0 row 23 and the create order (ownership row 49): a child takes no `directories` (it reads its root's), a bad entry
 // refuses the create with nothing made, and an untrusted folder is refused before its directories are looked at.
 // Mutations: accept `directories` beside `parentID`; create the session before checking its directories; check the
