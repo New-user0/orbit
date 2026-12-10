@@ -1,11 +1,9 @@
 import vscode from "vscode"
-import type { FormField, FormRequest } from "./protocol.js"
+import { formInlineLimit, type FormField, type FormRequest } from "./protocol.js"
 
 type Value = string | boolean | number | string[]
 
 const OTHER = "Type your own answer…"
-// Longer descriptions, such as a plan to approve, open beside the chat instead of squeezing into a picker.
-const INLINE_LIMIT = 200
 
 /**
  * Asks each field of a server form with VS Code's own pickers and input boxes. Returns undefined when the user
@@ -14,7 +12,7 @@ const INLINE_LIMIT = 200
 export async function askForm(form: FormRequest): Promise<Record<string, Value> | undefined> {
   const answer: Record<string, Value> = {}
   for (const field of form.fields.filter((item) => item.type !== "external" && !item.hidden)) {
-    if (field.description && field.description.length > INLINE_LIMIT) {
+    if (field.description && field.description.length > formInlineLimit) {
       const document = await vscode.workspace.openTextDocument({ content: field.description, language: "markdown" })
       await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside, preview: true })
     }
@@ -26,12 +24,11 @@ export async function askForm(form: FormRequest): Promise<Record<string, Value> 
 }
 
 async function askField(title: string, field: FormField): Promise<Value | undefined> {
-  const prompt = field.title ?? field.key
   const placeHolder = !field.description
-    ? prompt
-    : field.description.length <= INLINE_LIMIT
+    ? field.title
+    : field.description.length <= formInlineLimit
       ? field.description
-      : `${prompt} (shown beside)`
+      : `${field.title} (shown beside)`
   if (field.type === "boolean") {
     const picked = await vscode.window.showQuickPick(["Yes", "No"], { title, placeHolder, ignoreFocusOut: true })
     return picked === undefined ? undefined : picked === "Yes"

@@ -156,7 +156,11 @@ export interface TrustView {
   readonly held: ReadonlyArray<{ readonly name: string; readonly kinds: string }>
 }
 
-/** A question the server needs answered: the question tool's questions or a plan to approve. */
+/**
+ * A question the server needs answered: the question tool's questions, a plan to approve or an MCP server's
+ * elicitation. The model or a tool server wrote every title, description and option label and description, so each
+ * arrives written out (class 9); the keys and option values name the answer, and stay as the server sent them.
+ */
 export interface FormRequest {
   readonly id: string
   readonly sessionID: string
@@ -164,10 +168,14 @@ export interface FormRequest {
   readonly fields: ReadonlyArray<FormField>
 }
 
+/** A form field's description longer than this, such as a plan to approve, opens beside the chat instead of in a picker. */
+export const formInlineLimit = 200
+
 export interface FormField {
   readonly key: string
   readonly type: string
-  readonly title?: string
+  /** The field's title, or its key where the server gave none. */
+  readonly title: string
   readonly description?: string
   readonly options?: ReadonlyArray<{ readonly value: string; readonly label: string; readonly description?: string }>
   readonly custom?: boolean

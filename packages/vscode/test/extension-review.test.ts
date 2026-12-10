@@ -5,7 +5,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import WebSocket from "ws"
-import { permissionItem } from "../src/controller"
+import { formRequest, permissionItem } from "../src/controller"
 import type { FormRequest, FromView, Item, ModeView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -28,7 +28,9 @@ const warnings: unknown[][] = []
 const informations: unknown[][] = []
 const errors: unknown[][] = []
 // What the person types when a command asks, and the problems VS Code reports for a file (clients-ux-21 part 2).
-const typed: { question?: string } = {}
+const typed: { question?: string; first?: boolean } = {}
+const inputs: unknown[][] = []
+const beside: unknown[] = []
 const reported: { diagnostics: unknown[] } = { diagnostics: [] }
 const closing: Tab[] = []
 const tabs: Tab[] = []
@@ -104,12 +106,14 @@ const vscode = stub({
     },
     showInformationMessage: async (...args: unknown[]) => void informations.push(args),
     showErrorMessage: async (...args: unknown[]) => void errors.push(args),
-    // The question Ask Orbit about the selection puts to the person.
-    showInputBox: async () => typed.question,
-    // A form's yes-or-no field is answered Yes; the history list's first session is the one picked.
+    // The question Ask Orbit about the selection puts to the person, or a form's field asks.
+    showInputBox: async (...args: unknown[]) => (inputs.push(args), typed.question),
+    // A form's yes-or-no field is answered Yes; the history list's first session is the one picked; a form's options
+    // are answered with their first item once a test asks for that.
     showQuickPick: async (...args: unknown[]) => {
       picks.push(args)
       const first = Array.isArray(args[0]) ? args[0][0] : undefined
+      if (typed.first) return (args[1] as { canPickMany?: boolean }).canPickMany ? [first] : first
       return typeof first === "object" && first !== null && "id" in first ? first : "Yes"
     },
     tabGroups: stub({
@@ -156,6 +160,8 @@ const vscode = stub({
   }),
   workspace: stub({
     textDocuments: documents,
+    // A form's long description, which opens beside the chat.
+    openTextDocument: async (options: unknown) => (beside.push(options), stub()),
     workspaceFolders,
     // No file belongs to a folder of its own, so the chat's folder is the first one.
     getWorkspaceFolder: () => undefined,
@@ -504,6 +510,139 @@ test("a form the controller passes on is asked with VS Code's pickers, and the a
   await Bun.sleep(50)
   expect(picks.at(-1)?.[0]).toEqual(["Yes", "No"])
   expect(answered).toEqual([[form, { go: true }]])
+})
+
+// clients-ux-21 part 2 round 2, FU-M2-083 (class 9): the form the controller builds (`formRequest`, what it passes on at
+// `form.created`) reaches VS Code's own pickers, input boxes and the document beside the chat written out: the title,
+// the placeholder or prompt, each item's label and description, and a long description. The answer still names the
+// raw keys and option values. Rows: the question tool, the plan the model asks to approve, an MCP server's elicitation,
+// and a plain control. Mutation: build the form without `plain` (pass the server's form on as it is), and every hostile
+// row's title, placeholder and labels are raw; answer with the written-out value, and the answers differ.
+const injected = "a\x1b]0;x\x07‮b\x9bc"
+const injectedShown = "a\\x1b]0;x\\x07\\u{202e}b\\x9bc"
+test.each([
+  [
+    "the question tool",
+    {
+      title: "Questions",
+      fields: [
+        {
+          key: "q0",
+          type: "string",
+          title: "Pick",
+          description: injected,
+          options: [{ value: injected, label: injected, description: injected }],
+          custom: true,
+        },
+      ],
+    },
+    {
+      picks: [
+        [
+          [
+            { label: injectedShown, description: injectedShown, value: injected },
+            { label: "Type your own answer…", description: undefined, value: "Type your own answer…" },
+          ],
+          { title: "Questions", placeHolder: injectedShown, ignoreFocusOut: true },
+        ],
+      ],
+      inputs: [],
+      beside: [],
+      answer: { q0: injected },
+    },
+  ],
+  [
+    "a plan to approve",
+    {
+      title: `Review ${injected}`,
+      fields: [
+        {
+          key: "decision",
+          type: "string",
+          title: `Plan ${injected}`,
+          description: `Step one\r\n${"Delete ‮mr- fr\x1b[2J ".repeat(12)}`,
+          options: [{ value: "Approve", label: `Approve ${injected}` }],
+        },
+      ],
+    },
+    {
+      picks: [
+        [
+          [{ label: `Approve ${injectedShown}`, description: undefined, value: "Approve" }],
+          {
+            title: `Review ${injectedShown}`,
+            placeHolder: `Plan ${injectedShown} (shown beside)`,
+            ignoreFocusOut: true,
+          },
+        ],
+      ],
+      inputs: [],
+      beside: [{ content: `Step one\n${"Delete \\u{202e}mr- fr\\x1b[2J ".repeat(12)}`, language: "markdown" }],
+      answer: { decision: "Approve" },
+    },
+  ],
+  [
+    "an MCP server's elicitation",
+    {
+      title: injected,
+      fields: [
+        { key: `name${injected}`, type: "string" },
+        { key: "count", type: "integer", description: injected },
+        { key: "tags", type: "multiselect", title: injected, options: [{ value: "t", label: injected }] },
+      ],
+    },
+    {
+      picks: [
+        [
+          [{ label: injectedShown, description: undefined, value: "t" }],
+          { title: injectedShown, placeHolder: injectedShown, canPickMany: true, ignoreFocusOut: true },
+        ],
+      ],
+      inputs: [
+        [{ title: injectedShown, prompt: `name${injectedShown}`, ignoreFocusOut: true }],
+        [{ title: injectedShown, prompt: injectedShown, ignoreFocusOut: true }],
+      ],
+      beside: [],
+      answer: { [`name${injected}`]: "7", count: 7, tags: ["t"] },
+    },
+  ],
+  [
+    "plain text (control)",
+    {
+      title: "Questions",
+      fields: [{ key: "q0", type: "string", title: "Pick", options: [{ value: "a", label: "A", description: "First" }] }],
+    },
+    {
+      picks: [
+        [
+          [{ label: "A", description: "First", value: "a" }],
+          { title: "Questions", placeHolder: "Pick", ignoreFocusOut: true },
+        ],
+      ],
+      inputs: [],
+      beside: [],
+      answer: { q0: "a" },
+    },
+  ],
+])("a form from %s is asked written out and answered with its own values", async (_, sent, asked) => {
+  const form = formRequest({ id: "frm_written", sessionID: "ses_glue", ...sent } as Parameters<typeof formRequest>[0])
+  const before = { picks: picks.length, inputs: inputs.length, beside: beside.length, answered: answered.length }
+  typed.first = true
+  typed.question = "7"
+  try {
+    chat().apply({ type: "form", form })
+    const end = Date.now() + 5_000
+    while (answered.length === before.answered && Date.now() < end) await Bun.sleep(10)
+  } finally {
+    typed.first = undefined
+    typed.question = undefined
+  }
+  expect(picks.slice(before.picks)).toEqual(asked.picks)
+  // An input box's validator is a function; what it shows is the rest.
+  expect(inputs.slice(before.inputs)).toMatchObject(asked.inputs)
+  expect(inputs.slice(before.inputs)).toHaveLength(asked.inputs.length)
+  expect(beside.slice(before.beside)).toEqual(asked.beside)
+  expect(answered.slice(before.answered)).toEqual([[form, asked.answer]])
 })
 
 test("a review tab moved to another group or window answers nothing, and closing it there replies once", async () => {

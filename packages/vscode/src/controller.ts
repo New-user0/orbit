@@ -15,6 +15,7 @@ import { PermissionView } from "@orbit/schema/permission-view"
 import { trustCommand } from "@orbit/util/trust-advice"
 import path from "node:path"
 import {
+  formInlineLimit,
   modeNames,
   type FileChange,
   type FormRequest,
@@ -1037,15 +1038,7 @@ export class Controller {
         this.update(permissionItem(event.data))
         return
       case "form.created":
-        this.emit({
-          type: "form",
-          form: {
-            id: event.data.form.id,
-            sessionID: event.data.form.sessionID,
-            title: event.data.form.title,
-            fields: event.data.form.fields,
-          },
-        })
+        this.emit({ type: "form", form: formRequest(event.data.form) })
         return
       case "permission.replied": {
         const current = this.items.get(event.data.requestID)
@@ -1112,6 +1105,40 @@ export class Controller {
 function loopNotice(metadata: Readonly<Record<string, unknown>> | undefined, description: string | undefined) {
   if (typeof metadata?.notice !== "string" || description === undefined) return undefined
   return plain(description) || undefined
+}
+
+/**
+ * A form as VS Code asks it. The question tool's questions, the plan the model asks to have approved and an MCP
+ * server's elicitation are text from the model or a tool server, and VS Code draws a picker's title, placeholder and
+ * items as they are given. So the title, each field's title (or its key, where it has none) and each option's label and
+ * description are written out on one line, and so is a description, unless it is long enough to open beside the chat
+ * as a document, where it keeps its lines (class 9). Keys and option values stay, as the answer names them.
+ */
+export function formRequest(form: Extract<OrbitEvent, { type: "form.created" }>["data"]["form"]): FormRequest {
+  return {
+    id: form.id,
+    sessionID: form.sessionID,
+    title: plain(form.title),
+    fields: form.fields.map((field) => ({
+      ...field,
+      title: plain(field.title ?? field.key),
+      description: field.description === undefined ? undefined : formDescription(field.description),
+      options:
+        "options" in field
+          ? field.options?.map((option) => ({
+              value: option.value,
+              label: plain(option.label),
+              description: option.description === undefined ? undefined : plain(option.description),
+            }))
+          : undefined,
+    })),
+  }
+}
+
+// The document keeps the lines that `body` keeps; a description short enough for the picker goes on one line.
+function formDescription(text: string) {
+  const document = body(text)
+  return document.length > formInlineLimit ? document : plain(text)
 }
 
 /** The chat item for a permission request: every place, file, method, URL and diff it shows is the request's own. */

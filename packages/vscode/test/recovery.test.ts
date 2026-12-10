@@ -3,7 +3,7 @@ import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { Controller } from "../src/controller"
-import type { Item, ModeView, Todo } from "../src/protocol"
+import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -25,12 +25,14 @@ afterEach(() => {
 function chat(baseUrl = "http://127.0.0.1:9") {
   const items = new Map<string, Item>()
   const plans: ReadonlyArray<Todo>[] = []
+  const forms: FormRequest[] = []
   const controller = new Controller(
     Orbit.make({ baseUrl }),
     "/tmp/none",
     (update) => {
       if (update.type === "item") items.set(update.item.id, update.item)
       if (update.type === "plan") plans.push(update.todos)
+      if (update.type === "form") forms.push(update.form)
     },
     () => Promise.resolve("later"),
   )
@@ -44,7 +46,7 @@ function chat(baseUrl = "http://127.0.0.1:9") {
       data: { sessionID: session, ...data },
     } as unknown as OrbitEvent)
   const notes = () => [...items.values()].filter((item) => item.type === "note")
-  return { controller, send, notes, items, plans }
+  return { controller, send, notes, items, plans, forms }
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
@@ -166,6 +168,131 @@ test("a workflow's agents and a plan's to-dos are drawn written out", () => {
     { content: written, status: "pending" },
     { content: "Plain", status: "completed" },
   ])
+  controller.dispose()
+})
+
+// clients-ux-21 part 2 round 2, FU-M2-083 (class 9): a form's text is the model's or a tool server's, and VS Code draws a
+// picker's title, placeholder and items as they are given. The controller writes out the title, each field's title (or
+// its key), each option's label and description, and a description on one line; a description long enough to open as a
+// document keeps its lines. Keys and option values stay, as the answer names them. One row per producer: the question
+// tool, the plan the model asks to approve, and an MCP server's elicitation; and a plain control, passed as it is.
+// Mutation: pass the server's form on at `form.created` without `formRequest`, and every hostile row fails; drop `plain`
+// from any one of the title, the field title, the option label, the option description or the short description, or
+// `body` from the long one, and its row fails.
+const injected = "a\x1b]0;x\x07‮b\x9bc"
+const injectedShown = "a\\x1b]0;x\\x07\\u{202e}b\\x9bc"
+test.each([
+  [
+    "the question tool",
+    {
+      title: "Questions",
+      fields: [
+        {
+          key: "q0",
+          type: "string",
+          title: injected,
+          description: injected,
+          options: [{ value: injected, label: injected, description: injected }],
+          custom: true,
+        },
+      ],
+    },
+    {
+      title: "Questions",
+      fields: [
+        {
+          key: "q0",
+          title: injectedShown,
+          description: injectedShown,
+          options: [{ value: injected, label: injectedShown, description: injectedShown }],
+          custom: true,
+        },
+      ],
+    },
+  ],
+  [
+    "a plan to approve",
+    {
+      title: `Review ${injected}`,
+      fields: [
+        {
+          key: "decision",
+          type: "string",
+          title: "Plan",
+          description: `Step one\r\n${"Delete ‮mr- fr\x1b[2J ".repeat(12)}\nStep two`,
+          options: [{ value: "Approve", label: `Approve ${injected}` }],
+        },
+      ],
+    },
+    {
+      title: `Review ${injectedShown}`,
+      fields: [
+        {
+          key: "decision",
+          title: "Plan",
+          // Long enough to open beside the chat: its lines stay, and what acts on a terminal is written out.
+          description: `Step one\n${"Delete \\u{202e}mr- fr\\x1b[2J ".repeat(12)}\nStep two`,
+          options: [{ value: "Approve", label: `Approve ${injectedShown}`, description: undefined }],
+        },
+      ],
+    },
+  ],
+  [
+    "an MCP server's elicitation",
+    {
+      title: injected,
+      fields: [
+        { key: `name${injected}`, type: "string", description: `Your ${injected}\nname` },
+        { key: "count", type: "integer", title: injected, minimum: 1 },
+        { key: "tags", type: "multiselect", options: [{ value: "t", label: injected, description: injected }] },
+      ],
+    },
+    {
+      title: injectedShown,
+      fields: [
+        { key: `name${injected}`, title: `name${injectedShown}`, description: `Your ${injectedShown}\\nname` },
+        { key: "count", title: injectedShown, minimum: 1 },
+        { key: "tags", title: "tags", options: [{ value: "t", label: injectedShown, description: injectedShown }] },
+      ],
+    },
+  ],
+  [
+    "plain text (control)",
+    {
+      title: "Questions",
+      fields: [
+        { key: "q0", type: "boolean", title: "Go on?", description: "Short and plain" },
+        { key: "pick", type: "string", options: [{ value: "a", label: "A", description: "The first" }] },
+      ],
+    },
+    {
+      title: "Questions",
+      fields: [
+        { key: "q0", title: "Go on?", description: "Short and plain" },
+        { key: "pick", title: "pick", options: [{ value: "a", label: "A", description: "The first" }] },
+      ],
+    },
+  ],
+] as const)("a form from %s is passed on written out", (_, form, shown) => {
+  const { controller, send, forms } = chat()
+  send("form.created", { form: { id: "frm_1", sessionID: session, ...form } })
+  expect(forms).toMatchObject([{ id: "frm_1", sessionID: session, ...shown }])
+  controller.dispose()
+})
+
+// The picker shows a description of up to 200 characters, and a longer one opens as a document: a description is
+// written out on one line up to the limit and keeps its lines past it. Mutation: open at 200 (`>=`), and the first row
+// keeps its line break; open past 201, and the second row loses it.
+test.each([
+  ["at the limit", 200, "\\n"],
+  ["past the limit", 201, "\n"],
+])("a form's description %s", (_, length, linebreak) => {
+  const { controller, send, forms } = chat()
+  const description = `${"x".repeat(length - 2)}\n.`
+  send("form.created", {
+    form: { id: "frm_2", sessionID: session, title: "T", fields: [{ key: "k", type: "string", description }] },
+  })
+  expect(forms[0]?.fields[0]?.description).toBe(`${"x".repeat(length - 2)}${linebreak}.`)
   controller.dispose()
 })
 
