@@ -1,15 +1,16 @@
 import { afterEach, expect, test } from "bun:test"
 import { Orbit, type OrbitClient } from "@orbit/client"
-import { WebSearch } from "../../core/src/websearch"
 import { WebSearchTool } from "../../core/src/tool/plugin/websearch"
-import { Effect, Layer } from "effect"
+import { Effect } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { TestLLM } from "../../ai/src/testing"
-import { modeFiles, startModeServer, type ModeServer } from "../../server/test/fixture/mode-http"
+import { modeFiles, startModeServer } from "../../server/test/fixture/mode-http"
 import { run } from "../src/runner"
-import { removeTree } from "../../core/test/fixture/remove-tree"
+import { runProgram } from "../../core/test/fixture/run-program"
+import { CORE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { cleanup, consentForm, roots, servers, start, within, workflow } from "./runner-forms-fixture"
 
 // clients-ux-52 T5 (FU-M3-106, FU-M3-109; §2a.2): a flow run is unattended, so the runner cancels every form of its own
 // sessions at once, as it rejects their asks, and the node goes on with the tool's model-visible failure. The node's one
@@ -24,88 +25,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 // node waits (a minute today, for good once the consent wait has no timeout), and the test fails at its own 5 s deadline.
 // Control: a client that answers the form, as the TUI does, gets the search.
 
-const DEADLINE = 5_000
-
-const roots: string[] = []
-const servers: ModeServer[] = []
-
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => server.close()))
-  await Promise.all(roots.splice(0).map((root) => removeTree(root)))
-})
-
-async function start(steps = [TestLLM.tool("call_search", "WebSearch", { query: "orbit release notes" })]) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-forms-"))
-  roots.push(root)
-  await modeFiles(root)
-  const searches: string[] = []
-  const llm = await Effect.runPromise(
-    TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Done.", "text-done") }))),
-  )
-  // The model's first step searches the web (unless a row gives other first steps); every later one (after the tool's
-  // answer) says it is done.
-  await Effect.runPromise(llm.push(...steps))
-  const server = await startModeServer(root, {
-    llm,
-    replace: [
-      // Until a provider is chosen the real service answers (no provider: the tool opens the consent form); after that a
-      // search is recorded and answered here instead of by a provider on the network.
-      WebSearch.node.replace(
-        WebSearch.node.mapLayer((layer) =>
-          Layer.effect(
-            WebSearch.Service,
-            Effect.gen(function* () {
-              const real = yield* WebSearch.Service
-              return WebSearch.Service.of({
-                ...real,
-                query: (input, options) =>
-                  real.default().pipe(
-                    Effect.flatMap((provider) =>
-                      provider === undefined
-                        ? real.query(input, options)
-                        : Effect.sync(() => {
-                            searches.push(input.query)
-                            return new WebSearch.Response({ providerID: provider.id, results: [] })
-                          }),
-                    ),
-                  ),
-              })
-            }),
-          ).pipe(Layer.provide(layer)),
-        ),
-      ),
-    ],
-  })
-  servers.push(server)
-  const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
-  return { root, server, client, searches, llm }
-}
-
-/** Resolves with the first pending web search consent form in the server's folder. */
-async function consentForm(client: OrbitClient, directory: string) {
-  for (let tries = 0; tries < 400; tries++) {
-    const forms = (await client.form.list({ location: { directory } })).data
-    const form = forms.find((item) => item.metadata?.kind === "websearch.provider")
-    if (form) return form
-    await Bun.sleep(25)
-  }
-  throw new Error("no web search consent form was opened")
-}
-
-function within<T>(promise: Promise<T>, what: string) {
-  return Promise.race([
-    promise,
-    Bun.sleep(DEADLINE).then(() => {
-      throw new Error(`${what} took longer than ${DEADLINE} ms`)
-    }),
-  ])
-}
-
-const workflow = {
-  name: "search",
-  run: (ctx: Parameters<Parameters<typeof run>[0]["workflow"]["run"]>[0]) =>
-    ctx.agent("search", { prompt: "Search the web for the release notes." }),
-}
+afterEach(cleanup)
 
 test("a form published before the listener subscribes is still cancelled at once", async () => {
   const started = await start()
@@ -396,40 +316,29 @@ test("a form a node's subagent opens is cancelled at once", async () => {
 }, 30_000)
 
 // A consent form another session leaves open does not hold the node's search: the node gets its own form, which the
-// runner cancels at once, and the other session's form stays pending for whoever attends it. Mutation: one consent wait
-// for the whole process in the WebSearch tool (`providerSelectionLock`, a single semaphore), and the node's search waits
-// for the other session's form, so it never opens one the runner could cancel and the node fails its 5 s deadline.
-test("another session's pending consent form does not hold a node's search", async () => {
-  const started = await start()
-  // The other session takes the web search `start` queued; the node's search is queued after its form is pending.
-  const other = await started.client.session.create({ title: "other", location: { directory: started.server.repo } })
-  await started.client.session.prompt({ sessionID: other.id, text: "Search the web for the release notes." })
-  const held = await consentForm(started.client, started.server.repo)
-  expect(held.sessionID).toBe(other.id)
-  await Effect.runPromise(
-    started.llm.push(TestLLM.tool("call_node_search", "WebSearch", { query: "orbit release notes" })),
-  )
-
-  const finished = await within(
-    run({
-      client: started.client,
-      workflow,
-      file: path.join(started.server.repo, "search.ts"),
-      directory: started.server.repo,
-      trusted: false,
-    }),
-    "the node beside another session's consent form",
-  )
-  expect(finished.status).toBe("succeeded")
-  const node = finished.output as { readonly sessions: ReadonlyArray<string>; readonly text: string }
-  const messages = await started.client.message.list({ sessionID: node.sessions[0], limit: 200 })
-  expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
-  const pending = (await started.client.form.list({ location: { directory: started.server.repo } })).data
-  expect(pending.map((item) => item.id)).toEqual([held.id])
-  expect(started.searches).toEqual([])
-  await started.client.session.form.cancel({ sessionID: other.id, formID: held.id })
-  await within(started.client.session.wait({ sessionID: other.id }), "the other session after its cancelled form")
-}, 30_000)
+// runner cancels at once, and the other session's form stays pending for whoever attends it. Two sessions searching at
+// once must not hang, so the row (runner-forms-sessions.child.ts) runs in a child process that is killed at a deadline,
+// which holds even for a wait that blocks its process. Mutation: one consent wait for the whole process in the WebSearch
+// tool (`providerSelectionLock`, a single semaphore, or `RcMap.get(selections, "all")`), and the node's search waits for
+// the other session's form, so it never opens one the runner could cancel and the child's node fails its 5 s deadline.
+// Starting the child is a program start, which a stalled Windows runner holds, so the row takes the measured stall
+// limit (core's test/fixture/runner-stall.ts) and the deadline stays under it, as core's program-start rows do.
+test(
+  "another session's pending consent form does not hold a node's search",
+  async () => {
+    const child = await runProgram([process.execPath, "test", "./test/runner-forms-sessions.child.ts"], {
+      cwd: path.join(import.meta.dir, ".."),
+      deadline: CORE_STALL_LIMIT - 10_000,
+    })
+    const log = child.stdout.toString() + child.stderr.toString()
+    expect({ code: child.exitCode, passed: /\b1 pass\b/.test(log), log: child.success ? "" : log }).toEqual({
+      code: 0,
+      passed: true,
+      log: "",
+    })
+  },
+  CORE_STALL_LIMIT,
+)
 
 test("a client that answers the consent form gets the search (control)", async () => {
   const started = await start()
