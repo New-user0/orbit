@@ -558,10 +558,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       // hears, so the run rejects each by that policy before the session is prompted again (§2a.4 step 2, class 7).
       const kept = done.result?.policy
       if (options.trusted && typeof done.result?.session === "string")
-        await answers?.resume(
-          done.result.session,
-          isPolicy(kept) ? kept : (answers.policy(done.result.session) ?? input.permissions),
-        )
+        await answers?.resume(done.result.session, isPolicy(kept) ? kept : answers.policy(done.result.session))
       return { ...(done.result as unknown as Attempt), reused: true }
     }
     store.append(id, node, "node.started", { key })
@@ -1019,14 +1016,17 @@ function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line:
      * A session of an earlier run that this run continues, whose asks get `policy`. That run can have been killed while
      * the session or one of its subagents waited on an ask, which this run's stream never carries, so the folder the
      * session runs in is swept once its policy is set: an ask made before then is found there, and one made after it is
-     * heard on the stream.
+     * heard on the stream. Without a `policy` (a turn stored by a build that kept none, or whose stored one is not the
+     * runner's), the session gets the bypass feedback only when the server reports it in bypass, and the unattended
+     * feedback otherwise, as a member's `auto` does not say how its session was opened (class 13).
      */
-    async resume(session: string, policy: Policy) {
-      policies.set(session, policy)
+    async resume(session: string, policy: Policy | undefined) {
+      if (policy) policies.set(session, policy)
       const info = await Promise.try(() => client.session.get({ sessionID: session })).catch((error: unknown) => {
         log(`! the pending asks of ${plain(session)} could not be read: ${errorText(error)}`)
         return undefined
       })
+      if (!policy) policies.set(session, info?.permissionMode === "bypass" ? "auto" : "reject")
       if (info) await sweep(info.location.directory)
     },
   }

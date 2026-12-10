@@ -28,9 +28,11 @@ type Reply = {
  * session, asks that were made before the stream went live, as a run that was killed leaves them: the stream never
  * sends them, the pending list of the folder (`permission.request.list`, every session's) holds each until it is
  * answered, and the run's session ends only once those of it and of its subagents are answered too. `parents` gives a
- * session its `parentID`, as `session.get` reads it; every session runs in the folder `LOCATION`. With `drop`, the
- * stream ends as the first prompt asks, so that ask reaches only the pending list, and the next stream the run opens
- * goes live as the first did.
+ * session its `parentID`, and `mode` its permission mode, as `session.get` reads them; every session runs in the folder
+ * `LOCATION`. With `drop`, the stream ends as the first prompt asks, so that ask reaches only the pending list, and the
+ * next stream the run opens goes live as the first did. With `askWhileRead`, the first `session.get` makes an ask of
+ * that id for the session it reads, on the stream and in the pending list, and answers only once the run has replied
+ * to that ask or has read a session again.
  */
 function server(
   input: {
@@ -39,9 +41,11 @@ function server(
     readonly foreign?: string
     readonly pending?: Readonly<Record<string, ReadonlyArray<string>>>
     readonly parents?: Readonly<Record<string, string>>
+    readonly mode?: string
     readonly listError?: { readonly error: Error; readonly at: "once" | "later" }
     readonly getError?: Error
     readonly drop?: boolean
+    readonly askWhileRead?: string
   } = {},
 ) {
   const replies: Reply[] = []
@@ -49,8 +53,10 @@ function server(
   const swept: string[] = []
   const events: unknown[] = []
   const waiters: Array<() => void> = []
+  const readers: Array<() => void> = []
   const asked = Object.entries(input.pending ?? {}).flatMap(([sessionID, ids]) => ids.map((id) => ({ id, sessionID })))
   let prompts = 0
+  let reads = 0
   let released = false
   let dropping = false
   let wake = () => {}
@@ -77,6 +83,7 @@ function server(
       async reply(reply: Reply) {
         replies.push(reply)
         waiters.splice(0).forEach((resolve) => resolve())
+        readers.splice(0).forEach((resolve) => resolve())
       },
       request: {
         // A list that fails `once` throws before it returns a promise, as a client without the method does.
@@ -95,10 +102,21 @@ function server(
         return { id: "ses_run" }
       },
       async get(request: { readonly sessionID: string }) {
+        reads++
+        readers.splice(0).forEach((resolve) => resolve())
+        if (input.askWhileRead && reads === 1) {
+          const ask = { id: input.askWhileRead, sessionID: request.sessionID }
+          asked.push(ask)
+          events.push({ type: "permission.asked", data: ask })
+          wake()
+          while (!answered(ask.id) && reads === 1 && !released)
+            await new Promise<void>((resolve) => readers.push(resolve))
+        }
         if (input.getError) throw input.getError
         return {
           id: request.sessionID,
           parentID: input.parents?.[request.sessionID],
+          permissionMode: input.mode,
           location: { directory: LOCATION },
         }
       },
@@ -131,6 +149,7 @@ function server(
   const release = () => {
     released = true
     waiters.splice(0).forEach((resolve) => resolve())
+    readers.splice(0).forEach((resolve) => resolve())
   }
   return { client, replies, creates, swept, release }
 
@@ -367,9 +386,22 @@ for (const row of teamRows)
 // policy feedback, not the bypass feedback the member's `auto` would give (class 13). The policy comes from the store,
 // a file the repository ships, so only one of the runner's own counts (class 5), and in a folder that is not trusted,
 // where the member opens a new session, the session the store names gets no policy, so the run never answers its asks.
-// Mutations: record no policy with the turn, or restore none on reuse, and the first row fails; accept any key of the
-// feedback table (`in`), and the second row fails; restore it in a folder that is not trusted, and the third row fails.
-const resumeRows = [
+// A turn stored with no policy of the runner's, as a build that kept none stored every turn and created every `auto`
+// member's session out of bypass, takes its feedback from the mode the server reports for the continued session: the
+// bypass feedback only for a session in bypass, and the unattended feedback otherwise, never the bypass feedback for a
+// session that does not skip prompts (class 13). Mutations: record no policy with the turn, or restore none on reuse,
+// and the first row fails; accept any key of the feedback table (`in`), and the second row fails; give a turn with no
+// policy the member's `auto`, and the second and third rows fail; give it the unattended feedback whatever the mode,
+// and the fourth row fails; restore it in a folder that is not trusted, and the last row fails.
+const resumeRows: ReadonlyArray<{
+  readonly name: string
+  readonly trusted: boolean
+  readonly stored?: Readonly<Record<string, string>>
+  readonly removed?: string
+  readonly mode?: string
+  readonly foreign?: string
+  readonly feedback: RegExp
+}> = [
   {
     name: "gives the continued turn the policy its first turn found",
     trusted: true,
@@ -379,7 +411,21 @@ const resumeRows = [
     name: "ignores a stored policy that is not one of the runner's",
     trusted: true,
     stored: { policy: "toString" },
-    feedback: /nobody is here/,
+    feedback: /runs unattended/,
+  },
+  {
+    name: "gives a turn stored without a policy, whose session is out of bypass, the unattended feedback",
+    trusted: true,
+    removed: "policy",
+    mode: "default",
+    feedback: /runs unattended/,
+  },
+  {
+    name: "gives a turn stored without a policy, whose session is in bypass, the bypass feedback",
+    trusted: true,
+    removed: "policy",
+    mode: "bypass",
+    feedback: /skips permission prompts, and nobody is here/,
   },
   {
     name: "in a folder that is not trusted gives the session the store names no policy",
@@ -405,15 +451,24 @@ for (const row of resumeRows)
     })
     const options = { directory, trusted: row.trusted, file: path.join(directory, "workflow.ts") }
     const managed = refusal("PermissionModeForbiddenError", "managed")
-    const first = await run({ ...options, client: server({ refusal: managed }).client, workflow: workflow(1) })
+    // The first run's create is granted bypass only for a session the resumed run's server reports in bypass.
+    const first = await run({
+      ...options,
+      client: server({ refusal: row.mode === "bypass" ? undefined : managed }).client,
+      workflow: workflow(1),
+    })
     const database = new Database(path.join(directory, ".orbit", "runs.db"))
     for (const [key, value] of Object.entries(row.stored ?? {}))
       database
         .query("UPDATE event SET data = json_set(data, ?, ?) WHERE node = ? AND type = 'node.succeeded'")
         .run(`$.result.${key}`, value, "crew/lead#1")
+    if (row.removed)
+      database
+        .query("UPDATE event SET data = json_remove(data, ?) WHERE node = ? AND type = 'node.succeeded'")
+        .run(`$.result.${row.removed}`, "crew/lead#1")
     database.close()
 
-    const t = server({ refusal: managed, foreign: row.foreign })
+    const t = server({ refusal: managed, foreign: row.foreign, mode: row.mode })
     await run({ ...options, client: t.client, workflow: workflow(2), resume: first.id })
 
     expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
@@ -572,6 +627,25 @@ test("a resumed team run whose continued session cannot be read says so in one l
     "! the pending asks of ses_run could not be read: no such session",
   ])
   expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
+}, 30_000)
+
+// Forced timing (class 7): the continued session asks while the resumed run reads it, and that read then fails, so the
+// run never sweeps its folder and hears the ask only on the stream. The policy the store keeps for the session is in
+// force from before the read, so the ask is rejected with it and the run goes on. Mutation: set the stored policy only
+// once the read is done, and the ask finds no owner, stays pending, and the continued turn misses its 10 s deadline.
+test("a resumed team run rejects with the stored policy what the continued session asks while it is read", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
+
+  const t = server({ getError: new Error("no such session"), askWhileRead: "old_1" })
+  const outcome = await deadline(run({ ...options, client: t.client, workflow: crew(2, "auto"), resume: first.id }), t)
+
+  expect(outcome).toMatchObject({ status: "succeeded" })
+  expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+    ["ses_run", "old_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
+    ["ses_run", "per_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
+  ])
 }, 30_000)
 
 // In a folder that is not trusted the session the store names, which may be any session, is not continued, so its
