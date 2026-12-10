@@ -2909,6 +2909,26 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### VS Code keeps a run going through a dropped connection, and draws a retried reply once
+
+When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
+with notifications on it said "Orbit finished" while the run was still going. Now a dropped connection is a line in the
+Orbit output channel ("lost the connection to the server; reconnecting"), the chat stays busy, and once it is connected
+again it asks the service whether the session still runs. Only the event that ends the run stops the spinner and says
+"Orbit finished", so a run that ended while the chat was disconnected says nothing.
+
+A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
+and then the whole reply. The chat now takes the draft away when the service says the new answer replaces it, live and
+when you open the session again. `orb acp` leaves the draft out when a client loads the session; while the reply is
+being written, a client still sees the streamed draft, because text sent over ACP cannot be taken back.
+
+A reply whose stream was cut off and that the service continued in a new message used to show as two pieces of text. The
+chat now draws it as one reply, live and when you open the session again.
+
+**Affects:** VS Code users, and ACP clients that load a session.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
