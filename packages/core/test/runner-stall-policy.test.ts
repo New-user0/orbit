@@ -143,26 +143,23 @@ test("each package's default limit is its stall limit, in every script that runs
   )
 })
 
-test(
-  "no row of core, cli or tui that can start a program, and no file default, sets a limit below the stall limit",
-  async () => {
-    const short = await Promise.all(
-      (["core", "cli", "tui"] as const).map(async (pkg) => {
-        const fallback = (await packageDefaults(pkg)).test
-        const rows = programRows(testFiles(pkg))
-          .filter((row) => row.starts && !(Math.min(row.limit ?? fallback, row.orDefault ? fallback : Infinity) >= limits[pkg]))
-          .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
-        const defaults = fileDefaults(testFiles(pkg))
-          .filter((item) => !(item.limit >= limits[pkg]))
-          .map((item) => `${item.file} setDefaultTimeout (${item.limit})`)
-        return [...rows, ...defaults]
-      }),
-    )
-    expect(short.flat()).toEqual([])
-  },
-  // The scan reads every test file of the three packages and the modules they import: 7.94 s at most in CI.
-  30_000,
-)
+// The scan reads every test file of the three packages and the modules they import: 16.17 s at most in CI (Windows core
+// 2/3 of run 48549570626, 6.47 s on Linux), so the row keeps the package's default.
+test("no row of core, cli or tui that can start a program, and no file default, sets a limit below the stall limit", async () => {
+  const short = await Promise.all(
+    (["core", "cli", "tui"] as const).map(async (pkg) => {
+      const fallback = (await packageDefaults(pkg)).test
+      const rows = programRows(testFiles(pkg))
+        .filter((row) => row.starts && !(Math.min(row.limit ?? fallback, row.orDefault ? fallback : Infinity) >= limits[pkg]))
+        .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
+      const defaults = fileDefaults(testFiles(pkg))
+        .filter((item) => !(item.limit >= limits[pkg]) || !item.topLevel)
+        .map((item) => `${item.file} setDefaultTimeout (${item.limit}${item.topLevel ? "" : ", not at the top level"})`)
+      return [...rows, ...defaults]
+    }),
+  )
+  expect(short.flat()).toEqual([])
+})
 
 test("the scan finds a program however a row starts it, and the limit it has", () => {
   const sample = path.join(import.meta.dir, "fixture", "program-rows", "sample.ts")
@@ -179,8 +176,15 @@ test("the scan finds a program however a row starts it, and the limit it has", (
     // `removeTree` starts PowerShell only to name what holds a folder once its removal has failed.
     { title: "only makes and removes a folder", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: false },
     { title: "has a limit that is not a number written in the file", limit: NaN, orDefault: undefined, starts: true },
+    { title: "starts one through a required child_process", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    { title: "starts one through cross-spawn", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    // A function other than core/test/lib/effect.ts's that passes its limit through is not followed to its callers.
+    { title: "name", limit: NaN, orDefault: undefined, starts: true },
   ])
-  expect(fileDefaults([sample])).toEqual([{ file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT }])
+  expect(fileDefaults([sample])).toEqual([
+    { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: true },
+    { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: false },
+  ])
 })
 
 test("the rows of the command text table that keep the default limit are the four refused before a start", async () => {

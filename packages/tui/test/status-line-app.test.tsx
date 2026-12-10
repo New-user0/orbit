@@ -145,7 +145,7 @@ console.log("n=" + n + " " + JSON.stringify({
       return Option.isSome(whole(item.slice(item.indexOf("{"), item.lastIndexOf("}") + 1))) ? item : ""
     }
     while (!matches(row())) {
-      if (Date.now() - started > 8_000)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000)
         throw new Error(`The line never matched (ran ${await count()} times):\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
@@ -316,7 +316,7 @@ console.log("p=" + input.project_dir)
   const seen = (text: string) => setup.captureCharFrame().includes(text)
   const until = async (text: string) => {
     while (!seen(text)) {
-      if (Date.now() - started > 8_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
     }
@@ -358,7 +358,7 @@ console.log("L mode=" + input.vim_mode + " style=" + input.output_style)
   const until = async (text: string) => {
     const started = Date.now()
     while (!setup.captureCharFrame().includes(text)) {
-      if (Date.now() - started > 8_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
     }

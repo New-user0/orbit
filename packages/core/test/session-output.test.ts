@@ -9,7 +9,7 @@ import { SessionMessageTable } from "@orbit/core/session/sql"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { scenario, sessionID } from "./lib/runner"
-import { CORE_STALL_LIMIT, runnerStall } from "./fixture/runner-stall"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)
@@ -279,10 +279,8 @@ describe("SessionOutput.compile", () => {
   }
   // Limits for the chain test below, each twice the worst value measured with Bun 1.4.5 for 60 runs of its child, two at a
   // time beside two busy loops: on Windows with the machine already busy (ratio 1.87, 10.5 s) and in Docker on Linux
-  // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number. The child's start can
-  // wait out a stall of the runner's C: disk first (fixture/runner-stall.ts), so the stall is added to its deadline,
-  // which stays below the 50 s a chain walked again for every item takes.
-  const CHAIN_DEADLINE = 25_000 + runnerStall.seconds * 1_000
+  // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number.
+  const CHAIN_DEADLINE = 25_000
   const CHAIN_RATIO = 5
   const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))
 
@@ -418,9 +416,16 @@ describe("SessionOutput.compile", () => {
   test(
     "checks a long list through the longest reference chains in time that grows with the answer",
     async () => {
-      const result = await inChild(
-        `
+      // The child says when its import has loaded. Its start can wait out a stall of the runner's C: disk
+      // (fixture/runner-stall.ts) and has the stall wait; the checks after it have CHAIN_DEADLINE, which a chain walked
+      // again for every item, at more than 50 s, does not meet.
+      const child = Bun.spawn(
+        [
+          "bun",
+          "-e",
+          `
         import { SessionOutput } from ${outputModule}
+        console.log("ready")
         const chain = (length, link) => ({
           type: "object",
           properties: { list: { type: "array", items: { $ref: "#/$defs/d0" } } },
@@ -449,8 +454,20 @@ describe("SessionOutput.compile", () => {
           size: plain.size,
         }))
       `,
-        CHAIN_DEADLINE,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
       )
+      let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
+      let output = ""
+      for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+        if (!output.includes("ready\n") && (output + chunk).includes("ready\n")) {
+          clearTimeout(timer)
+          timer = setTimeout(() => child.kill(), CHAIN_DEADLINE)
+        }
+        output += chunk
+      }
+      const result = { code: await child.exited, out: output.slice(output.indexOf("ready\n") + "ready\n".length) }
+      clearTimeout(timer)
 
       expect(result.code).toBe(0)
       const measured = JSON.parse(result.out)

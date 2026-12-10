@@ -582,36 +582,53 @@ this section was taken on 1.4.2.
   files', which had 60 s), cli 90 s (was 75 s; 2 x (23 + 19.78) = 85.6, `service.test.ts` 'unresponsive managed port
   occupancy reports a bounded conflict', 45 s) and tui 85 s (was 70 s; 2 x (23 + 19.33) = 84.7, `status-line-app.test.tsx`
   'the status line follows the selection, ...', 60 s). Where a row or a file set a fixed limit below its package's
-  stall limit, it now has the constant: 953 row calls in 192 files (core 793 in 134, cli 87 in 35, tui 73 in 23; a call
+  stall limit, it now has the constant: 963 row calls in 193 files (core 793 in 134, cli 87 in 35, tui 83 in 24; a call
   in a loop or a `test.each` counts once), the 34 `setDefaultTimeout` calls below it, and the named limits rows share
   (`REMOTE_ROW_LIMIT`, `JUNCTION_ROW_LIMIT`, `SHELL_START`, `SLOW`, `ROW_LIMIT`, working-directories' `limit`,
   tool-shell's `options`). The idle-egress gate's limit is its idle window plus the cli limit, as its own time besides
   that window is 0.04 s. The waits inside the rows that end in a failure when a started program is late are 10 s under
-  the limit: the kill timers of the children the rows start, the deadlines of the programs they run (`runProgram`,
-  `subst`, bash and zsh in `shell-scan/compound-parity.test.ts`), and the Effect timeouts on what a started program does
-  (git in `git-trust-change`, `vcs`, `vcs-git-trust`, `session-context-vcs` and `working-directories`, the shell in
-  `session-shell` and `tool-shell`, the MCP server in `mcp.test.ts`, the PTY in `pty-session`, the spawner rows). The PTY
-  burst fixture waits 20 s under it, and `session-output.test.ts`'s chain row adds the 23 s stall to its measured 25 s
-  deadline, which stays under the 50 s that a chain walked again for every item takes. `runner-stall-policy.test.ts`
-  holds this: it fails when a package's default, in either script, is below its stall limit, and when a row that can
-  start a program, or any file's `setDefaultTimeout`, sets a lower limit or one that is not a number written in the
-  file. `packages/core/test/fixture/program-rows.ts` finds those rows in every test file of core, cli and tui and the
-  modules they import: a row (a `test` or `it` call, or a hook) whose names lead to `child_process`, `Bun.spawn`,
-  `Bun.spawnSync`, Bun's `$`, `bun-pty` and the PTY imports, or Effect's `ChildProcess` and `ChildProcessSpawner`. A test
-  module is followed name by name, so `tmpdir` is not marked for `removeTree`'s PowerShell listing, which runs only
-  after a removal has failed; a product module is followed whole, through every module it imports, so most rows of the
-  three packages are marked. A limit that depends on the row (`row.starts === false ? undefined : CORE_STALL_LIMIT` in
-  `command-text-log.test.ts`) counts as the smaller of its branches, the default for `undefined`. Its own row checks the
-  scan against `fixture/program-rows/sample.ts`. Mutations: core's `--timeout 90000` lowered to 5000 fails the
-  default test and names every marked core row without a limit of its own; a new row that runs `git --version` with
-  `{ timeout: 5000 }` fails the row test; and not reading a row's own body for a way to start a program fails the
-  sample row. Not covered: a stall longer than 23 s, such as those of 4 December; a program started through a module
-  named at run time; rows of the other packages (server, sdk, vscode and the rest); waits for in-process events, which
-  no stall holds; and the time limits that are the behaviour or the assertion under test: a shell command's or a
-  runner's own `timeout` or `deadline` that a row sets (`test-runner-deadline.test.ts`'s 3 s and 8 s file deadlines and
-  its 25 s `ENDS_WITHIN_MS`, `remove-tree.test.ts`'s deadlines), the 3 s conversion budget of
-  `tool-html-markdown-budget.test.ts`, timed only after its child is ready, and the windows that must pass with nothing
-  happening.
+  the limit: the kill timers and `timeout` options of the children the rows start (front-matter-aliases,
+  instruction-rules, markdown, fff-libc, git-layout, mime, session-output, shell-analysis, shell-guard,
+  shell-parse-state, tool-read-pdf, tool-read-filesystem, inspect-bash, powershell-runtime, pty-windows,
+  tool-html-markdown-budget's start, managed-bypass, supplies-home, tui's diff, vim and dialog-memory), the deadlines of
+  the programs they run (`runProgram`, `subst`, `net use`, bash and zsh in `shell-scan/compound-parity.test.ts`), the
+  file a lock worker writes once it holds the lock (`waitForFile` of `fixture/lock-worker.ts`), the egress row's wait for
+  its child's output, and the Effect timeouts and `until` loops on what a started program does (git in
+  `git-trust-change`, `vcs`, `vcs-git-trust`, `session-context-vcs` and `working-directories`, the shell in
+  `session-shell` and `tool-shell`, the PTY in `pty-session`, the status-line command in `status-line-app.test.tsx`).
+  TUI's `fixture/render.ts` waits for a frame up to `TUI_STALL_LIMIT`, the package's default. Three rows time only the
+  part that is their assertion, after a marker that the start is over, which has the stall wait: the
+  `cross-spawn-spawner` row that finishes capture while a grandchild holds stdio waits for the foreground's output and
+  then gives capture 3 s, before the grandchild exits by itself at 15 s (making capture wait for the inherited pipes
+  fails it with a timeout); `session-output.test.ts`'s chain row has its child print `ready` after its import and keeps
+  its measured 25 s for the checks, under the 50 s that a chain walked again for every item takes (30 s of work after
+  `ready` fails it; 30 s before passes); and the PTY burst fixture waits 20 s under the limit. `managed-bypass.test.ts`
+  stops the terminal UI once the notice is drawn (4.8 s here) instead of ending on its kill timer. The MCP row that
+  terminates descendants keeps its 3 s, 6 s and 2 s: it is skipped on Windows, where the stall happens.
+  `runner-stall-policy.test.ts` holds this: it fails when a package's default, in either script, is below its stall
+  limit, and when a row that can start a program, or any file's `setDefaultTimeout`, sets a lower limit, one that is not
+  a number written in the file, or (for `setDefaultTimeout`) one set inside a function or a block. Its scan row takes the
+  package default: 16.17 s in CI (Windows core 2/3 of run 48549570626). `packages/core/test/fixture/program-rows.ts`
+  finds those rows in every test file of core, cli and tui and the modules they import: a row (a `test` or `it` call, or
+  a hook) whose names lead to `child_process` (imported or required), `cross-spawn`, `Bun.spawn`, `Bun.spawnSync`, Bun's
+  `$`, `bun-pty`, `@lydell/node-pty` and the PTY imports, or Effect's `ChildProcess` and `ChildProcessSpawner`. A test
+  module is followed name by name, so `tmpdir` is not marked for `removeTree`'s PowerShell listing, which runs only after
+  a removal has failed; a product module is followed whole, through every module it imports, so most rows of the three
+  packages are marked. A limit that depends on the row (`row.starts === false ? undefined : CORE_STALL_LIMIT` in
+  `command-text-log.test.ts`) counts as the smaller of its branches, the default for `undefined`; a function other than
+  `core/test/lib/effect.ts`'s that passes its limit through to a row is not followed to its callers, so its row counts
+  as one whose limit is not a number. Its own row checks the scan against `fixture/program-rows/sample.ts`. Mutations:
+  core's `--timeout 90000` lowered to 5000 fails the default test and names every marked core row without a limit of its
+  own; a new row that runs `git --version` with `{ timeout: 5000 }` fails the row test; and not reading a row's own body
+  for a way to start a program fails the sample row. Not covered: a stall longer than 23 s, such as those of 4 December;
+  a program started through a module named at run time; rows of the other packages (server, sdk, vscode and the rest);
+  waits for in-process events, which no stall holds (the frame waits of TUI rows such as `approval-link`,
+  `app-lifecycle` and the Mini runtime, `stream-end-race`'s and `flow.test.ts`'s fake servers, `catalog-service`'s
+  HTTP reads, `ready-probe`'s watch event), a wait for a program's exit rather than its start (`service.test.ts`'s
+  `waitForExit`), and the time limits that are the behaviour or the assertion under test: a shell command's or a runner's
+  own `timeout` or `deadline` that a row sets (`test-runner-deadline.test.ts`'s 3 s and 8 s file deadlines and its 25 s
+  `ENDS_WITHIN_MS`, `remove-tree.test.ts`'s deadlines), the 3 s conversion budget of `tool-html-markdown-budget.test.ts`,
+  timed only after its child is ready, and the windows that must pass with nothing happening.
 
 ## runner-c-busy
 

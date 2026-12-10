@@ -462,7 +462,7 @@ describe("ShellScan.inspect cost", () => {
         ],
         stdout: "ignore",
         stderr: "ignore",
-        timeout: 8000,
+        timeout: CORE_STALL_LIMIT - 10_000,
       })
       expect(await child.exited).toBe(0)
     },
@@ -496,7 +496,7 @@ describe("ShellScan.inspect cost", () => {
       ],
       stdout: "pipe",
       stderr: "ignore",
-      timeout: 15000,
+      timeout: CORE_STALL_LIMIT - 10_000,
     })
     const output = await new Response(child.stdout).text()
     // A child killed at its deadline prints nothing, which must fail rather than pass the ratio.

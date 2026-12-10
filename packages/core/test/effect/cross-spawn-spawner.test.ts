@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Deferred, Effect, Exit, PlatformError, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, PlatformError, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -296,7 +296,7 @@ describe("cross-spawn spawner", () => {
             [path.join(import.meta.dir, "../fixture/held-stdio.cjs"), mode, pidFile],
             { stdin: "ignore", forceKillAfter: 100 },
           )
-          const [exit, stdout, stderr] = yield* Effect.all(
+          const capture = yield* Effect.all(
             [
               Effect.exit(handle.exitCode),
               decodeByteStream(handle.stdout),
@@ -306,7 +306,11 @@ describe("cross-spawn spawner", () => {
                 : Effect.void,
             ],
             { concurrency: "unbounded" },
-          ).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+          ).pipe(Effect.forkChild)
+          // The start of both processes can wait out a stall of the runner's C: disk (fixture/runner-stall.ts); once the
+          // foreground has written, capture must end within 3 s, well before the grandchild exits by itself at 15 s.
+          yield* Deferred.await(ready).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+          const [exit, stdout, stderr] = yield* Fiber.join(capture).pipe(Effect.timeout("3 seconds"))
 
           // Completion must retain foreground output without waiting for the inherited pipes to close.
           expect(stdout).toBe("foreground-out")

@@ -46,22 +46,27 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-async function orb(args: string[], managed: string, extra: Record<string, string | undefined> = {}) {
+// `done`, when given, stops the command as soon as what it has printed satisfies it: the terminal UI never ends by itself.
+async function orb(args: string[], managed: string, done?: (output: string) => boolean) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed, ...extra }),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed }),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
   })
   const timer = setTimeout(() => child.kill(), CLI_STALL_LIMIT - 10_000)
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ])
+  const printed = { stdout: "", stderr: "" }
+  const read = async (stream: ReadableStream<Uint8Array>, into: "stdout" | "stderr") => {
+    const decoder = new TextDecoder()
+    for await (const chunk of stream) {
+      printed[into] += decoder.decode(chunk, { stream: true })
+      if (done?.(printed.stdout + printed.stderr)) child.kill()
+    }
+  }
+  const [code] = await Promise.all([child.exited, read(child.stdout, "stdout"), read(child.stderr, "stderr")])
   clearTimeout(timer)
-  return { code, output: stdout + stderr, stdout, stderr }
+  return { code, output: printed.stdout + printed.stderr, stdout: printed.stdout, stderr: printed.stderr }
 }
 
 const notice = "does not allow skipping permission prompts"
@@ -103,8 +108,9 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.stderr)).toBe(0)
   }, 90_000)
 
+  // The interface never ends by itself, so the row stops it once the notice is drawn; what it printed by then is read.
   test("the root command goes on to the terminal UI instead of being refused", async () => {
-    const result = await orb(["--standalone", "--auto"], closed)
+    const result = await orb(["--standalone", "--auto"], closed, (output) => occurrences(output) > 0)
     expect(occurrences(result.output)).toBe(1)
   }, 90_000)
 

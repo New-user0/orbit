@@ -5,8 +5,8 @@ import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, TUI_STALL_LIMIT } from "./runner-sta
 
 // Which test rows can start a program, read from the source, for runner-stall-policy.test.ts. A row (a `test` or `it`
 // call, or a hook) can start one when a name it uses leads to one of these, by the names each module declares and
-// imports: `child_process`, `Bun.spawn`, `Bun.spawnSync`, Bun's `$`, `bun-pty` and the PTY imports (`#pty`), and Effect's
-// `ChildProcess` and `ChildProcessSpawner`. A module of the tests (a folder named `test`) is followed name by name, so
+// imports: `child_process` (imported or required), `cross-spawn`, `Bun.spawn`, `Bun.spawnSync`, Bun's `$`, `bun-pty`,
+// `@lydell/node-pty` and the PTY imports (`#pty`), and Effect's `ChildProcess` and `ChildProcessSpawner`. A module of the tests (a folder named `test`) is followed name by name, so
 // a fixture that starts a program in one function does not mark its others; a module of the product (`src`) is followed
 // whole, through every module it imports, statically or with `import()`, because a service it builds can start a
 // program whatever name a row uses to reach it. A program started only through a name built at run time (a module path
@@ -140,17 +140,21 @@ export function programRows(files: readonly string[]) {
       if (kind === undefined) return []
       const used = identifiers(call)
       const argument = call.arguments[kind === "hook" ? 1 : 2]
-      // A function that registers a row with the limit it is given (core/test/lib/effect.ts) is not a row: the call
-      // that gives it the limit is.
-      if (argument !== undefined && ts.isIdentifier(argument) && isParameter(argument)) return []
+      // `it.live` and the rest of core/test/lib/effect.ts register a row with the limit they are given, and the call that
+      // gives it is read as the row. Another function that passes its limit through is not followed to its callers, so
+      // its row counts as one whose limit is not a number written in the file.
+      const passed = argument !== undefined && ts.isIdentifier(argument) && isParameter(argument)
+      if (passed && /[\\/]test[\\/]lib[\\/]effect\.ts$/.test(module.file)) return []
       // A helper's rows are registered while the file that calls it loads, so that file's default applies.
       const inherited =
         fileDefault !== undefined && (via !== undefined || fileDefault.at <= call.getStart(module.source))
           ? fileDefault.value
           : undefined
-      const branches = (argument === undefined ? [undefined] : branchesOf(argument)).map((branch) =>
-        branch === undefined ? inherited : evaluate(branch, module),
-      )
+      const branches = passed
+        ? [NaN]
+        : (argument === undefined ? [undefined] : branchesOf(argument)).map((branch) =>
+            branch === undefined ? inherited : evaluate(branch, module),
+          )
       const given = branches.filter((value) => value !== undefined)
       const title = kind === "hook" ? `(${rootName(call.expression)})` : titleOf(call.arguments[0], module.source)
       return [
@@ -187,11 +191,19 @@ export function programRows(files: readonly string[]) {
 }
 
 // The `setDefaultTimeout` of each file that sets one, whether or not its rows start a program.
+// Each `setDefaultTimeout` of the files, whether or not their rows start a program. One inside a function or a block
+// (`topLevel: false`) sets the default only once it runs, which the scan does not follow.
 export function fileDefaults(files: readonly string[]) {
   return files.flatMap((file) => {
     const module = load(file)
-    const found = module === undefined ? undefined : defaultTimeout(module)
-    return found === undefined ? [] : [{ file: relative(file), limit: found.value }]
+    if (module === undefined) return []
+    return calls(module.source)
+      .filter((call) => ts.isIdentifier(call.expression) && call.expression.text === "setDefaultTimeout")
+      .map((call) => ({
+        file: relative(file),
+        limit: call.arguments[0] === undefined ? NaN : evaluate(call.arguments[0], module),
+        topLevel: ts.isExpressionStatement(call.parent) && ts.isSourceFile(call.parent.parent),
+      }))
   })
 }
 
@@ -248,7 +260,7 @@ function read(file: string): Module | undefined {
   const dynamic: string[] = []
   const bind = (local: string, from: string, name: string) => {
     imports.set(local, { from, name })
-    if (/^(?:node:)?child_process$|^bun-pty$|^#pty$/.test(from)) spawning.add(local)
+    if (spawnModule.test(from)) spawning.add(local)
     if (from === "bun" && name === "$") spawning.add(local)
     if (from === "effect/unstable/process" && /^ChildProcess/.test(name)) spawning.add(local)
   }
@@ -295,6 +307,9 @@ function read(file: string): Module | undefined {
       }
     }
     if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) declare(node.name.text, node)
+    // `const { spawn } = require("node:child_process")` binds a way to start a program as its import would.
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined && isSpawnRequire(node.initializer))
+      bound(node.name).forEach((name) => spawning.add(name))
     if (ts.isVariableDeclaration(node) && !isDynamicImport(node)) {
       // A loop's variable stands for what the loop goes over.
       const loop = node.parent.parent
@@ -337,8 +352,23 @@ function bound(name: ts.BindingName): string[] {
 }
 
 // Whether the node names a way to start a program itself.
+// The modules whose every export starts a program.
+const spawnModule = /^(?:node:)?child_process$|^bun-pty$|^#pty$|^cross-spawn$|^@lydell\/node-pty$/
+
+function isSpawnRequire(node: ts.Node) {
+  return (
+    ts.isCallExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "require" &&
+    node.arguments[0] !== undefined &&
+    ts.isStringLiteral(node.arguments[0]) &&
+    spawnModule.test(node.arguments[0].text)
+  )
+}
+
 function startsHere(node: ts.Node, spawning: ReadonlySet<string>) {
   const visit = (item: ts.Node): boolean => {
+    if (isSpawnRequire(item)) return true
     if (ts.isIdentifier(item) && spawning.has(item.text) && !isPropertyName(item)) return true
     if (
       ts.isPropertyAccessExpression(item) &&

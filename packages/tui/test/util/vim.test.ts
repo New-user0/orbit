@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Vim } from "../../src/component/prompt/vim-state"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // An in-memory editor over a plain string. `|` in a fixture marks the cursor, before the character it precedes.
 // A fixture may mark prompt parts with `[[` and `]]` (removed from the text).
@@ -871,7 +872,7 @@ press("a-".repeat(30000), 0, [], "10000f-")
 press("(".repeat(20000), 0, [], "%d%")
 console.log("done")`,
       ],
-      { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      { stdout: "pipe", stderr: "pipe", timeout: TUI_STALL_LIMIT - 10_000 },
     )
     expect(await new Response(child.stdout).text()).toBe("done\n")
     expect(await child.exited).toBe(0)

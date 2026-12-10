@@ -1210,16 +1210,16 @@ testMcpDescendants(
       Deferred.doneUnsafe(ready, Exit.void)
     }
     yield* Effect.promise(() => transport.start())
-    yield* Deferred.await(ready).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+    yield* Deferred.await(ready).pipe(Effect.timeout("3 seconds"))
     const pid = Number(yield* Effect.promise(() => fs.readFile(pidFile, "utf8")))
 
-    yield* Effect.promise(() => transport.close()).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+    yield* Effect.promise(() => transport.close()).pipe(Effect.timeout("6 seconds"))
 
     // close() must kill the descendant, not merely observe the wrapper's bounded exitCode.
     const stopped = yield* Effect.try(() => process.kill(pid, 0)).pipe(
       Effect.exit,
       Effect.repeat({ while: Exit.isSuccess, schedule: Schedule.spaced("25 millis") }),
-      Effect.timeout(CORE_STALL_LIMIT - 10_000),
+      Effect.timeout("2 seconds"),
     )
     expect(Exit.isFailure(stopped)).toBe(true)
   }),

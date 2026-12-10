@@ -19,7 +19,7 @@ Array.of("interrupt", "raw").forEach((scenario) => {
           const child = spawn(process.execPath, [path.join(import.meta.dir, "../fixture/pty-windows.ts"), scenario], {
             detached: true,
             stdio: ["ignore", "ignore", "pipe"],
-            timeout: 30_000,
+            timeout: CORE_STALL_LIMIT - 10_000,
           })
           const output: string[] = []
           child.stderr.on("data", (chunk: Buffer) => output.push(chunk.toString()))

@@ -346,7 +346,7 @@ test.skipIf(!pwsh)(
       stdin: new Blob([JSON.stringify(fixtures)]),
       stdout: "pipe",
       stderr: "pipe",
-      timeout: 45_000,
+      timeout: CORE_STALL_LIMIT - 10_000,
     })
     const [output, error, code] = await Promise.all([
       new Response(process.stdout).text(),

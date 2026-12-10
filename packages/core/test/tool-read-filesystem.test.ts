@@ -643,7 +643,7 @@ describe("ReadTool a file with very long lines", () => {
         cwd: path.resolve(import.meta.dir, ".."),
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 25_000,
+        timeout: CORE_STALL_LIMIT - 10_000,
         killSignal: "SIGKILL",
       })
       const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])

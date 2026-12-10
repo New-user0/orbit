@@ -115,7 +115,7 @@ test("a stream-json input run cannot search the web without consent, and does no
     // The controller stays connected until the run has its result, so an ask that was offered to it would wait for it.
     const stdoutText = new Response(child.stdout).text()
     const seen = (async () => {
-      const deadline = Date.now() + 60_000
+      const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
       while (Date.now() < deadline) {
         const text = await Promise.race([stdoutText, Bun.sleep(200).then(() => undefined)])
         if (text !== undefined) return

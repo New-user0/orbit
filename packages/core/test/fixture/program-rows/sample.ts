@@ -1,5 +1,6 @@
 import { setDefaultTimeout, test } from "bun:test"
 import { spawn } from "node:child_process"
+import crossSpawn from "cross-spawn"
 import { AppProcess } from "@orbit/util/process"
 import { CORE_STALL_LIMIT } from "../runner-stall"
 import { tmpdir } from "../tmpdir"
@@ -34,3 +35,14 @@ test("only makes and removes a folder", async () => {
 })
 
 test("has a limit that is not a number written in the file", () => void started(), Number.MAX_SAFE_INTEGER)
+
+const childProcess = require("node:child_process")
+
+test("starts one through a required child_process", () => void childProcess.spawn(process.execPath, ["--version"]))
+
+test("starts one through cross-spawn", () => void crossSpawn(process.execPath, ["--version"]))
+
+const timed = (name: string, limit: number) => test(name, () => void started(), limit)
+timed("a row of a function that passes its limit through", CORE_STALL_LIMIT)
+
+if (process.env.ORBIT_SAMPLE_NEVER) setDefaultTimeout(CORE_STALL_LIMIT)
