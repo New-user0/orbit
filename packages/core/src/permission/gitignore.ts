@@ -22,7 +22,8 @@ export * as Gitignore from "./gitignore.js"
 // together is capped at `HELD` (class 7).
 // `test/permission/rules-differential.test.ts` compares each expression with the library's and each result with the
 // library's own; `test/permission/rules-units.test.ts` compares each set and the folding with the engine over every code
-// unit; `test/permission/rules-deadline.test.ts` times the shapes and generated lists.
+// unit; `test/permission/rules-deadline.test.ts` counts the work of the shapes, generated lists and classes it names, and
+// times the backtracking shapes.
 
 /** One pattern, compiled: whether it takes a match back (a leading `!`), and the automaton of its expression. */
 export interface Pattern {
@@ -74,7 +75,8 @@ const DONE = 4
 // its place stays live while it reads and lets the next one through, so `*[a]*[b]*[c]` is three runs, not six. `key[run]`
 // marks a run whose first character shows a loop live (`loops`): the loop's index times two, plus which of its two
 // characters it is. `x`, `y` and `run` hold numbers no larger than the count of instructions, so they take two bytes
-// each below 32,768 of them, which keeps the automata of a list of 1,000 long rules small (class 7).
+// each below 32,768 of them (class 7; `test/permission/rules-units.test.ts` "a program's tables take two bytes a number
+// below 32,768 instructions and four from there").
 interface Program {
   readonly code: Uint8Array
   readonly x: Int16Array | Int32Array
@@ -1293,7 +1295,8 @@ function transfer(node: Node, kind: Kind): Transfer {
  * `PathRules.list` takes around them (`spend`). The halving that finds a class's bits in a place's row (`bitsOf`) is
  * part of reading the place and is not counted apart. The loop of `PermissionMatch.last` that visits each rule once and
  * compares its action, and a legacy rule's wildcard, are not counted. `test/permission/rules-deadline.test.ts` pins the
- * count of each family of checks it runs (class 7).
+ * exact count of one check in "the counter counts every step of a check" and "the counter counts every step of a list",
+ * and a budget for each family of checks it runs (class 7).
  */
 export const work = () => room.work
 
@@ -1320,8 +1323,10 @@ export function fold(text: string) {
  * For each folder above `subject` and then for `subject` itself (as `hits` lists them), whether it is the place `key`
  * names, both folded (`fold`) and relative to one root. A key that ends in `/` names a folder: the level that is that
  * folder, and the subject when it is the folder itself. Any other key names the subject alone. Only a level as long as
- * the key is compared, and no further than the subject goes, so a check costs a step per level and per code unit of the
- * subject, however long the key is (`work`, class 7).
+ * the key is compared, and no further than the subject goes, so a check counts a step for each code unit and each level
+ * of the subject, and one for each code unit of the key it compares, at most the subject's length and one, however long
+ * the key is (`work`, class 7; `test/permission/rules-deadline.test.ts` "the counter counts every step of a check" and
+ * "a literal of 100,000 characters").
  */
 export function literal(key: string, subject: string) {
   const ends = levels(subject)
@@ -1345,8 +1350,10 @@ function levels(subject: string) {
 
 /**
  * The units every pattern's kept states hold together: a state counts two and two per run live in it, a way from one
- * state to the next by a class two. Past `HELD` every pattern lets its states go, so what checks keep stays bounded
- * however many patterns and subjects they meet (class 7). `test/permission/rules-deadline.test.ts` bounds it.
+ * state to the next by a class two. When keeping a state would pass `HELD`, every pattern that keeps states lets them
+ * go first (class 7). `test/permission/rules-deadline.test.ts` pins that the units stay at or under `HELD` for 1,000
+ * patterns each led through six names ("the states every pattern keeps stay under one cap"), and that every other
+ * pattern's states go ("what each pattern keeps is counted once, and passing the cap lets every other pattern's go").
  */
 export const cached = () => held.units
 
@@ -1409,9 +1416,9 @@ export function hits(pattern: Pattern, subject: string) {
 }
 
 // Reads the subject a character at a time, from state to state, working out a state the first time it is reached. A
-// subject that meets more new states than `FRESH` reads on without keeping any more (`read` to its end), so one path
-// that leads through many states neither costs more than the automaton itself nor pushes out the states other paths come
-// back to.
+// subject that meets more new states than `FRESH` reads on without keeping any more (`read` to its end), so a check
+// keeps at most `FRESH` new states (`test/permission/rules-deadline.test.ts` "a check keeps at most 16 new states, and
+// a pattern at most 128").
 function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8Array) {
   fit(program)
   let state = program.cache.first ?? start(program)

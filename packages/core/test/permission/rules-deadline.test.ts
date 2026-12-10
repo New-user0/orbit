@@ -397,8 +397,8 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // Lists of character classes, against names of characters no check met before (class 7; coordinator decisions of 10 Dec
 // after review rounds 7 and 9). `class-deadline.ts` lints a deny of `*` and 1,000 native denies of `*` then the shape's
 // classes, then checks the list through `PermissionMatch.last` against six names of 197 characters new to each check, in
-// a process of its own, so the first check starts from nothing kept (`kept`: `Gitignore.cached()` is 0 before it); 300
-// other rules of the shape's own kind run first, so the runtime has compiled the code the checks run. The shapes: classes
+// a process of its own, so the first check starts from nothing its patterns kept (`kept`: `Gitignore.cached()` is 0 before
+// anything runs); 300 other rules of the shape's own kind run first, so the runtime has compiled the code the checks run. The shapes: classes
 // of a CJK range and one character each, no two alike in the list, and the same in every rule; ranges whose ends cut the
 // CJK range apart, against names that take a different class at each place; such ranges each after a `*` over 88, 20 and
 // 32 ends; classes of `!` and one character; classes against names of Latin, Greek, Cyrillic, CJK and the halves of
@@ -412,7 +412,7 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // the caps then run every rule, and `extra` is millions).
 const CLASS_CHILD = 30_000
 
-describe("permissions-3a: 1,000 rules of character classes, each check from nothing kept (class 7)", () => {
+describe("permissions-3a: 1,000 rules of character classes, the first check from nothing their patterns kept (class 7)", () => {
   type Shape = {
     readonly problems: number
     readonly budget: number
@@ -454,7 +454,7 @@ describe("permissions-3a: 1,000 rules of character classes, each check from noth
     return { shape, mode, ...(JSON.parse(out.trim().split("\n").at(-1)!) as Shape) }
   }
 
-  test("each check from nothing kept counts no more than K at the caps and two steps a rule past the deny of * over them, and the heap grows by no more than 20 MB", async () => {
+  test("each check counts no more than K at the caps and two steps a rule past the deny of * over them, and the heap grows by no more than 20 MB", async () => {
     const results: Array<Shape & { readonly shape: string; readonly mode: "cap" | "over" }> = []
     for (const shape of shapes) for (const mode of ["cap", "over"] as const) results.push(await child(shape, mode))
     // For the PR: each shape's checks, its work, and how far its heap grew.
@@ -1181,8 +1181,8 @@ describe("PathRules.list: a check's budget in the subject as given and as resolv
       }).toEqual({ found: row.found, within: true })
     })
 
-  // Coordinator decision of 10 Dec (after review round 13): the budget holds for a subject as given, whatever its
-  // spelling, and not only for one already resolved. A subject with `.` or `..` parts, repeated or trailing separators,
+  // Coordinator decision of 10 Dec (after review round 13): the budget holds for a subject as given, in each spelling
+  // below, and not only for one already resolved. A subject with `.` or `..` parts, repeated or trailing separators,
   // a drive-relative or UNC-shaped spelling is read as given before it resolves, so it can be far longer than what it
   // resolves to, and a short relative one far shorter. Each spelling is checked through `PermissionMatch.last` in a
   // Location whose session folder is 2,000 deep (the reviewer's), against two lists. The first holds a rule of every
@@ -1196,7 +1196,7 @@ describe("PathRules.list: a check's budget in the subject as given and as resolv
   // Count what it resolves to 512 times for each rule that places it (`relative`); the rows of a short relative
   // subject and of an empty one pass it. Count each rule asked about 300 times; the row of an empty subject with no
   // Location passes it.
-  describe("the budget holds for every spelling of a subject (review round 13)", () => {
+  describe("the budget holds for each spelling these rows list (review round 13)", () => {
     const top = path.join(root, "w")
     const directory = path.join(top, ...Array.from({ length: 2_000 }, () => "a"))
     const folders = { directory, config: path.join(root, "cfg"), home: path.join(root, "home") }

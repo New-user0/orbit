@@ -15,8 +15,10 @@ export function match(input: string, pattern: string, ignoreCase = process.platf
 // a repository and the check runs on the event loop (class 7): a regular expression with a `.*` for each `*` tries every
 // way of placing the parts, which for `*/*/*/*/*/*b` against a 240-character path takes seconds. The text between two
 // `*`s has a fixed length (a `?` is one character), so the first place each part fits after the one before is the best
-// one: the time is the subject's length times the pattern's. Each part is tested with the engine and the same flags, so a
-// character matches what it matched in the one expression.
+// one (`test/util/wildcard.test.ts` compares each result with the one expression's, and
+// `test/permission/rules-deadline.test.ts` "permissions-3a test 10" times a deny of six `*` parts against a
+// 400-character path). Each part is tested with the engine and the same flags, so a character matches what it matched
+// in the one expression.
 function scan(subject: string, pattern: string, flags: string) {
   const parts = pattern.split("*").map((part) => ({
     length: part.length,

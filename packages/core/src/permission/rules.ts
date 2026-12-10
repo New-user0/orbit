@@ -9,13 +9,13 @@ import { Gitignore } from "./gitignore.js"
 
 // Native `Read(…)` and `Edit(…)` rules (permissions-3a). A pattern follows the rules of a `.gitignore` file, as the
 // `ignore` library reads them with its default options, so case is ignored on every platform; `Gitignore` writes the
-// library's expression for a pattern and runs it in bounded time. Where a pattern is anchored depends on how it starts,
-// after a leading `!`: `//` is the filesystem root, `~/` is the home folder, `/` is the folder of the document the rule
-// came from, and anything else is the session folder, where a name with no slash in it matches at any depth. On Windows
-// `//c/` is the root of the drive, and what follows it is a pattern from there, as the reference reads it: `//c/.env`
-// names a `.env` at any depth of the drive, and `//c//x` the one `C:\x`. A subject outside the anchor's folder never
-// matches. A `!` rule takes back what the earlier rules of its list with the same action, effect and anchor matched, as a
-// later `!` line of one `.gitignore` file does.
+// library's expression for a pattern and runs it as an automaton whose steps `Gitignore.work` counts. Where a pattern
+// is anchored depends on how it starts, after a leading `!`: `//` is the filesystem root, `~/` is the home folder, `/`
+// is the folder of the document the rule came from, and anything else is the session folder, where a name with no slash
+// in it matches at any depth. On Windows `//c/` is the root of the drive, and what follows it is a pattern from there,
+// as the reference reads it: `//c/.env` names a `.env` at any depth of the drive, and `//c//x` the one `C:\x`. A
+// subject outside the anchor's folder never matches. A `!` rule takes back what the earlier rules of its list with the
+// same action, effect and anchor matched, as a later `!` line of one `.gitignore` file does.
 // A rule that starts with `=`, after a leading `!`, is a literal (`exact` writes one): no pattern, but one place in the
 // form the matcher reads a path from the filesystem root, which matches the subject of that place alone, compared code
 // unit by code unit with case folded as the pattern engine folds it. A literal that ends in `/` is a folder and what is in
@@ -33,9 +33,9 @@ export interface Folders {
 /**
  * The longest pattern a native path rule runs, in characters, and the most wildcards it may hold: each `*` or run of
  * them (`**`), each `?` and each class (`[…]`). A pattern over either is over the budget (`over`) and never run. Under
- * them a pattern's automaton has a bounded number of runs and loops, so its work a character of the subject is bounded
- * (class 7; `test/permission/rules-deadline.test.ts` pins the budget of each shape it checks). A literal (`exact`) has
- * neither cap: it is compared, not run.
+ * them, `test/permission/rules-deadline.test.ts` pins the counted work of each shape it checks, a character of the
+ * subject and a rule of the list, and no single formula bounds every pattern (class 7). A literal (`exact`) has neither
+ * cap: it is compared, not run.
  */
 export const LENGTH = 256
 export const WILDCARDS = 8
@@ -77,10 +77,12 @@ interface Compiled {
  * A native rule compiled: its anchor and, for a pattern, the automaton for the path below that anchor, which a pattern
  * over the budget (`over`) is compiled without; for a literal, its place. Nothing for a pattern that is no rule (a
  * comment) and for a literal that names no place (`lint`), which match nothing. The compiled form is kept with the rule
- * itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists hold
- * together (class 7). What the rule supplies besides its pattern is worked out here too, once: the folder its document
- * anchors a `/x` pattern at, however deep the document, and its action's canonical name. A check then reads them in a
- * step, so its work does not grow with them.
+ * itself, so a list's rules are compiled once for as long as the list holds them (`test/permission/rules-units.test.ts`
+ * "a list of 5,000 distinct patterns is compiled by its first check and not again by its second"; class 7). What the
+ * rule supplies besides its pattern is worked out here too, once: the folder its document anchors a `/x` pattern at, a
+ * step a character of the document's name, and its action's canonical name. A later check does not read the document
+ * again (`test/permission/rules-deadline.test.ts` "a rule's document is read once, when it is compiled, a step a
+ * character").
  */
 export function compile(rule: Permission.Rule): Compiled | undefined {
   const known = compiled.get(rule)
@@ -170,7 +172,8 @@ const placesByFolder = new Map<string, Place>()
 /**
  * The places a Location's folders stand for (`Base`), worked out the first time a check meets the Location's folders
  * and kept with them: a step for each character of its session, config and home folders (`Gitignore.spend`), and none
- * in a later check.
+ * in a later check (`test/permission/rules-deadline.test.ts` "a Location's folders are worked out once, a step a
+ * character").
  */
 function locationOf(location: Folders) {
   const known = locations.get(location)
@@ -264,18 +267,22 @@ export function matches(
  * One list of rules made ready to match: the function it returns says whether the native path rule at `index` matches
  * `subject` once the `!` rules after it in the list take back what they take (`matches`). The list's `!` rules are read
  * only once one of its rules has matched, each is tested at most once per subject however many rules before it match,
- * and a rule that matches finds the first of them after it by halving, so they add to the cost of a check instead of
- * multiplying it (class 7). Each step it takes is counted in `Gitignore.work` (`Gitignore.spend`): one a rule asked
- * about, one a rule read for the `!` rules, each character of a key it builds and of a key it keeps, each level of a
- * subject it reads, each halving, each character of what a subject resolves to, once per check however many anchors it
- * is placed below, and, when it places the resolved subject below an anchor whose folder is no longer than it, two a
- * character of the folder and of the resolved subject (`relative`). A rule's anchor is compiled with it (`compile`: by
- * lint, or else in the rule's first check, a step a character of its document) and a Location's folders are worked out
- * in its first check (`locationOf`, a step a character of them), so a key holds a short name of the anchor and the
- * subject as given, and a later check reads neither a rule's document nor a Location's folders. A relative subject is
- * resolved from the session folder, and one with no Location resolves to nothing. No single formula bounds every
- * check: `test/permission/rules-deadline.test.ts` pins the budget of each family of lists and subjects it checks,
- * and of the steps a first check takes once (class 7).
+ * and a rule that matches finds the first of them after it by halving (class 7): in
+ * `test/permission/rules-deadline.test.ts`, the rows of "permissions-3a test 10" time lists of 1,000 and of 2,500 rules
+ * each with as many `!` rules, and "a list whose every rule is taken back by the ! rule after it costs no more than K
+ * and TAKERS" lists of 20,000 and 160,000 pairs. Each step it takes is counted in `Gitignore.work` (`Gitignore.spend`):
+ * one a rule asked about, one a rule read for the `!` rules, each character of a key it builds and of a key it keeps,
+ * each level of a subject it reads, each halving, each character of what a subject resolves to (of the subject as
+ * given, when it resolves to nothing), once per check however many anchors it is placed below, and, when it places the
+ * resolved subject below an anchor whose folder is no longer than it, two a character of the folder and of the resolved
+ * subject (`relative`); "the counter counts every step of a list" pins the count of one check. A rule's anchor is
+ * compiled with it (`compile`: by lint, or else in the rule's first check, a step a character of its document) and a
+ * Location's folders are worked out in its first check (`locationOf`, a step a character of them), so a key holds a
+ * short name of the anchor and the subject as given, and a later check reads neither a rule's document nor a Location's
+ * folders ("the steps a check takes once, beyond the budget of its subject"). A relative subject is resolved from the
+ * session folder, and one with no Location resolves to nothing. No single formula bounds every check:
+ * `test/permission/rules-deadline.test.ts` pins the budget of each family of lists and subjects it checks, and of the
+ * steps a first check takes once (class 7).
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
@@ -374,8 +381,9 @@ interface Taken {
 }
 
 // Where the first of a group's `!` rules after the rule at `index` stands among them, their count for none. They are in
-// list order, so it is found by halving, a step each (class 7): a scan from the first of them would make a list whose `!`
-// rules each take back the rule before them cost the square of its length.
+// list order, so it is found by halving, a step each (class 7). With a scan from the first of them in its place, the
+// list of 160,000 pairs of `test/permission/rules-deadline.test.ts` "a list whose every rule is taken back by the !
+// rule after it costs no more than K and TAKERS" takes longer than `TAKERS`.
 function after(takers: ReadonlyArray<Taker>, index: number) {
   let low = 0
   let high = takers.length
@@ -431,8 +439,10 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, placeOf: (own: Compiled
 function relative(anchor: Place, place: string) {
   // The platform's own `relative` ignores the case of ASCII letters alone on Windows, so case never changes a length,
   // and a place shorter than the folder is not below it. Asked first, so a folder longer than the place costs no step
-  // (class 7). Otherwise the folder is no longer than the place, so placing it costs at most four steps a character of
-  // the place, the resolved subject (for a relative subject, resolved from the session folder).
+  // (class 7; without it the deep-document rows of `test/permission/rules-deadline.test.ts` "a check's budget in the
+  // subject as given and as resolved, its list linted and its Location met" pass their budget). Otherwise the folder is
+  // no longer than the place, so placing it costs at most four steps a character of the place, the resolved subject
+  // (for a relative subject, resolved from the session folder).
   if (anchor.root !== undefined && anchor.root.length > place.length) return undefined
   Gitignore.spend(2 * ((anchor.root?.length ?? 0) + place.length))
   if (anchor.root === undefined) return posix(place).slice(1)
