@@ -1633,6 +1633,68 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   pipe or to an admin share run on Windows with file links, and "an untrusted clone's linked inputs reach no provider",
   which needs file links, with its untrusted `--json-schema` rows for a link to a pipe and to a share on Windows) and
   `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
+  `--append-system-prompt-file` is read by the same reader with the overlay's 4 MiB limit, before the server starts and
+  so before the trust answer; its text reaches a model only after that answer, as part of the private server's config,
+  and a file that is not there is named by the full path it was looked for at, never by what a file holds (class 4,
+  class 7). Proof: the `--append-system-prompt-file` column of "CLI file inputs refuse anything but a regular file
+  without blocking" and the `prompt.txt` link of "an untrusted clone's linked inputs reach no provider" in
+  `packages/cli/test/input-file.test.ts`.
+- The flags of a run that add a working folder or system prompt text, `--add-dir` and `--append-system-prompt(-file)`
+  (`packages/cli/src/config-overlay.ts`), are the person's own and travel in the overlay below as flag-scope
+  `additional_directories` and `append_system_prompt`, so they end with the run's private server and write nothing to
+  the session. They add no trust: `orb -p`, `orb run` and the terminal UI started with them still stop at (or ask
+  about) a folder that is not trusted before any model is asked (class 12). An `--add-dir` value is read from the folder
+  the person typed it in (`~` from the home folder) and refused as a usage error before any server starts when it is a
+  share or device spelling, or holds `*`, `?` or, outside Windows, `\`, as typed or as read, because the server places
+  an allow for each folder that would read those as wildcards or a separator (class 4). The value is read before the
+  trust answer, so on Windows a local name whose links lead to a share or a device (a clone's folder link to a host it
+  names, or to a named pipe) is refused the same way: its links are read with `LinkShare.ofSync`, part by part, before
+  the stat that tells a folder from a file would follow them and connect (class 4). Its real path is then asked the
+  same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
+  drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
+  line before any server starts (class 3, class 7). A folder that is not there is skipped, and a file is skipped with
+  one line. Known gap (FU-M6-016): the private server is not asked. A folder replaced after the CLI looked, by a file or
+  by a link to a share or to a folder whose name holds a wildcard, is skipped by that server's `WorkingDirectories` with
+  a warning in its log only, and the run asks for every read in it; a folder removed after the CLI looked is skipped
+  with a debug line, as the CLI skips one that is not there. Failing the launch with the server's reason needs the server
+  to report or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
+  (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
+  folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
+  link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
+  folder on a mapped network drive is a usage error before any server starts" and "a link to a folder whose name holds
+  * is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
+  one line") and `packages/cli/test/append-system-prompt.test.ts`.
+- A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
+  `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
+  first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
+  entry that is not a folder that is there, that is a share or device spelling or leads to one, or whose name holds
+  `*`, `?` or, outside Windows, `\` (400, field `directories`); a create writes the list with the session, so a bad
+  entry creates nothing (class 4, class 7, class 12). Every door that names a working folder (`--add-dir`, ACP and these
+  routes) asks one spelling rule, `FolderName` (`packages/util/src/folder-name.ts`), before anything reads the disk, and
+  then reads a name's links one part at a time without following them, so a share, a device or a local link to one is
+  refused without being looked up (class 4, class 6). ACP refuses such a name, one whose real path the same rule
+  refuses (a folder on a mapped network drive, or outside Windows a link to a folder whose name holds `*`, which the
+  server's `WorkingDirectories` refuses too; class 3), one that is not there (a dangling link too) and one that is not a
+  folder as invalid params naming it, in that order and before it asks the server anything about the folder; it then
+  asks the server about each folder's trust. The server's answer to the list still decides (class 3): `session/new`
+  sends the list with the create, which the server refuses whole, and a `session/fork` whose `PUT` the server refuses,
+  or fails, removes the fork before the refusal goes back typed (class 13), so no fork stays behind without an ID the
+  editor knows; a removal that fails costs one log line and the editor still gets the refusal (class 7). A list already stored on a session is never
+  looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
+  session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
+  metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
+  only taken away (class 5, class 8). Proof: `packages/server/test/session-directories.test.ts` ("PUT and create refuse
+  every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
+  device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
+  before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
+  network drive before the server is asked", "… refuses a link to a folder whose name holds * before the server is
+  asked", "a fork whose PUT the server refuses the list is removed, and the editor gets the answer", the same row for a
+  `PUT` that fails, and "a fork whose removal fails after its PUT is refused logs one line and answers the refusal"),
+  `packages/cli/test/acp/additional-directories.subprocess.test.ts` ("a fork of a folder on a mapped network drive is
+  refused and leaves no fork, and its local name forks", on the real server), `packages/cli/test/acp/trust-first.test.ts`
+  and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
+  refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
+  that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file
@@ -1942,6 +2004,48 @@ every other extension):
   trust. The terminals start the program that `find` returned as their own process, and type nothing into a shell. Proof:
   `test/program.test.ts` (planted `orb.exe` decoys, with the variable deleted, under Bun and under a real Node process)
   and `test/manifest.test.ts`.
+- The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
+  session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
+  repository's `.vscode/settings.json` cannot turn it on. Without it the chat never asks for bypass: no create or change
+  carries `allow_bypass`, and a create names bypass only when the server says the chat starts in it (the configured
+  `permission_mode`), which starts that session in bypass whatever the create names; since a create that names bypass
+  starts the session in it even without `allow_bypass`, a bypass chosen before the setting was turned off never goes
+  otherwise ("the bypass door before the first session" in `test/recovery.test.ts`, the rows with the setting off). With
+  it, the chat asks only where the server says bypass is available (`permissions.bypass` of `config.effective`, read with
+  the starting mode): before the first session the menu offers bypass only then, and anything but a true `bypass` is
+  none, so the setting only ever hides bypass and never adds it. A message sent before that read answers asks for no
+  bypass, so its session is never offered it ("with the setting, a message sent before the mode is read starts a session
+  without bypass" in `test/controller.test.ts`). A session still starts in bypass, and
+  is offered it, when the configured `permission_mode` (the person's own config or a trusted project's) names it, as the
+  reference does, unless the organization or the root guard turns bypass off; a session started while the setting was
+  on keeps the server's offer, as the allowance is fixed per session. The button shows only a mode the server answered
+  (class 8). Before the first session that is the mode the server says a create that names none starts in
+  (`permissions.mode` of `config.effective`, decided as creation decides it), or the mode the person chose, whose
+  tooltip says the server has not confirmed it yet; until the server has said, after starting over too, the button claims
+  no mode, and an answer to a read made before starting over is not shown. A session
+  opened from history shows a reading state until its mode is read. A read or a history load that fails shows an error,
+  whose click reads the mode again. A server older than the permission modes answers their routes with 404 and no body,
+  and names no starting mode (class 7). There the session's agent stands in for the mode: Ask first and Plan switch it,
+  as the Build/Plan button did, and any other mode is a note that sends nothing. A server older than workspace trust is
+  asked nothing and leaves the button disabled. A first message whose session does not start in the mode the button
+  showed is not sent, with one note, except an Ask first that the create asked for, which every server starts in. Every
+  request about the mode is bounded, the agent read and switch included. A refusal's sentence is written out with
+  `plain`. Proof:
+  - `test/manifest.test.ts` ("has application scope");
+  - `packages/server/test/config.test.ts` ("reports the mode a session created without one starts in") and
+    `packages/server/test/config-root-guard.test.ts`;
+  - `test/extension-review.test.ts` ("only the person's own setting offers bypass", "draws the menu before the first
+    session again");
+  - `test/controller.test.ts` ("bypass is offered only with the setting", "a refused %s is a note", "a mode chosen
+    before the first session is sent on create", "before the first session the button shows the mode the chat starts
+    in");
+  - `test/extension-mode.test.ts`;
+  - `test/webview-mode.test.ts` ("without a state the button claims no mode", "an older server's menu");
+  - `test/recovery.test.ts` ("leaves the mode view as the server says", "a bypass chosen before the first session",
+    "opening a session: %s", "an older server and the mode: %s", "a mode %s the server holds ends at its time limit",
+    "before the first session the button shows the mode a chat starts in", "a first message when nothing was chosen",
+    "a first message whose chosen mode the server did not set", "the bypass door before the first session", "starting
+    over shows the reading state until the new read answers").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 
@@ -2173,9 +2277,9 @@ what it carries with a structural reader that uses the runner's own validator, g
 runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
-`permissions: auto` approves everything its agents ask, and the `agent` of a node picks whichever of the user's agents
-has the widest rules, because an agent's own rules decide over Orbit's built-in ones and over the question no rule
-wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
+`permissions: auto` runs its agents in the bypass permission mode, which lets through what they would be asked about,
+and the `agent` of a node picks whichever of the user's agents has the widest rules, because an agent's own rules decide
+over Orbit's built-in ones and over the question no rule wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
 `workflow.yaml` could therefore act as the user.
 
 **In M1:** modules, commands, approvals and agent choice were closed one at a time, in four commits over six hours, for

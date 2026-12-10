@@ -393,9 +393,16 @@ export type SessionCreateInput = {
   readonly permissions?: Permission.Ruleset | undefined
   readonly permission_mode?: Permission.Mode | undefined
   readonly allow_bypass?: boolean | undefined
+  readonly directories?: ReadonlyArray<string> | undefined
 }
 export type SessionCreateOutput = Session.Info
 export type SessionCreateOperation<E = never> = (input?: SessionCreateInput) => Effect.Effect<SessionCreateOutput, E>
+
+export type SessionDirectoriesSetInput = { readonly sessionID: Session.ID; readonly directories: ReadonlyArray<string> }
+export type SessionDirectoriesSetOutput = void
+export type SessionDirectoriesSetOperation<E = never> = (
+  input: SessionDirectoriesSetInput,
+) => Effect.Effect<SessionDirectoriesSetOutput, E>
 
 export type SessionPermissionModeGetInput = { readonly sessionID: Session.ID }
 export type SessionPermissionModeGetOutput = Permission.ModeState
@@ -1997,6 +2004,7 @@ export interface SessionApi<E = never> {
   readonly list: SessionListOperation<E>
   readonly stats: SessionStatsOperation<E>
   readonly create: SessionCreateOperation<E>
+  readonly directories: { readonly set: SessionDirectoriesSetOperation<E> }
   readonly permissionMode: {
     readonly get: SessionPermissionModeGetOperation<E>
     readonly set: SessionPermissionModeSetOperation<E>

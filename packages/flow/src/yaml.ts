@@ -1,4 +1,4 @@
-import type { AgentResult, Context, Workflow } from "./workflow.js"
+import { policyProblem, type AgentResult, type Context, type Workflow } from "./workflow.js"
 
 // A YAML workflow is a list of nodes with `needs`. Each node starts as soon as everything it needs has finished, so
 // independent branches run in parallel. `{{input.key}}` and `{{node.field}}` in strings are replaced with the run's
@@ -42,6 +42,9 @@ export interface NodeSpec {
 
 const TYPES = new Set<NodeType>(["agent", "verify", "team", "check", "gate", "merge"])
 
+// `{{input.key}}` or `{{node.path}}`, as `fill` replaces it.
+const TEMPLATE = /\{\{\s*([\w.-]+)\s*\}\}/g
+
 export function compile(spec: Spec, file: string): Workflow {
   const nodes = validate(spec, file)
   return {
@@ -49,6 +52,17 @@ export function compile(spec: Spec, file: string): Workflow {
     description: spec.description,
     budget: spec.budget,
     async run(ctx) {
+      // A `permissions` whose templates all name the run's input is known now, so it is checked before any node starts,
+      // as one with no template was at load. One that names a node is checked when that node starts (class 7).
+      const problem = permissions(nodes)
+        .map(([name, value]) => {
+          const heads = templates(value)
+          return heads.length > 0 && heads.every((head) => head === "input")
+            ? policyProblem(name, fill(value, ctx.input, {}))
+            : undefined
+        })
+        .find((item) => item !== undefined)
+      if (problem) throw new Error(problem)
       const results = new Map<string, Promise<unknown>>()
       // A rejected gate skips everything that depends on it; `undefined` marks a skipped node.
       const start = (node: NodeSpec): Promise<unknown> => {
@@ -83,7 +97,7 @@ function isRejected(value: unknown) {
 
 // `check` and `verify` are the types that start commands of the file's own. `workflowCommands` in load.ts lists them
 // for the callers that ask whether the folder is trusted before the run, so a type added here that runs one is added
-// there. `workflowApprovals` lists the options that approve what an agent asks permission for, which are the
+// there. `workflowApprovals` lists the options that start a node's session in the bypass permission mode, which are the
 // `permissions` of `agent` and `verify` and of each member of a `team`, so an option added here that does the same is
 // added there too. `workflowAgents` lists the options that choose which of the user's agents a node runs as, which are
 // the `agent` of `agent` and `verify`, the `agent` of the `judge` of a `verify`, and the `agent` of each member of a
@@ -122,7 +136,7 @@ function fill(
   needed: Readonly<Record<string, unknown>>,
 ): unknown {
   if (typeof value === "string") {
-    return value.replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, path: string) => {
+    return value.replace(TEMPLATE, (_, path: string) => {
       const [head, ...rest] = path.split(".")
       const root = head === "input" ? input : needed[head]
       const found = rest.reduce<unknown>(
@@ -139,6 +153,28 @@ function fill(
   return value
 }
 
+// The `permissions` of each agent and verify node and of each team member that is an object, where one is written, named
+// as the runner names them (`node`, `team/member`): the places `workflowApprovals` in load.ts reads.
+function permissions(nodes: ReadonlyMap<string, NodeSpec>) {
+  return [...nodes.values()].flatMap((node): Array<readonly [string, unknown]> => {
+    const type = node.type ?? "agent"
+    if (type === "agent" || type === "verify")
+      return node.permissions === undefined ? [] : [[node.id, node.permissions]]
+    if (type !== "team") return []
+    return Object.entries((node.members ?? {}) as Record<string, { readonly permissions?: unknown } | null>).flatMap(
+      ([name, member]) =>
+        typeof member === "object" && member?.permissions !== undefined
+          ? [[`${node.id}/${name}`, member.permissions] as const]
+          : [],
+    )
+  })
+}
+
+// What the templates in `value` start with (`input`, or a node's id); none for a value that has none.
+function templates(value: unknown) {
+  return typeof value === "string" ? [...value.matchAll(TEMPLATE)].map((match) => match[1].split(".")[0]) : []
+}
+
 function ancestors(nodes: ReadonlyMap<string, NodeSpec>, id: string, seen = new Set<string>()): Set<string> {
   for (const need of nodes.get(id)?.needs ?? []) {
     if (seen.has(need)) continue
@@ -148,7 +184,10 @@ function ancestors(nodes: ReadonlyMap<string, NodeSpec>, id: string, seen = new 
   return seen
 }
 
-/** Check the graph before anything runs: known types, unique ids, existing needs, no cycles, upstream references. */
+/**
+ * Check the graph before anything runs: known types, unique ids, existing needs, no cycles, upstream references, and a
+ * `permissions` that is a policy where it has no template.
+ */
 export function validate(spec: Spec, file: string) {
   const problems: string[] = []
   if (!spec || typeof spec.name !== "string" || !Array.isArray(spec.nodes))
@@ -194,6 +233,11 @@ export function validate(spec: Spec, file: string) {
         if (reference !== "input" && !upstream.has(reference))
           problems.push(`${node.id} uses ${reference}, which is not among the nodes it needs`)
     }
+  // A `permissions` with no template is known now, so one that is not a policy fails the load (class 7).
+  for (const [name, value] of permissions(nodes)) {
+    const problem = templates(value).length === 0 ? policyProblem(name, value) : undefined
+    if (problem) problems.push(problem)
+  }
   if (spec.output && !nodes.has(spec.output)) problems.push(`output ${spec.output} is not a node`)
   if (problems.length > 0) throw new Error(`${file} is not a valid workflow:\n- ${problems.join("\n- ")}`)
   return nodes

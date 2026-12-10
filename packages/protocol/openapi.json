@@ -1849,6 +1849,20 @@
                       }
                     ],
                     "description": "true makes the bypass permission mode available to the session without starting in it; starting in bypass, or in a configured permission_mode of bypass, makes it available too. Each gives it only while the server's environment and policy allow bypass. false withholds it: a configured bypass starts the session in default, and starting in bypass is refused (400, kind bypass_in_use)."
+                  },
+                  "directories": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). The create is refused before anything is written (400, field directories) by an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash."
                   }
                 },
                 "additionalProperties": false
@@ -1990,6 +2004,105 @@
         },
         "description": "Aggregate local session activity, usage, and tool reliability for a time range.",
         "summary": "Get session statistics"
+      }
+    },
+    "/api/session/{sessionID}/directories": {
+      "put": {
+        "tags": ["session"],
+        "operationId": "session.directories.set",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "UntrustedFolderError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UntrustedFolderErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). The whole list is refused and nothing written (400, field directories) by an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash. An empty list removes them all.",
+        "summary": "Set session directories",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "directories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": ["directories"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/session/{sessionID}/permission-mode": {
@@ -15864,6 +15977,9 @@
               "always": {
                 "type": "boolean",
                 "description": "Whether an 'always' reply may save a grant. False when organization-managed settings set managed_permissions_only."
+              },
+              "mode": {
+                "$ref": "#/components/schemas/Permission.Mode_1"
               }
             },
             "required": ["bypass", "always"],
@@ -20235,6 +20351,11 @@
         },
         "required": ["mode", "root", "allow_bypass", "available", "unavailable"],
         "additionalProperties": false
+      },
+      "Permission.Mode_1": {
+        "type": "string",
+        "enum": ["default", "accept-edits", "plan", "bypass", "dont-ask", "auto"],
+        "description": "The permission mode a session created here without permission_mode starts in: the configured permission_mode (the person's own config or a trusted project's) while it can be used, else default, decided as session creation decides it. Absent from a server that predates it."
       },
       "Permission.Origin": {
         "type": "object",

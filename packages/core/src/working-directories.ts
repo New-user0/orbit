@@ -4,6 +4,7 @@ import path from "path"
 import { Context, Data, Effect, Layer, Schema, Semaphore } from "effect"
 import type { Entry } from "@orbit/schema/config"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { FolderName } from "@orbit/util/folder-name"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
@@ -77,6 +78,11 @@ export interface Interface {
     directories: readonly string[],
   ) => Effect.Effect<void, InvalidError | NotFoundError>
   /**
+   * The list `set` would write for `directories`, checked as `set` checks it, for a session that does not exist yet:
+   * `Session.create` writes it with the session, so no moment passes in which the session runs without it.
+   */
+  readonly check: (directories: readonly string[]) => Effect.Effect<readonly AbsolutePath[], InvalidError>
+  /**
    * The instruction that names the working directories to the model. A change reaches the model as an update in its
    * history, so the start of the prompt stays as it was.
    */
@@ -109,13 +115,14 @@ const layer = Layer.effect(
     const listed = new Map<SessionSchema.ID, { readonly key: string; readonly set: readonly Directory[] }>()
 
     // An entry as a working directory, or why it is not one. Its spelling, as written and as it resolves from the
-    // session folder or the home folder, is checked before anything reads the disk (`unplaceable`), and where it really
-    // is after. Undefined when it is in the session folder or the project's worktree.
+    // session folder or the home folder, is checked before anything reads the disk (`FolderName.refusal`, which every
+    // door that names a working folder asks), and where it really is after. Undefined when it is in the session folder
+    // or the project's worktree.
     const inspect = Effect.fnUntraced(function* (entry: string, source: Directory["source"]) {
       const folder = FSUtil.resolveNamed(location.directory, entry, global.home)
       if (folder === undefined)
         return yield* refuse(entry, "relative", "its name holds a null byte or is relative to another drive", { entry })
-      const named = unplaceable(entry) ?? unplaceable(folder)
+      const named = FolderName.refusal(entry) ?? FolderName.refusal(folder)
       if (named !== undefined) return yield* refuse(entry, named, `it is ${explain[named]}`, { entry, folder })
       const leads = yield* trust.leads(folder)
       if (LinkShare.isUnresolved(leads))
@@ -123,7 +130,7 @@ const layer = Layer.effect(
       if (process.platform === "win32" && LinkShare.isShare(leads))
         return yield* refuse(entry, "share", "it leads to a network share", { entry, folder })
       const real = FSUtil.normalizePath(leads)
-      const led = unplaceable(real)
+      const led = FolderName.refusal(real)
       if (led !== undefined) return yield* refuse(entry, led, `it leads to ${explain[led]}`, { entry, folder, real })
       const info = yield* fs.stat(real).pipe(Effect.orElseSucceed(() => undefined))
       if (info === undefined) return yield* refuse(entry, "missing", "it is not there", { entry, folder }, "debug")
@@ -203,6 +210,17 @@ const layer = Layer.effect(
       )
     })
 
+    // The entries `set` writes: each entry's spelling is checked before that entry reads the disk, and the first
+    // refusal ends the call. Entries that add nothing, and repeats of a real folder, are left out.
+    const checked = Effect.fnUntraced(function* (directories: readonly string[]) {
+      const found = (yield* Effect.forEach(directories, (entry) =>
+        inspect(entry, "session").pipe(
+          Effect.catchTag("WorkingDirectories.Refusal", (refusal) => Effect.fail(refusal.error)),
+        ),
+      )).filter((item) => item !== undefined)
+      return found.filter((item, index) => found.findIndex((other) => same(other.real, item.real)) === index)
+    })
+
     const set = Effect.fn("WorkingDirectories.set")(function* (
       sessionID: SessionSchema.ID,
       directories: readonly string[],
@@ -210,16 +228,14 @@ const layer = Layer.effect(
       // A session whose chain does not end (`SessionRoot.of`) has no top-level session to write to.
       const root = yield* rootOf(sessionID)
       if (root === undefined) return yield* new NotFoundError({ sessionID })
-      // Each entry's spelling is checked before that entry reads the disk, and the first refusal ends the call.
-      const found = (yield* Effect.forEach(directories, (entry) =>
-        inspect(entry, "session").pipe(
-          Effect.catchTag("WorkingDirectories.Refusal", (refusal) => Effect.fail(refusal.error)),
-        ),
-      )).filter((item) => item !== undefined)
-      const next = found.filter((item, index) => found.findIndex((other) => same(other.real, item.real)) === index)
-      // The list the session has, compared by where each folder really is, so another spelling of it writes nothing.
+      const next = yield* checked(directories)
+      // The list the session has, compared by where each folder really is, so another spelling of it writes nothing. A
+      // stored entry can be anything an older build or another tool wrote: one that is, or leads to, a share or a device
+      // is compared as it reads, since `normalizePath` opens what it is given (class 4).
       const before = yield* Effect.forEach(root.directories ?? [], (folder) =>
-        trust.leads(folder).pipe(Effect.map(FSUtil.normalizePath)),
+        trust
+          .leads(folder)
+          .pipe(Effect.map((leads) => (FolderName.refusal(leads) === "share" ? leads : FSUtil.normalizePath(leads)))),
       )
       if (before.length === next.length && before.every((real, index) => same(real, next[index]!.real))) return
       yield* bus.publish(
@@ -246,7 +262,11 @@ const layer = Layer.effect(
         },
       })
 
-    return Service.of({ current, contains, set, source })
+    const check = Effect.fn("WorkingDirectories.check")(function* (directories: readonly string[]) {
+      return (yield* checked(directories)).map((item) => item.folder)
+    })
+
+    return Service.of({ current, contains, set, check, source })
   }),
 )
 
@@ -292,15 +312,6 @@ const section = (folders: readonly string[]) =>
     "",
     ...folders.map((folder) => `- \`${folder}\``),
   ].join("\n")
-
-// Why a spelling of a working directory cannot be placed, or undefined. A share or a device path connects when it is
-// read (class 4). The placed allow is a wildcard rule (`Wildcard.match`), which reads `*` and `?` as wildcards and,
-// outside Windows, a `\` as a separator, so a folder named with one would allow folders beside it.
-const unplaceable = (name: string): Reason | undefined => {
-  if (process.platform === "win32" && LinkShare.isShare(name)) return "share"
-  if (/[*?]/.test(name) || (process.platform !== "win32" && name.includes("\\"))) return "wildcard"
-  return undefined
-}
 
 // Two real paths name the same place, as the platform compares them (case on Windows).
 const same = (a: string, b: string) => FSUtil.contains(a, b) && FSUtil.contains(b, a)

@@ -1,8 +1,8 @@
 // clients-ux-19-p1 in process. permission-mode.test.ts runs every row through the real `orb` as a child, where the test
 // run records none of the lines it ran. These run the same doors in this process, so their lines are recorded: the parse
-// and handler of `orb -p`, `orb run`, `orb loop`, `orb flow run` and the interface (`Runtime.run` with the production
-// handlers, as index.ts runs them), and `runMini` with only its frontend replaced by one that opens the target. The
-// server is the real one (`startModeServer`) on a port-0 address in front of it that records each request and can answer
+// and handler of `orb -p`, `orb run`, `orb loop`, `orb flow run`, `orb eval` and the interface (`Runtime.run` with the
+// production handlers, as index.ts runs them), and `runMini` with only its frontend replaced by one that opens the
+// target. The server is the real one (`startModeServer`) on a port-0 address in front of it that records each request and can answer
 // one route itself. Each row names the mutation it fails under.
 import { NodeServices } from "@effect/platform-node"
 import { afterAll, beforeAll, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test"
@@ -57,6 +57,7 @@ const handlers = [
   ...Runtime.handlers(Commands.commands.run, () => import("../src/commands/handlers/run")),
   ...Runtime.handlers(Commands.commands.loop, () => import("../src/commands/handlers/loop")),
   ...Runtime.handlers(Commands.commands.flow.commands.run, () => import("../src/commands/handlers/flow/run")),
+  ...Runtime.handlers(Commands.commands.eval, () => import("../src/commands/handlers/eval")),
 ]
 const printHandlers = Runtime.handlers(Print, () => import("../src/commands/handlers/print"))
 
@@ -941,22 +942,40 @@ test("orb with a mode flag stops before it connects, and orb --auto says when by
   expect(linesOf(auto.stderr, /does not allow skipping permission prompts here/)).toHaveLength(1)
 })
 
-// `orb flow run` reaches the workflow after its bypass decision; an empty workflow runs and ends. Mutation: none beyond
-// the rename; the row runs the line that prints the decision's notice.
-test("orb flow run goes on past its bypass decision", async () => {
-  await using t = await launch()
-  const file = path.join(process.cwd(), "empty.yaml")
-  await Bun.write(file, "name: empty\nnodes: []\n")
-  // A run records the commit it started from.
-  const commit = Bun.spawn(
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "start"],
-    { stdout: "ignore", stderr: "ignore" },
-  )
-  expect(await commit.exited).toBe(0)
-  const done = await t.door(["flow", "run", file])
-  expect(failure(done.result)).toBeUndefined()
-  expect(done.stderr).not.toContain("permission")
-})
+// `orb flow run --auto` and `orb eval --auto` leave bypass to each node's session create: under managed settings that
+// turn bypass off, they ask nothing of `config.effective`, print no notice and run the workflow or suite; an empty one
+// runs and ends without a word about permissions. The nodes' modes are pinned in flow.test.ts (P2-T1, P2-T4, the eval
+// row). Mutation: ask the server first and print its notice, as the commands did before, and the command's row fails.
+const emptyRuns = [
+  {
+    name: "orb flow run --auto",
+    file: "empty.yaml",
+    text: "name: empty\nnodes: []\n",
+    args: ["flow", "run", "--auto"],
+  },
+  {
+    name: "orb eval --auto",
+    file: "empty.json",
+    text: JSON.stringify({ name: "empty", models: ["none/none"], tasks: [] }),
+    args: ["eval", "--auto"],
+  },
+]
+for (const row of emptyRuns)
+  test(`${row.name} reaches the run without asking the server about bypass`, async () => {
+    await using t = await launch({ managed: { disable_bypass_permissions: true } })
+    const file = path.join(process.cwd(), row.file)
+    await Bun.write(file, row.text)
+    // A run records the commit it started from.
+    const commit = Bun.spawn(
+      ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "start"],
+      { stdout: "ignore", stderr: "ignore" },
+    )
+    expect(await commit.exited).toBe(0)
+    const done = await t.door([...row.args, file])
+    expect(failure(done.result)).toBeUndefined()
+    expect(done.stderr).not.toContain("permission")
+    expect(t.seen.filter((request) => request.path.endsWith("/config/effective"))).toEqual([])
+  })
 
 // `orb mini -s X --permission-mode accept-edits` selects the mode on the session it opens, once, with no run scope.
 // Mutation: skip the selection for an existing session.

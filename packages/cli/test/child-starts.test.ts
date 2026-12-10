@@ -6,7 +6,7 @@ import { approval } from "./acp/approval-harness"
 import { createAcpFixture, initialize } from "./acp/subprocess"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
-import { held, startSlot, takeStartSlot } from "./fixture/start-gate"
+import { held, startSlot, takeStartSlot, withGate } from "./fixture/start-gate"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // How the cli tests start `orb` children from source. The start gate (fixture/start-gate.ts) limits how many start at
@@ -21,19 +21,6 @@ const gate = path.join(import.meta.dir, "fixture", "start-gate.ts")
 async function slots() {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-gate-"))
   return { path: folder, [Symbol.asyncDispose]: () => fs.rm(folder, { recursive: true, force: true }) }
-}
-
-// Runs `body` with the gate pointed at `folder` and limited to `limit`; the gate reads both when a slot is taken.
-async function withGate<T>(folder: string | undefined, limit: number, body: () => Promise<T>) {
-  const previous = { folder: process.env.ORBIT_TEST_START_SLOTS, limit: process.env.ORBIT_TEST_STARTS }
-  restore("ORBIT_TEST_START_SLOTS", folder)
-  process.env.ORBIT_TEST_STARTS = String(limit)
-  try {
-    return await body()
-  } finally {
-    restore("ORBIT_TEST_START_SLOTS", previous.folder)
-    restore("ORBIT_TEST_STARTS", previous.limit)
-  }
 }
 
 function restore(name: string, value: string | undefined) {

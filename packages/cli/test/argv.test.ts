@@ -83,14 +83,29 @@ async function helpFlags(args: string[]) {
   })
 }
 
+// clients-ux-19-p2: the `--auto` of each command that runs a workflow or a suite says that it starts agents in the bypass
+// permission mode, where it said that it approves what they ask. Mutation: restore the old text, and each row fails.
+test.each([
+  [["flow", "run", "--help"], "Run agents that take the run's default in the bypass permission mode"],
+  [["flow", "resume", "--help"], "Run agents that take the run's default in the bypass permission mode"],
+  [["eval", "--help"], "Run the tasks' agents in the bypass permission mode"],
+])("orb %p describes --auto as the bypass permission mode", async (args, text) => {
+  const help = (await runOrb(args)).stdout.split(/\r?\n/)
+  expect(help.filter((line) => /^ {2}--auto\b/.test(line)).map((line) => line.replace(/^ {2}--auto +/, ""))).toEqual([
+    text,
+  ])
+})
+
 // `orb -p --help` lists what a print line is parsed with, and `orb --help` is what a person reads first, so both are checked.
 test("the flag tables match the flags that orb --help and orb -p --help print", async () => {
   const root = await helpFlags(["--help"])
   const print = await helpFlags(["-p", "--help"])
 
   const values = [...root, ...print].filter((flag) => flag.value)
-  // --rewind-files takes a value that the help does not print.
-  expect([...new Set([...values.map((flag) => flag.long), "rewind-files"])].sort()).toEqual(
+  // --rewind-files takes a value that the help does not print, and --append-system-prompt-file is left out of the help.
+  expect(
+    [...new Set([...values.map((flag) => flag.long), "rewind-files", "append-system-prompt-file"])].sort(),
+  ).toEqual(
     [...RootValueFlags.long].sort(),
   )
   expect([...new Set(values.flatMap((flag) => (flag.short ? [flag.short] : [])))].sort()).toEqual(

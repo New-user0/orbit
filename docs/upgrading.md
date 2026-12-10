@@ -511,7 +511,10 @@ managed `agents.<name>.permissions` gives an agent now apply to that agent too; 
   The terminal interface keeps asking for permission and shows a notice when auto-accept was requested. A server that
   cannot say whether bypass is allowed gets the same treatment: the mode is ignored, with a notice. (An earlier build
   stopped these commands with an error; the rows of `test/managed-bypass.test.ts` pin the new behaviour.)
-- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches.
+- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches, and
+  `permissions.mode`: the mode a session created there without `permission_mode` starts in, which is the configured
+  `permission_mode` while it can be used, else default, decided as creation decides it. It is absent from a server that
+  predates it (`packages/server/test/config.test.ts`, "reports the mode a session created without one starts in").
 
 The server also refuses bypass itself while `disable_bypass_permissions` is set: a session cannot be created in it or
 switched to it over the API (403 `PermissionModeForbiddenError`, reason `managed`), and a session already in bypass
@@ -2856,6 +2859,138 @@ to these flags, a schema file over 1 MiB, and programs that match the old error 
 
 **What to do:** Pass a regular file on a local drive; copy a file from a share first.
 
+### `--add-dir` gives a run another folder to work in
+
+`orb`, `orb -p` and `orb run` take `--add-dir <folder>`: the file tools and the shell work in that folder for this run
+without the question about a folder outside the project. Give the flag once for each folder (up to 20); in `orb -p`
+the words after the flags are the message, so one flag takes one folder. A relative name, or one that starts with `~`,
+is read from the folder you typed the command in. A folder that is not there is skipped without a word; a file is
+skipped with one line on standard error that names the folder holding it. A network share or device path, or a name
+holding `*`, `?` or, outside Windows, `\`, is a usage error: the run prints one line naming `--add-dir` and exits 1
+before any server starts. So is a folder that leads to one, such as a folder on a mapped network drive or, outside
+Windows, a link to a folder whose name holds `*`: the run's server would skip it, and every read in it would ask.
+The folders are config of a private server started for the run, like `--settings`, so the
+flag cannot be combined with `--server`, and a later run, or the same session resumed without the flag, has none of
+them. Nothing is written to the session. A folder that is not trusted still stops the run, as before.
+
+**Affects:** people who approve the same outside folder in every run.
+
+**What to do:** Nothing. To keep a folder for every run, add it to `additional_directories` in your own config.
+
+### `--append-system-prompt` adds text to the main agent's system prompt for one run
+
+`orb`, `orb -p` and `orb run` take `--append-system-prompt <text>`, and `--append-system-prompt-file <file>`, which the
+help does not list. The text goes at the end of the main agent's system prompt, whatever base prompt is in use, and
+replaces an `append_system_prompt` from config; subagents do not get it. It lasts for the run: it is config of a
+private server started for the run, so the flags cannot be combined with `--server`, and a later run of the same
+session without them does not carry it. Giving both flags is a usage error. The file is read with the reader the other
+file flags use: a relative name is read from the folder you typed the command in, UTF-8 and UTF-16 with a byte order
+mark are read, a file over 4 MiB is refused, a directory, device, share path or FIFO is refused, and a file that is not
+there is reported with the full path it was looked for at. Empty text is ignored. A folder that is not trusted still
+stops the run before anything reaches a model.
+
+**Affects:** scripts that add instructions to a run.
+
+**What to do:** Nothing.
+
+### ACP additional directories are the session's own working directories
+
+An ACP client's `additionalDirectories` used to become `external_directory` allow rules on the session, named in its
+`orbit.acp.additionalDirectories` metadata. They are now the session's own working directories: `session/new`
+creates the session with them, and `session/load`, `session/resume` and `session/fork` replace the session's list with
+the request's, which may be empty. A fork starts with none of its source's. A session that an older Orbit gave such
+rules loses them, and the metadata key, the first time an ACP client opens it; other rules and metadata stay.
+`session/list` lists only the session's own directories, so the key in an imported session file is never listed. Taking
+those rules off reads a name in the key only through its links: a name that is a share or a device, or whose links lead to
+one, is never opened, and a name that cannot be resolved no longer fails the load or fork. Outside Windows a directory
+whose name holds a backslash is refused, as names holding `*` or `?` were.
+
+An additional directory that is a network share or device path (`\\host\share`, `\\.\…`, `\\?\…`, with either
+separator), or a local name whose links lead to one, now refuses `session/new`, `session/load`, `session/resume` and
+`session/fork` with invalid params (`-32602`) whose `data` names it as `additionalDirectory`, with `reason` `share`,
+before anything opens it; it used to fail them with an internal error (`-32603`), or, for an admin share, to be looked
+up over the network. The same `data` carries `reason` `relative` for a name that is not absolute and `wildcard` for
+one holding `*`, `?` or, outside Windows, `\`, and the same reasons for a directory that really leads to such a place: a
+folder on a mapped network drive (`share`) or, outside Windows, a link to a folder whose name holds `*` (`wildcard`).
+A directory that is not there (a link that points nowhere too), or that is
+a file, refuses them with invalid params (`-32602`, `data.field` `directories`) whose message names it, as the server's
+create and `PUT /api/session/:sessionID/directories` refuse it, before the server is asked about it. Nothing is
+created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`). The server
+still decides the list: when it refuses a `session/fork`'s directories, or setting them fails, the fork it made is
+removed and the editor gets the server's refusal (`-32602`, `data.field` `directories`) or the failure; such a fork
+used to stay behind without an ID the editor knew.
+
+**Affects:** ACP clients that send `additionalDirectories`, and sessions an older Orbit gave them to.
+
+**What to do:** Nothing. A client that wants a session to keep its directories sends them on every load and resume, and
+leaves out a folder that is gone.
+
+### A session's working directories can be set over HTTP and the SDK
+
+`PUT /api/session/:sessionID/directories` (`session.directories.set` in the SDK) replaces a session's own working
+directories with `{ "directories": [...] }` and answers 204. A subagent's ID sets its top-level session's list. The
+session's folder must be trusted (403 `UntrustedFolderError`), and an entry that is not a folder that is there, that is
+a network share or device path or a local name whose links lead to one, or whose name holds `*`, `?` or, outside
+Windows, `\`, refuses the whole list with a 400 `InvalidRequestError` whose `field` is `directories` and whose message
+names the entry; nothing is written and nothing opens the entry. `POST /api/session` takes the same `directories` and writes them with the
+session, so its first prompt already works in them; a create with `parentID` and `directories` is a 400, and a bad
+entry creates nothing. A folder question that is waiting when a `PUT` adds its folder is answered once, as allowed, and
+the tool runs; a reply sent to it after that finds nothing (404).
+
+**Affects:** SDK and HTTP callers.
+
+**What to do:** Nothing.
+
+### The VS Code chat chooses a permission mode, and Build/Plan is gone
+
+The Build/Plan button beside the model picker is now a menu of permission modes: Ask first, Accept edits, Plan, Skip all
+prompts and Don't ask, in that order, with the current one checked. It lists only the modes the server offers the
+session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
+leaves the button where it was and adds one note to the chat with the server's reason. Before the chat has a session the
+button shows the mode a new session starts in here: your config's `permission_mode` (or a trusted project's) as the
+service resolves it, else Ask first, and nothing until the service has said, after New chat too. Before the first
+message the menu of a current service offers what the service says a new session here can use: every mode but Auto,
+with Skip all prompts only when the service says it is available here and as described below. A mode chosen before the
+chat has a session goes with the request that creates it, and its tooltip says the service has not confirmed it yet; if
+the server refuses it there, that message is not sent, the note names the mode, says why and repeats the message so you
+can send it again, and the menu goes back to the mode a new session starts in. A mode chosen while that request is on
+its way is set once the session exists. If the new session does not start in the mode the button showed, the message is
+not sent: one note names that mode, or says the mode had not been read when the button showed none, and repeats the
+message, with the mode that sending it again runs it in when the server named one. The one
+exception is Ask first chosen before the session, which every service starts the session in. If your config's
+`permission_mode` could not be used, so the new session started in Ask first, the chat says why once. The button follows
+a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all prompts and Don't ask are drawn
+in the error colour while they are on. A session opened from history shows "Reading mode…" until the server names its
+mode. If that read, a later read or the session's history fails, the button says the mode was not read, and clicking it
+reads the mode again, and loads the history again when that is what failed. A mode change the server does not answer in
+time is one note saying so, and the button shows the mode the server reports afterwards. A permission card asked in a
+mode other than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches
+the session to the plan agent, and leaving it switches back to build.
+
+Against an Orbit service older than the permission modes, which does not say which mode a new session starts in, the
+menu offers Ask first and Plan, before the first message and once the session exists, as the Build/Plan button did:
+Plan switches the session to the plan agent and Ask first to build, whether you choose it before the first message or
+later. Any other mode is one note saying the service does not support permission modes, and nothing changes; a first
+message that waited on such a mode is not sent, and sending it again runs it in Ask first. Against a service older than
+workspace trust the button is disabled and says that the server cannot change permission modes.
+
+New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
+the chat starts where the service says that mode is available, and is sent when you choose it. Where the service says
+it is not (your organization's managed settings, a `permission.mode` policy or a server running as root turned it off),
+the menu does not offer it and the chat does not ask for it, whatever the setting. The chat asks for it only once it has
+read the mode a new session starts in, so a message sent while the button still reads "Reading mode…" starts a session
+that is never offered Skip all prompts, even with the setting on. While the setting is off the chat never asks for that
+mode to be available, and chooses it only when your config's `permission_mode` starts the chat in it, including when
+you choose it back from the menu after choosing another mode; such a session starts in it, and is offered it (unless
+your organization turned it off). A session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
+setting at once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace
+cannot set it. Your organization's managed settings can still turn the mode off.
+
+**Affects:** VS Code users.
+
+**What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
+your user settings only if you want to be able to run sessions without any permission prompt.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -3992,7 +4127,8 @@ and after the session moves; a fork and an imported session start with none. A s
 the one before, when one entry is not a folder that is there, names a network share or device path, holds `*` or `?`
 (outside Windows also `\`) as written or where it leads, or holds a null byte or is relative to another drive. Setting
 the list the session already has, in any spelling of its folders, records nothing. The model is told the folders in an
-update to its history, so the start of the prompt does not change. No client sets the list in this release.
+update to its history, so the start of the prompt does not change. `PUT /api/session/:sessionID/directories`, the SDK
+and ACP set the list.
 
 **Affects:** code built on `@orbit/core`, and clients that read sessions or their events: a session has a new optional
 `directories` field and a new event. The database gains a `directories` column when this build first opens it.
@@ -4123,6 +4259,45 @@ it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-ski
 
 **What to do:** A script that relied on these flags to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for the commands the script needs. Otherwise nothing.
+
+### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask
+
+A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` (an agent or verify node, a team
+member, or a node that takes the run's default from `--auto`) now has its session created in the bypass permission mode,
+with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
+with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
+is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
+node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
+
+When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
+it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
+managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
+time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
+and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
+other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
+server's reason.
+
+A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
+stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
+rejects what was asked in between, where before those asks were never answered. A resumed team run now also rejects
+what the killed run left waiting on a member's session or on one of its subagents, before it prompts that session again.
+Before, nothing answered such an ask, so the member's next turn could wait forever.
+
+A YAML workflow whose `permissions` is not exactly `reject` or `auto` now fails with one line that names the node and
+the value, before anything runs: at load for a value without a template, which the trust check of `orb flow run` and
+`orb flow resume` reports too, and before the first node for a template that names only the run's input. A template that
+names a node is checked when that node starts, and no node starts after it. Before, any such value was taken as a
+rejection whose feedback said nothing, and an empty one left the node's asks unanswered. `permissions:` with no value
+now fails the same way, where it took the run's default.
+
+The `--auto` help text of these commands now names the bypass mode.
+
+**Affects:** workflows and eval suites that use `permissions: auto` or `--auto`, workflows whose `permissions` is
+empty or not a policy, and organizations whose managed settings turn bypass off.
+
+**What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
+change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
+take the run's default. Otherwise nothing.
 
 ## Plugins and SDK
 

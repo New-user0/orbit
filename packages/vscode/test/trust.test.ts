@@ -386,6 +386,9 @@ function stub(routes: {
       if (url.pathname === "/api/session/ses_old" && request.method === "GET")
         return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
       if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      // The mode a chat starts in, as a current server answers it for a folder that configures none.
+      if (url.pathname === "/api/config/effective")
+        return Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "default" } })
       // The event stream stays open and says nothing.
       if (url.pathname === "/api/event")
         return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
@@ -446,7 +449,7 @@ test("asks a server whose 404 comes too late for nothing but trust and events", 
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle("explanatory")).toBe(false)
     await controller.send("hello").catch(() => undefined)
 
@@ -511,7 +514,7 @@ test("asks an old server for nothing but trust and events: no model list, no cho
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle(null)).toBe(false)
     await controller.send("hello").catch(() => undefined)
 
