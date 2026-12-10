@@ -87,6 +87,11 @@ test("a YAML workflow that sets permissions to auto is not run in an untrusted f
     expect(result.stderr).toContain("approves actions without asking you")
     expect(result.stderr).toContain(`${name} sets \`permissions\``)
     expect(result.stderr).toContain(`  ${id}  permissions: ${value}`)
+    // It says what auto does: those nodes' sessions start in the bypass mode, not that the run answers their asks once.
+    expect(result.stderr).toContain(
+      "which starts those nodes' sessions in the bypass permission mode, which lets through what their agents would otherwise be asked about:",
+    )
+    expect(result.stderr).not.toContain("yes, once")
     expect(result.stderr).toContain("`orb trust`")
     expect(result.stderr).toContain("--trust")
     // Nothing is held back, and the file defines no command, so neither is listed.
