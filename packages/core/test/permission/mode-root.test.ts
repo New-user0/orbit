@@ -25,6 +25,7 @@ import { repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5c T3, the root guard: bypass on a process that runs as user 0 off Windows is unavailable for the reason
 // `environment`, unless the server's own environment says it is a sandbox (`ORBIT_SANDBOXED`, `1` or `true` in any case).
@@ -34,7 +35,7 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.empty)
 
 // Each row starts a server over a new git repository, as mode.test.ts does.
-setDefaultTimeout(25_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** A repository with the given config, and a server stack over it that reads `probe` as its own process. */
 const server = Effect.fn("server")(function* (

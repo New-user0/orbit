@@ -25,6 +25,7 @@ import { lateNative } from "./fixture/native-watcher"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -1017,7 +1018,7 @@ describe("ManagedSettings service", () => {
           while (Config.latest(yield* config.entries(), "shell") !== "second") yield* Effect.sleep("20 millis")
         }).pipe(Effect.provide(layers(tmp.path)))
       }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // A watch the platform cannot make ends at once, having told nothing: it is not asked for again, or the managed folder
@@ -1070,7 +1071,7 @@ describe("ManagedSettings service", () => {
           ),
         )
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("publishes config.updated for an edit that changes only restrictions", () =>

@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { autoload } from "../script/autoload"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The compiled binary starts in whatever folder it is run in, which can be a repository that is not trusted yet. A
 // `tsconfig.json` whose `paths` map every import to a file of the repository would make an import inside the binary run
@@ -104,13 +105,13 @@ test("a binary built with the autoload options resolves packages through package
     exports: true,
     index: true,
   })
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 // Without these the test above could pass because the folder never had a way to run its files at all, or because the
 // packages resolve whatever the options are.
 test("the same folder runs its tsconfig.json file when the binary is built to read it", async () => {
   expect(await startedInRepository({ ...autoload, autoloadTsconfig: true })).toMatchObject({ tsconfig: true })
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 test("a binary built not to read package.json files finds no entry that a package names and no #name import", async () => {
   expect(await startedInRepository({ ...autoload, autoloadPackageJson: false })).toEqual({
@@ -120,4 +121,4 @@ test("a binary built not to read package.json files finds no entry that a packag
     exports: false,
     index: true,
   })
-}, 60_000)
+}, CLI_STALL_LIMIT)

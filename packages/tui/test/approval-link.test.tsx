@@ -31,6 +31,7 @@ import { createApi, createEventStream, createFetch, json } from "./fixture/tui-c
 import { TestTuiContexts } from "./fixture/tui-environment"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
 import { canonicalToolPart } from "./mini/fixture/tool-part"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 type Entry = Record<string, JsonValue>
 const patch = (name: string) => `--- ${name}\n+++ ${name}\n@@ -1,1 +1,1 @@\n-old\n+new\n`
@@ -725,7 +726,7 @@ for (const width of WIDTHS)
           const hints = compact ? ["↑↓select", "enterconfirm", "1–3shortcut"] : ["↑↓select", "enterconfirm", "1–3shortcut", "ctrl+ffullscreen"]
           expect([length, rows.slice(options + 3)]).toEqual([length, width < 80 ? hints : [hints.join("")]])
         }
-      }, 30_000)
+      }, TUI_STALL_LIMIT)
 
 for (const width of WIDTHS)
   for (const compact of [false, true])
@@ -742,7 +743,7 @@ for (const width of WIDTHS)
         expect([length, all.includes(END)]).toEqual([length, true])
         dialog(shots[0]!)
       }
-    }, 30_000)
+    }, TUI_STALL_LIMIT)
 
 test("a warning that is summed up while Always allow is focused scrolls under the grant", async () => {
   for (const compact of [false, true]) {
@@ -763,7 +764,7 @@ test("the reject stage keeps its field and hints, and the word outside or inside
         if (length === 40) expect([width, outside, frame.includes(END)]).toEqual([width, outside, true])
         if (length === 1000) expect([width, outside, frame.includes(END)]).toEqual([width, outside, false])
       }
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a grant of several lines stays in sight under a link and a long title", async () => {
   const names = Array.from({ length: 12 }, (_, index) => `${"long-folder-name-".repeat(3)}${index}.txt`)
@@ -802,7 +803,7 @@ test("the compact prompt cuts a long name with a mark, above what Always allow g
     if (before === undefined) delete process.env.TERM_PROGRAM
     if (before !== undefined) process.env.TERM_PROGRAM = before
   }
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 const component = (index: number) => `packages/app/src/component-${index}/index.tsx`
 for (const width of WIDTHS)
@@ -820,7 +821,7 @@ for (const width of WIDTHS)
         expect([total, part, all.includes(flat(part))]).toEqual([total, part, true])
       dialog(shots[0]!)
     }
-  }, 30_000)
+  }, TUI_STALL_LIMIT)
 
 test("a cut title has a mark and leaves the counts, and every name it names can be read below it", async () => {
   const name = `${"one-long-name-".repeat(38)}the-only-file.txt`
@@ -911,7 +912,7 @@ for (const size of MINI_SIZES)
         const asked = (await drawMini(request, "permission", size, mono))[0]!.split("\n").map(squash)
         expect([name, asked.some((row) => /^(→|->|>|)Edit/.test(row))]).toEqual([name, true])
       }
-    }, 60_000)
+    }, TUI_STALL_LIMIT)
 
 test("Mini's summary keeps outside or inside at 24 columns, for one link and for several", async () => {
   const rows: Array<[PermissionRequest, string]> = [
@@ -1289,7 +1290,7 @@ for (const width of [60, ...WIDTHS])
           for (const part of parts) expect([total, linked, part, all.includes(flat(part))]).toEqual([total, linked, part, true])
           if (stage === "always") expect([total, linked, flat(shots[0]!).includes(GRANT)]).toEqual([total, linked, true])
         }
-    }, 60_000)
+    }, TUI_STALL_LIMIT)
     for (const compact of [false, true]) {
       const prompt = compact ? "compact prompt" : "dialog"
       test(`one long name can be read whole in the ${prompt} at ${width} columns, ${stage} stage`, async () => {
@@ -1301,7 +1302,7 @@ for (const width of [60, ...WIDTHS])
             expect([length, linked, readAll(shots).includes(flat(name))]).toEqual([length, linked, true])
             if (stage === "always") expect([length, linked, flat(shots[0]!).includes(GRANT)]).toEqual([length, linked, true])
           }
-      }, 60_000)
+      }, TUI_STALL_LIMIT)
       test(`a link's target of 40 to 1000 characters can be read whole in the ${prompt} at ${width} columns, ${stage} stage`, async () => {
         for (const length of [40, 70, 100, 130, 160, 200, 260, 400, 700, 1000])
           for (const outside of [true, false]) {
@@ -1313,7 +1314,7 @@ for (const width of [60, ...WIDTHS])
               expect([length, outside, part, all.includes(flat(part))]).toEqual([length, outside, part, true])
             if (stage === "always") expect([length, outside, flat(shots[0]!).includes(GRANT)]).toEqual([length, outside, true])
           }
-      }, 60_000)
+      }, TUI_STALL_LIMIT)
     }
   }
 
@@ -1354,7 +1355,7 @@ for (const compact of [false, true])
         if (before === undefined) delete process.env.TERM_PROGRAM
         if (before !== undefined) process.env.TERM_PROGRAM = before
       }
-    }, 60_000)
+    }, TUI_STALL_LIMIT)
 
 test("the hints and the blank row under the header give way only on a screen too low for them", async () => {
   const rows = async (height: number, width: number) =>

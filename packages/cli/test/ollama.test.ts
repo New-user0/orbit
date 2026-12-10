@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A local Ollama stand-in whose server runs the model with a 4k window, far below what an agent turn needs.
 const discovery = { delay: 0 }
@@ -110,4 +111,4 @@ test("orb models waits for Ollama models that a fresh server has not discovered 
 
   expect(code).toBe(0)
   expect(stdout.split(/\r?\n/)).toContain("ollama/qwen3.8:27b")
-}, 60_000)
+}, CLI_STALL_LIMIT)

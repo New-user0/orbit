@@ -38,6 +38,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { location } from "../fixture/location"
 import { lateNative, processNative } from "../fixture/native-watcher"
 import { tmpdir } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(
   Layer.merge(PluginTestLayer, AppNodeBuilder.build(LayerNode.group([AppProcess.node, ShellSelect.node, Job.node]))),
@@ -111,7 +112,7 @@ const probeSkill = (description: string) => `---\nname: probe\ndescription: ${de
 // more busy processes than cores that report took longer than bun's 5 s default in about 30 of 100 runs, and the same
 // runs passed with a 60 s limit (the rows end in about a second when the machine is not loaded), so the wait is latency
 // and not a lost event; the limit bounds a wait that has no count of its own.
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("config plugin reloads", () => {
   for (const input of [

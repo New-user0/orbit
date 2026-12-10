@@ -17,6 +17,7 @@ import { Effect, Schedule } from "effect"
 import { testEffect } from "../lib/effect"
 import { executeTool, toolIdentity } from "../lib/tool"
 import { pluginTestNodes, pluginTestReplacements } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // The real ProjectTrust over a store that trusts no folder by itself, as in `session-trust.test.ts`.
 const it = testEffect(
@@ -143,5 +144,5 @@ it.live(
           }).toEqual({ spelling, at: folders.trusted })
       }
     }),
-  60_000,
+  CORE_STALL_LIMIT,
 )

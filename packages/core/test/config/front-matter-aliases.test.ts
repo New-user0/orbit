@@ -22,6 +22,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { location } from "../fixture/location"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // Class 7: YAML keeps an alias as a second reference to what its anchor names, so a few hundred bytes of front matter can
 // stand for billions of values, and every reader that copies or serializes them pays for each. `ConfigMarkdown.read`
@@ -128,7 +129,7 @@ test("every reader refuses aliased front matter at once, in little time and memo
     stdout: "pipe",
     stderr: "pipe",
   })
-  const timer = setTimeout(() => child.kill(), 60_000)
+  const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
   const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
   clearTimeout(timer)
   expect(code).toBe(0)

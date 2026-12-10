@@ -25,6 +25,7 @@ import { git, repository } from "../fixture/git"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5b T6 (class 8): `permission_mode` picks which mode applies to the work, so it is a permission that a
 // folder nobody trusted cannot set. Each row is a clone that ships the key in one of the files a project's config is read
@@ -34,7 +35,7 @@ const it = testEffect(Layer.empty)
 
 // Each row clones a repository and starts a server over it. The slowest row took 1.3 s in Linux Docker (4 CPUs, two
 // workers, coverage) and 3.3 s on Windows with four busy loops beside two workers, against bun's 5 s default.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** A clone of a repository whose last commit adds `file` with `contents`. */
 const clone = Effect.fn("clone")(function* (file: string, contents: unknown) {

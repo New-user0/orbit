@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json, type FetchHandler } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first: as the reference does, the terminal UI asks about the folder it starts in whenever that folder is not
 // trusted, whatever the folder holds, before the person can work there, and offers two answers: trust it, or leave. The
@@ -135,7 +136,7 @@ test("choosing Trust keeps the terminal UI on the grant's answer when the read a
   expect(grants).toEqual([{ trust: true, persist: true }])
   expect(setup.renderer.isDestroyed).toBe(false)
   held.resolve()
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 test("a home directory is offered trust until Orbit restarts, or exit", async () => {
   await using state = await tmpdir()
@@ -306,7 +307,7 @@ test("typing ahead into Home before the question opens, and Enter as it opens, s
   expect(setup.captureCharFrame()).toContain(title)
   expect(grants).toEqual([])
   expect(created).toEqual([])
-}, 15_000)
+}, TUI_STALL_LIMIT)
 
 // The start folder's read and the folder in view's are made in the same moment and can reach the server in either order.
 // Until 48bdd784 this row held every read after the first, so when the folder in view's read came first it was answered
@@ -344,7 +345,7 @@ test.each(["the start folder's", "the folder in view's"])(
     await setup.mockInput.typeText("hello there")
     await frameWhere(setup, (frame) => frame.includes("hello there"))
   },
-  15_000,
+  TUI_STALL_LIMIT,
 )
 
 // Class 7: a read that fails, does not decode or does not come back in time stands for a folder that is not trusted, so
@@ -366,7 +367,7 @@ test.each([
     expect(frame).toContain("Exit")
     expect(frame).not.toContain("Ask anything")
   },
-  15_000,
+  TUI_STALL_LIMIT,
 )
 
 // A question that opens once the prompt takes typing, such as after `orb trust --revoke` in another terminal, can meet an
@@ -393,7 +394,7 @@ test("a question about the start folder that opens after the prompt opened does 
   await setup.waitFor(() => setup.renderer.isDestroyed)
   await setup.ended
   expect(grants).toEqual([])
-}, 15_000)
+}, TUI_STALL_LIMIT)
 
 // `--prompt` is sent by the route once everything it needs is there, which now includes the folder's trust: sent before,
 // the closed prompt would drop it.
@@ -452,7 +453,7 @@ test("a --prompt on Home waits for the start folder to be trusted, and is sent o
   await Bun.sleep(50)
   expect(bodies).toHaveLength(1)
   expect(bodies[0]).toMatchObject({ text: "HOME_AFTER_TRUST" })
-}, 15_000)
+}, TUI_STALL_LIMIT)
 
 // The same holds for a session the terminal UI opens, and for its `--prompt`: they wait for its folder's trust to be read.
 test("a session's prompt takes no keys, and its --prompt waits, until its folder's trust is read", async () => {
@@ -521,4 +522,4 @@ test("a session's prompt takes no keys, and its --prompt waits, until its folder
   await Bun.sleep(50)
   expect(bodies).toHaveLength(1)
   expect(bodies[0]).toMatchObject({ text: "SESSION_AFTER_TRUST" })
-}, 15_000)
+}, TUI_STALL_LIMIT)

@@ -9,12 +9,13 @@ import { canLinkFile } from "./fixture/symlink"
 import { recordedFileSystem } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 7 (M3 verification round 7): off Windows the scan asked the file system to resolve every link, and a loop, a path
 // through a file or an unreadable target became a defect that stopped the loaders on a repository that ships one. Such a
 // link is not a share and is not followed; the plain entries still load.
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const command = "---\ndescription: x\n---\nrun it\n"
 
 describe.skipIf(!canLinkFile)("a link that cannot be resolved", () => {
