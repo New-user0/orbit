@@ -3,6 +3,7 @@ import { Global } from "@orbit/util/global"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import evaluate from "../src/commands/handlers/eval"
@@ -16,6 +17,8 @@ import show from "../src/commands/handlers/flow/show"
 import trace from "../src/commands/handlers/flow/trace"
 import watch from "../src/commands/handlers/flow/watch"
 import { ORBIT_VERSION } from "../src/version"
+import { isolatedEnv } from "./fixture/environment"
+import { startSlot } from "./fixture/start-gate"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -80,9 +83,9 @@ test("a trusted folder's run store is opened by every reader once the server say
   expect(await failure(cost({ ...connection, run: "run-none", format: "table" }))).toBe(
     "No run run-none in this repository",
   )
-  expect(
-    await failure(trace({ ...connection, run: "run-none", format: "timeline", otlp: Option.none() })),
-  ).toBe("No run run-none in this repository")
+  expect(await failure(trace({ ...connection, run: "run-none", format: "timeline", otlp: Option.none() }))).toBe(
+    "No run run-none in this repository",
+  )
   expect(await failure(watch({ ...connection, run: Option.none() }))).toBe("No runs in this repository yet")
   expect(
     await failure(approve({ ...connection, run: "run-none", gate: "gate", reject: false, note: Option.none() })),
@@ -205,3 +208,163 @@ test("resume, replay, eval --resume and clean open no run store above the projec
     await located.stop(true)
   }
 })
+
+// clients-ux-52 T8 (FU-M3-375, FU-M3-376; classes 6, 9, 13, 14). A workflow, a suite or a run store that leads to a
+// network share is refused before anything opens it, since checking that it exists already connects (class 6). The
+// refusal is kept, and it reaches the person as one plain line on stderr with no stack, and a program that asked for
+// `--format json` as a JSON error on stdout, with a non-zero exit; the line names the reason, and for a workflow or a
+// suite the fix (a copy in a local folder). The share is a local listener that records every connection, so a refusal
+// that opened it fails the row. Only Windows spells a share as a path, so the share rows run there; the control (a local
+// copy runs, and the run it wrote is listed) runs everywhere.
+// Mutations: the store throwing an untyped Error again (the command prints a stack, and `--format json` prints no JSON);
+// the loader's message without the fix.
+const windows = process.platform === "win32"
+const contacts: string[] = []
+const share = net.createServer((socket) => {
+  contacts.push(`${socket.remoteAddress}`)
+  socket.destroy()
+})
+await new Promise<void>((resolve) => share.listen(0, "127.0.0.1", resolve))
+afterAll(() => new Promise<void>((resolve) => share.close(() => resolve())))
+const sharePort = (share.address() as net.AddressInfo).port
+const home = path.join(root, "orb-home")
+
+function orb(directory: string, args: string[]) {
+  return startSlot(async () => {
+    const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
+      cwd: path.join(import.meta.dir, ".."),
+      env: isolatedEnv(home, {
+        USERPROFILE: home,
+        ORBIT_DEV_DIRECTORY: directory,
+        ORBIT_CONFIG: undefined,
+        ORBIT_CONFIG_CONTENT: undefined,
+      }),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    return { code, stdout, stderr }
+  })
+}
+
+// One line of text that says why, with no stack under it.
+function oneLine(stderr: string) {
+  const lines = stderr.trim().split(/\r?\n/)
+  expect(lines).toHaveLength(1)
+  expect(stderr).not.toMatch(/^\s+at /m)
+  return lines[0]
+}
+
+// The spellings of a file on the share: `\\host\share`, its long form `\\?\UNC\host\share`, and a link to it on the disk
+// (which needs the right to make one: Developer Mode or an elevated shell, which CI's Windows runner has).
+async function spellings(name: string) {
+  const unc = `\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\${name}`
+  const link = path.join(root, `linked-${name}`)
+  const linked = await fs.symlink(unc, link, "file").then(
+    () => true,
+    () => false,
+  )
+  return [
+    ["UNC", unc],
+    ["\\\\?\\UNC", `\\\\?\\UNC\\127.0.0.1@${sharePort}\\DavWWWRoot\\${name}`],
+    ...(linked ? [["a link to a share", link]] : []),
+  ] as const
+}
+
+test.skipIf(!windows)(
+  "a workflow on a share is refused with one plain line that names the fix, and the share is not contacted",
+  async () => {
+    contacts.length = 0
+    for (const [spelling, file] of await spellings("shared.yaml")) {
+      const result = await orb(root, ["flow", "run", "--standalone", file])
+      expect({ spelling, failed: result.code !== 0 }).toEqual({ spelling, failed: true })
+      const line = oneLine(result.stderr)
+      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("network share") })
+      expect({ spelling, line }).toEqual({ spelling, line: expect.stringContaining("local folder") })
+      expect(result.stdout).toBe("")
+    }
+    expect(contacts).toEqual([])
+  },
+  240_000,
+)
+
+test.skipIf(!windows)(
+  "a suite on a share is refused with a JSON error under --format json, and the share is not contacted",
+  async () => {
+    contacts.length = 0
+    for (const [spelling, file] of await spellings("shared.json")) {
+      const result = await orb(root, ["eval", "--standalone", "--format", "json", file])
+      expect({ spelling, failed: result.code !== 0 }).toEqual({ spelling, failed: true })
+      expect(result.stderr).not.toMatch(/^\s+at /m)
+      const lines = result.stdout.trim().split(/\r?\n/)
+      expect({ spelling, lines: lines.length }).toEqual({ spelling, lines: 1 })
+      expect({ spelling, error: JSON.stringify(JSON.parse(lines[0])) }).toEqual({
+        spelling,
+        error: expect.stringContaining("network share"),
+      })
+    }
+    expect(contacts).toEqual([])
+  },
+  240_000,
+)
+
+test.skipIf(!windows)(
+  "a run store that links to a share is refused with one line, or a JSON error under --format json",
+  async () => {
+    contacts.length = 0
+    const project = path.join(root, "store-on-share")
+    await fs.mkdir(project, { recursive: true })
+    const linked = await fs
+      .symlink(`\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\store`, path.join(project, ".orbit"), "dir")
+      .then(
+        () => true,
+        () => false,
+      )
+    // Making a link needs the right to make one (Developer Mode or an elevated shell); CI's Windows runner has it.
+    if (!linked) return
+
+    const text = await orb(project, ["flow", "ls", "--standalone"])
+    expect(text.code).not.toBe(0)
+    const line = oneLine(text.stderr)
+    expect(line).toContain("network share")
+    expect(line).toContain(path.join(project, ".orbit", "runs.db"))
+    expect(text.stdout).toBe("")
+
+    const asJson = await orb(project, ["flow", "ls", "--standalone", "--format", "json"])
+    expect(asJson.code).not.toBe(0)
+    expect(asJson.stderr).not.toMatch(/^\s+at /m)
+    const lines = asJson.stdout.trim().split(/\r?\n/)
+    expect(lines).toHaveLength(1)
+    expect(JSON.stringify(JSON.parse(lines[0]))).toContain("network share")
+    expect(contacts).toEqual([])
+  },
+  240_000,
+)
+
+test("a local workflow, a local suite and a local run store are still read (control)", async () => {
+  const project = path.join(root, "local-copies")
+  await fs.mkdir(project, { recursive: true })
+  await Bun.write(path.join(project, "local.yaml"), "name: local\nnodes: []\n")
+  await Bun.write(
+    path.join(project, "local.json"),
+    JSON.stringify({ name: "local", models: ["acme/model"], tasks: [] }),
+  )
+
+  const ran = await orb(project, ["flow", "run", "--standalone", "local.yaml"])
+  expect({ code: ran.code, stderr: ran.code === 0 ? "" : ran.stderr }).toEqual({ code: 0, stderr: "" })
+  const evaluated = await orb(project, ["eval", "--standalone", "--format", "json", "local.json"])
+  expect({ code: evaluated.code, stderr: evaluated.code === 0 ? "" : evaluated.stderr }).toEqual({
+    code: 0,
+    stderr: "",
+  })
+  expect(JSON.parse(evaluated.stdout)).toMatchObject({ scores: [] })
+  // The run the first command wrote is read back from the store by a reader.
+  const listed = await orb(project, ["flow", "ls", "--standalone", "--format", "json"])
+  expect({ code: listed.code, stderr: listed.code === 0 ? "" : listed.stderr }).toEqual({ code: 0, stderr: "" })
+  expect(JSON.parse(listed.stdout)).toContainEqual(expect.objectContaining({ workflow: "local", status: "succeeded" }))
+}, 240_000)

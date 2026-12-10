@@ -21,6 +21,18 @@ const workflowRows = [
     [["n", 'retry.fallbackModels: ["acme/a","acme/b"]']],
   ],
   ["attempts", ["  - id: n", "    prompt: go", "    retry: { maxAttempts: 50 }"], [["n", "retry.maxAttempts: 50"]]],
+  // clients-ux-52 T7 (FU-M2-084): the error classes a node retries on decide which failures spend another attempt.
+  // Mutation: leave `retry.retryOn` out of `AGENT_CHOICES`.
+  [
+    "retry classes",
+    ["  - id: n", "    prompt: go", "    retry: { retryOn: [content, auth] }"],
+    [["n", 'retry.retryOn: ["content","auth"]']],
+  ],
+  [
+    "a verify node's retry classes",
+    ["  - id: n", "    type: verify", "    prompt: go", "    retry: { retryOn: [quota] }"],
+    [["n", 'retry.retryOn: ["quota"]']],
+  ],
   [
     "a verify node's model, fallbacks, attempts and iterations",
     [
@@ -80,7 +92,7 @@ test("workflowModels lists nothing for a workflow that picks no model and sets n
       "nodes:",
       "  - id: plain",
       "    prompt: go",
-      "    retry: { backoff: { initial: 10 }, retryOn: [timeout] }",
+      "    retry: { backoff: { initial: 10 } }",
       "  - id: empty",
       "    prompt: go",
       '    model: ""',

@@ -818,6 +818,29 @@ describe("WebSearchTool consent stays a user decision", () => {
     }),
   )
 
+  // clients-ux-52 T11 (FU-M3-109, D5): an interactive client shows the consent form until the person answers it, as the
+  // reference waits; only unattended doors (`orb run`, stream-json, flow and eval) refuse it, and they cancel it at once.
+  // The client here answers after 70 s of fake time. Mutation: the one-minute timeout on the consent wait, which cancels
+  // the form first, so the answer is refused as already settled and nothing is searched.
+  it.effect(
+    "an interactive consent form waits",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        const tools = yield* fixture.registry.snapshot()
+        const fiber = yield* tools.execute(call("call-wait")).pipe(Effect.forkChild)
+        const form = yield* pending(fixture)
+        yield* TestClock.adjust("70 seconds")
+        expect(yield* fixture.forms.state(form.id)).toMatchObject({ status: "pending" })
+        const replied = yield* fixture.forms.reply({ id: form.id, answer: { choice: "allow" } }).pipe(Effect.exit)
+        expect(Exit.isSuccess(replied)).toBe(true)
+        yield* Fiber.join(fiber).pipe(Effect.timeout("200 millis"), TestClock.withLive, Effect.orDie)
+        expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(1)
+      }),
+    1_000,
+  )
+
   it.effect("still stores false when the user disables", () =>
     Effect.gen(function* () {
       const fixture = yield* setupReal
