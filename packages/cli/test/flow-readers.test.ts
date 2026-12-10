@@ -311,10 +311,13 @@ test.skipIf(!windows)(
     ]
     for (const door of doors)
       for (const [spelling, file] of door.files) {
-        const cell = { door: door.door, spelling }
+        const cell = { door: door.door, spelling, name: path.extname(file) }
         const result = await orb(door.directory, door.args(file))
         expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
-        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) }).toEqual({ ...cell, stack: false })
+        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) ? result.stderr : false }).toEqual({
+          ...cell,
+          stack: false,
+        })
         const lines = result.stderr.trim().split(/\r?\n/)
         expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
         expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("Workflow file") })

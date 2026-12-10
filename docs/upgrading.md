@@ -2997,10 +2997,12 @@ A workflow or suite file on a network share (`\\host\share\...`, `\\?\UNC\host\s
 refused before it is opened, because even checking that it is there connects to the share. The refusal is now one line
 on stderr that says so and tells you to copy the file to a local folder and run it from there; `orb eval --format json`
 writes it as one JSON line on stdout instead, `{"type":"error","error":{"type":"share","path":...,"message":...}}`. A
-run store (`.orbit/runs.db`, or its `-wal`, `-shm` or `-journal` file) that leads to a share is refused the same way by
-the commands that open it, as that JSON line under `--format json` for `orb flow ls`, `flow show` and `flow cost`. The
-exit status is 1. Before, each of these printed the error with a stack trace, and the message for a workflow or a suite
-did not say what to do.
+workflow file that `orb flow replay --file` names is refused the same way. A run store (`.orbit/runs.db`, or its `-wal`,
+`-shm` or `-journal` file) that leads to a share is refused the same way by every command that opens it: `orb flow run`,
+`flow resume`, `flow replay`, `flow ls`, `flow show`, `flow cost`, `flow trace`, `flow watch`, `flow approve`,
+`flow clean` and `orb eval`, as that JSON line under `--format json` for `orb flow ls`, `flow show`, `flow cost` and
+`orb eval`. The exit status is 1. Before, each of these printed the error with a stack trace, `orb eval --format json`
+printed no JSON for it, and the message for a workflow or a suite did not say what to do.
 
 **Affects:** people who keep workflows or suites on a network share, and programs that read the JSON output of
 `orb eval` or `orb flow ls`.
