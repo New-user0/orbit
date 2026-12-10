@@ -2475,8 +2475,9 @@ test("opening a session draws replaced and continued attempts as the live chat d
     assistant("msg_m2", text("After a reminder.")),
     cut("msg_u1", text("Before a prompt.")),
     synthetic("msg_s9"),
-    // A prompt's metadata is its client's to choose, so only a notice names a replaced attempt.
-    { type: "user", id: "msg_u", text: "A prompt", metadata: { replaces: "msg_u2" } },
+    // A prompt's metadata is its client's to choose, so only a notice names a replaced attempt, even when the prompt's
+    // metadata copies the notice's.
+    { type: "user", id: "msg_u", text: "A prompt", metadata: { notice: "output-escalation", replaces: "msg_u2" } },
     assistant("msg_u2", text("After a prompt.")),
     // A reply that ended, then a notice without metadata from the synthetic route or a plugin.
     assistant("msg_n1", text("Done.")),
@@ -2756,6 +2757,23 @@ test("starting over forgets the text a continuation would carry on", () => {
   send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "world." })
   expect(items.get("text:msg_1:0")).toMatchObject({ text: "Hello " })
   expect(items.get("text:msg_2:0")).toMatchObject({ text: "world." })
+})
+
+// Starting over also forgets which reply carried text on: what a reply draws afterwards is its own. Mutation: keep the
+// joined replies when starting over, and the reply's end is drawn in the item of the text it once continued.
+test("starting over forgets the reply that carried text on", () => {
+  const { controller, send, items } = chat()
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "world." })
+  expect(items.get("text:msg_1:0")).toMatchObject({ text: "Hello world." })
+  controller.reset()
+  send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+  expect([...items.values()]).toEqual([
+    { type: "text", id: "text:msg_1:0", text: "Hello world." },
+    { type: "text", id: "text:msg_2:0", text: "world." },
+  ])
 })
 
 // A replaced attempt is gone from the chat for good: a notice that continues a cut-off stream afterwards finds nothing of

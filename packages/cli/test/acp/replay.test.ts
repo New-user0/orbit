@@ -440,8 +440,9 @@ describe("acp session replay of a replaced attempt", () => {
   // A prompt carries metadata that its client chose (the prompt route's `metadata`), and the synthetic route and plugins
   // add synthetics with any metadata, so only the runner's output-escalation notice names an attempt that it replaced, as
   // the model's history and the terminal UI read it. Control rows: `replaces` beside another notice, or beside none,
-  // hides nothing. Mutations: take `replaces` from any message, and the prompt hides the reply it names; take it from any
-  // synthetic, and the control rows lose the draft.
+  // hides nothing, and neither does a prompt whose metadata copies that notice. Mutations: take the notice from any
+  // message, and the prompt hides the reply it names; take `replaces` from any synthetic, and the control rows lose the
+  // draft.
   test.each([
     ["an output-escalation notice", { notice: "output-escalation", replaces: "msg_draft" }, "keptwhole"],
     ["a notice of another kind", { notice: "fallback", replaces: "msg_draft" }, "keptdraftwhole"],
@@ -450,7 +451,13 @@ describe("acp session replay of a replaced attempt", () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_named", makeSession("ses_named"))
     acp.server.messages.set("ses_named", [
-      { id: "msg_prompt", type: "user", text: "hello", time: { created: 1 }, metadata: { replaces: "msg_kept" } },
+      {
+        id: "msg_prompt",
+        type: "user",
+        text: "hello",
+        time: { created: 1 },
+        metadata: { notice: "output-escalation", replaces: "msg_kept" },
+      },
       assistantMessage("msg_kept", { content: [{ type: "text", text: "kept" }] }),
       assistantMessage("msg_draft", { content: [{ type: "text", text: "draft" }] }),
       { id: "msg_notice", type: "synthetic", text: "", time: { created: 3 }, metadata },

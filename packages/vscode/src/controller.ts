@@ -581,7 +581,6 @@ export class Controller {
   // Forgets the session and everything drawn of it.
   private clear() {
     this.held = undefined
-    this.last = undefined
     this.carried = undefined
     this.joined.clear()
     this.shifts++
