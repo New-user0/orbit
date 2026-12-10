@@ -2932,7 +2932,9 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   depend on how loaded the machine is. A search over patterns at the caps found at most about 100. A saved path rule
   (`PathRules.exact`) is a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a
   trailing `/` for a folder and what is in it), compared with the path code unit by code unit with case folded as the
-  engine folds it, so no character of a name makes it match another place and it costs a step a character. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules
+  engine folds it, so no character of a name makes it match another place and it costs a step a character. A pattern
+  names a file whose name starts with `=` as `\=`, which lint keeps and its report of a `=` rule that names no place
+  gives. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules
   are read only once one of its rules matches, each is tested once per subject, and a rule that matches finds the first
   of them after it by halving (`PathRules.list`, which `PermissionMatch.last` uses), so they add to the cost of a check
   instead of multiplying it. Each row that times a check runs it in a Worker or a child process with a deadline set at
@@ -2953,7 +2955,7 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   `packages/core/test/permission/rules-units.test.ts` (the caps by one character and one wildcard; each kind of set, and
   the folding, against the engine over every code unit; what a rule over the budget does),
   `packages/core/test/permission/rules-lint.test.ts` (the wildcards counted as the library reads them; a literal that
-  names no place), `packages/core/test/permission/rules.test.ts` (test 8: `exact`
+  names no place; `\=` for a name that starts with `=`), `packages/core/test/permission/rules.test.ts` (test 8: `exact`
   of a name with each special character and whitespace at its start, middle and end, and 1,000 generated names with 20
   neighbours each), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result,
   against the library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular

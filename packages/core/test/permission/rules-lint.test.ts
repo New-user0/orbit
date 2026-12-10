@@ -302,6 +302,44 @@ describe("PathRules.lint: a literal names one place", () => {
     })
 })
 
+// Review round 10: a name that starts with `=` is written `\=`, as the report of a literal that names no place says; a
+// backslash before `=` is an escape and no separator, so lint keeps it, and the rule matches the name, `!` taking it back.
+// Mutations: leave `=` out of the escapes lint takes out (the `\=` rows then report a backslash); drop the spelling from
+// the literal report (the first row's `says` fails).
+describe("PathRules.lint: a name that starts with =", () => {
+  const folders = {
+    directory: path.resolve("/orbit-lint/work"),
+    config: path.resolve("/orbit-lint/config"),
+    home: path.resolve("/orbit-lint/home"),
+  }
+  const rule = (pattern: string) => native("Read", pattern, "deny", fromDocument("user", document))
+  const subject = path.join(folders.directory, "=notes.txt")
+  const rows = [
+    { pattern: "=notes.txt", kinds: ["literal"], says: true, matches: false },
+    { pattern: "\\=notes.txt", kinds: [], says: false, matches: true },
+    { pattern: "!\\=notes.txt", kinds: [], says: false, matches: false },
+  ]
+  for (const row of rows)
+    test(row.pattern, () => {
+      const problems = PathRules.lint(rule(row.pattern))
+      expect({
+        kinds: problems.map((problem): string => problem.kind),
+        says: problems.some((problem) => problem.message.includes("write \\=")),
+        matches: PathRules.matches(rule(row.pattern), subject, folders),
+      }).toEqual({ kinds: row.kinds, says: row.says, matches: row.matches })
+    })
+
+  test("a ! rule of \\= takes back the name a rule before it matched", () => {
+    expect({
+      alone: PathRules.matches(rule("*.txt"), subject, folders),
+      taken: PathRules.matches(rule("*.txt"), subject, folders, [rule("!\\=notes.txt")]),
+      other: PathRules.matches(rule("*.txt"), path.join(folders.directory, "notes.txt"), folders, [
+        rule("!\\=notes.txt"),
+      ]),
+    }).toEqual({ alone: true, taken: false, other: true })
+  })
+})
+
 // Coordinator decision of 9 Dec (after review round 5, class 8): what the report of a drive path says to write matches
 // the place the person wrote and what is below it, and not the same name deeper on the drive. On Windows `//c/<rest>`
 // names `<rest>` at any depth of the drive when it is one part, so one part is written after `//c//`; a longer rest is

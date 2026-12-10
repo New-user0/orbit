@@ -459,7 +459,7 @@ export function lint(rule: Permission.Rule): Problem[] {
       ? [
           {
             kind: "literal",
-            message: `a rule that starts with ${LITERAL} names one place from the root, as ${LITERAL}${process.platform === "win32" ? "/c/Users/me/x" : "/home/me/x"} does, with no empty, . or .. part; this one names none, so it would match nothing`,
+            message: `a rule that starts with ${LITERAL} names one place from the root, as ${LITERAL}${process.platform === "win32" ? "/c/Users/me/x" : "/home/me/x"} does, with no empty, . or .. part; this one names none, so it would match nothing; for a name that starts with ${LITERAL}, write \\${LITERAL} (\\${LITERAL}notes.txt)`,
           },
         ]
       : []
@@ -484,7 +484,7 @@ export function lint(rule: Permission.Rule): Problem[] {
     ...(drive !== null
       ? [{ kind: "drive" as const, message: `a drive path matches nothing; write ${driveSpelling(drive, pattern)}` }]
       : // What is left once each escape is taken out: a backslash there separates folders, which the matcher reads as an escape.
-        pattern.replace(/\\[\\#!*?[\] ]/g, "").includes("\\")
+        pattern.replace(/\\[\\#!*?[\] =]/g, "").includes("\\")
         ? [{ kind: "backslash" as const, message: "a backslash escapes the next character; write `/` between folders" }]
         : []),
   ]
