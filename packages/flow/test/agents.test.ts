@@ -40,7 +40,6 @@ function recording(edit?: (directory: string) => Promise<unknown>) {
     return "ok"
   }
   const client = {
-    config: { effective: async () => ({ permissions: { bypass: true } }) },
     session: {
       create: async (input: {
         readonly agent?: string
@@ -88,7 +87,7 @@ function recording(edit?: (directory: string) => Promise<unknown>) {
           await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))
       },
     },
-    permission: { request: { list: async () => ({ data: [] }) }, reply: async () => {} },
+    permission: { reply: async () => {} },
   } as unknown as OrbitClient
   return { client, sent, titles, modes }
 }

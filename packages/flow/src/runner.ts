@@ -93,13 +93,13 @@ const BUDGET_GATE = "budget"
 
 // What the agent is told when its ask is rejected, by the node's policy. `reject` is a node that runs unattended.
 // `managed` is an `auto` node whose bypass create the server refused because its settings or its organization's policy
-// turn bypass off, so the node runs in the default mode. `auto` is a node that runs in bypass and still met an ask, one
+// turn bypass off, so the node runs in the mode it would have had without the request. `auto` is a node that runs in bypass and still met an ask, one
 // that bypass keeps (class 13).
 const FEEDBACK = {
   reject:
     "This workflow runs unattended and does not approve actions that need permission. Continue without this action, or explain what you would need.",
   managed:
-    "Skipping permission prompts is turned off on this server by its settings or its organization's policy, so this node runs in the default permission mode and this request was rejected.",
+    "Skipping permission prompts is turned off on this server by its settings or its organization's policy, so this node runs without skipping permission prompts and this request was rejected.",
   auto: "This action needs permission even though this node skips permission prompts, and nobody is here to give it, so this request was rejected. Continue without this action, or explain what you would need.",
 }
 
@@ -520,6 +520,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
     if (done?.status === "succeeded" && done.key === key) {
       store.append(id, node, "node.reused", { key, result: done.result })
       log(`= ${node} (recorded)`)
+      // The member's next turn continues this session (in a trusted folder only), which keeps the policy its first turn
+      // found, so a resumed run takes it from the store instead of from the member's options (class 13).
+      const kept = done.result?.policy
+      if (options.trusted && typeof done.result?.session === "string" && isPolicy(kept))
+        policies.set(done.result.session, kept)
       return { ...(done.result as unknown as Attempt), reused: true }
     }
     store.append(id, node, "node.started", { key })
@@ -559,7 +564,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       log(`✗ ${node}: ${result.error.message}`)
       return result
     }
-    store.append(id, node, "node.succeeded", { key, result })
+    store.append(id, node, "node.succeeded", { key, result: { ...result, policy: policies.get(result.session) } })
     log(`✓ ${node}`)
     return result
   }
@@ -896,6 +901,9 @@ async function pool<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency: numb
 }
 
 type Policy = keyof typeof FEEDBACK
+
+// A policy read from the run store, a file the repository ships, is one of the runner's own or nothing (class 5).
+const isPolicy = (value: unknown): value is Policy => typeof value === "string" && Object.hasOwn(FEEDBACK, value)
 
 // The run rejects every permission request of its own sessions and their subagents, with the feedback of the node's
 // policy: it approves none, since an `auto` node runs in bypass and an ask that reaches it is one that bypass keeps.

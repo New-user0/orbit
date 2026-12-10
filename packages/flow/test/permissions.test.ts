@@ -1,10 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import type { OrbitClient } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { loadWorkflow, workflowApprovals } from "../src/load"
 import { run } from "../src/runner"
+import type { Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-permissions-"))
@@ -22,8 +24,15 @@ type Reply = {
  * The part of the server a run talks to. A session create that asks for bypass gets `refusal` when one is given, as the
  * client throws a declared error; `stream` replaces the event stream. Every prompt makes the agent's one action ask
  * permission at once (an ask that bypass keeps, in a bypass session), and the session ends once that ask is answered.
+ * With `foreign`, each prompt first publishes an ask of that session too, one that is not the run's.
  */
-function server(input: { readonly refusal?: Error; readonly stream?: () => AsyncGenerator<unknown> } = {}) {
+function server(
+  input: {
+    readonly refusal?: Error
+    readonly stream?: () => AsyncGenerator<unknown>
+    readonly foreign?: string
+  } = {},
+) {
   const replies: Reply[] = []
   const creates: Array<{ readonly mode?: unknown; readonly allowBypass?: unknown }> = []
   const events: unknown[] = []
@@ -61,6 +70,8 @@ function server(input: { readonly refusal?: Error; readonly stream?: () => Async
         return {}
       },
       async prompt() {
+        if (input.foreign)
+          events.push({ type: "permission.asked", data: { id: `per_foreign_${prompts}`, sessionID: input.foreign } })
         events.push({ type: "permission.asked", data: { id: `per_${++prompts}`, sessionID: "ses_run" } })
         wake()
       },
@@ -101,7 +112,7 @@ const cases = [
     name: "policy turns bypass off",
     refusal: refusal("PermissionModeForbiddenError", "managed"),
     creates: [{ mode: "bypass", allowBypass: true }, {}],
-    feedback: /organization's policy, so this node runs in the default permission mode/,
+    feedback: /organization's policy, so this node runs without skipping permission prompts and/,
   },
   {
     name: "the session was not given bypass",
@@ -147,6 +158,8 @@ for (const item of cases) {
       })
 
       expect(t.creates.map((create) => (create.mode === undefined ? {} : create))).toEqual(item.creates)
+      // A create without the request leaves the mode to the server's configuration, so the feedback names no mode.
+      expect(t.replies[0]?.message ?? "").not.toContain("default")
       if (item.failed !== undefined) {
         expect(result).toMatchObject({ status: "failed", error: expect.stringContaining(item.failed) })
         expect(t.replies).toEqual([])
@@ -225,6 +238,65 @@ for (const row of teamRows)
     expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
       ["per_1", "reject", expect.stringMatching(row.feedback)],
       ["per_2", "reject", expect.stringMatching(row.feedback)],
+    ])
+  })
+
+// A resumed team run reuses a member's first turn from the run store and, in a trusted folder, continues the session it
+// names, which keeps the policy that turn's create found: kept out of bypass by policy, the continued turn's ask gets the
+// policy feedback, not the bypass feedback the member's `auto` would give (class 13). The policy comes from the store,
+// a file the repository ships, so only one of the runner's own counts (class 5), and in a folder that is not trusted,
+// where the member opens a new session, the session the store names gets no policy, so the run never answers its asks.
+// Mutations: record no policy with the turn, or restore none on reuse, and the first row fails; accept any key of the
+// feedback table (`in`), and the second row fails; restore it in a folder that is not trusted, and the third row fails.
+const resumeRows = [
+  {
+    name: "gives the continued turn the policy its first turn found",
+    trusted: true,
+    feedback: /organization's policy/,
+  },
+  {
+    name: "ignores a stored policy that is not one of the runner's",
+    trusted: true,
+    stored: { policy: "toString" },
+    feedback: /nobody is here/,
+  },
+  {
+    name: "in a folder that is not trusted gives the session the store names no policy",
+    trusted: false,
+    stored: { session: "ses_other" },
+    foreign: "ses_other",
+    feedback: /organization's policy/,
+  },
+]
+for (const row of resumeRows)
+  test(`a resumed team run ${row.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const workflow = (maxRounds: number): Workflow => ({
+      name: "permissions",
+      run: (ctx) =>
+        ctx.team("crew", {
+          goal: "go",
+          worktree: false,
+          maxRounds,
+          onError: "continue",
+          members: { lead: { role: "lead", permissions: "auto" } },
+        }),
+    })
+    const options = { directory, trusted: row.trusted, file: path.join(directory, "workflow.ts") }
+    const managed = refusal("PermissionModeForbiddenError", "managed")
+    const first = await run({ ...options, client: server({ refusal: managed }).client, workflow: workflow(1) })
+    const database = new Database(path.join(directory, ".orbit", "runs.db"))
+    for (const [key, value] of Object.entries(row.stored ?? {}))
+      database
+        .query("UPDATE event SET data = json_set(data, ?, ?) WHERE node = ? AND type = 'node.succeeded'")
+        .run(`$.result.${key}`, value, "crew/lead#1")
+    database.close()
+
+    const t = server({ refusal: managed, foreign: row.foreign })
+    await run({ ...options, client: t.client, workflow: workflow(2), resume: first.id })
+
+    expect(t.replies.map((reply) => [reply.sessionID, reply.requestID, reply.decision, reply.message])).toEqual([
+      ["ses_run", "per_1", "reject", expect.stringMatching(row.feedback)],
     ])
   })
 
@@ -322,19 +394,16 @@ for (const row of yamlRows) {
  * clients-ux-19-p2: a server whose event stream goes live late. The stream hears only what is published once it is live,
  * as the server's own does (it subscribes, then sends `server.connected`). It goes live when `connect` resolves: at once
  * when the node's prompt has published its ask, or after `fallback` ms for a runner that waits for the stream before it
- * opens a session. The ask stays in the pending list (`permission.request.list`) until it is answered, and the session
- * ends once it is. `order` records when the stream was opened, went live and was listed, and when the session was
- * created and asked.
+ * opens a session. The session ends once the ask is answered. `order` records when the stream was opened and went live,
+ * and when the session was created and asked.
  */
 function lateStream(fallback: number) {
   const order: string[] = []
   const replies: Reply[] = []
-  const pending: Array<{ readonly id: string; readonly sessionID: string }> = []
   const live = new Set<(event: unknown) => void>()
   const connect = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
   const client = {
-    config: { effective: async () => ({ permissions: { bypass: true } }) },
     event: {
       async *subscribe(options: { signal: AbortSignal }) {
         order.push("subscribe")
@@ -363,16 +432,8 @@ function lateStream(fallback: number) {
       },
     },
     permission: {
-      request: {
-        async list() {
-          order.push("list")
-          return { data: [...pending] }
-        },
-      },
       async reply(input: Reply) {
         replies.push(input)
-        const index = pending.findIndex((item) => item.id === input.requestID)
-        if (index >= 0) pending.splice(index, 1)
         answered.resolve()
       },
     },
@@ -387,7 +448,6 @@ function lateStream(fallback: number) {
       async prompt() {
         // The agent's one action asks at once, before the prompt call returns, and only a live stream hears it.
         const ask = { id: "per_1", sessionID: "ses_run" }
-        pending.push(ask)
         order.push("asked")
         live.forEach((deliver) => deliver({ type: "permission.asked", data: ask }))
         connect.resolve()
@@ -407,11 +467,11 @@ function lateStream(fallback: number) {
 
 // clients-ux-19-p2, P2-T2 (§5.0 row 24, §2a.4, class 7), forced timing: the risky moment is an ask published before the
 // run's event stream is live, which a runner that opens the node's session at once meets every time here, since the
-// stream goes live only after the ask. The runner hears every ask of its sessions all the same: it waits for the
-// stream's first `server.connected` before it creates a node session, lists the pending asks once it is connected, and
-// rejects the ask with the unattended feedback, never with `once`. A run that misses the ask waits for its answer
-// forever, so the run has a 10 s deadline, after which the test releases it and fails. Mutation: create the session
-// before the stream is connected (and read no pending list), and the deadline fails.
+// stream goes live only after the ask. The runner hears every ask of its sessions all the same, because it creates no
+// node session before the stream's first `server.connected` (step 1 of §2a.4; with that in place no session of the run
+// exists at connect, so it reads no pending list), and it rejects the ask with the unattended feedback, never with
+// `once`. A run that misses the ask waits for its answer forever, so the run has a 10 s deadline, after which the test
+// releases it and fails. Mutation: create the session before the stream is connected, and the deadline fails.
 test("an ask published before the subscription is live is still answered", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
   const server = lateStream(1_000)
