@@ -34,6 +34,9 @@ type HeadlessInput = {
   readonly settings: ReadonlyArray<string>
   readonly mcpConfig: ReadonlyArray<string>
   readonly agents: Option.Option<string>
+  readonly addDir: ReadonlyArray<string>
+  readonly appendSystemPrompt: Option.Option<string>
+  readonly appendSystemPromptFile: Option.Option<string>
   readonly message: ReadonlyArray<string>
   readonly continue: boolean
   readonly session: Option.Option<string>
@@ -90,6 +93,15 @@ export function headlessInput(input: HeadlessInput) {
     const schemaValue = Option.getOrUndefined(input.jsonSchema)
     // Without the envelope a schema always prints the result object; with it the format picks what is printed.
     const format = schemaValue === undefined || envelope ? input.format : "result"
+    // What the overlay values say wrong about themselves (both append flags, an --add-dir spelling that cannot name a
+    // folder) is decided from the values alone, so it is reported before any file named on the line is read.
+    const misused = ConfigOverlay.usage({
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
+      cwd: process.cwd(),
+    })
+    if (misused.error !== undefined) return reportRunError({ format, envelope }, misused.error)
     // A schema that cannot be read, or an attempts override that is not 1 to 20, is a usage error: it is reported in the
     // requested format before any session exists.
     const output =
@@ -117,12 +129,16 @@ export function headlessInput(input: HeadlessInput) {
     const attempts = output?.attempts
     // The private server inherits this process's environment, which is how --bare reaches it.
     if (input.bare) Object.assign(process.env, bareEnvironment)
-    // --settings, --mcp-config and --agents reach the private server through ORBIT_CONFIG_CONTENT_FILE, set here for the
-    // same reason.
+    // --settings, --mcp-config, --agents, --add-dir and the appended text reach the private server through
+    // ORBIT_CONFIG_CONTENT_FILE, set here for the same reason. An appended file is read here, before the trust answer,
+    // and only reaches a model after it.
     const applied = yield* ConfigOverlay.applyNamed({
       settings: input.settings,
       mcpConfig: input.mcpConfig,
       agents: Option.getOrUndefined(input.agents),
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
       server: Option.getOrUndefined(input.server),
     }).pipe(Effect.catch((error) => Effect.succeed(error)))
     // Like every refusal before a session exists, in the format that was asked for.

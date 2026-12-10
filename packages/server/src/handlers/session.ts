@@ -33,6 +33,7 @@ import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Project } from "@orbit/core/project"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { WorkingDirectories } from "@orbit/core/working-directories"
 import { FSUtil } from "@orbit/util/fs-util"
 import { plain } from "@orbit/util/plain"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, moveFailures } from "./session-error"
@@ -56,6 +57,11 @@ function refusedMode(
   if (error.reason === "environment" || error.reason === "unsupported")
     return Effect.fail(new PermissionModeUnavailableError(fields))
   return Effect.fail(new PermissionModeForbiddenError(fields))
+}
+
+/** An entry the core would not take as a working directory, which refuses the whole list. */
+function invalidDirectory(error: WorkingDirectories.InvalidError) {
+  return Effect.fail(new InvalidRequestError({ field: "directories", message: error.message }))
 }
 
 /** Bypass with bypass taken away, which a set and a create both refuse in core. */
@@ -175,6 +181,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               kind: "child_session",
               message: `A subagent session follows the permission mode of its top-level session (${ctx.payload.parentID}'s), so it takes neither permission_mode nor allow_bypass`,
             })
+          if (ctx.payload.parentID !== undefined && ctx.payload.directories !== undefined)
+            return yield* new InvalidRequestError({
+              field: "directories",
+              message: `A subagent session works in the directories of its top-level session (${ctx.payload.parentID}'s), so it takes no directories of its own`,
+            })
           // A session is created where it will work: the folder the request names, or its parent's folder.
           const location =
             ctx.payload.parentID === undefined
@@ -196,6 +207,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                       location,
                       permissionMode: ctx.payload.permission_mode,
                       allowBypass: ctx.payload.allow_bypass,
+                      directories: ctx.payload.directories,
                     }
                   : { parentID: ctx.payload.parentID }),
               })
@@ -203,8 +215,24 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag("PermissionMode.UnavailableError", refusedMode),
                 Effect.catchTag("PermissionMode.BypassInUseError", bypassInUse),
+                Effect.catchTag("WorkingDirectories.InvalidError", invalidDirectory),
               ),
           }
+        }),
+      )
+      .handle(
+        "session.directories.set",
+        Effect.fn(function* (ctx) {
+          // The folders are opened to the session's tools, so nothing is decided for a folder that is not trusted.
+          yield* requireTrusted()
+          const directories = yield* WorkingDirectories.Service
+          yield* directories
+            .set(ctx.params.sessionID, ctx.payload.directories)
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkingDirectories.InvalidError", invalidDirectory),
+            )
+          return HttpApiSchema.NoContent.make()
         }),
       )
       .handle(

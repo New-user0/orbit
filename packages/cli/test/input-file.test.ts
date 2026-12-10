@@ -1,5 +1,6 @@
 // clients-ux-3 C4 and C5 (FU-M3-368, FU-M2-090; class 4, class 7, class 12): the files a person names on the command
-// line (`-f`, the `files` of a stream-json `user` line, a `--json-schema` file) are read by one reader that resolves the
+// line (`-f`, the `files` of a stream-json `user` line, a `--json-schema` file and, from clients-ux-3-p2, an
+// `--append-system-prompt-file`) are read by one reader that resolves the
 // name against the folder the run works in, refuses a share or device spelling before it touches anything, opens the
 // file without blocking, checks the open handle is a regular file under the input's limit, and names the input and the
 // reason in its error, never the file's contents. Nothing a file holds reaches a provider before the folder is trusted.
@@ -139,7 +140,16 @@ function refused(result: Observed, before: number) {
 const inputs = [
   ["-f", (file: string) => ["-f", file, "read it"]],
   ["--json-schema", (file: string) => ["--json-schema", file, "answer"]],
+  ["--append-system-prompt-file", (file: string) => ["--append-system-prompt-file", file, "answer"]],
 ] as const
+
+// The append column (clients-ux-3-p2): before the flag exists, its rows end in the parser's own refusal, which also exits
+// 1 and asks no model, so each row says that the refusal is the reader's and not the parser's.
+function readerRefused(flag: string, result: Observed) {
+  if (flag !== "--append-system-prompt-file") return
+  expect(result.stdout + result.stderr).not.toContain("Unrecognized flag")
+  expect(result.stdout + result.stderr).toContain("--append-system-prompt-file")
+}
 
 describe("CLI file inputs refuse anything but a regular file without blocking", () => {
   describe.each(inputs)("%s", (_flag, args) => {
@@ -147,15 +157,18 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       const before = model.requests.length
       const result = await run(args("dir"))
       refused(result, before)
+      readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain("dir")
       expect(result.stdout + result.stderr).toContain("is not a regular file")
     }, 300_000)
 
     test("a file over the input's limit is refused", async () => {
       const before = model.requests.length
-      const name = _flag === "-f" ? "big.txt" : "big-schema.json"
+      // The schema's limit is 1 MiB; an attachment's 10 MiB and appended text's 4 MiB are both under big.txt.
+      const name = _flag === "--json-schema" ? "big-schema.json" : "big.txt"
       const result = await run(args(name))
       refused(result, before)
+      readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain(name)
     }, 300_000)
 
@@ -163,8 +176,12 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       const before = model.requests.length
       const result = await run(args("missing.txt"))
       refused(result, before)
+      readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain("missing.txt")
       expect(result.stdout + result.stderr).toMatch(/not found/i)
+      // Appended text names the path it resolved (spec D4).
+      if (_flag === "--append-system-prompt-file")
+        expect(result.stdout + result.stderr).toContain(path.join(folder, "missing.txt"))
     }, 300_000)
 
     test.each(spellings())(
@@ -174,6 +191,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         const opened = connections.length
         const result = await run(args(input))
         refused(result, before)
+        readerRefused(_flag, result)
         // Refused before any disk access, it cannot know whether the file is there.
         expect(result.stdout + result.stderr).not.toMatch(/not found|does not exist/i)
         expect(connections.length - opened).toBe(0)
@@ -188,6 +206,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         const opened = connections.length
         const result = await run(args(name))
         refused(result, before)
+        readerRefused(_flag, result)
         expect(result.stdout + result.stderr).toContain(`${name} is a network or device path`)
         expect(connections.length - opened).toBe(0)
       },
@@ -200,6 +219,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       const before = model.requests.length
       const result = await run(args(locked))
       refused(result, before)
+      readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EINVAL" : "ELOOP"})`)
       expect(result.stdout + result.stderr).not.toContain(path.join(folder, locked))
     }, 300_000)
@@ -216,6 +236,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         const before = model.requests.length
         const result = await run(args("pipe.fifo"), {}, control + 5_000)
         refused(result, before)
+        readerRefused(_flag, result)
         expect(result.stdout + result.stderr).toContain("pipe.fifo")
         expect(result.stdout + result.stderr).toContain("is not a regular file")
       },
@@ -223,13 +244,13 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
     )
 
     test("control: a regular file of the same kind is read", async () => {
-      const name = _flag === "-f" ? "regular.txt" : "schema.json"
+      const name = _flag === "--json-schema" ? "schema.json" : "regular.txt"
       await Bun.write(path.join(folder, "schema.json"), markerSchema.replace(MARKER, "SCHEMA-CONTROL"))
       const before = model.requests.length
       // A schema the model never answers fails the run, after the model was asked: what matters here is the request.
       await run(args(name))
       const sent = JSON.stringify(model.requests.slice(before).map((request) => request.body))
-      expect(sent).toContain(_flag === "-f" ? "REGULAR-CONTENT" : "SCHEMA-CONTROL")
+      expect(sent).toContain(_flag === "--json-schema" ? "SCHEMA-CONTROL" : "REGULAR-CONTENT")
     }, 300_000)
   })
 
@@ -293,12 +314,13 @@ test("control: -f sends a text file as text under its own name, an image as an i
   expect(sent).not.toContain("blob.bin")
 }, 300_000)
 
-// C5. A clone that is not trusted ships `notes.md` and `schema.json` as links to files outside it. `orb -p` stops at the
-// trust answer: it exits 1, the model is never asked, and no part of the files it links to is printed. In a trusted
-// folder the same links are followed (spec D6) and the request carries what they lead to.
+// C5. A clone that is not trusted ships `notes.md`, `schema.json` and `prompt.txt` as links to files outside it. `orb -p`
+// stops at the trust answer: it exits 1, the model is never asked, and no part of the files it links to is printed. In a
+// trusted folder the same links are followed (spec D6) and the request carries what they lead to.
 describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provider", () => {
   const SECRET = "SECRET-LINKED-C5"
   const SCHEMA_SECRET = "SECRET-SCHEMA-C5"
+  const APPEND_SECRET = "SECRET-APPEND-C5"
   const handIn: ScriptedReply = { tool: { name: "StructuredOutput", input: { answer: "ok" } } }
 
   async function clone(name: string) {
@@ -309,6 +331,8 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
     await Bun.write(path.join(outside, `${name}-schema.json`), markerSchema.replace(MARKER, SCHEMA_SECRET))
     await fs.symlink(path.join(outside, `${name}-notes.md`), path.join(directory, "notes.md"))
     await fs.symlink(path.join(outside, `${name}-schema.json`), path.join(directory, "schema.json"))
+    await Bun.write(path.join(outside, `${name}-prompt.txt`), `${APPEND_SECRET}\n`)
+    await fs.symlink(path.join(outside, `${name}-prompt.txt`), path.join(directory, "prompt.txt"))
     return directory
   }
 
@@ -318,7 +342,19 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
         spawnIn(
           directory,
           home,
-          ["-p", "--standalone", "--model", own.model, "-f", "notes.md", "--json-schema", "schema.json", "summarize"],
+          [
+            "-p",
+            "--standalone",
+            "--model",
+            own.model,
+            "-f",
+            "notes.md",
+            "--json-schema",
+            "schema.json",
+            "--append-system-prompt-file",
+            "prompt.txt",
+            "summarize",
+          ],
           { env: { PWD: directory, ORBIT_TRUST_PROJECT: trust } },
         ),
         "orb -p with linked inputs",
@@ -334,6 +370,9 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
     expect(model.requests.length - before).toBe(0)
     expect(result.stdout + result.stderr).not.toContain(SECRET)
     expect(result.stdout + result.stderr).not.toContain(SCHEMA_SECRET)
+    expect(result.stdout + result.stderr).not.toContain(APPEND_SECRET)
+    // The trust answer stopped it, not the parser.
+    expect(result.stdout + result.stderr).toContain("is not trusted")
   }, 300_000)
 
   test("untrusted, stream-json files: exit 1, no model call, the linked text in neither stream", async () => {
@@ -393,6 +432,8 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
       const sent = JSON.stringify(own.requests.map((request) => request.body))
       expect(sent).toContain(SECRET)
       expect(sent).toContain(SCHEMA_SECRET)
+      // Appended text joins the main thread's system prompt.
+      expect(own.steps[0]?.system).toContain(APPEND_SECRET)
     } finally {
       await own.stop()
       // The shared config points at the shared model again for the rows after this one.

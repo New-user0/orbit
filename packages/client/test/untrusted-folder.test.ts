@@ -34,6 +34,7 @@ test.each([
     () => client.session.import({ info: {} as SessionImportInput["info"], messages: [], location }),
   ],
   ["session.update", () => client.session.update({ sessionID, title: "" })],
+  ["session.directories.set", () => client.session.directories.set({ sessionID, directories: [] })],
   ["session.generate", () => client.session.generate({ sessionID, prompt: "hello" })],
   ["session.instructions.preview", () => client.session.instructions.preview({ sessionID })],
   [

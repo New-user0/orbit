@@ -173,9 +173,11 @@ export function make(input: {
     })
   })
 
-  // An additional directory is granted to the session's tools (`external_directory`), so the editor's choice opens it to
-  // the model as the session's own folder is. Each has to be trusted as well, decided by the server for that folder, and
-  // the first that is not is refused with the same typed error before anything is created or granted (class 3, class 12).
+  // An additional directory is one of the session's own working directories, so the editor's choice opens it to the
+  // model as the session's own folder is. Each has to be trusted as well, decided by the server for that folder, and the
+  // first that is not is refused with the same typed error before anything is created or set (class 3, class 12). The
+  // server is asked only about local folders that are there: `ACPDirectories.parse` has refused every other name typed
+  // before anything opened it (classes 4 and 13).
   const additional = Effect.fnUntraced(function* (cwd: string, requested: Parameters<typeof ACPDirectories.parse>[1]) {
     const directories = yield* ACPDirectories.parse(cwd, requested)
     yield* Effect.forEach(directories, requireTrusted, { discard: true })
@@ -283,7 +285,7 @@ export function make(input: {
       const created = yield* ACPPromise.promise(() =>
         input.client.session.create({
           location: { directory: params.cwd },
-          ...ACPDirectories.grant(directories),
+          ...(directories.length > 0 ? { directories } : {}),
         }),
       )
       const attached = yield* input.sessions.attach(created, params.cwd, params.mcpServers)
@@ -351,8 +353,20 @@ export function make(input: {
     forkSession: Effect.fnUntraced(function* (params) {
       const directories = yield* additional(params.cwd, params.additionalDirectories)
       const forked = yield* ACPPromise.promise(() => input.client.session.fork({ sessionID: params.sessionId }))
-      // Forks copy the source session's rules, so the request list replaces any inherited grants.
-      yield* ACPDirectories.activate(input.client, forked, directories)
+      // A fork starts with no working directories of its own; it copies the source's rules, so an older ACP's grants are
+      // taken off it before the request list is set. The server's answer to the list is the one that counts (class 3):
+      // when it refuses the list, or setting it fails, the fork is removed before the error goes back typed (class 13),
+      // so no fork the editor never got an ID for stays behind. A removal that fails costs one log line and leaves the
+      // editor the error of the list (class 7).
+      yield* ACPDirectories.activate(input.client, forked, directories).pipe(
+        Effect.onError(() =>
+          ACPPromise.promise(() => input.client.session.remove({ sessionID: forked.id })).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("ACP could not remove a fork whose directories were not set", forked.id, cause),
+            ),
+          ),
+        ),
+      )
       const attached = yield* input.sessions.attach(forked, forked.location.directory, params.mcpServers ?? [])
       return yield* currentOptions(attached).pipe(
         Effect.map((configOptions) => ({ sessionId: attached.id, configOptions })),

@@ -101,8 +101,10 @@ test("the flag tables match the flags that orb --help and orb -p --help print", 
   const print = await helpFlags(["-p", "--help"])
 
   const values = [...root, ...print].filter((flag) => flag.value)
-  // --rewind-files takes a value that the help does not print.
-  expect([...new Set([...values.map((flag) => flag.long), "rewind-files"])].sort()).toEqual(
+  // --rewind-files takes a value that the help does not print, and --append-system-prompt-file is left out of the help.
+  expect(
+    [...new Set([...values.map((flag) => flag.long), "rewind-files", "append-system-prompt-file"])].sort(),
+  ).toEqual(
     [...RootValueFlags.long].sort(),
   )
   expect([...new Set(values.flatMap((flag) => (flag.short ? [flag.short] : [])))].sort()).toEqual(

@@ -1633,6 +1633,68 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   pipe or to an admin share run on Windows with file links, and "an untrusted clone's linked inputs reach no provider",
   which needs file links, with its untrusted `--json-schema` rows for a link to a pipe and to a share on Windows) and
   `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
+  `--append-system-prompt-file` is read by the same reader with the overlay's 4 MiB limit, before the server starts and
+  so before the trust answer; its text reaches a model only after that answer, as part of the private server's config,
+  and a file that is not there is named by the full path it was looked for at, never by what a file holds (class 4,
+  class 7). Proof: the `--append-system-prompt-file` column of "CLI file inputs refuse anything but a regular file
+  without blocking" and the `prompt.txt` link of "an untrusted clone's linked inputs reach no provider" in
+  `packages/cli/test/input-file.test.ts`.
+- The flags of a run that add a working folder or system prompt text, `--add-dir` and `--append-system-prompt(-file)`
+  (`packages/cli/src/config-overlay.ts`), are the person's own and travel in the overlay below as flag-scope
+  `additional_directories` and `append_system_prompt`, so they end with the run's private server and write nothing to
+  the session. They add no trust: `orb -p`, `orb run` and the terminal UI started with them still stop at (or ask
+  about) a folder that is not trusted before any model is asked (class 12). An `--add-dir` value is read from the folder
+  the person typed it in (`~` from the home folder) and refused as a usage error before any server starts when it is a
+  share or device spelling, or holds `*`, `?` or, outside Windows, `\`, as typed or as read, because the server places
+  an allow for each folder that would read those as wildcards or a separator (class 4). The value is read before the
+  trust answer, so on Windows a local name whose links lead to a share or a device (a clone's folder link to a host it
+  names, or to a named pipe) is refused the same way: its links are read with `LinkShare.ofSync`, part by part, before
+  the stat that tells a folder from a file would follow them and connect (class 4). Its real path is then asked the
+  same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
+  drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
+  line before any server starts (class 3, class 7). A folder that is not there is skipped, and a file is skipped with
+  one line. Known gap (FU-M6-016): the private server is not asked. A folder replaced after the CLI looked, by a file or
+  by a link to a share or to a folder whose name holds a wildcard, is skipped by that server's `WorkingDirectories` with
+  a warning in its log only, and the run asks for every read in it; a folder removed after the CLI looked is skipped
+  with a debug line, as the CLI skips one that is not there. Failing the launch with the server's reason needs the server
+  to report or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
+  (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
+  folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
+  link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
+  folder on a mapped network drive is a usage error before any server starts" and "a link to a folder whose name holds
+  * is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
+  one line") and `packages/cli/test/append-system-prompt.test.ts`.
+- A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
+  `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
+  first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
+  entry that is not a folder that is there, that is a share or device spelling or leads to one, or whose name holds
+  `*`, `?` or, outside Windows, `\` (400, field `directories`); a create writes the list with the session, so a bad
+  entry creates nothing (class 4, class 7, class 12). Every door that names a working folder (`--add-dir`, ACP and these
+  routes) asks one spelling rule, `FolderName` (`packages/util/src/folder-name.ts`), before anything reads the disk, and
+  then reads a name's links one part at a time without following them, so a share, a device or a local link to one is
+  refused without being looked up (class 4, class 6). ACP refuses such a name, one whose real path the same rule
+  refuses (a folder on a mapped network drive, or outside Windows a link to a folder whose name holds `*`, which the
+  server's `WorkingDirectories` refuses too; class 3), one that is not there (a dangling link too) and one that is not a
+  folder as invalid params naming it, in that order and before it asks the server anything about the folder; it then
+  asks the server about each folder's trust. The server's answer to the list still decides (class 3): `session/new`
+  sends the list with the create, which the server refuses whole, and a `session/fork` whose `PUT` the server refuses,
+  or fails, removes the fork before the refusal goes back typed (class 13), so no fork stays behind without an ID the
+  editor knows; a removal that fails costs one log line and the editor still gets the refusal (class 7). A list already stored on a session is never
+  looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
+  session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
+  metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
+  only taken away (class 5, class 8). Proof: `packages/server/test/session-directories.test.ts` ("PUT and create refuse
+  every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
+  device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
+  before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
+  network drive before the server is asked", "… refuses a link to a folder whose name holds * before the server is
+  asked", "a fork whose PUT the server refuses the list is removed, and the editor gets the answer", the same row for a
+  `PUT` that fails, and "a fork whose removal fails after its PUT is refused logs one line and answers the refusal"),
+  `packages/cli/test/acp/additional-directories.subprocess.test.ts` ("a fork of a folder on a mapped network drive is
+  refused and leaves no fork, and its local name forks", on the real server), `packages/cli/test/acp/trust-first.test.ts`
+  and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
+  refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
+  that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file
