@@ -1,8 +1,11 @@
 import { Orbit, type OrbitClient } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
-import { json, plain, progress } from "@orbit/flow/plain"
+import { json, jsonLine, plain, progress } from "@orbit/flow/plain"
 import { Effect, Option, Schema } from "effect"
+import { errorReported } from "effect/Runtime"
+import { EOL } from "node:os"
 import path from "node:path"
+import { UI } from "../../../run/ui"
 import { ServerConnection } from "../../../services/server-connection"
 import { directory, requireTrust, trustedProject } from "../../../util/trust"
 
@@ -27,11 +30,39 @@ export const connect = Effect.fn("cli.flow.connect")(function* (input: {
  * the files no higher than the project's folder as the server resolved it, which is the folder the trust decision covers,
  * so a store in a folder above that one is never opened (`Git.holder`, class 3).
  */
-export const runStore = Effect.fn("cli.flow.store")(function* (client: OrbitClient) {
+export const runStore = Effect.fn("cli.flow.store")(function* (client: OrbitClient, format?: string) {
   const project = yield* trustedProject(client, directory())
   const { openStore } = yield* Effect.promise(() => import("@orbit/flow"))
-  return yield* Effect.promise(() => openStore(directory(), project?.directory ?? directory()))
+  return yield* Effect.tryPromise({
+    try: () => openStore(directory(), project?.directory ?? directory()),
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(stopAtShare(format)))
 })
+
+/**
+ * A workflow, suite or run store that leads to a network share is refused before anything opens it (`Store.ShareError`,
+ * class 6). The command stops there with exit status 1, and says why once: as one line on stderr, or, for a program that
+ * asked for `--format json`, as a JSON error on stdout, never as a stack (classes 9 and 13). Any other failure goes on
+ * as it was.
+ */
+export function stopAtShare(format: string | undefined) {
+  return (error: unknown) =>
+    Effect.gen(function* () {
+      const { Store } = yield* Effect.promise(() => import("@orbit/flow"))
+      if (!(error instanceof Store.ShareError)) return yield* Effect.fail(error)
+      if (format === "json")
+        process.stdout.write(
+          `${jsonLine({ type: "error", error: { type: "share", path: error.path, message: error.message } })}${EOL}`,
+        )
+      else UI.error(plain(error.message))
+      return yield* Effect.fail(new Reported())
+    })
+}
+
+// A failure that the command has already reported, so the CLI prints nothing more for it.
+class Reported extends Error {
+  override readonly [errorReported] = false
+}
 
 // Shared by `orb flow run` and `orb flow resume`: load the workflow file and drive the run on the server `connect` gave.
 export const execute = Effect.fn("cli.flow.execute")(function* (
@@ -108,9 +139,14 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
  * not choose. A file that defines any of the four needs a trusted folder as well. One that defines none keeps the check
  * that `orb run` has.
  */
-export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (file: string, kind: "workflow" | "suite") {
+export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (
+  file: string,
+  kind: "workflow" | "suite",
+  format?: string,
+) {
   const {
     importsModule,
+    requireLocal,
     suiteAgents,
     suiteCommands,
     suiteModels,
@@ -119,6 +155,12 @@ export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (file: 
     workflowCommands,
     workflowModels,
   } = yield* Effect.promise(() => import("@orbit/flow"))
+  // A module is read by none of the listers, so a file on a share is refused here for every kind of file, before the trust
+  // question asks about the folder that holds it.
+  yield* Effect.try({
+    try: () => requireLocal(file, kind === "workflow" ? "Workflow file" : "Eval suite"),
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(stopAtShare(format)))
   const defines = yield* Effect.tryPromise({
     try: async () => ({
       file,

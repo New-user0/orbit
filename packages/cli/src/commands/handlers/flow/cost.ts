@@ -13,7 +13,7 @@ export default Runtime.handler(
     // folder has to be trusted before the store is opened (classes 1, 5 and 12; FU-M4-202).
     const client = yield* connect(input)
     yield* requireTrust(client, directory(), { grant: input.trust, strict: "recorded" })
-    const store = yield* runStore(client)
+    const store = yield* runStore(client, input.format)
     const run = store.run(input.run)
     const spend = store.spend(input.run)
     store.close()

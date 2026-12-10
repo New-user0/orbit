@@ -6,7 +6,7 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { requireTrust, trustedProject } from "../../../util/trust"
-import { directory } from "./execute"
+import { directory, stopAtShare } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.clean,
@@ -32,7 +32,10 @@ export default Runtime.handler(
       )
     const repository = found.root
     if (!repository) return yield* Effect.fail(new Error("orb flow clean works inside a git repository"))
-    const store = yield* Effect.promise(() => openStore(directory(), project.directory))
+    const store = yield* Effect.tryPromise({
+      try: () => openStore(directory(), project.directory),
+      catch: (cause) => cause,
+    }).pipe(Effect.catch(stopAtShare(undefined)))
     const runs = store.runs(1000)
     store.close()
     const target = Option.getOrUndefined(input.run)

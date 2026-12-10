@@ -346,6 +346,93 @@ test.skipIf(!windows)(
   240_000,
 )
 
+// A module is read by none of the listers, so `trustOptions` refuses a share for it as well, before the trust question
+// asks about the folder that holds it, and a grant changes nothing. Mutation: `trustOptions` without `requireLocal`, and
+// the trust question about the share's folder fails with a stack.
+test.skipIf(!windows)(
+  "a workflow or suite module on a share, run with --trust, is refused in one line, or a JSON error",
+  async () => {
+    contacts.length = 0
+    for (const [spelling, file] of await spellings("shared.ts")) {
+      const ran = await orb(root, ["flow", "run", "--standalone", "--trust", file])
+      expect({ spelling, failed: ran.code !== 0 }).toEqual({ spelling, failed: true })
+      expect({ spelling, line: oneLine(ran.stderr) }).toEqual({ spelling, line: expect.stringContaining("local folder") })
+      const evaluated = await orb(root, ["eval", "--standalone", "--trust", "--format", "json", file])
+      expect({ spelling, failed: evaluated.code !== 0 }).toEqual({ spelling, failed: true })
+      expect({ spelling, stack: /^\s+at /m.test(evaluated.stderr) }).toEqual({ spelling, stack: false })
+      const lines = evaluated.stdout.trim().split(/\r?\n/)
+      expect({ spelling, lines: lines.length }).toEqual({ spelling, lines: 1 })
+      expect({ spelling, error: JSON.parse(lines[0]).error }).toEqual({
+        spelling,
+        error: expect.objectContaining({ type: "share", message: expect.stringContaining("network share") }),
+      })
+    }
+    expect(contacts).toEqual([])
+  },
+  240_000,
+)
+
+// Every other command that opens the run store reports the same refusal the same way: one line on stderr, or one JSON
+// line on stdout for those that take `--format json`. Mutation: `runStore` (or the store open of `clean` or of
+// `eval --resume`) opening the store without `stopAtShare`, which prints the error with its stack.
+test.skipIf(!windows)(
+  "every command that opens a run store that links to a share refuses it in one line, or a JSON error",
+  async () => {
+    contacts.length = 0
+    const project = path.join(root, "store-on-share-readers")
+    await fs.mkdir(project, { recursive: true })
+    const linked = await fs
+      .symlink(`\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\readers`, path.join(project, ".orbit"), "dir")
+      .then(
+        () => true,
+        () => false,
+      )
+    // Making a link needs the right to make one (Developer Mode or an elevated shell); CI's Windows runner has it.
+    if (!linked) return
+    // `clean` works only in a git repository, and `eval --resume` reads its local suite before the store.
+    const init = Bun.spawn(["git", "init", "--quiet", project], { stdout: "ignore", stderr: "ignore" })
+    expect(await init.exited).toBe(0)
+    await Bun.write(path.join(project, "local.json"), JSON.stringify({ name: "local", models: [], tasks: [] }))
+    const run = "run_20260101000000_0a1b2c"
+    const store = path.join(project, ".orbit", "runs.db")
+
+    for (const args of [
+      ["flow", "show", run],
+      ["flow", "cost", run],
+      ["flow", "trace", run],
+      ["flow", "watch"],
+      ["flow", "approve", run, "gate"],
+      ["flow", "replay", run],
+      ["flow", "resume", run],
+      ["flow", "clean", "--trust"],
+      ["eval", "--resume", run, "local.json"],
+    ]) {
+      const result = await orb(project, [...args, "--standalone"])
+      expect({ args, failed: result.code !== 0 }).toEqual({ args, failed: true })
+      const lines = result.stderr.trim().split(/\r?\n/)
+      expect({ args, lines }).toEqual({ args, lines: [expect.stringContaining(store)] })
+      expect({ args, line: lines[0] }).toEqual({ args, line: expect.stringContaining("network share") })
+    }
+    for (const args of [
+      ["flow", "show", run],
+      ["flow", "cost", run],
+      ["eval", "--resume", run, "local.json"],
+    ]) {
+      const result = await orb(project, [...args, "--standalone", "--format", "json"])
+      expect({ args, failed: result.code !== 0 }).toEqual({ args, failed: true })
+      expect({ args, stack: /^\s+at /m.test(result.stderr) }).toEqual({ args, stack: false })
+      const lines = result.stdout.trim().split(/\r?\n/)
+      expect({ args, lines: lines.length }).toEqual({ args, lines: 1 })
+      expect({ args, error: JSON.parse(lines[0]) }).toEqual({
+        args,
+        error: { type: "error", error: { type: "share", path: store, message: expect.stringContaining("network share") } },
+      })
+    }
+    expect(contacts).toEqual([])
+  },
+  240_000,
+)
+
 test("a local workflow, a local suite and a local run store are still read (control)", async () => {
   const project = path.join(root, "local-copies")
   await fs.mkdir(project, { recursive: true })
