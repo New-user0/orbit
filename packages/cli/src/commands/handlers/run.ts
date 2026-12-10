@@ -93,6 +93,15 @@ export function headlessInput(input: HeadlessInput) {
     const schemaValue = Option.getOrUndefined(input.jsonSchema)
     // Without the envelope a schema always prints the result object; with it the format picks what is printed.
     const format = schemaValue === undefined || envelope ? input.format : "result"
+    // What the overlay values say wrong about themselves (both append flags, an --add-dir spelling that cannot name a
+    // folder) is decided from the values alone, so it is reported before any file named on the line is read.
+    const misused = ConfigOverlay.usage({
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
+      cwd: process.cwd(),
+    })
+    if (misused.error !== undefined) return reportRunError({ format, envelope }, misused.error)
     // A schema that cannot be read, or an attempts override that is not 1 to 20, is a usage error: it is reported in the
     // requested format before any session exists.
     const output =
