@@ -255,7 +255,8 @@ for (const item of cases) {
 // turned bypass off from one line of the run's log, the first time a node is kept out of it, however many are: here two
 // agent nodes and a team member. Each other answer prints nothing about it. Mutations: print nothing, and the first row
 // fails; print it for each node kept out, and it fails as well; print it for a refusal that fails the node, and the last
-// row fails.
+// row fails. Each row runs with `auto` as the run's default (`--auto`) and with `auto` only on the nodes and the member;
+// print it only for the run's default, and the nodes' first row fails.
 const noticeRows = [
   {
     name: "policy keeps every auto node out of bypass",
@@ -270,43 +271,59 @@ const noticeRows = [
   },
 ]
 for (const row of noticeRows)
-  test(`a run says once that policy turned bypass off, and only then: ${row.name}`, async () => {
-    const directory = await fs.mkdtemp(path.join(root, "run-"))
-    const t = server({ refusal: row.refusal })
-    const lines: string[] = []
-    await deadline(
-      run({
-        client: t.client,
-        directory,
-        trusted: true,
-        file: path.join(directory, "workflow.ts"),
-        permissions: "auto",
-        log: (line) => lines.push(line),
-        workflow: {
-          name: "permissions",
-          run: (ctx) =>
-            ctx.parallel([
-              () => ctx.agent("one", { prompt: "go", worktree: false, retry: { maxAttempts: 1 }, onError: "continue" }),
-              () => ctx.agent("two", { prompt: "go", worktree: false, retry: { maxAttempts: 1 }, onError: "continue" }),
-              () =>
-                ctx.team("crew", {
-                  goal: "go",
-                  worktree: false,
-                  maxRounds: 1,
-                  onError: "continue",
-                  members: { lead: { role: "lead" } },
-                }),
-            ]),
-        },
-      }),
-      t,
-    )
+  for (const where of ["the run's default", "the nodes"] as const)
+    test(`a run says once that policy turned bypass off, and only then: ${row.name}, auto from ${where}`, async () => {
+      const directory = await fs.mkdtemp(path.join(root, "run-"))
+      const t = server({ refusal: row.refusal })
+      const lines: string[] = []
+      const node = where === "the nodes" ? { permissions: "auto" as const } : {}
+      await deadline(
+        run({
+          client: t.client,
+          directory,
+          trusted: true,
+          file: path.join(directory, "workflow.ts"),
+          ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
+          log: (line) => lines.push(line),
+          workflow: {
+            name: "permissions",
+            run: (ctx) =>
+              ctx.parallel([
+                () =>
+                  ctx.agent("one", {
+                    prompt: "go",
+                    worktree: false,
+                    retry: { maxAttempts: 1 },
+                    onError: "continue",
+                    ...node,
+                  }),
+                () =>
+                  ctx.agent("two", {
+                    prompt: "go",
+                    worktree: false,
+                    retry: { maxAttempts: 1 },
+                    onError: "continue",
+                    ...node,
+                  }),
+                () =>
+                  ctx.team("crew", {
+                    goal: "go",
+                    worktree: false,
+                    maxRounds: 1,
+                    onError: "continue",
+                    members: { lead: { role: "lead", ...node } },
+                  }),
+              ]),
+          },
+        }),
+        t,
+      )
 
-    expect(t.creates.filter((create) => create.mode === "bypass")).toHaveLength(3)
-    expect(lines.filter((line) => line.includes("does not allow skipping permission prompts"))).toEqual(
-      Array.from({ length: row.lines }, () => expect.stringContaining("its organization's policy turn it off")),
-    )
-  }, 30_000)
+      expect(t.creates.filter((create) => create.mode === "bypass")).toHaveLength(3)
+      expect(lines.filter((line) => line.includes("does not allow skipping permission prompts"))).toEqual(
+        Array.from({ length: row.lines }, () => expect.stringContaining("its organization's policy turn it off")),
+      )
+    }, 30_000)
 
 test("leaves a reject node as it was: no mode at create, and the unattended feedback", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
@@ -805,6 +822,20 @@ for (const surface of surfaces)
     const outcome = await loadAndRun(file, {}, t)
 
     expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "done"`)
+    expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+  }, 30_000)
+
+// A template that names a node as well as the input is known only when that node starts, so `a` runs and the line shows
+// the value as `b` filled it. Mutation: check at the start of the run a value whose templates only include the input,
+// and the run fails there on `"x"` before `a` opens a session.
+for (const surface of surfaces)
+  test(`a permissions template that names the input and a reply on ${surface.name} is checked when that node starts`, async () => {
+    const t = server()
+    const file = await flowFile([...surface.lines('"{{input.mode}}{{a.text}}"'), ...later])
+
+    const outcome = await loadAndRun(file, { mode: "x" }, t)
+
+    expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "xdone"`)
     expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
   }, 30_000)
 
