@@ -748,6 +748,11 @@ test.each([
       const body = await response.json()
       return Response.json({ ...body, message: `${body.message}${added}` }, { status: response.status })
     })
+    // The refused create falls back to the mode the chat starts in, so that read must have answered first: until it has,
+    // the button rightly claims no mode and shows `reading`.
+    expect(await until(() => (typeof chat.last() === "object" ? chat.last() : undefined))).toMatchObject({
+      mode: "default",
+    })
     await chat.controller.setMode(mode)
     expect(modeOf(chat.last())).toBe(mode)
 
