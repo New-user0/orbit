@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import WebSocket from "ws"
 import { formRequest, permissionItem } from "../src/controller"
-import type { FormRequest, FromView, Item, ModeView } from "../src/protocol"
+import type { FormRequest, FromView, Item, ModeView, ToView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 // The glue between the review (`src/review.ts`) and VS Code, which cannot run under Bun. As in `extension-trust.test.ts`
@@ -75,6 +75,20 @@ const stub = (overrides: Record<string, unknown> = {}): unknown =>
 
 const uri = (parts: { scheme: string; path: string }): Uri => ({ ...parts, toString: () => `${parts.scheme}:${parts.path}` })
 
+// What the extension sets on VS Code's own objects, kept for the sink rows (clients-ux-21 part 2): the status bar items,
+// the lines of the output channel, the Runs view's provider and its tree items, and the terminals it opens.
+type StatusItem = { text?: string; tooltip?: string; show(): void; hide(): void; dispose(): void }
+const statusItems: StatusItem[] = []
+const logged: string[] = []
+const terminals: unknown[] = []
+class TreeItem {
+  description?: string
+  tooltip?: string
+  constructor(readonly label: string) {}
+}
+type Tree = { getChildren(entry?: unknown): Promise<unknown[]>; getTreeItem(entry: unknown): TreeItem }
+const trees = new Map<string, Tree>()
+
 class TabInputTextDiff {
   constructor(
     readonly original: Uri,
@@ -85,6 +99,7 @@ class TabInputTextDiff {
 const vscode = stub({
   Uri: stub({ from: uri }),
   TabInputTextDiff,
+  TreeItem,
   TextDocumentSaveReason: reasons,
   FileType: { File: 1, Directory: 2 },
   DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
@@ -95,7 +110,17 @@ const vscode = stub({
       switched.push(listener)
       return stub()
     },
-    createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
+    createStatusBarItem: () => {
+      const item: StatusItem = { show() {}, hide() {}, dispose() {} }
+      statusItems.push(item)
+      return item
+    },
+    createOutputChannel: () => ({ appendLine: (line: string) => void logged.push(line), dispose() {} }),
+    createTerminal: (options: unknown) => (terminals.push(options), { show() {} }),
+    registerTreeDataProvider: (id: string, provider: Tree) => {
+      trees.set(id, provider)
+      return stub()
+    },
     registerWebviewViewProvider: (id: string, provider: unknown) => {
       providers.set(id, provider)
       return stub()
@@ -1247,4 +1272,279 @@ test("the Runs view's notices never render a link", async () => {
   expect(errors.slice(before.errors).map((notice) => notice[0])).toEqual([
     `Could not decide refused: orb says ${escapedLink}`,
   ])
+})
+// clients-ux-21 part 2, coordinator decision of 10 December (class 9): every place the extension hands VS Code or the
+// chat webview text goes through `shown` (src/notify.ts), and `shown-sinks.test.ts` finds each one. A row per sink
+// hands it, from the extension's entry point for it, a text with ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command
+// link, and reads what VS Code was given: each control is written out, a one-line sink holds no line break, a sink that
+// keeps lines keeps them, and a notification holds no link. The values are raw where they enter, as a server older than
+// this extension, a run store or a file would send them, so the row pins the sink and not the code before it. Mutation:
+// hand any one sink its text without `shown` (or `noticeText`, or `shownMessage`), and its row fails.
+const hostile = `a\x1b]0;x\x07 b\x1b[2K c\x9b d‮ ${link}`
+// Control characters but the line break and the tab, which `lines` keeps, and the bidi controls.
+const controls = /[^\P{Cc}\n\t]|\p{Bidi_Control}/u
+function writtenOut(value: unknown, shape: "line" | "lines" | "notice") {
+  const text = String(value)
+  expect(text).not.toMatch(controls)
+  for (const part of ["\\x1b]0;x\\x07", "\\x1b[2K", "\\x9b", "\\u{202e}"])
+    expect(text.replaceAll("\\[", "[").replaceAll("\\]", "]")).toContain(part)
+  if (shape !== "lines") expect(text).not.toContain("\n")
+  if (shape === "notice") expect(text).not.toMatch(/\]\(/)
+}
+type Host = {
+  warn(text: string): void
+  show(tab: { title: string; left: { scheme: string; path: string }; right: { scheme: string; path: string } }): unknown
+  changes(view: { title: string; entries: unknown[] }): unknown
+}
+type Window = Chat & {
+  diffs: { host: Host }
+  view: unknown
+  apply(update: unknown): void
+  askTrust(trust: unknown): Promise<unknown>
+  review(): Promise<void>
+}
+const window = () => chat() as unknown as Window
+
+test.each<[string, () => Promise<void>]>([
+  [
+    "a notification of the review (showWarningMessage)",
+    async () => {
+      window().diffs.host.warn(hostile)
+      writtenOut(warnings.at(-1)![0], "notice")
+    },
+  ],
+  [
+    "a review tab's title (vscode.diff)",
+    async () => {
+      const sides = { left: { scheme: "orbit-proposed", path: "/a" }, right: { scheme: "orbit-review", path: "/b" } }
+      await window().diffs.host.show({ title: hostile, ...sides })
+      writtenOut(lastDiff()[3], "line")
+    },
+  ],
+  [
+    "the changes view's title (vscode.changes)",
+    async () => {
+      await window().diffs.host.changes({ title: hostile, entries: [] })
+      writtenOut(executed.findLast((call) => call[0] === "vscode.changes")![1], "line")
+    },
+  ],
+  [
+    "the history picker (showQuickPick)",
+    async () => {
+      const sessions = async () => [{ id: "ses_hostile", title: hostile, time: { updated: Date.now() } }]
+      await standing({ sessions, reset() {}, open: async () => "build" }, async () => {
+        await commands.get("orbit.history")!()
+      })
+      writtenOut((picks.at(-1)![0] as Array<{ label: string }>)[0].label, "line")
+    },
+  ],
+  [
+    "the status bar's model (StatusBarItem.text)",
+    async () => {
+      const models = [{ providerID: "p", id: "hostile", name: hostile }]
+      await standing({ models: async () => models, select: async () => undefined }, async () => {
+        await chat().receive({ type: "ready" })
+        await chat().receive({ type: "model", model: "p/hostile" })
+      })
+      writtenOut(statusItems[0].text, "line")
+    },
+  ],
+  [
+    "the untrusted indicator's tooltip (StatusBarItem.tooltip)",
+    async () => {
+      window().apply({
+        type: "trust",
+        trust: { directory: hostile, persistent: true, summary: "", held: [] },
+        unchecked: false,
+      })
+      writtenOut(statusItems[1].tooltip, "line")
+      window().apply({ type: "trust", trust: undefined, unchecked: false })
+    },
+  ],
+  [
+    "the chat tab's title and the side bar view's description (WebviewPanel.title, WebviewView.description)",
+    async () => {
+      const view = { description: "", webview: { postMessage: async () => true } }
+      window().view = view
+      try {
+        window().apply({ type: "title", title: hostile })
+        writtenOut((chat().panel as { title: string }).title, "line")
+        writtenOut(view.description, "line")
+      } finally {
+        window().view = undefined
+        window().apply({ type: "title", title: "" })
+      }
+    },
+  ],
+  [
+    "the chat webview (postMessage)",
+    async () => {
+      const posted: ToView[] = []
+      const panel = chat().panel
+      chat().panel = { reveal() {}, webview: { postMessage: async (message: ToView) => void posted.push(message) } }
+      try {
+        chat().apply({ type: "item", item: { type: "text", id: "text_hostile", text: `${hostile}\nnext` } })
+      } finally {
+        chat().panel = panel
+      }
+      const item = posted.flatMap((message) => (message.type === "item" ? [message.item] : []))[0]
+      const text = item && "text" in item ? item.text : ""
+      writtenOut(text, "lines")
+      expect(text.endsWith("\nnext")).toBe(true)
+    },
+  ],
+  [
+    "the output channel (appendLine)",
+    async () => {
+      window().apply({ type: "log", text: `${hostile}\nnext` })
+      writtenOut(logged.at(-1), "lines")
+    },
+  ],
+  [
+    "the trust question (a modal showWarningMessage)",
+    async () => {
+      answer.title = "Not now"
+      await window().askTrust({ directory: hostile, opened: hostile, persistent: true, summary: "", held: [] })
+      answer.title = undefined
+      const [message, options] = warnings.at(-1)! as [string, { detail: string }]
+      writtenOut(message, "line")
+      writtenOut(options.detail, "lines")
+    },
+  ],
+  [
+    "the trusted notice and the failed trust (showInformationMessage, showErrorMessage)",
+    async () => {
+      await standing({ review: async () => ({ directory: hostile, persistent: true }) }, () => window().review())
+      writtenOut(informations.at(-1)![0], "notice")
+      await standing({ review: async () => Promise.reject(new Error(hostile)) }, () => window().review())
+      writtenOut(errors.at(-1)![0], "notice")
+    },
+  ],
+  [
+    "the restore question (a modal showWarningMessage)",
+    async () => {
+      const restore = async (_: string, confirm: (dry: unknown) => Promise<boolean>) =>
+        confirm({ canRewind: true, filesChanged: [path.join(folder, hostile)], insertions: 1, deletions: 1 })
+      await standing({ restore }, () => chat().receive({ type: "restore", messageID: "msg_hostile" }))
+      const [, options] = warnings.at(-1)! as [string, { detail: string }]
+      writtenOut(options.detail, "lines")
+    },
+  ],
+  [
+    "a form's pickers, input boxes and document (showQuickPick, showInputBox, openTextDocument)",
+    async () => {
+      const before = { picks: picks.length, inputs: inputs.length, beside: beside.length }
+      typed.first = true
+      typed.question = "1"
+      const option = { value: "v", label: hostile, description: hostile }
+      const form: FormRequest = {
+        id: "frm_hostile",
+        sessionID: "ses_glue",
+        title: hostile,
+        fields: [
+          { key: "yes", type: "boolean", title: hostile, description: hostile },
+          { key: "many", type: "multiselect", title: hostile, options: [option] },
+          { key: "n", type: "number", title: hostile },
+          { key: "one", type: "string", title: hostile, options: [option] },
+          { key: "text", type: "string", title: hostile, description: `${hostile}\n${"long ".repeat(50)}` },
+        ],
+      }
+      try {
+        chat().apply({ type: "form", form })
+        await Bun.sleep(100)
+      } finally {
+        typed.first = false
+        typed.question = undefined
+      }
+      const asked = picks.slice(before.picks) as Array<[unknown[], { title: string; placeHolder: string }]>
+      expect(asked).toHaveLength(3)
+      for (const [items, options] of asked) {
+        writtenOut(options.title, "line")
+        writtenOut(options.placeHolder, "line")
+        for (const item of items.filter(
+          (entry): entry is { label: string; description: string } => typeof entry === "object",
+        )) {
+          writtenOut(item.label, "line")
+          writtenOut(item.description, "line")
+        }
+      }
+      const boxes = inputs.slice(before.inputs) as Array<[{ title: string; prompt: string }]>
+      expect(boxes).toHaveLength(2)
+      for (const [options] of boxes) {
+        writtenOut(options.title, "line")
+        writtenOut(options.prompt, "line")
+      }
+      writtenOut((beside.slice(before.beside)[0] as { content: string }).content, "lines")
+    },
+  ],
+  [
+    "the terminal command's missing program (showErrorMessage)",
+    async () => {
+      const previous = program.path
+      program.path = path.join(folder, hostile)
+      try {
+        await commands.get("orbit.openTerminal")!()
+      } finally {
+        program.path = previous
+      }
+      writtenOut(errors.at(-1)![0], "notice")
+    },
+  ],
+])("the sink of %s writes its text out", async (_, row) => {
+  await row()
+})
+
+// The Runs view's sinks: its tree items (their descriptions hold only Orbit's words and counts), the notices of a
+// clean and of a refused decision, the decision's input box, the failure's log line, and a terminal's name. The `orb`
+// here lists a run and a node whose names and texts hold the hostile text, prints it when it cleans, and refuses a
+// decision with it.
+test("the Runs view's sinks write their text out", async () => {
+  const previous = program.path
+  const bin = path.join(folder, "sink-orb")
+  await fs.mkdir(bin, { recursive: true })
+  program.path = path.join(bin, process.platform === "win32" ? "orb.exe" : "orb")
+  const listed = JSON.stringify([{ id: `run-${hostile}`, workflow: hostile, status: "waiting", updated: 1 }])
+  const node = { id: `gate-${hostile}`, status: "waiting", attempts: 1, message: `${hostile}\nnext`, started: 1 }
+  const built = await Bun.build({
+    entrypoints: ["/orb.ts"],
+    files: {
+      "/orb.ts": [
+        "const args = process.argv.slice(2)",
+        `if (args[1] === "ls") process.stdout.write(${JSON.stringify(listed)})`,
+        `if (args[1] === "show") process.stdout.write(${JSON.stringify(JSON.stringify({ nodes: [node] }))})`,
+        `if (args[1] === "clean") process.stdout.write(${JSON.stringify(hostile)})`,
+        `if (args[1] === "approve") { process.stderr.write(${JSON.stringify(`${hostile}\n`)}); process.exit(1) }`,
+      ].join("\n"),
+    },
+    compile: { outfile: program.path, autoloadBunfig: false, autoloadDotenv: false },
+  })
+  expect(built.success).toBe(true)
+  const before = {
+    informations: informations.length,
+    errors: errors.length,
+    inputs: inputs.length,
+    logged: logged.length,
+  }
+  typed.question = ""
+  try {
+    const tree = trees.get("orbit.runs")!
+    const [run] = await tree.getChildren()
+    const [gate] = await tree.getChildren(run)
+    for (const entry of [run, gate]) {
+      const item = tree.getTreeItem(entry)
+      writtenOut(item.label, "line")
+      writtenOut(item.tooltip, "lines")
+    }
+    await commands.get("orbit.runs.clean")!()
+    await commands.get("orbit.runs.approve")!(gate)
+    await commands.get("orbit.runs.watch")!(run)
+  } finally {
+    program.path = previous
+    typed.question = undefined
+  }
+  writtenOut(informations[before.informations][0], "notice")
+  writtenOut((inputs[before.inputs][0] as { title: string }).title, "line")
+  writtenOut(errors[before.errors][0], "notice")
+  writtenOut(logged.slice(before.logged).at(-1), "lines")
+  expect((terminals.at(-1) as { name: string }).name).toBe("orb flow watch")
 })

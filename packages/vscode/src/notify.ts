@@ -1,13 +1,47 @@
-import { plain } from "@orbit/flow/plain"
+import { body, plain } from "@orbit/flow/plain"
+import type { ToView } from "./protocol.js"
 
 /**
- * Text from a server, a run store or a file, as a VS Code notification shows it. A notification draws
- * `[label](target)` as a link, and a `command:` target runs that command when clicked, so the text is put on one line
- * by `plain`, and every bracket, parenthesis and backtick gets a backslash before it: no link, command link or code
- * span can form (class 9).
+ * The one escape for text the extension hands to VS Code or to the chat webview (class 9). A server, a model, a tool
+ * server, a run store or a file chose most of it, so its control and format characters are written out: ESC and the
+ * C1 controls (U+009B opens an escape sequence too) would act on the text, and a bidi control such as U+202E would
+ * reorder what the person reads. A `line` (a title, a label, a placeholder, a notification) is put on one line by
+ * `plain`; `lines` (a dialog's detail, a document, a log line, the chat's text) keeps its line breaks and tabs, as
+ * `body` does. Both are idempotent, so text written out already passes unchanged, and so does Orbit's own fixed text.
+ * `packages/vscode/test/shown-sinks.test.ts` finds every VS Code call and webview post that takes text and fails when its
+ * text does not come from here.
+ */
+export function shown(text: string, shape?: "line" | "lines"): string
+export function shown(text: string | undefined, shape?: "line" | "lines"): string | undefined
+export function shown(text: string | undefined, shape: "line" | "lines" = "line") {
+  if (text === undefined) return undefined
+  return shape === "line" ? plain(text) : body(text)
+}
+
+/**
+ * A message for the chat webview with every string in it written out as `shown` writes `lines`. The webview draws text
+ * only through `textContent`, so no markup forms, and this keeps control and format characters out of what it draws,
+ * whatever builds the message. Keys, numbers and booleans pass as they are.
+ */
+export function shownMessage(message: ToView): ToView {
+  return deep(message) as ToView
+}
+
+function deep(value: unknown): unknown {
+  if (typeof value === "string") return shown(value, "lines")
+  if (Array.isArray(value)) return value.map(deep)
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, deep(entry)]))
+  return value
+}
+
+/**
+ * Text as a VS Code notification shows it: `shown` on one line, and every bracket, parenthesis and backtick gets a
+ * backslash before it. A notification draws `[label](target)` as a link, and a `command:` target runs that command
+ * when clicked, so no link, command link or code span can form (class 9).
  */
 export function noticeText(text: string) {
-  return plain(text).replace(/[[\]()`]/g, "\\$&")
+  return shown(text).replace(/[[\]()`]/g, "\\$&")
 }
 
 /**

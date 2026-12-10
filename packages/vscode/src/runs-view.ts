@@ -1,6 +1,5 @@
-import { plain } from "@orbit/flow/plain"
 import vscode from "vscode"
-import { noticeText } from "./notify.js"
+import { noticeText, shown } from "./notify.js"
 import { find, missing } from "./program.js"
 import { decide, decisionText, nodeItem, nodes, orb, runItem, runs, type Item } from "./runs.js"
 
@@ -44,7 +43,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
       vscode.commands.registerCommand("orbit.runs.clean", async () => {
         const output = await orb(this.executable(), this.directory(), ["flow", "clean"]).catch((error: Error) => error)
         if (output instanceof Error) return this.fail("Could not clean runs", output)
-        vscode.window.showInformationMessage(output.trim())
+        vscode.window.showInformationMessage(noticeText(output))
       }),
     )
   }
@@ -59,12 +58,12 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const key = entry.kind === "run" ? entry.run : `${entry.run}\u0000${entry.node}`
     const item = this.items.get(key)
     const tree = new vscode.TreeItem(
-      item?.label ?? plain(entry.kind === "run" ? entry.run : entry.node),
+      shown(item?.label ?? (entry.kind === "run" ? entry.run : entry.node)),
       entry.kind === "run" ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
     )
     tree.id = key
-    tree.description = item?.description
-    tree.tooltip = item?.tooltip
+    tree.description = shown(item?.description)
+    tree.tooltip = shown(item?.tooltip, "lines")
     tree.contextValue = item?.context
     if (item) tree.iconPath = new vscode.ThemeIcon(item.icon)
     return tree
@@ -82,7 +81,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     }
     if (entry.kind !== "run") return []
     const list = await nodes(executable, directory, entry.run).catch((error: Error) =>
-      this.fail(`Could not read ${plain(entry.run)}`, error),
+      this.fail(`Could not read ${entry.run}`, error),
     )
     return (list ?? []).map((node) => {
       this.items.set(`${entry.run}\u0000${node.id}`, nodeItem(node))
@@ -94,7 +93,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     if (entry.kind !== "node") return
     const text = decisionText(approve, entry.node, entry.run)
     const note = await vscode.window.showInputBox({
-      title: text.title,
+      title: shown(text.title),
       prompt: "An optional note the workflow receives with the decision",
       placeHolder: "Note (optional)",
     })
@@ -117,7 +116,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const program = find(this.executable())
     if (!program) return void this.fail("Could not open a terminal", new Error(missing(this.executable())))
     const terminal = vscode.window.createTerminal({
-      name: `orb ${args.slice(0, 2).join(" ")}`,
+      name: shown(`orb ${args.slice(0, 2).join(" ")}`),
       shellPath: program,
       shellArgs: args,
       cwd: this.directory(),
@@ -127,7 +126,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
   }
 
   private fail(message: string, error: Error) {
-    this.log.appendLine(plain(`${message}: ${error.message}`))
+    this.log.appendLine(shown(`${message}: ${error.message}`, "lines"))
     vscode.window.showErrorMessage(noticeText(`${message}: ${error.message.split("\n")[0]}`))
     return undefined
   }
