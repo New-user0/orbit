@@ -2895,12 +2895,20 @@ An ACP client's `additionalDirectories` used to become `external_directory` allo
 creates the session with them, and `session/load`, `session/resume` and `session/fork` replace the session's list with
 the request's, which may be empty. A fork starts with none of its source's. A session that an older Orbit gave such
 rules loses them, and the metadata key, the first time an ACP client opens it; other rules and metadata stay.
-`session/list` lists only the session's own directories, so the key in an imported session file is never listed. Outside
-Windows a directory whose name holds a backslash is refused, as names holding `*` or `?` were.
+`session/list` lists only the session's own directories, so the key in an imported session file is never listed. Taking
+those rules off reads a name in the key only through its links: a name that is a share or a device, or whose links lead to
+one, is never opened, and a name that cannot be resolved no longer fails the load or fork. Outside Windows a directory
+whose name holds a backslash is refused, as names holding `*` or `?` were.
+
+An additional directory that is not there now refuses `session/new`, `session/load`, `session/resume` and
+`session/fork` with invalid params (`-32602`, `data.field` `directories`) whose message names the folder, as the
+server's create and `PUT /api/session/:sessionID/directories` refuse it, and nothing is created, forked or set. It used
+to fail them with an internal error (`-32603`).
 
 **Affects:** ACP clients that send `additionalDirectories`, and sessions an older Orbit gave them to.
 
-**What to do:** Nothing. A client that wants a session to keep its directories sends them on every load and resume.
+**What to do:** Nothing. A client that wants a session to keep its directories sends them on every load and resume, and
+leaves out a folder that is gone.
 
 ### A session's working directories can be set over HTTP and the SDK
 

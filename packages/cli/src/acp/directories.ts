@@ -1,8 +1,10 @@
+import { stat } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { OrbitClient, PermissionRule, SessionInfo, SessionMetadata } from "@orbit/client/promise"
 import { FSUtil } from "@orbit/util/fs-util"
-import { Effect, Option, Schema } from "effect"
+import { LinkShare } from "@orbit/util/link-share"
+import { Effect, Option, Result, Schema } from "effect"
 import { ACPError } from "./error"
 import { ACPPromise } from "./promise"
 
@@ -27,6 +29,21 @@ export const parse = Effect.fnUntraced(function* (cwd: string, directories: read
   return [...new Set(directories.map((directory) => resolve(FSUtil.windowsPath(directory))))].filter(
     (directory) => FSUtil.resolve(directory) !== root,
   )
+})
+
+/**
+ * Refuses a directory that is not there as the server's create and `PUT …/directories` refuse such an entry: invalid
+ * params, `field: "directories"`, the folder named (class 13). The server opens no Location for a folder that is not
+ * there, so its trust answer for one is a failure that names nothing; a caller asks this after that failure, and any
+ * other failure stays what it was.
+ */
+export const requireThere = Effect.fnUntraced(function* (directory: string) {
+  const there = yield* Effect.promise(() => stat(directory).then(Boolean, () => false))
+  if (there) return
+  return yield* new ACPError.InvalidRequestError({
+    field: "directories",
+    message: `${directory} cannot be a working directory: it is not there`,
+  })
 })
 
 /** The session's own working directories, which are all `session/list` reports. */
@@ -59,13 +76,27 @@ export const activate = Effect.fnUntraced(function* (
   )
 })
 
-// The rules an older ACP granted for a root: one for the written spelling and one for where it really leads.
+// The rules an older ACP granted for a root: one for the written spelling and one for where it really leads. The names
+// come from session metadata, which an imported session file chooses (classes 4, 5 and 7).
 function rules(directories: readonly string[]): PermissionRule[] {
-  return [...new Set(directories.flatMap((directory) => [directory, FSUtil.resolve(directory)]))].map((directory) => ({
+  return [...new Set(directories.flatMap((directory) => [directory, ...leads(directory)]))].map((directory) => ({
     action: "external_directory",
     resource: join(directory, "*"),
     effect: "allow",
   }))
+}
+
+// Where a name really leads. Its links are read first, part by part, from the spelling `FSUtil.resolve` reads: a name
+// that is, or whose links lead to, a share or a device is answered with the share or device as the links name it, and is
+// never resolved: resolving a share connects to the host it names (sending the person's NTLM hash), and a device is no
+// folder. Any other name is resolved; one that cannot be (a null byte) has no second rule and costs nothing else.
+function leads(directory: string) {
+  const share = LinkShare.ofSync(resolve(FSUtil.windowsPath(directory)))
+  if (share !== undefined) return [share]
+  return Result.getOrElse(
+    Result.try(() => [FSUtil.resolve(directory)]),
+    () => [],
+  )
 }
 
 export * as ACPDirectories from "./directories"

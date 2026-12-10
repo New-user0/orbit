@@ -4,9 +4,11 @@
 // real session runner decides (classes 4, 5, 8 and 12). The in-process rows of additional-directories.test.ts pin what
 // the agent sends; these pin what the server makes of it.
 import type { NewSessionResponse, PromptResponse } from "@agentclientprotocol/sdk"
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import net from "node:net"
 import path from "node:path"
+import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { isolatedEnv } from "../fixture/environment"
 import { runOrb } from "../fixture/orb"
 import { takeStartSlot } from "../fixture/start-gate"
@@ -52,7 +54,10 @@ function toolCall(file: string, id = "call_read") {
 
 type Fixture = Awaited<ReturnType<typeof createAcpFixture>>
 
-type Answer = { readonly result?: unknown; readonly error?: { readonly code: number; readonly data?: unknown } }
+type Answer = {
+  readonly result?: unknown
+  readonly error?: { readonly code: number; readonly message?: string; readonly data?: unknown }
+}
 
 // What `createAcpFixture` gives its children, so `orb session import` and `export` use the same database and config.
 const env = (fixture: Fixture) => ({
@@ -190,6 +195,91 @@ async function folders(fixture: Fixture) {
   return { ...made, fileA: path.join(made.a, "notes.txt"), fileB: path.join(made.b, "notes.txt") }
 }
 
+const sessionID = "ses_0123456789abAcpImportedDir"
+
+/**
+ * Imports, with `orb session import`, a session file whose metadata holds the key an older ACP named its folders with,
+ * set to `names`. The import keeps the file's metadata and no rules.
+ */
+async function importLegacy(fixture: Fixture, names: readonly string[]) {
+  const file = path.join(fixture.root, "imported.json")
+  await Bun.write(
+    file,
+    JSON.stringify({
+      info: {
+        id: sessionID,
+        projectID: "global",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: 1, updated: 2 },
+        title: "Imported session",
+        location: { directory: fixture.home },
+        metadata: { host: "tui", "orbit.acp.additionalDirectories": names },
+      },
+      messages: [{ id: "msg_first", type: "user", text: "First", time: { created: 1 } }],
+    }),
+  )
+  const imported = await runOrb(["session", "import", file, "--directory", fixture.home, "--standalone"], {
+    home: fixture.root,
+    env: env(fixture),
+  })
+  expect({ code: imported.exitCode, stdout: imported.stdout }).toMatchObject({
+    code: 0,
+    stdout: expect.stringContaining(sessionID),
+  })
+}
+
+/** The session's info as `orb session export` gives it. */
+async function exported(fixture: Fixture, id: string) {
+  const result = await runOrb(["session", "export", id, "--standalone"], { home: fixture.root, env: env(fixture) })
+  expect(result.exitCode).toBe(0)
+  return JSON.parse(result.stdout).info as { readonly metadata?: unknown; readonly permissions?: readonly unknown[] }
+}
+
+const windows = process.platform === "win32"
+
+// A named pipe that counts each connection, so a row can say that nothing opened it.
+const pipeName = `\\\\.\\pipe\\orbit-acp-legacy-${process.pid}-${Date.now()}`
+const pipe = { connections: 0 }
+const pipeServer = windows
+  ? await new Promise<net.Server>((resolve) => {
+      const server = net.createServer((socket) => {
+        pipe.connections++
+        socket.destroy()
+      })
+      server.listen(pipeName, () => resolve(server))
+    })
+  : undefined
+afterAll(() => pipeServer?.close())
+
+// A host that resolves nowhere: a lookup of it waits for DNS and then fails, and a resolve of a name on it throws.
+const share = "\\\\orbit-legacy-probe.invalid\\share"
+
+/** A folder link in `root` to `target`. */
+async function link(root: string, target: string) {
+  const file = path.join(root, `link-${path.basename(target)}`)
+  await fs.symlink(target, file, "dir")
+  return file
+}
+
+// The names a hostile session file can put in the key. A null byte is taken by no file system, on every platform; shares,
+// devices and links to them are Windows names, and a folder link needs the privilege a file link needs there.
+const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<string>]> = [
+  ["a name holding a null byte", async (root) => path.join(root, "a\u0000b")],
+  ...(windows
+    ? ([
+        ["a share", async () => share],
+        ["a named pipe", async () => pipeName],
+      ] as const)
+    : []),
+  ...(windows && canLinkFile
+    ? ([
+        ["a local link to a share", (root: string) => link(root, share)],
+        ["a local link to a named pipe", (root: string) => link(root, pipeName)],
+      ] as const)
+    : []),
+]
+
 // A row that starts `orb acp` once takes the approval rows' measured limit, 120 s (approval-harness.ts,
 // APPROVAL_ROW_LIMIT), whose rows start one child each. The imported row starts `orb session import` and `export` too:
 // two plain starts took at most 35.1 s over 50 loaded runs (session-import-refusal.test.ts), and the slowest loaded ACP
@@ -291,32 +381,7 @@ describe("acp additional directories subprocess", () => {
       const target = { file: "" }
       await using fixture = await createAcpFixture({ respond: promptReadingModel(() => target.file) })
       const made = await folders(fixture)
-      const sessionID = "ses_0123456789abAcpImportedDir"
-      const file = path.join(fixture.root, "imported.json")
-      await Bun.write(
-        file,
-        JSON.stringify({
-          info: {
-            id: sessionID,
-            projectID: "global",
-            cost: 0,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            time: { created: 1, updated: 2 },
-            title: "Imported session",
-            location: { directory: fixture.home },
-            metadata: { host: "tui", "orbit.acp.additionalDirectories": [made.a] },
-          },
-          messages: [{ id: "msg_first", type: "user", text: "First", time: { created: 1 } }],
-        }),
-      )
-      const imported = await runOrb(["session", "import", file, "--directory", fixture.home, "--standalone"], {
-        home: fixture.root,
-        env: env(fixture),
-      })
-      expect({ code: imported.exitCode, stdout: imported.stdout }).toMatchObject({
-        code: 0,
-        stdout: expect.stringContaining(sessionID),
-      })
+      await importLegacy(fixture, [made.a])
 
       const acp = await startAcp(fixture)
       try {
@@ -336,14 +401,88 @@ describe("acp additional directories subprocess", () => {
         await acp.close()
       }
 
-      const exported = await runOrb(["session", "export", sessionID, "--standalone"], {
-        home: fixture.root,
-        env: env(fixture),
-      })
-      expect(exported.exitCode).toBe(0)
-      expect(JSON.parse(exported.stdout).info.metadata).toEqual({ host: "tui" })
+      expect((await exported(fixture, sessionID)).metadata).toEqual({ host: "tui" })
     },
     IMPORT_ROW_LIMIT,
+  )
+
+  // §5.0 row 27, the legacy cleanup (classes 4, 5 and 7). The key an imported session file carries names whatever the
+  // file chose: a share or a device, a local link to one, or a name no file system takes. Taking the older ACP's rules
+  // off reads where a name leads only from its links, part by part, and never opens or resolves a name that is or leads
+  // to a share or a device; one name that cannot be resolved costs only its own rule. A fork (which copies the key) and
+  // a load both answer, the key goes from both, no rule is granted, and the pipe is never opened. Mutation: resolve every
+  // name with `FSUtil.resolve` again, as the cleanup did (the fork fails with an internal error in every row but the link
+  // to a pipe, which resolves to itself).
+  test.each(legacyNames)(
+    "an imported key naming %s is dropped by a fork and a load, which open nothing and grant nothing",
+    async (_label, make) => {
+      await using fixture = await createAcpFixture()
+      await importLegacy(fixture, [await make(fixture.root)])
+      const opened = pipe.connections
+      const acp = await startAcp(fixture)
+      const forked = await (async () => {
+        try {
+          const forked = await acp.request("session/fork", {
+            cwd: fixture.home,
+            sessionId: sessionID,
+            mcpServers: [],
+          })
+          await acp.request("session/load", { cwd: fixture.home, sessionId: sessionID, mcpServers: [] })
+          return forked
+        } finally {
+          await acp.close()
+        }
+      })()
+
+      for (const id of [sessionID, forked.sessionId]) {
+        const info = await exported(fixture, id)
+        expect({ id, metadata: info.metadata, permissions: info.permissions ?? [] }).toEqual({
+          id,
+          metadata: { host: "tui" },
+          permissions: [],
+        })
+      }
+      expect(pipe.connections - opened).toBe(0)
+    },
+    IMPORT_ROW_LIMIT,
+  )
+
+  // Spec §4.5 (class 13). The server opens no Location for a folder that is not there, so its trust answer for one is a
+  // failure that names nothing; every door that takes additional directories answers it as the server's create and
+  // `PUT …/directories` answer such an entry: invalid params, `field: "directories"`, the folder named. Nothing is created,
+  // forked or set. Mutation: drop the mapping in `additional()` (each door answers -32603 "Internal error").
+  test(
+    "a missing additional directory is refused as invalid params by new, load, resume and fork, and nothing changes",
+    async () => {
+      await using fixture = await createAcpFixture()
+      const gone = path.join(fixture.root, "gone")
+      const acp = await startAcp(fixture)
+      try {
+        const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
+        const count = async () => (await acp.request<Listed>("session/list", { cwd: fixture.home })).sessions.length
+        const before = await count()
+        for (const method of ["session/new", "session/load", "session/resume", "session/fork"]) {
+          const answer = await acp.send(method, {
+            cwd: fixture.home,
+            ...(method === "session/new" ? {} : { sessionId: created.sessionId }),
+            additionalDirectories: [gone],
+            mcpServers: [],
+          })
+          expect({ method, error: answer.error }).toMatchObject({
+            method,
+            error: {
+              code: -32602,
+              message: expect.stringContaining(`${gone} cannot be a working directory: it is not there`),
+              data: { field: "directories" },
+            },
+          })
+        }
+        expect(await count()).toBe(before)
+      } finally {
+        await acp.close()
+      }
+    },
+    ROW_LIMIT,
   )
 
   // §5.0 row 28 through the real server (class 4). Outside Windows a backslash is part of a folder's name, and an allow

@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import type { PermissionRule } from "@orbit/client/promise"
+import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { tmpdir } from "../fixture/tmpdir"
 import { makeSession, rpcError, startWire, type Wire } from "./wire-fixture"
 
@@ -234,6 +235,90 @@ describe("acp additional directories over the wire", () => {
     expect(session?.directories ?? []).toEqual([])
     expect(allows(session?.permissions)).toEqual([])
     expect(session?.metadata?.[key]).toBeUndefined()
+  })
+
+  // Row 27, the legacy cleanup (classes 4, 5 and 7). The key a session file carries names what the file chose. The rules
+  // the older ACP placed for each name are taken off, the written spelling and where the name leads, and where it leads
+  // is read from its links alone when it is or leads to a share or a device: such a name is never resolved, and one that
+  // cannot be resolved (a null byte) costs only its own second rule. The control, a local link to a local folder, loses
+  // both its rules. Mutations: resolve every name with `FSUtil.resolve` again (the share, the pipe and the null byte fail
+  // the load); drop the links-only answer (the rule for the share a link leads to stays); drop the per-name catch (the
+  // null byte fails the load).
+  test("a load takes off the legacy rules of hostile names without resolving them, one bad name costing only itself", async () => {
+    await using tmp = await tmpdir()
+    const root = await fs.realpath(tmp.path)
+    const folder = path.join(root, "folder")
+    await fs.mkdir(folder)
+    const linked = path.join(root, "folder-link")
+    const links = process.platform !== "win32" || canLinkFile
+    if (links) await fs.symlink(folder, linked, "dir")
+    const windows = process.platform === "win32"
+    const share = "\\\\orbit-legacy-wire.invalid\\share"
+    const pipe = `\\\\.\\pipe\\orbit-acp-legacy-wire-${process.pid}-${Date.now()}`
+    const pipeLink = path.join(root, "pipe-link")
+    const shareLink = path.join(root, "share-link")
+    // The share the link leads to is not in the key itself, so only reading the link takes off the rule for it.
+    if (windows && canLinkFile) {
+      await fs.symlink(`${pipe}-linked`, pipeLink, "dir")
+      await fs.symlink(`${share}-linked`, shareLink, "dir")
+    }
+    // Each name in the key, with the rules the older ACP placed for it: its own and the one for where it leads.
+    const named: ReadonlyArray<readonly [string, ...string[]]> = [
+      [path.join(root, "a\u0000b")],
+      [folder],
+      ...(links ? [[linked, folder] as const] : []),
+      ...(windows ? [[share] as const, [pipe] as const] : []),
+      // A link to a pipe resolved to itself (the pipe is no folder), so that is the one rule it had.
+      ...(windows && canLinkFile ? [[pipeLink] as const, [shareLink, `${share}-linked`] as const] : []),
+    ]
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_imported", {
+      ...makeSession("ses_imported"),
+      metadata: { host: "tui", [key]: named.map((item) => item[0]) },
+      permissions: [...named.flat().map(grant), userGrant, ...other],
+    })
+    await acp.initialize()
+
+    await acp.request("session/load", { cwd: "/workspace", sessionId: "ses_imported", mcpServers: [] })
+
+    expect(acp.server.sessions.get("ses_imported")).toMatchObject({
+      metadata: { host: "tui" },
+      permissions: [userGrant, ...other],
+    })
+  })
+
+  // Spec §4.5 (class 13). The server answers the trust question for a folder that is not there with a failure that
+  // names nothing; the agent refuses such a folder as invalid params naming it, as the server's create refuses it, and
+  // creates nothing. The control, a folder that is there whose trust answer fails, stays an internal error. Mutations:
+  // drop the mapping (the missing folder is an internal error); refuse every folder after a failure (the control is
+  // invalid params).
+  test("a failed trust answer for a missing folder is invalid params, and for a folder that is there an internal error", async () => {
+    await using tmp = await tmpdir()
+    const gone = path.join(tmp.path, "gone")
+    await using acp = await startWire({
+      fetch: (request) =>
+        request.path === "/api/location/trust" && request.query["location[directory]"] !== "/workspace"
+          ? new Response("failed", { status: 500 })
+          : undefined,
+    })
+    await acp.initialize()
+
+    const refused = await rpcError(
+      acp.request("session/new", { cwd: "/workspace", additionalDirectories: [gone], mcpServers: [] }),
+    )
+    const failed = await rpcError(
+      acp.request("session/new", { cwd: "/workspace", additionalDirectories: [tmp.path], mcpServers: [] }),
+    )
+
+    expect([refused, failed]).toMatchObject([
+      {
+        code: -32602,
+        message: expect.stringContaining(`${gone} cannot be a working directory: it is not there`),
+        data: { field: "directories" },
+      },
+      { code: -32603 },
+    ])
+    expect(creates(acp)).toEqual([])
   })
 
   // Row 30 (classes 12 and 13): an untrusted folder refuses `session/new` with its directories as a typed error, and
