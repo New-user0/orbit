@@ -921,13 +921,16 @@ const link = "[x](command:workbench.action.quit)"
 const escapedLink = "\\[x\\]\\(command:workbench.action.quit\\)"
 
 // P2-T1, matrix row 15, FU-M2-023: the history picker lists each session by its title written out. Control: a plain title
-// is listed as it is. Mutation: label the entry with the raw title, and the first entry fails.
+// is listed as it is, and a session with no title, or a title of spaces alone, is listed as untitled. Mutation: label
+// the entry with the raw title, and the first entry fails; drop the untitled label, and the last two fail.
 test("the history picker writes out a session's title", async () => {
   const listed = await standing(
     {
       sessions: async () => [
         { id: "ses_evil", title: "Evil \x1b]0;x\x07 ‮title", time: { updated: Date.now() } },
         { id: "ses_plain", title: "Plain title", time: { updated: Date.now() } },
+        { id: "ses_none", time: { updated: Date.now() } },
+        { id: "ses_blank", title: "   ", time: { updated: Date.now() } },
       ],
       reset: () => {},
       open: async () => {},
@@ -937,7 +940,12 @@ test("the history picker writes out a session's title", async () => {
       return picks.at(-1)?.[0] as Array<{ label: string }>
     },
   )
-  expect(listed.map((entry) => entry.label)).toEqual(["Evil \\x1b]0;x\\x07 \\u{202e}title", "Plain title"])
+  expect(listed.map((entry) => entry.label)).toEqual([
+    "Evil \\x1b]0;x\\x07 \\u{202e}title",
+    "Plain title",
+    "Untitled session",
+    "Untitled session",
+  ])
 })
 
 // P2-T2, matrix row 16, FU-M2-065: a notification that names what the server said never renders it as a link, which VS
