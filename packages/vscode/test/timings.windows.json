@@ -18,6 +18,7 @@
     "test/program.test.ts": 1468,
     "test/recovery.test.ts": 2178,
     "test/runs.test.ts": 19778,
+    "test/shown-sinks.test.ts": 160,
     "test/stall-notice.test.ts": 5,
     "test/tool-name.test.ts": 4,
     "test/trust-first.test.ts": 4575,
