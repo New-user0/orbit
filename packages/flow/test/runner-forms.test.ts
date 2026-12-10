@@ -34,7 +34,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => removeTree(root)))
 })
 
-async function start() {
+async function start(steps = [TestLLM.tool("call_search", "WebSearch", { query: "orbit release notes" })]) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-forms-"))
   roots.push(root)
   await modeFiles(root)
@@ -42,8 +42,9 @@ async function start() {
   const llm = await Effect.runPromise(
     TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Done.", "text-done") }))),
   )
-  // The model's first step searches the web; every later one (after the tool's answer) says it is done.
-  await Effect.runPromise(llm.push(TestLLM.tool("call_search", "WebSearch", { query: "orbit release notes" })))
+  // The model's first step searches the web (unless a row gives other first steps); every later one (after the tool's
+  // answer) says it is done.
+  await Effect.runPromise(llm.push(...steps))
   const server = await startModeServer(root, {
     llm,
     replace: [
@@ -77,7 +78,7 @@ async function start() {
   })
   servers.push(server)
   const client = Orbit.make({ baseUrl: "http://orbit.local", fetch: server.fetch })
-  return { root, server, client, searches }
+  return { root, server, client, searches, llm }
 }
 
 /** Resolves with the first pending web search consent form in the server's folder. */
@@ -343,6 +344,91 @@ test("a form of a session the run does not own is left pending", async () => {
   expect(pending.map((item) => item.id)).toEqual(others.map((item) => item.form))
   await client.session.form.cancel({ sessionID: others[0].session, formID: others[0].form })
   await client.session.wait({ sessionID: others[0].session })
+}, 30_000)
+
+// A form a subagent of the node opens is the run's too: `hearForm` walks the form's session up to the node's, as `hear`
+// does for an ask, and cancels it at once. The node starts a subagent through the Agent tool, and the subagent's one
+// tool call is the web search that opens the consent form, in the subagent's session. Mutation: `hearForm` that cancels
+// only a form of a session the run adopted (`policies.get(form.sessionID)`, no parent walk), and the subagent's form
+// waits for good, so the node fails its 5 s deadline.
+test("a form a node's subagent opens is cancelled at once", async () => {
+  // The node's first step starts the subagent, whose first step searches.
+  const started = await start([
+    TestLLM.tool("call_agent", "Agent", {
+      agent: "general",
+      description: "Search the release notes",
+      prompt: "Search the web for the release notes.",
+    }),
+    TestLLM.tool("call_search", "WebSearch", { query: "orbit release notes" }),
+  ])
+  const feed = await started.server.feed()
+  const finished = await within(
+    run({
+      client: started.client,
+      workflow: {
+        name: "delegate",
+        run: (ctx) => ctx.agent("delegate", { prompt: "Have a subagent search the web for the release notes." }),
+      },
+      file: path.join(started.server.repo, "delegate.ts"),
+      directory: started.server.repo,
+      trusted: false,
+    }),
+    "the node after its subagent's consent form",
+  )
+  feed.close()
+  expect(finished.status).toBe("succeeded")
+  const node = finished.output as { readonly sessions: ReadonlyArray<string>; readonly text: string }
+  expect(node.text).toBe("Done.")
+  const created = feed.events
+    .filter((event) => event.type === "form.created")
+    .map((event) => event.data.form as { readonly id: string; readonly sessionID: string })
+  expect(created).toHaveLength(1)
+  // The form is the subagent's, not the node's own.
+  expect(created[0].sessionID).not.toBe(node.sessions[0])
+  expect((await started.client.session.get({ sessionID: created[0].sessionID })).parentID).toBe(node.sessions[0])
+  expect(feed.events.filter((event) => event.type === "form.cancelled").map((event) => event.data.id)).toEqual([
+    created[0].id,
+  ])
+  expect((await started.client.form.list({ location: { directory: started.server.repo } })).data).toEqual([])
+  const messages = await started.client.message.list({ sessionID: created[0].sessionID, limit: 200 })
+  expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
+  expect(started.searches).toEqual([])
+}, 30_000)
+
+// A consent form another session leaves open does not hold the node's search: the node gets its own form, which the
+// runner cancels at once, and the other session's form stays pending for whoever attends it. Mutation: one consent wait
+// for the whole process in the WebSearch tool (`providerSelectionLock`, a single semaphore), and the node's search waits
+// for the other session's form, so it never opens one the runner could cancel and the node fails its 5 s deadline.
+test("another session's pending consent form does not hold a node's search", async () => {
+  const started = await start()
+  // The other session takes the web search `start` queued; the node's search is queued after its form is pending.
+  const other = await started.client.session.create({ title: "other", location: { directory: started.server.repo } })
+  await started.client.session.prompt({ sessionID: other.id, text: "Search the web for the release notes." })
+  const held = await consentForm(started.client, started.server.repo)
+  expect(held.sessionID).toBe(other.id)
+  await Effect.runPromise(
+    started.llm.push(TestLLM.tool("call_node_search", "WebSearch", { query: "orbit release notes" })),
+  )
+
+  const finished = await within(
+    run({
+      client: started.client,
+      workflow,
+      file: path.join(started.server.repo, "search.ts"),
+      directory: started.server.repo,
+      trusted: false,
+    }),
+    "the node beside another session's consent form",
+  )
+  expect(finished.status).toBe("succeeded")
+  const node = finished.output as { readonly sessions: ReadonlyArray<string>; readonly text: string }
+  const messages = await started.client.message.list({ sessionID: node.sessions[0], limit: 200 })
+  expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
+  const pending = (await started.client.form.list({ location: { directory: started.server.repo } })).data
+  expect(pending.map((item) => item.id)).toEqual([held.id])
+  expect(started.searches).toEqual([])
+  await started.client.session.form.cancel({ sessionID: other.id, formID: held.id })
+  await within(started.client.session.wait({ sessionID: other.id }), "the other session after its cancelled form")
 }, 30_000)
 
 test("a client that answers the consent form gets the search (control)", async () => {

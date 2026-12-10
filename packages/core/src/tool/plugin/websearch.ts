@@ -4,7 +4,7 @@ import type { Context } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { ToolFailure } from "@orbit/ai"
 import { Tool } from "@orbit/schema/tool"
-import { Effect, Schema, Semaphore } from "effect"
+import { Effect, RcMap, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/unstable/http"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
@@ -12,7 +12,6 @@ import { WebSearch } from "../../websearch.js"
 
 export const name = "WebSearch"
 export const NO_RESULTS = "No search results found. Please try a different query."
-const providerSelectionLock = Semaphore.makeUnsafe(1)
 const httpErrors = new Map([
   [429, "Web search rate limited (HTTP 429)"],
   [401, "Web search authentication failed (HTTP 401)"],
@@ -70,6 +69,10 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
+    // One consent wait per session: a session's concurrent calls share its one form, and no session waits on another's
+    // form, which only that session's client (or the runner that cancels it) can settle. A stored answer ends the wait
+    // of every call after it through the re-check below.
+    const selections = yield* RcMap.make({ lookup: (_: string) => Semaphore.make(1) })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -107,92 +110,94 @@ export const Plugin = {
                 )
               const result = yield* search().pipe(
                 Effect.catchTag("WebSearch.ProviderRequired", () => {
-                  return providerSelectionLock
-                    .withPermit(
-                      Effect.gen(function* () {
-                        if (yield* websearch.default()) return
-                        const providers = (yield* ctx.websearch.providers()).data
-                        const defaultProvider = providers[0]
-                        if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
-                        // The consent form is a question to the person, so don't-ask refuses the search before it.
-                        yield* permission.consult({ sessionID: context.sessionID, action: name })
-                        const response = yield* forms.ask({
-                          sessionID: context.sessionID,
-                          title: "Web Search",
-                          metadata: { kind: "websearch.provider" },
-                          fields: [
-                            {
-                              key: "choice",
-                              description: "Allow Orbit to search the web for up-to-date information?",
-                              type: "string",
-                              required: true,
-                              custom: false,
-                              options: [
-                                {
-                                  value: "allow",
-                                  label: `Allow search via ${providers.map((provider) => provider.name).join(", ")}`,
-                                },
-                                {
-                                  value: "choose",
-                                  label: "Choose another provider",
-                                },
-                                { value: "disable", label: "Disable web search" },
-                              ],
-                            },
-                          ],
-                        })
-                        if (response.status === "cancelled") return yield* notEnabled()
-                        if (response.answer.choice === "disable") {
-                          yield* websearch.select(false)
-                          return yield* new WebSearch.DisabledError()
-                        }
-                        const selection =
-                          response.answer.choice === "choose"
-                            ? yield* forms.ask({
-                                sessionID: context.sessionID,
-                                title: "Choose a web search provider",
-                                metadata: { kind: "websearch.provider" },
-                                fields: [
+                  return RcMap.get(selections, context.sessionID).pipe(
+                    Effect.flatMap((lock) =>
+                      lock.withPermit(
+                        Effect.gen(function* () {
+                          if (yield* websearch.default()) return
+                          const providers = (yield* ctx.websearch.providers()).data
+                          const defaultProvider = providers[0]
+                          if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
+                          // The consent form is a question to the person, so don't-ask refuses the search before it.
+                          yield* permission.consult({ sessionID: context.sessionID, action: name })
+                          const response = yield* forms.ask({
+                            sessionID: context.sessionID,
+                            title: "Web Search",
+                            metadata: { kind: "websearch.provider" },
+                            fields: [
+                              {
+                                key: "choice",
+                                description: "Allow Orbit to search the web for up-to-date information?",
+                                type: "string",
+                                required: true,
+                                custom: false,
+                                options: [
                                   {
-                                    key: "provider",
-                                    description: "Choose a provider for web search.",
-                                    type: "string",
-                                    required: true,
-                                    custom: false,
-                                    options: providers.map((provider) => ({
-                                      value: provider.id,
-                                      label: provider.name,
-                                    })),
+                                    value: "allow",
+                                    label: `Allow search via ${providers.map((provider) => provider.name).join(", ")}`,
                                   },
+                                  {
+                                    value: "choose",
+                                    label: "Choose another provider",
+                                  },
+                                  { value: "disable", label: "Disable web search" },
                                 ],
-                              })
-                            : undefined
-                        if (selection?.status === "cancelled") return yield* notEnabled()
-                        const providerID = selection?.answer.provider ?? "random"
-                        if (providerID === "random") {
-                          yield* websearch.select("random")
-                          return
-                        }
-                        const provider = providers.find((provider) => provider.id === providerID)
-                        if (!provider) return yield* new WebSearch.ProviderRequiredError()
-                        yield* websearch.select(provider.id)
-                        return provider.id
-                      }),
-                    )
-                    .pipe(
-                      // Consent is a user decision: a form that cannot be shown, or one that is cancelled, means no
-                      // search. A shown form waits for the person with no time limit; a client that cannot show it (an
-                      // unattended run) cancels it at once.
-                      Effect.catchIf(
-                        (error): error is Form.AlreadyExistsError | Form.InvalidFormError =>
-                          error instanceof Form.AlreadyExistsError || error instanceof Form.InvalidFormError,
-                        (error) =>
-                          Effect.logWarning("web search consent form could not be created", error).pipe(
-                            Effect.andThen(Effect.fail(notEnabled())),
-                          ),
+                              },
+                            ],
+                          })
+                          if (response.status === "cancelled") return yield* notEnabled()
+                          if (response.answer.choice === "disable") {
+                            yield* websearch.select(false)
+                            return yield* new WebSearch.DisabledError()
+                          }
+                          const selection =
+                            response.answer.choice === "choose"
+                              ? yield* forms.ask({
+                                  sessionID: context.sessionID,
+                                  title: "Choose a web search provider",
+                                  metadata: { kind: "websearch.provider" },
+                                  fields: [
+                                    {
+                                      key: "provider",
+                                      description: "Choose a provider for web search.",
+                                      type: "string",
+                                      required: true,
+                                      custom: false,
+                                      options: providers.map((provider) => ({
+                                        value: provider.id,
+                                        label: provider.name,
+                                      })),
+                                    },
+                                  ],
+                                })
+                              : undefined
+                          if (selection?.status === "cancelled") return yield* notEnabled()
+                          const providerID = selection?.answer.provider ?? "random"
+                          if (providerID === "random") {
+                            yield* websearch.select("random")
+                            return
+                          }
+                          const provider = providers.find((provider) => provider.id === providerID)
+                          if (!provider) return yield* new WebSearch.ProviderRequiredError()
+                          yield* websearch.select(provider.id)
+                          return provider.id
+                        }),
                       ),
-                      Effect.flatMap(search),
-                    )
+                    ),
+                    Effect.scoped,
+                    // Consent is a user decision: a form that cannot be shown, or one that is cancelled, means no
+                    // search. A shown form waits for the person with no time limit; a client that cannot show it (an
+                    // unattended run) cancels it at once.
+                    Effect.catchIf(
+                      (error): error is Form.AlreadyExistsError | Form.InvalidFormError =>
+                        error instanceof Form.AlreadyExistsError || error instanceof Form.InvalidFormError,
+                      (error) =>
+                        Effect.logWarning("web search consent form could not be created", error).pipe(
+                          Effect.andThen(Effect.fail(notEnabled())),
+                        ),
+                    ),
+                    Effect.flatMap(search),
+                  )
                 }),
               )
               const output = {

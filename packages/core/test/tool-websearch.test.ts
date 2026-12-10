@@ -646,10 +646,10 @@ describe("WebSearchTool consent stays a user decision", () => {
     ({ sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "WebSearch", input: { query } } }) as const
 
   // Waits until a consent form is pending, the way a client sees it.
-  const pending = (fixture: Effect.Success<typeof setupReal>, exclude: readonly string[] = []) =>
+  const pending = (fixture: Effect.Success<typeof setupReal>, exclude: readonly string[] = [], session = sessionID) =>
     Effect.gen(function* () {
       for (let i = 0; i < 200; i++) {
-        const form = (yield* fixture.forms.list({ sessionID })).find((item) => !exclude.includes(item.id))
+        const form = (yield* fixture.forms.list({ sessionID: session })).find((item) => !exclude.includes(item.id))
         if (form) return form
         yield* Effect.yieldNow
       }
@@ -805,6 +805,30 @@ describe("WebSearchTool consent stays a user decision", () => {
         expect(fixture.events.filter((event) => event === "query")).toHaveLength(1)
       }),
     1_000,
+  )
+
+  // Now that a shown form has no time limit, a form one session leaves open must not hold another session's search: each
+  // session waits only on its own form, which its own client (or a flow run, which cancels it at once) settles. Session
+  // B's call opens its own form while A's is pending, and fails at once when B's form is cancelled; A's form is left as
+  // it was. Mutation: one consent wait for the whole process (a single module semaphore, as before), and B's call waits
+  // on A's form and never opens one, so `pending` for B finds none.
+  it.effect("a session's pending consent form does not hold another session's search", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setupReal
+      const other = Session.ID.make("ses_websearch_other")
+      const held = yield* start(fixture, "call-held")
+      const tools = yield* fixture.registry.snapshot()
+      const fiber = yield* tools
+        .execute({ ...call("call-other", "other query"), sessionID: other })
+        .pipe(Effect.flip, Effect.forkChild)
+      const form = yield* pending(fixture, [], other)
+      yield* fixture.forms.cancel(form.id)
+      expectNotEnabled(yield* Fiber.join(fiber).pipe(Effect.timeout("200 millis"), TestClock.withLive, Effect.orDie))
+      expect(yield* fixture.forms.state(held.form.id)).toMatchObject({ status: "pending" })
+      yield* fixture.forms.cancel(held.form.id)
+      expectNotEnabled(yield* Fiber.join(held.fiber))
+      yield* expectNothingHappened(fixture)
+    }),
   )
 
   it.effect("still stores false when the user disables", () =>
