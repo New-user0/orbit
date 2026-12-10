@@ -4131,7 +4131,7 @@ member, or a node that takes the run's default from `--auto`) now has its sessio
 with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
 with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
 is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
-node that sets no `auto`.
+node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
 
 When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. Flow and
