@@ -1653,10 +1653,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
   drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
   line before any server starts (class 3, class 7). A folder that is not there is skipped, and a file is skipped with
-  one line. Known gap: the private server is not asked. An entry its `WorkingDirectories` refuses for a reason these
-  checks do not share (a folder removed or replaced after the CLI looked) is skipped with a warning in that server's log
-  only, and the run asks for every read in it; failing the launch with the server's reason needs the server to report
-  or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
+  one line. Known gap (FU-M6-016): the private server is not asked. A folder replaced after the CLI looked, by a file or
+  by a link to a share or to a folder whose name holds a wildcard, is skipped by that server's `WorkingDirectories` with
+  a warning in its log only, and the run asks for every read in it; a folder removed after the CLI looked is skipped
+  with a debug line, as the CLI skips one that is not there. Failing the launch with the server's reason needs the server
+  to report or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
   (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
   folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
   link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
