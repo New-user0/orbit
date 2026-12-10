@@ -2256,7 +2256,7 @@ test("a native library that lookupsInDependencies holds for being embedded loads
   const arm = process.arch === "arm64" ? "_arm64" : ""
   const [fffLibrary, ptyLibrary] =
     process.platform === "win32"
-      ? [`@ff-labs/fff-bin-win32-${process.arch}/fff_c.dll`, "rust_pty.dll"]
+      ? [`@ff-labs/fff-bin-win32-${process.arch}/fff_c.dll`, `rust_pty${arm}.dll`]
       : process.platform === "darwin"
         ? [`@ff-labs/fff-bin-darwin-${process.arch}/libfff_c.dylib`, `librust_pty${arm}.dylib`]
         : [`@ff-labs/fff-bin-linux-${process.arch}-gnu/libfff_c.so`, `librust_pty${arm}.so`]
