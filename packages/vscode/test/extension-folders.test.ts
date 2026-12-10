@@ -621,7 +621,9 @@ test("the Runs view lists again once the chat's folder is trusted", async () => 
 
 // Class 3: when orb does not start, the view and an action say so and nothing is listed. Once the chat connects, the
 // views are drawn again, though the trust answer is the one they had before, and list A's runs.
-// Mutation: drop the refresh when the chat connects, and the views keep saying that orb did not start.
+// Mutation: drop both redraws this connection makes, the one when the chat connects and the one `Chat.trusting` makes
+// for a view that showed no trust answer, and the views keep saying that orb did not start. The next test pins the
+// first alone.
 test("the Runs view says orb did not start, and lists again once the chat connects", async () => {
   service.trusted = true
   workspace([chatRoot, editorRoot])
@@ -652,6 +654,34 @@ test("the Runs view says orb did not start, and lists again once the chat connec
   expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
     [["flow", "ls"], same(chatRoot)],
   ])
+}, 60_000)
+
+// Class 7: orb did not start, and then the chat connects but its trust read fails, so no trust answer is published that
+// would draw the views again. They are drawn again because the chat connected, and say that the server could not say
+// whether A is trusted, not that orb did not start; nothing is listed.
+// Mutation: drop the refresh when the chat connects, and the views keep saying that orb did not start.
+test("the Runs view stops saying orb did not start once the chat connects, though its trust read fails", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await disconnect()
+  const chosen = program.path
+  program.path = path.join(temporary, "missing", process.platform === "win32" ? "orb.exe" : "orb")
+  const failing = chat().connect()
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  await failing
+  program.path = chosen
+  expect(shown("orbit.runs").message).toContain("orb did not start")
+  await settled()
+  const before = { repaints: repaint.count, flows: (await flows()).length }
+
+  service.broken = true
+  await chat().connect()
+  await until(() => repaint.count > before.repaints)
+  expect(repaint.count).toBeGreaterThan(before.repaints)
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  expect(await flows()).toHaveLength(before.flows)
 }, 60_000)
 
 // Class 3, what is shown goes stale: A was trusted, then a read fails and the views say the server could not say, though
