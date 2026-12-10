@@ -4144,8 +4144,8 @@ server's reason.
 A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
 stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
 rejects what was asked in between, where before those asks were never answered. A resumed team run now also rejects
-what the killed run left waiting on a subagent of a member's session, where before it read only the member session's
-own asks, and the member's next turn could wait forever.
+what the killed run left waiting on a member's session or on one of its subagents, before it prompts that session again.
+Before, nothing answered such an ask, so the member's next turn could wait forever.
 
 A YAML workflow whose `permissions` is not exactly `reject` or `auto` now fails with one line that names the node and
 the value, before anything runs: at load for a value without a template, which the trust check of `orb flow run` and
