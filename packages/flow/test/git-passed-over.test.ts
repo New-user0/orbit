@@ -43,7 +43,12 @@ function client() {
       list: async () => ({ data: [{ id: `msg_${sessions}`, type: "assistant", content: [{ type: "text", text: "ok" }], tokens: {}, cost: 0 }] }),
     },
     model: { list: async () => ({ data: [] }) },
-    event: { subscribe: async function* () {} },
+    // The stream opens as the server's does.
+    event: {
+      subscribe: async function* () {
+        yield { type: "server.connected", data: {} }
+      },
+    },
   } as unknown as OrbitClient
 }
 

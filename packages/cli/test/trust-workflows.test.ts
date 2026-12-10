@@ -87,6 +87,11 @@ test("a YAML workflow that sets permissions to auto is not run in an untrusted f
     expect(result.stderr).toContain("approves actions without asking you")
     expect(result.stderr).toContain(`${name} sets \`permissions\``)
     expect(result.stderr).toContain(`  ${id}  permissions: ${value}`)
+    // It says what auto does: those nodes' sessions start in the bypass mode, not that the run answers their asks once.
+    expect(result.stderr).toContain(
+      "which starts those nodes' sessions in the bypass permission mode, which lets through what their agents would otherwise be asked about:",
+    )
+    expect(result.stderr).not.toContain("yes, once")
     expect(result.stderr).toContain("`orb trust`")
     expect(result.stderr).toContain("--trust")
     // Nothing is held back, and the file defines no command, so neither is listed.
@@ -97,8 +102,20 @@ test("a YAML workflow that sets permissions to auto is not run in an untrusted f
   expect(runs).toBe(before)
 
   // --trust is the explicit grant for one run: each file runs.
-  for (const [name] of files)
+  for (const [name] of files.filter(([name]) => name !== "template.yaml"))
     succeeded(await orb(repository, ["flow", "run", "--trust", "--standalone", path.join(repository, name)]))
+  // The template runs too, but `plan` replies "ran fine" here, which is not a policy, so the run stops with one line
+  // naming the node and the value before `work` opens a session (class 7).
+  const templated = await orb(repository, [
+    "flow",
+    "run",
+    "--trust",
+    "--standalone",
+    path.join(repository, "template.yaml"),
+  ])
+  expect({ code: templated.code, planned: templated.stderr.includes("✓ plan") }).toEqual({ code: 1, planned: true })
+  expect(templated.stderr).toContain(`work: permissions must be "reject" or "auto", not "ran fine"`)
+  expect(templated.stderr).not.toContain("> work")
   expect(runs).toBeGreaterThan(before)
 
   // A workflow whose nodes reject, or set nothing, approves nothing, but it still stops in a folder that is not trusted,

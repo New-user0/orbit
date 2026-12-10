@@ -4177,6 +4177,45 @@ it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-ski
 **What to do:** A script that relied on these flags to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for the commands the script needs. Otherwise nothing.
 
+### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask
+
+A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` (an agent or verify node, a team
+member, or a node that takes the run's default from `--auto`) now has its session created in the bypass permission mode,
+with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
+with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
+is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
+node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
+
+When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
+it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
+managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
+time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
+and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
+other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
+server's reason.
+
+A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
+stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
+rejects what was asked in between, where before those asks were never answered. A resumed team run now also rejects
+what the killed run left waiting on a member's session or on one of its subagents, before it prompts that session again.
+Before, nothing answered such an ask, so the member's next turn could wait forever.
+
+A YAML workflow whose `permissions` is not exactly `reject` or `auto` now fails with one line that names the node and
+the value, before anything runs: at load for a value without a template, which the trust check of `orb flow run` and
+`orb flow resume` reports too, and before the first node for a template that names only the run's input. A template that
+names a node is checked when that node starts, and no node starts after it. Before, any such value was taken as a
+rejection whose feedback said nothing, and an empty one left the node's asks unanswered. `permissions:` with no value
+now fails the same way, where it took the run's default.
+
+The `--auto` help text of these commands now names the bypass mode.
+
+**Affects:** workflows and eval suites that use `permissions: auto` or `--auto`, workflows whose `permissions` is
+empty or not a policy, and organizations whose managed settings turn bypass off.
+
+**What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
+change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
+take the run's default. Otherwise nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

@@ -33,10 +33,24 @@ await Promise.all([
     path.join(askingOpen, "managed-settings.json"),
     JSON.stringify({ permissions: [{ action: "Bash", resource: "*", effect: "ask" }] }),
   ),
-  Bun.write(path.join(project, "workflow.ts"), `export default { name: "w", run: () => "done" }`),
+  // Two nodes and two tasks that each take `auto` from `--auto`, so a run meets the managed refusal twice; the same two
+  // nodes with `auto` written on them; and the same two after a gate, so a run of the file opens no session until it is
+  // resumed.
   Bun.write(
-    path.join(project, "suite.ts"),
-    `export default { name: "s", tasks: [{ id: "task", prompt: "say ok", checks: [] }] }`,
+    path.join(project, "workflow.yaml"),
+    "name: w\nnodes:\n  - id: a\n    prompt: say ok\n    worktree: false\n  - id: b\n    prompt: say ok\n    worktree: false\n",
+  ),
+  Bun.write(
+    path.join(project, "auto-nodes.yaml"),
+    "name: w\nnodes:\n  - id: a\n    prompt: say ok\n    worktree: false\n    permissions: auto\n  - id: b\n    prompt: say ok\n    worktree: false\n    permissions: auto\n",
+  ),
+  Bun.write(
+    path.join(project, "gated.yaml"),
+    "name: w\nnodes:\n  - id: ship\n    type: gate\n    message: go on?\n  - id: a\n    needs: [ship]\n    prompt: say ok\n    worktree: false\n  - id: b\n    needs: [ship]\n    prompt: say ok\n    worktree: false\n",
+  ),
+  Bun.write(
+    path.join(project, "suite.json"),
+    JSON.stringify({ name: "s", tasks: ["one", "two"].map((id) => ({ id, prompt: "say ok" })) }),
   ),
 ])
 
@@ -67,8 +81,8 @@ const notice = "does not allow skipping permission prompts"
 const occurrences = (text: string) => text.split(notice).length - 1
 const useModel = ["--model", model.model]
 
-// Every door of the command line that can select the mode that skips permission prompts. With managed settings that
-// turn it off, each ignores the mode, prints the notice once and goes on (FU-M3-307).
+// Every door of the command line that selects the mode that skips permission prompts. With managed settings that turn it
+// off, each ignores the mode, prints the notice once and goes on (FU-M3-307).
 const doors = {
   "run --auto": ["run", "--standalone", ...useModel, "--auto", "say ok"],
   "run --yolo": ["run", "--standalone", ...useModel, "--yolo", "say ok"],
@@ -76,8 +90,30 @@ const doors = {
   "-p --auto": ["-p", "--standalone", ...useModel, "--auto", "say ok"],
   "-p --dangerously-skip-permissions": ["-p", "--standalone", ...useModel, "--dangerously-skip-permissions", "say ok"],
   "loop --auto": ["loop", "--standalone", ...useModel, "--auto", "--times", "1", "10s", "say ok"],
-  "flow run --auto": ["flow", "run", "--standalone", "--auto", "workflow.ts"],
-  "eval --auto": ["eval", "--standalone", "--auto", "--models", model.model, "suite.ts"],
+}
+
+// Every command that runs a workflow or a suite, with every way `auto` reaches its nodes there: `--auto` on `orb flow
+// run`, `auto` written on the nodes with no flag, `--auto` on `orb flow resume` of a run that paused at a gate before
+// any node, and `--auto` on `orb eval`. Each asks for the mode for two node sessions; when policy refuses it, the nodes
+// run without it and their agents are told why (flow.test.ts P2-T4), and the run prints the notice the first time, so
+// once although both are refused (clients-ux-19-p2, class 13). With bypass left open, nothing is refused and nothing
+// is printed. Mutations: print it for each refused node, and the four managed rows fail; print it only for `--auto`
+// (`options.permissions === "auto"` in the runner), and the row of the nodes' own `auto` fails.
+const runs = {
+  "flow run --auto": (managed: string) =>
+    orb(["flow", "run", "--standalone", ...useModel, "--auto", "workflow.yaml"], managed),
+  "flow run, with auto on its nodes and no --auto": (managed: string) =>
+    orb(["flow", "run", "--standalone", ...useModel, "auto-nodes.yaml"], managed),
+  "flow resume --auto": async (managed: string) => {
+    const paused = await orb(["flow", "run", "--standalone", ...useModel, "gated.yaml"], managed)
+    expect(paused.code).toBe(2)
+    expect(occurrences(paused.output)).toBe(0)
+    const id = paused.stderr.match(/(run_\w+) is waiting for a decision/)?.[1] ?? "no run"
+    expect((await orb(["flow", "approve", "--standalone", id, "ship"], managed)).code).toBe(0)
+    return orb(["flow", "resume", "--standalone", "--auto", id], managed)
+  },
+  "eval --auto": (managed: string) =>
+    orb(["eval", "--standalone", "--auto", "--models", model.model, "suite.json"], managed),
 }
 
 describe("orb with managed settings that turn bypass off", () => {
@@ -88,6 +124,17 @@ describe("orb with managed settings that turn bypass off", () => {
       expect(occurrences(result.output)).toBe(1)
     }, 90_000)
   }
+
+  for (const [name, start] of Object.entries(runs))
+    for (const settings of [
+      { name: "turn bypass off", managed: closed, notices: 1 },
+      { name: "leave bypass open", managed: open, notices: 0 },
+    ])
+      test(`${name} ${settings.notices === 1 ? "prints the notice once" : "prints no notice"} when managed settings ${settings.name}`, async () => {
+        const result = await start(settings.managed)
+        expect(result.code).toBe(0)
+        expect(occurrences(result.output)).toBe(settings.notices)
+      }, 90_000)
 
   test("--format json puts the notice in a warning line of the same stream", async () => {
     const result = await orb(["run", "--standalone", ...useModel, "--auto", "--format", "json", "say ok"], closed)
@@ -148,13 +195,13 @@ describe("orb with managed settings that turn bypass off", () => {
   }, 90_000)
 
   test("a run that does not ask to skip prompts prints no notice", async () => {
-    const result = await orb(["flow", "run", "--standalone", "workflow.ts"], closed)
+    const result = await orb(["run", "--standalone", ...useModel, "say ok"], closed)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
   }, 90_000)
 
   test("the same flags print no notice when managed settings leave bypass open", async () => {
-    const result = await orb(["flow", "run", "--standalone", "--auto", "workflow.ts"], open)
+    const result = await orb(["run", "--standalone", ...useModel, "--auto", "say ok"], open)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
   }, 90_000)

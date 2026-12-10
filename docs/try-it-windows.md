@@ -261,7 +261,9 @@ priced model (step 3). An agent that has already started is not cut off.
 ### 6f. Permissions
 
 Agents in `orb flow` run unattended. Actions that need approval, usually shell commands, are refused, and the agent
-is told to continue without them. Add `--auto` to approve them, or set `permissions: "auto"` on one agent.
+is told to continue without them. Add `--auto`, or set `permissions: "auto"` on one agent, to run the agents in the
+bypass permission mode: what no rule wrote goes through, while an `ask` rule of your own is still refused, because
+nobody is there to answer it. See [Permissions](flow.md#permissions).
 
 ### 6g. A verify loop: write, check, review, fix
 
