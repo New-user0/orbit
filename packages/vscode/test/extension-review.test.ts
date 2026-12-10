@@ -647,6 +647,39 @@ test.each([
   expect(answered.slice(before.answered)).toEqual([[form, asked.answer]])
 })
 
+// The pickers open a description beside the chat past the same limit the controller writes it out by (`formInlineLimit`):
+// one of 200 characters is the picker's placeholder, and one of 201 opens beside the chat. Mutation: open at 200 (`>=`
+// in `askForm`), and the first row opens a document; place it at 201 (`<` for the placeholder), and the first row's
+// placeholder says it is shown beside.
+test.each([
+  [200, [], "x".repeat(200)],
+  [201, [{ content: "x".repeat(201), language: "markdown" }], "Plan (shown beside)"],
+] as const)(
+  "a form description of %i characters opens beside the chat only past the limit",
+  async (size, opened, shown) => {
+    const form = formRequest({
+      id: `frm_limit_${size}`,
+      sessionID: "ses_glue",
+      title: "Review",
+      fields: [
+        {
+          key: "decision",
+          type: "string",
+          title: "Plan",
+          description: "x".repeat(size),
+          options: [{ value: "Approve", label: "Approve" }],
+        },
+      ],
+    } as Parameters<typeof formRequest>[0])
+    const before = { picks: picks.length, beside: beside.length, answered: answered.length }
+    chat().apply({ type: "form", form })
+    const end = Date.now() + 5_000
+    while (answered.length === before.answered && Date.now() < end) await Bun.sleep(10)
+    expect(beside.slice(before.beside)).toEqual([...opened])
+    expect(picks.slice(before.picks).map((pick) => (pick[1] as { placeHolder?: string }).placeHolder)).toEqual([shown])
+  },
+)
+
 test("a review tab moved to another group or window answers nothing, and closing it there replies once", async () => {
   const [, , , title] = await open("per_moved")
   const tab = tabs.find((entry) => entry.label === title)!

@@ -139,8 +139,10 @@ it.effect("groups available models by provider with paging", () =>
 
 // clients-ux-21 part 2, FU-M2-023 (class 9): a title the model renames a session to is stored on one line, with the
 // escape that sets a terminal's title, the right-to-left override and the line break written out, so no client and no
-// later reader of the store gets them raw. Control: a plain title is stored trimmed and as it is. Mutation: store
-// `input.title.trim()` instead of `plain(input.title)` in `session_rename`, and the first expectation fails.
+// later reader of the store gets them raw, and the tool's answer to the model names the title as it was stored. Control:
+// a plain title is stored trimmed and as it is. Mutation: use `input.title.trim()` instead of `plain(input.title)` in
+// `session_rename`, and the answer names the raw title (the plugin host's `session.update` still stores it written
+// out); pass the title on raw in the host's `session.update` too, and the stored title is raw.
 it.effect("stores a title the model renames a session to written out", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
@@ -163,11 +165,12 @@ it.effect("stores a title the model renames a session to written out", () =>
       }).pipe(
         Effect.flatMap((result) => {
           expect(result.status).toBe("completed")
-          return sessions.get(session.id)
+          const answer = JSON.parse(result.content?.[0]?.type === "text" ? result.content[0].text : "")
+          return sessions.get(session.id).pipe(Effect.map((info) => [answer.title, info.title]))
         }),
-        Effect.map((info) => info.title),
       )
-    expect(yield* rename("Fix \x1b]0;owned\x07 the ‮build\nnow")).toBe("Fix \\x1b]0;owned\\x07 the \\u{202e}build\\nnow")
-    expect(yield* rename("  Plain title  ")).toBe("Plain title")
+    const written = "Fix \\x1b]0;owned\\x07 the \\u{202e}build\\nnow"
+    expect(yield* rename("Fix \x1b]0;owned\x07 the ‮build\nnow")).toEqual([written, written])
+    expect(yield* rename("  Plain title  ")).toEqual(["Plain title", "Plain title"])
   }),
 )
