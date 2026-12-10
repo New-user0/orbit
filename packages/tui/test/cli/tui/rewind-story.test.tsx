@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { Context, Page } from "@orbit/plugin/tui/context"
 import { testRenderTimed } from "../../fixture/render"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider, useThemes } from "../../../src/context/theme"
@@ -13,9 +13,6 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { controlFree, listHeading } from "../../fixture/rewind"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
-import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // clients-ux-5 part 2: the rewind picker's story draws the real picker from fixtures, with every request answered and
 // every option acted on inside the story, so exploring it changes nothing. Its fixtures cover a session with edits, one

@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { CompatNames } from "@orbit/compat/names"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
 import PROMPT from "../src/session/runner/prompt/system.txt"
@@ -9,9 +9,6 @@ import KIMI from "../src/plugin/system-prompt/kimi.txt"
 import META from "../src/plugin/system-prompt/meta.txt"
 import TRINITY from "../src/plugin/system-prompt/trinity.txt"
 import LOCAL from "../src/plugin/system-prompt/local.txt"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Every tool that has a guidance line, spelled as the model is offered it. The MCP resource tools are in the `orbit`
 // namespace, so a direct offer names them with that prefix.

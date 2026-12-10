@@ -1,12 +1,10 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // A project of its own, with a plugin whose setup and cleanup leave a trace the test can read. The trace is kept in the
 // project unless a folder is named for it: a write into a folder the plugin loader watches reconciles the plugins by itself.

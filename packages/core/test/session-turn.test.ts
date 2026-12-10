@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { asc, eq, sql } from "drizzle-orm"
 import { DateTime, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -45,8 +45,6 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Every limit test runs with the Bus a CLI server has (it keeps no event log) and with a persisting one: a limit that
 // reads the event log counts nothing on the first, which is the setting every shipped server uses.

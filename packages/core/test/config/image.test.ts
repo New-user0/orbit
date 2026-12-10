@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { ConfigImagePlugin } from "@orbit/core/config/plugin/image"
@@ -10,9 +10,6 @@ import { Document, Event, Info, type Entry } from "@orbit/schema/config"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.merge(PluginTestLayer, AppNodeBuilder.build(Image.node)))
 const decode = Schema.decodeUnknownSync(Info)

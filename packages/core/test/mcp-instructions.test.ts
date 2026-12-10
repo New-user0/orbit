@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Mcp } from "@orbit/core/mcp/index"
@@ -7,9 +7,6 @@ import { McpInstructions } from "@orbit/core/mcp/instructions"
 import { McpTool } from "@orbit/core/tool/mcp"
 import { it } from "./lib/effect"
 import { readInitial, readUpdate, state } from "./lib/instructions"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const instructions = (server: string, text: string) =>
   ({ server: Mcp.ServerName.make(server), instructions: text }) satisfies Mcp.ServerInstructions

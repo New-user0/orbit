@@ -1,5 +1,5 @@
 import { createEffect } from "solid-js"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import path from "node:path"
 import { Plugin } from "@orbit/plugin/tui"
 import { builtins } from "../src/plugin/builtins"
@@ -7,8 +7,6 @@ import { createAppFixture, promptReady } from "./fixture/app"
 import { listedNames, problems, slashParity, type Registered } from "./fixture/slash-parity"
 import { directory, json } from "./fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // Every slash command that the TUI registers is on the list of built-ins, and every built-in the list says is present is
 // registered. The commands come from two places: the keymap of the running app at a session route, which holds what is

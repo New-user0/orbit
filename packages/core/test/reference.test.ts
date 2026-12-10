@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Deferred, Effect, Exit, Layer, Scope } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
@@ -10,9 +10,6 @@ import { Reference } from "@orbit/core/reference"
 import { Repository } from "@orbit/core/repository"
 import { RepositoryCache } from "@orbit/core/repository-cache"
 import { it } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const cache = Layer.mock(RepositoryCache.Service, {
   ensure: () => Effect.die("unexpected Git materialization"),

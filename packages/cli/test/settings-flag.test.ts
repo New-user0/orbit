@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -11,9 +11,6 @@ import { shortName } from "../../core/test/fixture/short-name"
 import { canLinkFile } from "../../core/test/fixture/symlink"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // --settings takes a config file or the JSON itself. The value's shape decides which, never the disk (a folder can ship
 // a file named after the text a person types). A file travels by path so that the references inside it resolve beside

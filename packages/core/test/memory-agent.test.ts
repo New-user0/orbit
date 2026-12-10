@@ -6,7 +6,7 @@
 // 6), and only while each really is that folder of the real Location folder (class 4). An id becomes a path only after
 // the plain-name check (class 5). A refused root or id costs only itself, with one line in the log (class 7). Every row
 // that expects nothing has a control in the same test that resolves.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Logger, Schema } from "effect"
@@ -28,8 +28,6 @@ import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const decodeInfo = Schema.decodeUnknownSync(Info)

@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import {
   AIError,
@@ -161,8 +161,6 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { registerToolPlugin } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, shown: 0, namespaces: [] })}\n\n`
 type ToolBarrier = {

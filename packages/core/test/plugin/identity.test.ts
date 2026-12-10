@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { SystemPart } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
@@ -13,9 +13,6 @@ import { Effect, Layer } from "effect"
 import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const isolated = testEffect(Layer.empty)

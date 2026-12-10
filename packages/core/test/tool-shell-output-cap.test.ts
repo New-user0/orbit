@@ -7,7 +7,7 @@
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { DateTime, Deferred, Duration, Effect, Fiber, Layer, Scope, Stream } from "effect"
 import { Money } from "@orbit/schema/money"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -59,8 +59,6 @@ import { it, testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_shell_output_cap")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })

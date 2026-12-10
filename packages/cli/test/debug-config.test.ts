@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -6,9 +6,6 @@ import { ORBIT_VERSION } from "../src/version"
 import { redactConfig } from "../src/commands/handlers/debug/redact"
 import { runOrb } from "./fixture/orb"
 import { tmpdir } from "./fixture/tmpdir"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 describe("debug config command", () => {
   test("is included in troubleshooting help", async () => {

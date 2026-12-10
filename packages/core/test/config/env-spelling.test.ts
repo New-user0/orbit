@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -21,9 +21,6 @@ import { expectOneSpelling, received, spellingEnv, withLookupVariable } from "..
 import { tempLocationLayer } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decode = Schema.decodeUnknownSync(Info)
 const document = (value: unknown) => new Document({ type: "document", scope: "user", info: decode(value) })

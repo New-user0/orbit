@@ -1,7 +1,7 @@
 // The lexical device check runs before any file system call (resolving a path stats every part of it, and a stat of a
 // device can block), so an external device path touches nothing. Deleting that check leaves the check after resolve,
 // which refuses the same names, but only after the stats: this pins the order (class 14, class 15).
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { existsSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
@@ -23,9 +23,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("FileAccess.authorizeRead device order", () => {
   for (const trusted of [true, false])

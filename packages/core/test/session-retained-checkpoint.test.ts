@@ -2,7 +2,7 @@
 // stores only the first kept message's ID; history selection derives the span, stored order puts the checkpoint after
 // the kept messages, and lowering sends the checkpoint first. Nothing in production names a boundary yet, so these tests
 // call `SessionCompaction.Service.compact` with `retain` the way the later callers will.
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { CompactionCheckpointResponse, CompactionPart, Message, type LLMRequest } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
@@ -42,9 +42,6 @@ import { fakeModel, seedStep } from "./lib/context-history"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { promptLocationNode } from "./fixture/prompt-location"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 /** What the scenario layer provides. */
 type Env = Layer.Success<typeof layer> | Scope.Scope

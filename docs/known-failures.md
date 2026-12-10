@@ -570,45 +570,48 @@ this section was taken on 1.4.2.
   as `const SETTLE = 8_500; await wait(SETTLE)` would pass too.
 - Every row that can start a program, not a named list (stall-limits-class). Core 1/3 of run 48514963125 failed
   `git-layout-walk.test.ts` 'a .git directory whose commondir names a repository, with two line breaks: stops at the
-  folder' at the 5 s default, 09:34:09 to 09:34:14, inside a stall of 6 s in its trace (`trace-windows-core-1of3`):
+  folder' at bun's 5 s default, 09:34:09 to 09:34:14, inside a stall of 6 s in its trace (`trace-windows-core-1of3`):
   C: 0-0.6% idle with 2-13 requests queued from 09:34:10 to 09:34:15, D: 99.9% idle, the processor falling from 77% to
-  6%. The row runs git (`used` in `flow/test/fixture/git-pointers.ts`) and took 4.36 s at most in ten green runs.
-  `runner-stall-policy.test.ts` now finds such rows itself: `packages/core/test/fixture/program-rows.ts` reads every
-  test file of core, cli and tui and the modules they import, and marks a row (a `test` or `it` call, or a hook) that
-  can start a program: one whose names lead to `child_process`, `Bun.spawn`, `Bun.spawnSync`, Bun's `$`, `bun-pty` and
-  the PTY imports, or Effect's `ChildProcess` and `ChildProcessSpawner`. A test module is followed name by name, so
-  `tmpdir` is not marked for `removeTree`'s PowerShell listing, which runs only after a removal has failed; a product
-  module is followed whole, through every module it imports, so a row that builds a service that can start a program
-  is marked whether or not it does. The test fails, naming file, line and limit, for each marked row whose own limit or
-  file default (`setDefaultTimeout`) is below its package's stall limit or is not a number written in the file; a new
-  row, file or import is held to it without being named. Its own row checks the scan against
-  `fixture/program-rows/sample.ts`. At the base, 6,810 row calls in 552 files lacked the limit (a call in a loop or a
-  `test.each` counts once): core 5,703 in 404 files, cli 495 in 73 and tui 612 in 75; 5,857 ran under their package's
-  default (5 s in core, 30 s in cli and tui) and 953 under a fixed limit below the stall limit. Each file now sets
-  its package's limit as its default, or the row passes it, and named limits (`REMOTE_ROW_LIMIT`, `JUNCTION_ROW_LIMIT`,
-  `SHELL_START`, `SLOW`, `ROW_LIMIT`) are the stall limit. The limits were recomputed by the formula from the rows that
-  now take them, in the Windows JUnit of the ten green runs 48489115858 to 48510111811: core 90 s (was 55 s; slowest
-  20.91 s, `filesystem/directory-watch.test.ts` 'hears the real file that follows 5000 ignored files', which had 60 s),
-  cli 90 s (was 75 s; 19.78 s, `service.test.ts` 'unresponsive managed port occupancy reports a bounded conflict', 45 s)
-  and tui 85 s (was 70 s; 19.33 s, `status-line-app.test.tsx` 'the status line follows the selection, ...', 60 s). The
-  idle-egress gate's limit is its idle window plus the cli limit, as its own time besides that window is 0.04 s. The
-  waits inside the rows that end in a failure when a started program is late are 10 s under the limit: the kill timers
-  of the children the rows start, the deadlines of the programs they run (`runProgram`, `subst`, bash and zsh in
-  `shell-scan/compound-parity.test.ts`), and the Effect timeouts on what a started program does (git in
-  `git-trust-change`, `vcs`, `vcs-git-trust` and `session-context-vcs`, the shell in `session-shell` and `tool-shell`,
-  the MCP server in `mcp.test.ts`, the PTY in `pty-session`, the spawner rows). The PTY burst fixture waits 20 s under
-  it. `session-output.test.ts`'s chain row adds the 23 s stall to its measured 25 s deadline, which stays under the
-  50 s that a chain walked again for every item takes. `command-text-log.test.ts` now gives its four refused rows the
-  limit too, as the scan sees one call for the whole table. Mutations: dropping `setDefaultTimeout(CORE_STALL_LIMIT)`
-  from `git-layout-walk.test.ts` fails the test on both of its rows (default 5000); a new file with a row that runs
-  `git --version` under the default fails it; and reading a row's own body for a way to start a program (dropping
-  `startsHere(call, ...)`) fails the sample row. Not covered: a stall longer than 23 s, such as those of 4 December; a
-  program started through a module named at run time; rows of the other packages (server, sdk, vscode and the rest);
-  waits for in-process events, which no stall holds; and the time limits that are the behaviour or the assertion under
-  test: a shell command's or a runner's own `timeout` or `deadline` that a row sets (`test-runner-deadline.test.ts`'s
-  3 s and 8 s file deadlines and its 25 s `ENDS_WITHIN_MS`, `remove-tree.test.ts`'s deadlines), the 3 s conversion
-  budget of `tool-html-markdown-budget.test.ts`, timed only after its child is ready, and the windows that must pass
-  with nothing happening.
+  6%. The row runs git (`used` in `flow/test/fixture/git-pointers.ts`) and took 4.36 s at most in ten green runs. Each
+  package's default limit is now its stall limit, set once in its `test` and `test:timings` scripts (`--timeout`):
+  core 90 s (was bun's 5 s; `script/test.ts` passes it to the files of `test/serial` too), cli 90 s and tui 85 s (both
+  were 30 s), so a row that sets no limit has it. The limits were recomputed by the formula (twice the 23 s stall and
+  the slowest normal time of the rows that take the limit, rounded up to 5 s; a row whose own limit is above its
+  package's does not take it), from the Windows JUnit of the ten green runs 48489115858 to 48510111811: core 90 s (was
+  55 s; 2 x (23 + 20.91) = 87.8, `filesystem/directory-watch.test.ts` 'hears the real file that follows 5000 ignored
+  files', which had 60 s), cli 90 s (was 75 s; 2 x (23 + 19.78) = 85.6, `service.test.ts` 'unresponsive managed port
+  occupancy reports a bounded conflict', 45 s) and tui 85 s (was 70 s; 2 x (23 + 19.33) = 84.7, `status-line-app.test.tsx`
+  'the status line follows the selection, ...', 60 s). Where a row or a file set a fixed limit below its package's
+  stall limit, it now has the constant: 953 row calls in 192 files (core 793 in 134, cli 87 in 35, tui 73 in 23; a call
+  in a loop or a `test.each` counts once), the 34 `setDefaultTimeout` calls below it, and the named limits rows share
+  (`REMOTE_ROW_LIMIT`, `JUNCTION_ROW_LIMIT`, `SHELL_START`, `SLOW`, `ROW_LIMIT`, working-directories' `limit`,
+  tool-shell's `options`). The idle-egress gate's limit is its idle window plus the cli limit, as its own time besides
+  that window is 0.04 s. The waits inside the rows that end in a failure when a started program is late are 10 s under
+  the limit: the kill timers of the children the rows start, the deadlines of the programs they run (`runProgram`,
+  `subst`, bash and zsh in `shell-scan/compound-parity.test.ts`), and the Effect timeouts on what a started program does
+  (git in `git-trust-change`, `vcs`, `vcs-git-trust`, `session-context-vcs` and `working-directories`, the shell in
+  `session-shell` and `tool-shell`, the MCP server in `mcp.test.ts`, the PTY in `pty-session`, the spawner rows). The PTY
+  burst fixture waits 20 s under it, and `session-output.test.ts`'s chain row adds the 23 s stall to its measured 25 s
+  deadline, which stays under the 50 s that a chain walked again for every item takes. `runner-stall-policy.test.ts`
+  holds this: it fails when a package's default, in either script, is below its stall limit, and when a row that can
+  start a program, or any file's `setDefaultTimeout`, sets a lower limit or one that is not a number written in the
+  file. `packages/core/test/fixture/program-rows.ts` finds those rows in every test file of core, cli and tui and the
+  modules they import: a row (a `test` or `it` call, or a hook) whose names lead to `child_process`, `Bun.spawn`,
+  `Bun.spawnSync`, Bun's `$`, `bun-pty` and the PTY imports, or Effect's `ChildProcess` and `ChildProcessSpawner`. A test
+  module is followed name by name, so `tmpdir` is not marked for `removeTree`'s PowerShell listing, which runs only
+  after a removal has failed; a product module is followed whole, through every module it imports, so most rows of the
+  three packages are marked. A limit that depends on the row (`row.starts === false ? undefined : CORE_STALL_LIMIT` in
+  `command-text-log.test.ts`) counts as the smaller of its branches, the default for `undefined`. Its own row checks the
+  scan against `fixture/program-rows/sample.ts`. Mutations: core's `--timeout 90000` lowered to 5000 fails the
+  default test and names every marked core row without a limit of its own; a new row that runs `git --version` with
+  `{ timeout: 5000 }` fails the row test; and not reading a row's own body for a way to start a program fails the
+  sample row. Not covered: a stall longer than 23 s, such as those of 4 December; a program started through a module
+  named at run time; rows of the other packages (server, sdk, vscode and the rest); waits for in-process events, which
+  no stall holds; and the time limits that are the behaviour or the assertion under test: a shell command's or a
+  runner's own `timeout` or `deadline` that a row sets (`test-runner-deadline.test.ts`'s 3 s and 8 s file deadlines and
+  its 25 s `ENDS_WITHIN_MS`, `remove-tree.test.ts`'s deadlines), the 3 s conversion budget of
+  `tool-html-markdown-budget.test.ts`, timed only after its child is ready, and the windows that must pass with nothing
+  happening.
 
 ## runner-c-busy
 

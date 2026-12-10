@@ -8,15 +8,13 @@ import { OllamaPlugin, make } from "@orbit/core/plugin/provider/ollama"
 import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Clock, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { HttpClient } from "effect/unstable/http"
 import { waitingClock } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)

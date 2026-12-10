@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { SystemPart } from "@orbit/ai"
@@ -23,9 +23,6 @@ import { untrustedProject } from "../fixture/project-trust"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const base = SessionSystemPrompt.make([])

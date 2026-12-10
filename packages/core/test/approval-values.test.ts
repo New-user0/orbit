@@ -7,7 +7,7 @@
 // Set UPDATE_APPROVAL_MATRIX=1 to rewrite the fixture after changing a row on purpose.
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Environment } from "@orbit/core/environment/index"
@@ -36,9 +36,6 @@ import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_approval_values_test")
 const plugins = makeLocationNode({

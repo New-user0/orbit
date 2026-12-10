@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { Context, Effect, Fiber, Layer, Scope, Stream } from "effect"
 import { Bus } from "@orbit/core/bus"
 import { Credential } from "@orbit/core/credential"
@@ -11,9 +11,6 @@ import { State } from "@orbit/core/state"
 import { fromPromise } from "@orbit/plugin/promise/adapter"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

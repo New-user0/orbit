@@ -93,44 +93,32 @@ test("the build reads the package.json files that resolution needs and nothing e
   })
 })
 
-test(
-  "a binary built with the autoload options resolves packages through package.json and not through tsconfig.json",
-  async () => {
-    expect(await startedInRepository(autoload)).toEqual({
-      // The demonstrated attack: a tsconfig.json whose `paths` map every import to a file of the repository.
-      tsconfig: false,
-      // The `imports` of the package.json redirect a `#name` import inside the binary to a file of the repository. That is
-      // why the binary must not import a `#name` at runtime, and it imports none: the bundler resolves them when it builds.
-      package: true,
-      // The packages that a workflow imports from the node_modules of the repository resolve, however they name their entry.
-      main: true,
-      exports: true,
-      index: true,
-    })
-  },
-  CLI_STALL_LIMIT,
-)
+test("a binary built with the autoload options resolves packages through package.json and not through tsconfig.json", async () => {
+  expect(await startedInRepository(autoload)).toEqual({
+    // The demonstrated attack: a tsconfig.json whose `paths` map every import to a file of the repository.
+    tsconfig: false,
+    // The `imports` of the package.json redirect a `#name` import inside the binary to a file of the repository. That is
+    // why the binary must not import a `#name` at runtime, and it imports none: the bundler resolves them when it builds.
+    package: true,
+    // The packages that a workflow imports from the node_modules of the repository resolve, however they name their entry.
+    main: true,
+    exports: true,
+    index: true,
+  })
+}, CLI_STALL_LIMIT)
 
 // Without these the test above could pass because the folder never had a way to run its files at all, or because the
 // packages resolve whatever the options are.
-test(
-  "the same folder runs its tsconfig.json file when the binary is built to read it",
-  async () => {
-    expect(await startedInRepository({ ...autoload, autoloadTsconfig: true })).toMatchObject({ tsconfig: true })
-  },
-  CLI_STALL_LIMIT,
-)
+test("the same folder runs its tsconfig.json file when the binary is built to read it", async () => {
+  expect(await startedInRepository({ ...autoload, autoloadTsconfig: true })).toMatchObject({ tsconfig: true })
+}, CLI_STALL_LIMIT)
 
-test(
-  "a binary built not to read package.json files finds no entry that a package names and no #name import",
-  async () => {
-    expect(await startedInRepository({ ...autoload, autoloadPackageJson: false })).toEqual({
-      tsconfig: false,
-      package: false,
-      main: false,
-      exports: false,
-      index: true,
-    })
-  },
-  CLI_STALL_LIMIT,
-)
+test("a binary built not to read package.json files finds no entry that a package names and no #name import", async () => {
+  expect(await startedInRepository({ ...autoload, autoloadPackageJson: false })).toEqual({
+    tsconfig: false,
+    package: false,
+    main: false,
+    exports: false,
+    index: true,
+  })
+}, CLI_STALL_LIMIT)

@@ -1,9 +1,7 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { SedScript } from "../../src/shell/sed"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const line = (n: number) => ({ kind: "line", line: n }) as const
 const last = { kind: "last" } as const

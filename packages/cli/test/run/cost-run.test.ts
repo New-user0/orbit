@@ -1,11 +1,8 @@
-import { afterAll, afterEach, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import { Orbit } from "@orbit/client/promise"
 import { costLine, costText, readCatalog, readSessionCost } from "../../src/run/cost-report"
 import { runNonInteractive, type RunCommandInput } from "../../src/run/run"
-import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-23 part 2: `orb run "/cost"` in process, against a stub server that answers the run's session, its folder and
 // the cost route. The spawned runs in cost-command.test.ts pin the same door end to end, but a spawned process records no

@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { type Renderable, TextareaRenderable } from "@opentui/core"
 import { clearDrafts, takeDraft } from "../../src/component/prompt/draft-stash"
 import { createAppFixture, promptReady } from "../fixture/app"
@@ -6,8 +6,6 @@ import { tmpdir } from "../fixture/fixture"
 import { until } from "../fixture/rewind"
 import { directory, json, type FetchHandler } from "../fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The prompt with prompt.vim on, drawn in the whole app.
 const sessionID = "ses_vim"

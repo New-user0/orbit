@@ -92,27 +92,23 @@ test("orb doctor warns when Ollama serves a context window too small for the age
   expect(code).toBe(1)
 }, 120_000)
 
-test(
-  "orb models waits for Ollama models that a fresh server has not discovered yet",
-  async () => {
-    await fs.mkdir(path.join(root, "config"), { recursive: true })
-    await Bun.write(
-      path.join(root, "config", "orbit.json"),
-      JSON.stringify({ providers: { ollama: { settings: { baseURL: `http://127.0.0.1:${ollama.port}/v1` } } } }),
-    )
-    discovery.delay = 700
-    const child = Bun.spawn([process.execPath, "run", "src/index.ts", "models", "--standalone"], {
-      cwd: path.join(import.meta.dir, ".."),
-      env: isolatedEnv(root, { USERPROFILE: root, ORBIT_CONFIG: undefined, ORBIT_CONFIG_CONTENT: undefined }),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
-    discovery.delay = 0
+test("orb models waits for Ollama models that a fresh server has not discovered yet", async () => {
+  await fs.mkdir(path.join(root, "config"), { recursive: true })
+  await Bun.write(
+    path.join(root, "config", "orbit.json"),
+    JSON.stringify({ providers: { ollama: { settings: { baseURL: `http://127.0.0.1:${ollama.port}/v1` } } } }),
+  )
+  discovery.delay = 700
+  const child = Bun.spawn([process.execPath, "run", "src/index.ts", "models", "--standalone"], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(root, { USERPROFILE: root, ORBIT_CONFIG: undefined, ORBIT_CONFIG_CONTENT: undefined }),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
+  discovery.delay = 0
 
-    expect(code).toBe(0)
-    expect(stdout.split(/\r?\n/)).toContain("ollama/qwen3.8:27b")
-  },
-  CLI_STALL_LIMIT,
-)
+  expect(code).toBe(0)
+  expect(stdout.split(/\r?\n/)).toContain("ollama/qwen3.8:27b")
+}, CLI_STALL_LIMIT)

@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { EmbeddedTerminalRenderable } from "@opentui/core"
 import { createTestRendererTimed } from "./fixture/render"
 import { Effect, FileSystem } from "effect"
@@ -9,8 +9,6 @@ import { tmpdir } from "./fixture/fixture"
 import { createAppFixture, promptReady } from "./fixture/app"
 import type { OrbitEvent, PluginInfo } from "@orbit/client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 test.each([100, 44])("Ctrl-O is immediate, dismissible, and prunes cached deletions at width %s", async (width) => {
   await using state = await tmpdir()

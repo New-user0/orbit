@@ -1,10 +1,7 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import type { IntegrationInfo, McpServer } from "@orbit/client"
 import { mcpAuthChoices } from "../src/commands/handlers/mcp/auth"
 import { runOrb } from "./fixture/orb"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const server = (
   name: string,

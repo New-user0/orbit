@@ -19,8 +19,12 @@ export interface Row {
   readonly line: number
   readonly title: string
   // The row's own limit (its third argument, or a hook's second), or the file's `setDefaultTimeout`, in milliseconds;
-  // `undefined` when neither is given, and `NaN` when one is given that is not a number written in the file.
+  // `undefined` when neither is given, and `NaN` when one is given that is not a number written in the file. A limit that
+  // depends on the row (`row.starts === false ? undefined : CORE_STALL_LIMIT`) is the smaller of its branches.
   readonly limit: number | undefined
+  // Set when a branch of the row's limit is `undefined` and no file default stands in, so the package default is one of
+  // its limits as well.
+  readonly orDefault?: true
   readonly starts: boolean
 }
 
@@ -139,7 +143,15 @@ export function programRows(files: readonly string[]) {
       // A function that registers a row with the limit it is given (core/test/lib/effect.ts) is not a row: the call
       // that gives it the limit is.
       if (argument !== undefined && ts.isIdentifier(argument) && isParameter(argument)) return []
-      const own = argument === undefined ? undefined : evaluate(argument, module)
+      // A helper's rows are registered while the file that calls it loads, so that file's default applies.
+      const inherited =
+        fileDefault !== undefined && (via !== undefined || fileDefault.at <= call.getStart(module.source))
+          ? fileDefault.value
+          : undefined
+      const branches = (argument === undefined ? [undefined] : branchesOf(argument)).map((branch) =>
+        branch === undefined ? inherited : evaluate(branch, module),
+      )
+      const given = branches.filter((value) => value !== undefined)
       const title = kind === "hook" ? `(${rootName(call.expression)})` : titleOf(call.arguments[0], module.source)
       return [
         {
@@ -147,12 +159,8 @@ export function programRows(files: readonly string[]) {
           ...(via === undefined ? {} : { helper: relative(module.file) }),
           line: module.source.getLineAndCharacterOfPosition(call.getStart(module.source)).line + 1,
           title,
-          // A helper's rows are registered while the file that calls it loads, so that file's default applies.
-          limit:
-            own ??
-            (fileDefault !== undefined && (via !== undefined || fileDefault.at <= call.getStart(module.source))
-              ? fileDefault.value
-              : undefined),
+          limit: given.length === 0 ? undefined : Math.min(...given),
+          ...(given.length > 0 && given.length < branches.length ? { orDefault: true as const } : {}),
           starts:
             startsHere(call, module.spawning) ||
             [...used].some((name) => module.direct.has(name) || starts(module, name)),
@@ -175,6 +183,15 @@ export function programRows(files: readonly string[]) {
       },
     )
     return [...rowsOf(module, fileDefault), ...helpers.flatMap((helper) => rowsOf(helper, fileDefault, file))]
+  })
+}
+
+// The `setDefaultTimeout` of each file that sets one, whether or not its rows start a program.
+export function fileDefaults(files: readonly string[]) {
+  return files.flatMap((file) => {
+    const module = load(file)
+    const found = module === undefined ? undefined : defaultTimeout(module)
+    return found === undefined ? [] : [{ file: relative(file), limit: found.value }]
   })
 }
 
@@ -440,6 +457,14 @@ function titleOf(node: ts.Expression | undefined, source: ts.SourceFile) {
   if (node === undefined) return ""
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
   return node.getText(source)
+}
+
+// The limits a row's limit argument can be: both branches of a conditional, `undefined` for one that leaves the default.
+function branchesOf(node: ts.Expression): (ts.Expression | undefined)[] {
+  if (ts.isParenthesizedExpression(node)) return branchesOf(node.expression)
+  if (ts.isConditionalExpression(node)) return [...branchesOf(node.whenTrue), ...branchesOf(node.whenFalse)]
+  if (ts.isIdentifier(node) && node.text === "undefined") return [undefined]
+  return [node]
 }
 
 const stallLimits = new Map(Object.entries({ CORE_STALL_LIMIT, CLI_STALL_LIMIT, TUI_STALL_LIMIT }))

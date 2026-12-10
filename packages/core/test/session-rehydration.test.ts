@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { CompactionResponse, LLMClient, LLMEvent, LanguageModel, Message, type LLMRequest } from "@orbit/ai"
@@ -72,8 +72,6 @@ import { makePdf } from "./lib/pdf"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin, stubSnapshot } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 /**
  * context-memory-5: after every completed compaction the session gets one hidden synthetic row that restores the newest

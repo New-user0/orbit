@@ -1,12 +1,9 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createTestRendererTimed } from "./fixture/render"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The tail of a stalled command is script output. The row shows the command and the state, and nothing in it is raw.
 test.each([40, 120])("a waiting shell notice reads as waiting, never finished, at width %s", async (width) => {

@@ -1,12 +1,10 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createRoot } from "solid-js"
 import { createStatusLine, outputLines } from "../../src/util/status-line"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 

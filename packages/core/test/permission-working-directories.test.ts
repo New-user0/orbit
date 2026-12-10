@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, type Types } from "effect"
@@ -21,9 +21,6 @@ import {
   slash,
 } from "./lib/working-directories"
 import { agentHost, host } from "./plugin/host"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // permissions-6-p1, class 4: the allow that a working directory places decides only a place whose every real place is in
 // the real folder, as the memory and scratchpad allows do, and it sits before the person's own rules, so their deny and

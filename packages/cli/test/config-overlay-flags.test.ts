@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -7,9 +7,6 @@ import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
 import { scriptedModel } from "./fixture/scripted-model"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // `orb -p` with --mcp-config and --agents against a real private server and a scripted model. Every run is a child
 // process of src/index.ts, so the flags, the overlay file and the server's read of it are the ones a user reaches.

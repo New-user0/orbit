@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -16,8 +16,6 @@ import { pwshStarted } from "../fixture/pwsh-started"
 import { runProgram } from "../fixture/run-program"
 import { tmpdir } from "../fixture/tmpdir"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Structure of PowerShell text comes from PowerShell's own parser. These rows run the real parser (Windows PowerShell 5.1
 // here, pwsh elsewhere) and pin every hiding spelling that the hand-written tokenizer lost in the reviews of #74, then

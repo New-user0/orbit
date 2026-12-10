@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -9,8 +9,6 @@ import { plant } from "./fixture/decoy"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The parts of tools/test that test-runner-deadline.test.ts and ci-shards.test.ts reach only through a child process or
 // not at all: the watchdog called in this process, the deadline a file's measured time extends, the arguments of a serial

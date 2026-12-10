@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Message } from "@orbit/ai"
@@ -33,8 +33,6 @@ import { ShellTool } from "../src/tool/plugin/shell"
 import { WriteTool } from "../src/tool/plugin/write"
 import { NotebookEditTool } from "../src/tool/plugin/notebook-edit"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Spelled out, not read from the table, so that dropping an entry from the table fails a test instead of shrinking it.
 const renamed: ReadonlyArray<readonly [string, string]> = [

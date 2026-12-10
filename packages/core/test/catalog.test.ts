@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
@@ -14,9 +14,6 @@ import { Provider } from "@orbit/core/provider"
 import { AbsolutePath } from "@orbit/core/schema"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Expected value")

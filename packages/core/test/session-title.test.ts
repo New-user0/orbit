@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout } from "bun:test"
+import { beforeEach, expect } from "bun:test"
 import {
   AIError,
   LLMClient,
@@ -39,9 +39,6 @@ import { eq } from "drizzle-orm"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 import { overloaded } from "./lib/provider-failure"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined

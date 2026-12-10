@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout } from "bun:test"
+import { beforeEach, expect } from "bun:test"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Database } from "@orbit/core/database/database"
 import { makeMemoryDriver } from "@orbit/core/environment/index"
@@ -11,9 +11,6 @@ import { Deferred, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess } from "effect/unstable/process"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const calls: Array<{ readonly operation: string; readonly binding?: WorkspaceDriver.Binding | null }> = []
 const memory = makeMemoryDriver()

@@ -1,7 +1,7 @@
 // A path that names the project through another spelling of its own folder is decided where it really is: a link in the
 // repository below it is followed, the rules see the project's own name, and a share or device spelling is refused before
 // any disk is read (class 3, class 4, class 8; task permissions-23).
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { runProgram } from "./fixture/run-program"
@@ -23,8 +23,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const provideProject = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(

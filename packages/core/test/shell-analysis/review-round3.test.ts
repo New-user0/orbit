@@ -1,8 +1,5 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { bash, linux, powershell, pwsh, windows } from "./helper"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Class 6 matrix, round 3: the /proc/sys view of the NT namespace and mixed-separator NT prefixes, on win32.
 // Spellings x surfaces: plain word, redirect target, diff --from-file=, wc and du --files0-from=.

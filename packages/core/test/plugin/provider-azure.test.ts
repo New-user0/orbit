@@ -1,6 +1,6 @@
 import { chmod } from "node:fs/promises"
 import { Agent } from "@orbit/core/agent"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Schedule, Schema } from "effect"
 import { Config } from "@orbit/core/config"
 import { ConfigProviderPlugin } from "@orbit/core/config/plugin/provider"
@@ -19,9 +19,6 @@ import { Document, Info } from "@orbit/schema/config"
 import { AppProcess } from "@orbit/util/process"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const decodeConfig = Schema.decodeUnknownSync(Info)

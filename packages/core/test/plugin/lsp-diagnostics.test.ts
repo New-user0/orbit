@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import path from "path"
 import { Document, Info } from "@orbit/schema/config"
 import { Global } from "@orbit/util/global"
@@ -24,8 +24,6 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const asked: { files: string[]; options: { readonly save?: boolean; readonly background?: boolean } | undefined }[] = []
 const lspLayer = Layer.mock(Lsp.Service, {

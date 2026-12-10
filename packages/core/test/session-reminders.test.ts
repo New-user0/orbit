@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import path from "path"
 import {
   AIError,
@@ -50,9 +50,6 @@ import {
   undersizedContextModel,
   type Scenario,
 } from "./lib/runner"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const ref = { providerID: Provider.ID.make("fake"), id: ID.make("fake-model") }
 

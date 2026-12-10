@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -7,9 +7,6 @@ import { runProgram } from "../../core/test/fixture/run-program"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // `orb flow` end to end: a real standalone server, a scripted local model and a real git repository. Each agent node
 // asks to write <node>.txt, so the merged checkout shows exactly which nodes ran and merged.

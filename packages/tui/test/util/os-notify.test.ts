@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -13,8 +13,6 @@ import {
   type SystemCommand,
 } from "../../src/util/os-notify"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const hostile = [
   `say "hi"`,

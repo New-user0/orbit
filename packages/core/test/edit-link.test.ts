@@ -4,7 +4,7 @@
 // folders, decided by real path on the server, so every client shows the server's value and never works it out from the
 // tool's input (class 8). `outside` compares real paths, never strings (class 4): a sibling folder whose name begins with
 // the session folder's name is outside. Everything runs through the real Permission service and the real file tools.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Effect, Exit, Layer } from "effect"
@@ -50,8 +50,6 @@ import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 import { installPolicy } from "./fixture/policy"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_link")
 const identity = { agent: Agent.ID.make("test"), messageID: SessionMessage.ID.make("msg_link") }

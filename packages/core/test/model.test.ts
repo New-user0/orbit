@@ -1,10 +1,7 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decode = Schema.decodeUnknownSync(Model.Ref)
 

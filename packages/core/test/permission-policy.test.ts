@@ -1,14 +1,11 @@
 // m5-quality, item 12: the configuration policies' decision for the checks that run no plugin hook lives as long as the
 // plugin that installed it. A later install (the plugin of a rebuilt Location) wins, the earlier one closing does not
 // take it away, and once the last closes nothing refuses.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Exit, Scope } from "effect"
 import { PermissionPolicy } from "@orbit/core/permission/policy"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(AppNodeBuilder.build(PermissionPolicy.node))
 

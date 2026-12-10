@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
@@ -21,9 +21,6 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Class 7: one plugin folder that cannot be resolved costs only itself. A tui-only folder (no server entry) whose tui.ts
 // is a link to itself must not stop the supervisor from offering the plugins next to it.

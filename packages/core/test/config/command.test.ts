@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { DateTime, Deferred, Effect, Fiber, Layer, Option, PubSub, Schema, Stream } from "effect"
 import { advance, drain } from "../lib/clock"
 import { Directory, Document, Event, Info } from "@orbit/schema/config"
@@ -40,9 +40,6 @@ import { offlineModels } from "../fixture/models"
 import { trustedProject, untrustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const shellLayer = Layer.succeed(
   ShellSelect.Service,

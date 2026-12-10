@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { CodeModeTool } from "@orbit/core/codemode/tool"
 import { Permission } from "@orbit/core/permission"
 import { Tool } from "@orbit/core/tool"
@@ -10,9 +10,6 @@ import { Session } from "@orbit/schema/session"
 import { SessionMessage } from "@orbit/schema/session-message"
 import type { Info } from "@orbit/schema/tool"
 import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),

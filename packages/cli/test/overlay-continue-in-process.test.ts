@@ -9,7 +9,7 @@
 // the session it rewinds. Mutations: settling the session in the folder PWD names finds none, and so does skipping the
 // check, so the run goes on to the rewind.
 import { NodeFileSystem } from "@effect/platform-node"
-import { afterAll, beforeAll, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { Cause, Effect, Exit, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -17,9 +17,6 @@ import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-overlay-continue-")))
 const A = path.join(root, "work", "start-a")

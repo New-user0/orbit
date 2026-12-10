@@ -5,7 +5,7 @@
 // compaction completes, and nothing loads while memory is off. The folder, the folder that is made and the folder the
 // index is read from are the one value `MemoryAgent` resolved, which the permission carve-out decides too (class 3).
 // Every row that expects nothing has a control in the same test that loads.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Logger, Schema } from "effect"
@@ -40,9 +40,6 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
 import AGENT_BLOCK from "./fixture/prompt-text/agent-memory.txt"
 import { insertSession } from "./lib/session-row"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 const first = SessionSchema.ID.make("ses_agent_memory_first")

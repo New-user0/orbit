@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { auth, refreshAuthorization } from "@modelcontextprotocol/client"
 import { ConfigMCP } from "@orbit/schema/config/mcp"
 import { Credential } from "@orbit/core/credential"
@@ -7,9 +7,6 @@ import { McpClient } from "@orbit/core/mcp/client"
 import { McpOAuth } from "@orbit/core/mcp/oauth"
 import { Cause, Effect, Exit } from "effect"
 import { hostEnvironmentLayer } from "./fixture/environment"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const authServer = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 404 }) })
 afterAll(() => authServer.stop(true))

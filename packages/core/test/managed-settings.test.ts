@@ -1,6 +1,6 @@
 import path from "path"
 import fs from "fs/promises"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { dlopen, FFIType } from "bun:ffi"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Event, type Document, type Info } from "@orbit/schema/config"
@@ -26,8 +26,6 @@ import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 

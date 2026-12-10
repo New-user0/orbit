@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { LLMEvent, type LLMRequest } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { Money } from "@orbit/schema/money"
@@ -23,9 +23,6 @@ import type { SessionContext } from "@orbit/core/session/context"
 import { testEffect } from "./lib/effect"
 import { makeLayer, scenario, scenarioOn, sessionID, type Scenario } from "./lib/runner"
 import type { LspDiagnostics } from "@orbit/core/lsp/collector"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A price of $0.50 per token, so one token in and one out cost $1.
 const price = {

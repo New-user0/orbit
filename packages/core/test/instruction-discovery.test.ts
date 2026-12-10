@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Logger, References, Stream } from "effect"
 import fs from "fs/promises"
 import { writeFileSync } from "fs"
@@ -35,8 +35,6 @@ import { readInitial, readUpdate, state } from "./lib/instructions"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 

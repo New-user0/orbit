@@ -11,21 +11,11 @@ import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 // fails the row instead of holding the worker. The slowest run of 0.4.11 under load took 13.0 s in a 4-CPU Linux
 // container and 14.1 s on Windows, and a stall of the runner's C: disk can hold the children's starts for 23 s, so the
 // fixture waits for them up to 20 s before the row's stall limit (fixture/runner-stall.ts).
-test(
-  "every short PTY child's output and exit reach the listeners attached when spawn returns",
-  async () => {
-    const result = await runProgram(
-      [
-        process.execPath,
-        path.join(import.meta.dir, "../fixture/pty-burst.ts"),
-        "200",
-        "10",
-        String(CORE_STALL_LIMIT - 20_000),
-      ],
-      { deadline: CORE_STALL_LIMIT - 10_000 },
-    )
-    expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" })
-    expect(JSON.parse(result.stdout.toString())).toEqual({ started: 200, lostOutput: 0, lostExit: 0 })
-  },
-  CORE_STALL_LIMIT,
-)
+test("every short PTY child's output and exit reach the listeners attached when spawn returns", async () => {
+  const result = await runProgram(
+    [process.execPath, path.join(import.meta.dir, "../fixture/pty-burst.ts"), "200", "10", String(CORE_STALL_LIMIT - 20_000)],
+    { deadline: CORE_STALL_LIMIT - 10_000 },
+  )
+  expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" })
+  expect(JSON.parse(result.stdout.toString())).toEqual({ started: 200, lostOutput: 0, lostExit: 0 })
+}, CORE_STALL_LIMIT)

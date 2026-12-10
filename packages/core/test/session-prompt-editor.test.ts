@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -34,9 +34,6 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Admission decides what of a prompt's editor field and @agent mentions reaches the durable inbox item. The real stack
 // decides: Permission, Agent and FileAccess; only the instance is a pass-through, because the stack is already the

@@ -1939,8 +1939,7 @@ const substed = (target: string) =>
       if (!made.success) throw new Error("subst failed: " + made.stderr.toString())
       return `${letter}:\\`
     }),
-    (drive) =>
-      Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: CORE_STALL_LIMIT - 10_000 })),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: CORE_STALL_LIMIT - 10_000 })),
   )
 
 // Class 4 and 6 (side fix round 2 after review round 10 of foundations-14 part 1): a project without version control is

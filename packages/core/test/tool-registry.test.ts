@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Agent } from "@orbit/core/agent"
 import { Permission } from "@orbit/core/permission"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -17,9 +17,6 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Logger, Schema, SchemaGett
 import { z } from "zod"
 import { testEffect } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const imageStore = Layer.mock(Image.Service, {
   normalize: (resource, content) => {

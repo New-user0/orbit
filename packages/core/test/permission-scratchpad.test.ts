@@ -2,7 +2,7 @@
 // real Agent layer, FileAccess and Permission. A call that no rule speaks to asks here, because the agent's allow of
 // everything is taken out, so the scratchpad allow is what decides. The file tools ask `external_directory` for the
 // folder first and then `Edit` for the file, so a row reports the answer of the first one that does not allow, and where.
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -33,9 +33,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
 import { agentHost, host } from "./plugin/host"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const probe = Agent.ID.make("probe")
 const linkType = process.platform === "win32" ? "junction" : "dir"

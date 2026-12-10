@@ -9,13 +9,10 @@ import { make as makeLMStudio } from "@orbit/core/plugin/provider/lmstudio"
 import { make as makeOllama } from "@orbit/core/plugin/provider/ollama"
 import { make as makeVLLM } from "@orbit/core/plugin/provider/vllm"
 import { Provider } from "@orbit/core/provider"
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 

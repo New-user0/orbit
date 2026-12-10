@@ -1,12 +1,9 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Session } from "@orbit/core/session"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import type { SessionTurn } from "@orbit/core/session/turn"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_turn_end")
 const turn = (count?: number) =>

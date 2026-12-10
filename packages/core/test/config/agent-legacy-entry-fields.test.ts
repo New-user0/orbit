@@ -1,8 +1,5 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ConfigNormalize } from "@orbit/core/config/normalize"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // An entry of the legacy `agent` and `mode` maps is judged field by field: a typo in one field costs that field, never
 // the deny rules written beside it, and a model written with the legacy `variant` field keeps both.

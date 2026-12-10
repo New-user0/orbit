@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { LLMEvent } from "@orbit/ai"
@@ -28,9 +28,6 @@ import { it, testEffect } from "./lib/effect"
 import { scenario } from "./lib/runner"
 import { Expected } from "./lib/session-message"
 import { TestClock } from "effect/testing"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_tool_event_test")
 const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"

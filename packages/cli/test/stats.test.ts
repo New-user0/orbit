@@ -1,10 +1,7 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ClientError, type SessionStatsInfo } from "@orbit/client"
 import { Effect } from "effect"
 import { renderStats, request } from "../src/commands/handlers/stats"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const tools = {
   mode: "detail",

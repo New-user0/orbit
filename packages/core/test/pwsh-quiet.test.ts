@@ -1,13 +1,10 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { Effect } from "effect"
 import { PersistentPty } from "../src/persistent-pty"
 import { Pty } from "../src/pty"
 import { ShellSelect } from "../src/shell/select"
 import { withoutPwshSettings } from "./fixture/pwsh-quiet"
 import { it } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // PowerShell 7 sends usage data and checks for a release unless told not to, and Orbit makes no network calls of its own,
 // so each door that starts a shell adds these for pwsh. The doors that start one have rows of their own beside their

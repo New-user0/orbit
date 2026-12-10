@@ -7,7 +7,7 @@
 // `MemoryAgent`'s rules (links, shares, real paths: classes 4 and 6), names are plain (class 5), and one bad entry costs
 // only itself (class 7). Every row that expects nothing has a control in the same test that copies (class 14).
 import { NodeFileSystem } from "@effect/platform-node"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer, Logger, Schema } from "effect"
@@ -32,8 +32,6 @@ import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const decodeInfo = Schema.decodeUnknownSync(Info)

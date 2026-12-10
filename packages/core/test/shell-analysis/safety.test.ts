@@ -1,13 +1,10 @@
 import path from "node:path"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { PowerShellParse } from "../../src/shell/powershell-parse"
 import { ShellSafety } from "../../src/shell/safety"
 import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Pure: no command runs and nothing touches the disk. Windows rows run on any host through the injected path module.
 

@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import os from "node:os"
 import path from "node:path"
 import { Duration, Effect, Layer, PlatformError, Sink, Stream } from "effect"
@@ -7,8 +7,6 @@ import { ChildProcessSpawner, ExitCode, make, makeHandle, ProcessId } from "effe
 import { SedScript } from "../../src/shell/sed"
 import { bash } from "./helper"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // plan() decides which in-place sed commands Orbit computes itself; apply() computes one file's new text. Every refusal
 // is a fixed reason code. The differential test against real GNU sed is test/shell-sed-gnu.test.ts.

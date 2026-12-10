@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -10,8 +10,6 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AppProcess } from "@orbit/util/process"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 

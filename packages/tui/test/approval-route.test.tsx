@@ -2,13 +2,11 @@
 // screen that a component drawn alone has for itself. Each option, the selection, the line that says a link is on the way
 // and a body that scrolls by the keyboard are on screen in each stage, and a person reads the end of what is approved
 // with the keys alone (classes 8 and 14). The mouse is off.
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const patch = "--- a\n+++ a\n@@ -1,1 +1,1 @@\n-old\n+new\n"
 const location = { directory: "/work", project: { id: "proj", directory: "/work" } }

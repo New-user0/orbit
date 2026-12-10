@@ -3,7 +3,7 @@
 // the server holds the file the request named and the content it read, turns the revised content into what the tool
 // writes, and records the diff it approved on the reply, so what a client shows is what runs (class 8). Everything here
 // runs through the real Permission service and the real file tools.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { applyPatch } from "diff"
 import fs from "fs/promises"
 import path from "path"
@@ -42,9 +42,6 @@ import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_revise")
 const identity = { agent: Agent.ID.make("test"), messageID: SessionMessage.ID.make("msg_revise") }

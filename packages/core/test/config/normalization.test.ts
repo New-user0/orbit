@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Duration, Schema } from "effect"
 import { FastCheck } from "effect/testing"
 import { ConfigNormalize } from "@orbit/core/config/normalize"
@@ -6,8 +6,6 @@ import { Info } from "@orbit/schema/config"
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigHooks } from "@orbit/schema/config/hooks"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const options = { errors: "all", onExcessProperty: "ignore", propertyOrder: "original" } as const
 
@@ -230,41 +228,37 @@ describe("ConfigNormalize", () => {
     }
   })
 
-  test(
-    "preserves arbitrary JSON-round-tripped native configuration",
-    () => {
-      FastCheck.assert(
-        FastCheck.property(Schema.toArbitrary(Info)(FastCheck), (info) => {
-          const generated = JSON.parse(JSON.stringify(Schema.encodeSync(Info)(info)))
-          // An agent whose name is not a plain one defines nothing, so it is not expected to come through.
-          const source =
-            generated.agents === undefined
-              ? generated
-              : {
-                  ...generated,
-                  agents: Object.fromEntries(
-                    Object.entries(generated.agents).filter(([name]) => ConfigAgent.isName(name)),
-                  ),
-                }
-          const result = normalized(source)
-          // Normalizing hooks drops the entries their event or hook type cannot honor, and reports each one.
-          const hooked =
-            source.hooks === undefined
-              ? source
-              : { ...source, hooks: withoutReportedHooks(source.hooks, result.diagnostics) }
-          // A document that sets both replacement keys keeps the text and loses the file.
-          const { system_prompt_file: dropped, ...withoutFile } = hooked
-          const expected = hooked.system_prompt && dropped ? withoutFile : hooked
-          expect(Schema.decodeUnknownSync(Info)(result.encoded)).toEqual(
-            Schema.decodeUnknownSync(Info)(withoutEmptyCompatibilityContainers(expected)),
-          )
-        }),
-        { numRuns: 100 },
-      )
-      // The generated documents are large (agents, hooks, mcp), so this takes longer than the 5 s default on a loaded host.
-    },
-    CORE_STALL_LIMIT,
-  )
+  test("preserves arbitrary JSON-round-tripped native configuration", () => {
+    FastCheck.assert(
+      FastCheck.property(Schema.toArbitrary(Info)(FastCheck), (info) => {
+        const generated = JSON.parse(JSON.stringify(Schema.encodeSync(Info)(info)))
+        // An agent whose name is not a plain one defines nothing, so it is not expected to come through.
+        const source =
+          generated.agents === undefined
+            ? generated
+            : {
+                ...generated,
+                agents: Object.fromEntries(
+                  Object.entries(generated.agents).filter(([name]) => ConfigAgent.isName(name)),
+                ),
+              }
+        const result = normalized(source)
+        // Normalizing hooks drops the entries their event or hook type cannot honor, and reports each one.
+        const hooked =
+          source.hooks === undefined
+            ? source
+            : { ...source, hooks: withoutReportedHooks(source.hooks, result.diagnostics) }
+        // A document that sets both replacement keys keeps the text and loses the file.
+        const { system_prompt_file: dropped, ...withoutFile } = hooked
+        const expected = hooked.system_prompt && dropped ? withoutFile : hooked
+        expect(Schema.decodeUnknownSync(Info)(result.encoded)).toEqual(
+          Schema.decodeUnknownSync(Info)(withoutEmptyCompatibilityContainers(expected)),
+        )
+      }),
+      { numRuns: 100 },
+    )
+    // The generated documents are large (agents, hooks, mcp), so this takes longer than the 5 s default on a loaded host.
+  }, CORE_STALL_LIMIT)
 
   test("merges named maps by entry and gives valid native entries precedence", () => {
     const result = normalized({
@@ -1024,25 +1018,21 @@ describe("ConfigNormalize", () => {
       expect(reported(result)).toEqual([["invalid", "hooks.Stop.0.hooks.1"]])
     })
 
-    test(
-      "keeps every hook it does not report, field for field, in arbitrary schema-valid hooks",
-      () => {
-        FastCheck.assert(
-          FastCheck.property(Schema.toArbitrary(ConfigHooks.Info)(FastCheck), (hooks) => {
-            const encoded = Schema.encodeSync(ConfigHooks.Info)(hooks)
-            const result = normalized({ hooks: encoded })
-            // Valid hooks are never malformed, so a skipped one is one that its event or type cannot honor.
-            expect(result.diagnostics.every((item) => item.kind === "unsupported")).toBe(true)
-            // Everything else comes through unchanged, and every report names a hook that was there.
-            const kept = withoutReportedHooks(encoded, result.diagnostics)
-            expect(result.encoded.hooks).toEqual(kept)
-            expect(countHooks(kept) + result.diagnostics.length).toBe(countHooks(encoded))
-          }),
-          { numRuns: 100 },
-        )
-      },
-      CORE_STALL_LIMIT,
-    )
+    test("keeps every hook it does not report, field for field, in arbitrary schema-valid hooks", () => {
+      FastCheck.assert(
+        FastCheck.property(Schema.toArbitrary(ConfigHooks.Info)(FastCheck), (hooks) => {
+          const encoded = Schema.encodeSync(ConfigHooks.Info)(hooks)
+          const result = normalized({ hooks: encoded })
+          // Valid hooks are never malformed, so a skipped one is one that its event or type cannot honor.
+          expect(result.diagnostics.every((item) => item.kind === "unsupported")).toBe(true)
+          // Everything else comes through unchanged, and every report names a hook that was there.
+          const kept = withoutReportedHooks(encoded, result.diagnostics)
+          expect(result.encoded.hooks).toEqual(kept)
+          expect(countHooks(kept) + result.diagnostics.length).toBe(countHooks(encoded))
+        }),
+        { numRuns: 100 },
+      )
+    }, CORE_STALL_LIMIT)
   })
 })
 

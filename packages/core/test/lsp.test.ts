@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import path from "path"
 import { Document, Info } from "@orbit/schema/config"
 import { Effect, Schema } from "effect"
@@ -23,8 +23,6 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { allowAllPermission, permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 const configured = (lsp: unknown) =>

@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ConfigInstructionFile } from "@orbit/core/config/instruction-file"
 import { ConfigInstructionRules } from "@orbit/core/config/instruction-rules"
@@ -13,8 +13,6 @@ import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 

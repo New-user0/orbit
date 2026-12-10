@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { CompatNames } from "@orbit/compat/names"
@@ -34,8 +34,6 @@ import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The shared plugin fixture has no shell selection; hooks need it to pick the shell their commands run in.
 const it = testEffect(

@@ -1,13 +1,10 @@
 import path from "path"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Config } from "@orbit/core/config"
 import { ConfigTrust } from "@orbit/core/config/trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Document, Info, type Entry, type Scope } from "@orbit/schema/config"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const repo = path.resolve("/experimental-fixture/repo")
 const place = { roots: [repo], directory: repo }

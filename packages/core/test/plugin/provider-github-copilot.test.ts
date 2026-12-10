@@ -3,7 +3,7 @@ import { App } from "@orbit/core/app"
 import { Agent } from "@orbit/schema/agent"
 import { Session } from "@orbit/core/session"
 import { Location } from "@orbit/core/location"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { Model } from "@orbit/core/model"
 import { ModelResolver } from "@orbit/core/model-resolver"
@@ -24,9 +24,6 @@ import type { SessionRequestKind } from "@orbit/plugin/effect/session"
 import { fakeSelectorSdk } from "../fixture/selector"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

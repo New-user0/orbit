@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Orbit } from "@orbit/client/promise"
@@ -20,9 +20,6 @@ import {
 } from "../../server/test/fixture/mode-http"
 import { startServer } from "../../server/test/fixture/server"
 import { BYPASS_REFUSED_NOTICE, bypassDecision } from "../src/util/managed-bypass"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // permissions-5c T-doors (class 12): every door that sets a permission mode asks the server's one availability, so an
 // unavailable mode is refused or degraded the same way through each. A live row reaches a real server on a port-0 address

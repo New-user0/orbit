@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, setDefaultTimeout } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import fuzzysort from "fuzzysort"
 import { mkdir } from "node:fs/promises"
 import os from "os"
@@ -17,9 +17,6 @@ import { location } from "../fixture/location"
 import { runProgram } from "../fixture/run-program"
 import { tmpdir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const ripgrepStub = (entry: string, onFind: (input: Ripgrep.FindInput) => void) =>
   Layer.succeed(

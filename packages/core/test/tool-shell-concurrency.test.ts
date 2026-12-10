@@ -1,14 +1,11 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { Effect } from "effect"
 import { ShellAnalysis } from "@orbit/core/shell/analysis"
 import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { ShellTool } from "@orbit/core/tool/plugin/shell"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 let parses = 0
 const parser = PowerShellParse.Service.of({

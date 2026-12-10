@@ -1,6 +1,6 @@
 // A usage or side-query record, or a call's mark, published after its Session was deleted is dropped quietly: no
 // defect, no row.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect, Exit } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -20,9 +20,6 @@ import { SessionStore } from "@orbit/core/session/store"
 import { Money } from "@orbit/schema/money"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test, type Mock, setDefaultTimeout } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test"
 import {
   Orbit,
   type EventSubscribeOutput,
@@ -16,8 +16,6 @@ import { isolatedEnv } from "../fixture/environment"
 import { startSlot } from "../fixture/start-gate"
 import { tmpdir } from "../fixture/tmpdir"
 import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 type V2Event = EventSubscribeOutput
 type FormInfo = Extract<V2Event, { type: "form.created" }>["data"]["form"]

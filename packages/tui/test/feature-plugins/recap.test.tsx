@@ -1,7 +1,7 @@
 // clients-ux-27: the away summary in the terminal UI. Once focus has been gone for `session.recap.after_minutes`
 // (cli.json, default 5, 0 turns it off), the session in view asks the server for a recap once; the recap is drawn as a dimmed `※` row through the body sanitizer. A refocus cancels the timer and drops a
 // request in flight, a turn in progress defers it to the turn's end, and a terminal that never reports focus never asks.
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createTestRendererTimed } from "../fixture/render"
 import type { OrbitEvent } from "@orbit/client"
 import { Effect, FileSystem, Schema } from "effect"
@@ -9,9 +9,6 @@ import { Global } from "@orbit/util/global"
 import { Config } from "../../src/config"
 import { createEventStream, createFetch, directory, json } from "../fixture/tui-client"
 import { tmpdir } from "../fixture/fixture"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const sessionID = "ses_recap"
 // 60 ms, so that a test waits a few delays rather than five minutes.

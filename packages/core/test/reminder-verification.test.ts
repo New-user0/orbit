@@ -1,12 +1,9 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import type { SessionMessage } from "@orbit/core/session/message"
 import { ReminderText } from "@orbit/core/session/reminder-text"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { Verification } from "@orbit/core/session/verification"
 import { History } from "./lib/reminder-history"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const three = [
   ["Write the code", "completed"],

@@ -1,7 +1,7 @@
 // clients-ux-23 part 2: `SessionCost.summary` answers /cost for the whole session and its subagents from durable rows, so
 // it does not depend on which page of messages a client loaded (FU-M2-026). It reads database rows only: no Location, no
 // folder, no trust gate (PS2 pins that at the route).
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -25,9 +25,6 @@ import { SessionStore } from "@orbit/core/session/store"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { seedStep } from "./lib/context-history"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

@@ -1,8 +1,5 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import path from "node:path"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // Two files in the shape the Patch tool joins into one request's `diff`: each starts with `Index:` and `===`.
 const file = (name: string, before: string, after: string) =>

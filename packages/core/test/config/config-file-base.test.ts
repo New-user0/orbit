@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import path from "path"
 import { ConfigDiscovery } from "@orbit/core/config/discovery"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -11,9 +11,6 @@ import { Effect, Layer, Logger } from "effect"
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The one owner of the explicit config file is discovery, which every server and SDK host goes through. A file named
 // there that is not absolute would be read from this process's working folder, which is not the person's, so it is not

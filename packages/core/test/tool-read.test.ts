@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, setDefaultTimeout } from "bun:test"
+import { beforeEach, describe, expect } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -33,9 +33,6 @@ import { Environment } from "@orbit/core/environment/index"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const readToolNode = makeLocationNode({
   name: "test/read-tool-plugin",

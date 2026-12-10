@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
@@ -22,9 +22,6 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import fsp from "fs/promises"
 import path from "path"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   Layer.merge(

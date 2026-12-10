@@ -1,15 +1,13 @@
 import fs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "url"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
 import { tmpdir } from "./fixture/tmpdir"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const win = process.platform === "win32"
 

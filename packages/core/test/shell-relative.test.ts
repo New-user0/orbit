@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -13,9 +13,6 @@ import { location } from "./fixture/location"
 import { removeTree } from "./fixture/remove-tree"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A shell is started in a session's folder, so a program name that is not absolute is looked up there, in a folder a
 // cloned repository supplies, as a relative PATH entry would be (class 10). And it is looked up first from the server's

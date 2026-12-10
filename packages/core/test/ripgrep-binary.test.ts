@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Effect, Exit } from "effect"
@@ -11,9 +11,6 @@ import { which } from "@orbit/util/which"
 import { tempLocationLayer } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const lookup = testEffect(AppNodeBuilder.build(RipgrepBinary.node))
 const executable = process.platform === "win32" ? "rg.exe" : "rg"

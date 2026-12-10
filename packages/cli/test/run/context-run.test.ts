@@ -1,11 +1,8 @@
-import { afterAll, afterEach, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Orbit } from "@orbit/client/promise"
 import type { SessionContextUsage } from "@orbit/schema/session-context-usage"
 import { readContextUsage } from "../../src/run/context-report"
 import { runNonInteractive, type RunCommandInput } from "../../src/run/run"
-import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-23: `orb run "/context"` and `orb -p "/context"` in process, against a stub server that answers the run's
 // session, its folder and the context usage route. The spawned runs in context-command.test.ts pin the same doors end to

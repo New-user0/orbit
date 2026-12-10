@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import path from "path"
 import { Environment } from "@orbit/core/environment/index"
 import { AbsolutePath, PositiveInt } from "@orbit/core/schema"
@@ -15,8 +15,6 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import { encryptedPdf, heavyPagePdf, makePdf, pageTreePdf, pageWidth, rawPdf, strayInvalidObjectPdf, widths } from "./lib/pdf"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const fixtureFile = (name: string) => path.join(import.meta.dir, "fixture", name)
 

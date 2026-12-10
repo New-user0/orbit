@@ -1,7 +1,7 @@
 // context-memory-9: what the memory folder does beyond the spec rows. A managed deny decides a memory file, as the
 // person's deny does, while a managed ask does not reach it (class 8); the guide is still given, naming the folder, when
 // the folder cannot be made; and the sources say what changed when the folder or the index moves on.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Schema } from "effect"
@@ -31,9 +31,6 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const probe = Agent.ID.make("probe")
 const session = SessionSchema.ID.make("ses_memory_folder")

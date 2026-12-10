@@ -1,8 +1,5 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { homeFooterVisibility } from "../../src/feature-plugins/home/footer"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 describe("home footer visibility", () => {
   test("keeps failure labels readable at the minimum supported width", () => {

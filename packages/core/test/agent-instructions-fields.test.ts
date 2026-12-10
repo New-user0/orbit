@@ -1,7 +1,7 @@
 // Class 9 for the agent and skill listings: every field that reaches the model-read listing, in every line-break and
 // control spelling, stays on one line and cannot pose as an envelope. Includes a row that loads an untrusted orbit.json.
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
@@ -25,9 +25,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it as plainIt, testEffect } from "./lib/effect"
 import { readInitial } from "./lib/instructions"
 import { agentHost, host } from "./plugin/host"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   Layer.merge(

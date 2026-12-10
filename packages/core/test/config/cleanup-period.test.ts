@@ -4,7 +4,7 @@
 // so it can neither set the period nor stop the pass (classes 1 and 8). The reference skips the pass when the settings
 // have errors and a file names the period, so a typo never falls back to the 30-day default (class 7). Orbit also skips it
 // when a file does not parse: the period it held cannot be known (spec C3).
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -27,9 +27,6 @@ import { emptyCredentialNode, emptyManagedNode, emptyWellknownNode } from "../fi
 import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The setting as the spec gives it (S3); the cast stands in for the module's own type until the build adds it.
 const setting = SessionRetention.setting as Effect.Effect<number | undefined, never, Config.Service>

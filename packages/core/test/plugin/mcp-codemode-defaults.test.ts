@@ -1,12 +1,9 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { McpCodeModeDefaultsPlugin } from "@orbit/core/plugin/mcp-codemode-defaults"
 import type { Mcp } from "@orbit/schema/mcp"
 import { Effect, type Types } from "effect"
 import { it } from "../lib/effect"
 import { host } from "./host"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 it.effect("applies Code Mode defaults for known MCP servers unless codemode is configured", () =>
   Effect.gen(function* () {

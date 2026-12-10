@@ -36,25 +36,17 @@ const run = async (define: Record<string, string>) => {
   }
 }
 
-test(
-  "a build with the managed define resolves the per-OS folder whatever ORBIT_MANAGED_DIR says",
-  async () => {
-    const built = await run(managedDefine)
-    expect(built.out).toBe(ManagedPath.directory(process.platform, {}))
-    expect(built.out).not.toBe(built.elsewhere)
-  },
-  CLI_STALL_LIMIT,
-)
+test("a build with the managed define resolves the per-OS folder whatever ORBIT_MANAGED_DIR says", async () => {
+  const built = await run(managedDefine)
+  expect(built.out).toBe(ManagedPath.directory(process.platform, {}))
+  expect(built.out).not.toBe(built.elsewhere)
+}, CLI_STALL_LIMIT)
 
 test("the build applies the define", async () => {
   expect(await Bun.file(path.resolve(import.meta.dirname, "../script/build.ts")).text()).toContain("...managedDefine")
 })
 
-test(
-  "control: the same entry without the define honours the variable",
-  async () => {
-    const built = await run({})
-    expect(built.out).toBe(built.elsewhere)
-  },
-  CLI_STALL_LIMIT,
-)
+test("control: the same entry without the define honours the variable", async () => {
+  const built = await run({})
+  expect(built.out).toBe(built.elsewhere)
+}, CLI_STALL_LIMIT)

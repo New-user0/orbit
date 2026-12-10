@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { eq, sql } from "drizzle-orm"
@@ -10,8 +10,6 @@ import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { scenario, sessionID } from "./lib/runner"
 import { CORE_STALL_LIMIT, runnerStall } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)

@@ -4,7 +4,7 @@
 // warning, read only when its real path is in the real memory folder (class 4), and frozen for a session until its
 // instruction epoch moves, as the reference's memoised loader is. The index Orbit generated before is kept as the model's
 // starting index, with the one header line that names the removed Memory tool taken out.
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Schema } from "effect"
@@ -35,8 +35,6 @@ import { readInitial, readUpdate } from "./lib/instructions"
 import { insertSession } from "./lib/session-row"
 import PRIVATE_GUIDE from "./fixture/prompt-text/memory-guide.txt"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 const first = SessionSchema.ID.make("ses_memory_first")

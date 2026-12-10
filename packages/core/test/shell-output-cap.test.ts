@@ -3,7 +3,7 @@
 // character; a file that vanished is reported, never read as no output; a link planted at the file is not followed
 // (class 4); and a command that left the foreground is killed once its file passes the background limit. Each test
 // names what it does on the base.
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { constants } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -24,8 +24,6 @@ import { canLinkFile } from "./fixture/symlink"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const isWindows = process.platform === "win32"
 

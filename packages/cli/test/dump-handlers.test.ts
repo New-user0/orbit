@@ -2,7 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Npm } from "@orbit/util/npm"
-import { afterAll, beforeAll, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { Cause, Effect, Exit, Layer, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -30,9 +30,6 @@ import { ServerConnection } from "../src/services/server-connection"
 import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // `orb debug config`, `orb session export`, `orb stats --json` and `orb auth export` print the JSON of what a server
 // holds, which a repository file or the model chose (class 9). `print-output.test.ts` and `debug-config.test.ts` run

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { ToolFailure } from "@orbit/ai"
 import { Effect, Option, Stream, Types } from "effect"
 import type { ToolHooks } from "@orbit/plugin/effect/tool"
@@ -18,9 +18,6 @@ import path from "path"
 import { it } from "../lib/effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { host } from "./host"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_plan_test")
 const plan = Agent.ID.make("plan")

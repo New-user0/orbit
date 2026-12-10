@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import path from "path"
 import { Effect } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -8,9 +8,6 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { named, searchable, shared, used, walk, walks } from "../../flow/test/fixture/git-pointers"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // sweep-m6-b-git-trust (classes 3, 6): where the walk of `GitAccess.precheck` from a folder up to its project stops. Git
 // looks at each folder's `.git` and then at the folder itself as a bare repository, and goes up only when it takes

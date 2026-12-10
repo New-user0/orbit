@@ -1,7 +1,7 @@
 // Sessions in other folders, grants over time, and the refusal texts. The scripted model, the shared root and the
 // helpers are in fixture/trust-harness.ts; every `orb` here runs without ORBIT_TRUST_PROJECT, so a folder is trusted
 // only when a grant says so, and each test uses a repository of its own.
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import { Effect, Exit, Scope } from "effect"
 import fs from "node:fs/promises"
@@ -31,9 +31,6 @@ import {
 } from "./fixture/trust-harness"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { startServer } from "../../server/test/fixture/server"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 test("a session is checked and trusted in the folder it lives in, wherever the command starts", async () => {
   const repository = await hooked("session-home")

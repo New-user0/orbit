@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { DateTime, Effect, Fiber, Layer, LayerMap, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
@@ -39,9 +39,6 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { trustedProject } from "./fixture/project-trust"
 import { processNativeLayer } from "./fixture/native-watcher"
 import { permissionLayer } from "./lib/permission"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const executionCalls: Session.ID[] = []
 const interruptCalls: Session.ID[] = []
@@ -449,7 +446,7 @@ describe("Session.prompt", () => {
         Buffer.from(message.payload.files?.[0]?.data ?? "", "base64")
           .toString("utf8")
           .replace(/\r$/, ""),
-      ).toBe('import { describe, expect, setDefaultTimeout } from "bun:test"')
+      ).toBe('import { describe, expect } from "bun:test"')
     }),
   )
 

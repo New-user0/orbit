@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { Agent } from "@orbit/core/agent"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -23,9 +23,6 @@ import { testEffect } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
 import { invalidTraits, unreadableFields, withThrowingField } from "./lib/tool"
 import { PluginTestLayer } from "./plugin/fixture"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHooks.node]), [
   Image.node.replace(Layer.mock(Image.Service, { normalize: () => Effect.die("unused") })),

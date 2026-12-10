@@ -1,12 +1,9 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Document, Info, type Entry } from "@orbit/schema/config"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { Environment } from "@orbit/util/environment"
 import { ConfigEnv } from "@orbit/core/config/env"
 import { ConfigNormalize } from "@orbit/core/config/normalize"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const document = (scope: Document["scope"], env?: Record<string, string>) =>
   new Document({ type: "document", scope, info: new Info(env === undefined ? {} : { env }) })

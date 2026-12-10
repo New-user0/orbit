@@ -1,11 +1,9 @@
 import type { TrustStatus } from "@orbit/client"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json, type FetchHandler } from "./fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // trust-first: as the reference does, the terminal UI asks about the folder it starts in whenever that folder is not
 // trusted, whatever the folder holds, before the person can work there, and offers two answers: trust it, or leave. The
@@ -113,36 +111,32 @@ test("choosing Trust this folder trusts it for good, and the question does not c
 // the old untrusted status stayed, closing the question ended the terminal UI with status 1, and "Ask anything" never
 // came. The reads after the grant are held past the read's two-second limit. Mutation: drop the grant's answer when the
 // read after it fails (the terminal UI ends, as before).
-test(
-  "choosing Trust keeps the terminal UI on the grant's answer when the read after it fails",
-  async () => {
-    await using state = await tmpdir()
-    const grants: unknown[] = []
-    const held = Promise.withResolvers<void>()
-    await using setup = await createAppFixture({
-      state: state.path,
-      fetch: async (url, request) => {
-        if (url.pathname !== "/api/location/trust") return undefined
-        if (request.method === "POST") {
-          grants.push(await request.json())
-          return json(trusted(root))
-        }
-        // Every read after the grant waits past its limit.
-        if (grants.length > 0) await held.promise
-        return json(clean(root))
-      },
-    })
+test("choosing Trust keeps the terminal UI on the grant's answer when the read after it fails", async () => {
+  await using state = await tmpdir()
+  const grants: unknown[] = []
+  const held = Promise.withResolvers<void>()
+  await using setup = await createAppFixture({
+    state: state.path,
+    fetch: async (url, request) => {
+      if (url.pathname !== "/api/location/trust") return undefined
+      if (request.method === "POST") {
+        grants.push(await request.json())
+        return json(trusted(root))
+      }
+      // Every read after the grant waits past its limit.
+      if (grants.length > 0) await held.promise
+      return json(clean(root))
+    },
+  })
 
-    await setup.waitForFrame((frame) => frame.includes(title))
-    setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes(title))
+  setup.mockInput.pressEnter()
 
-    await setup.waitForFrame((frame) => !frame.includes(title) && frame.includes("Ask anything"), { timeout: 10_000 })
-    expect(grants).toEqual([{ trust: true, persist: true }])
-    expect(setup.renderer.isDestroyed).toBe(false)
-    held.resolve()
-  },
-  TUI_STALL_LIMIT,
-)
+  await setup.waitForFrame((frame) => !frame.includes(title) && frame.includes("Ask anything"), { timeout: 10_000 })
+  expect(grants).toEqual([{ trust: true, persist: true }])
+  expect(setup.renderer.isDestroyed).toBe(false)
+  held.resolve()
+}, TUI_STALL_LIMIT)
 
 test("a home directory is offered trust until Orbit restarts, or exit", async () => {
   await using state = await tmpdir()
@@ -269,55 +263,51 @@ async function within(predicate: () => boolean, failure: () => string) {
 // As the reference asks before it draws anything that takes input, Home's prompt takes no keys until the folder's trust
 // is read and, when the folder is not trusted, answered. So nothing typed while the read is under way is sent, and an
 // Enter typed ahead cannot answer the question, which starts on Trust.
-test(
-  "typing ahead into Home before the question opens, and Enter as it opens, sends nothing and trusts nothing",
-  async () => {
-    await using state = await tmpdir()
-    const grants: unknown[] = []
-    const created: unknown[] = []
-    const release = Promise.withResolvers<void>()
-    // The start folder's reads, the ones the plugin loader waits for, answer at once, so Home is drawn; the reads of the
-    // folder in view wait until the person has typed, and the first of them presses Enter just before it answers. The test
-    // sets the key once the app is drawn. The two are told apart by folder, because two reads made in the same moment can
-    // reach the server in either order.
-    const keys = { enter: () => {}, entered: false }
-    await using setup = await createAppFixture({
-      state: state.path,
-      fetch: async (url, request) => {
-        if (url.pathname === "/api/session" && request.method === "POST") created.push(await request.json())
-        if (url.pathname !== "/api/location/trust") return undefined
-        if (request.method === "POST") {
-          grants.push(await request.json())
-          return json(trusted(root))
-        }
-        if (url.searchParams.get("location[directory]") !== directory) return json(clean(root))
-        await release.promise
-        if (!keys.entered) {
-          keys.entered = true
-          keys.enter()
-        }
-        return json(clean(root))
-      },
-    })
-    keys.enter = () => setup.mockInput.pressEnter()
+test("typing ahead into Home before the question opens, and Enter as it opens, sends nothing and trusts nothing", async () => {
+  await using state = await tmpdir()
+  const grants: unknown[] = []
+  const created: unknown[] = []
+  const release = Promise.withResolvers<void>()
+  // The start folder's reads, the ones the plugin loader waits for, answer at once, so Home is drawn; the reads of the
+  // folder in view wait until the person has typed, and the first of them presses Enter just before it answers. The test
+  // sets the key once the app is drawn. The two are told apart by folder, because two reads made in the same moment can
+  // reach the server in either order.
+  const keys = { enter: () => {}, entered: false }
+  await using setup = await createAppFixture({
+    state: state.path,
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/session" && request.method === "POST") created.push(await request.json())
+      if (url.pathname !== "/api/location/trust") return undefined
+      if (request.method === "POST") {
+        grants.push(await request.json())
+        return json(trusted(root))
+      }
+      if (url.searchParams.get("location[directory]") !== directory) return json(clean(root))
+      await release.promise
+      if (!keys.entered) {
+        keys.entered = true
+        keys.enter()
+      }
+      return json(clean(root))
+    },
+  })
+  keys.enter = () => setup.mockInput.pressEnter()
 
-    const home = await frameWhere(setup, (frame) => frame.includes("Welcome back."))
-    expect(home).not.toContain("Ask anything")
-    expect(home).not.toContain(title)
-    await setup.mockInput.typeText("fix the bug")
-    setup.mockInput.pressEnter()
-    release.resolve()
+  const home = await frameWhere(setup, (frame) => frame.includes("Welcome back."))
+  expect(home).not.toContain("Ask anything")
+  expect(home).not.toContain(title)
+  await setup.mockInput.typeText("fix the bug")
+  setup.mockInput.pressEnter()
+  release.resolve()
 
-    const frame = await frameWhere(setup, (frame) => frame.includes(title))
-    await Bun.sleep(300)
-    expect(keys.entered).toBe(true)
-    expect(frame).not.toContain("fix the bug")
-    expect(setup.captureCharFrame()).toContain(title)
-    expect(grants).toEqual([])
-    expect(created).toEqual([])
-  },
-  TUI_STALL_LIMIT,
-)
+  const frame = await frameWhere(setup, (frame) => frame.includes(title))
+  await Bun.sleep(300)
+  expect(keys.entered).toBe(true)
+  expect(frame).not.toContain("fix the bug")
+  expect(setup.captureCharFrame()).toContain(title)
+  expect(grants).toEqual([])
+  expect(created).toEqual([])
+}, TUI_STALL_LIMIT)
 
 // The start folder's read and the folder in view's are made in the same moment and can reach the server in either order.
 // Until 48bdd784 this row held every read after the first, so when the folder in view's read came first it was answered
@@ -382,166 +372,154 @@ test.each([
 
 // A question that opens once the prompt takes typing, such as after `orb trust --revoke` in another terminal, can meet an
 // Enter meant for the prompt, so it starts on Exit, and that Enter trusts nothing.
-test(
-  "a question about the start folder that opens after the prompt opened does not start on Trust",
-  async () => {
-    await using state = await tmpdir()
-    const grants: unknown[] = []
-    const answer = { status: trusted(root) }
-    await using setup = await createAppFixture({
-      state: state.path,
-      fetch: async (url, request) => {
-        if (url.pathname !== "/api/location/trust") return undefined
-        if (request.method === "POST") grants.push(await request.json())
-        return json(answer.status)
-      },
-    })
+test("a question about the start folder that opens after the prompt opened does not start on Trust", async () => {
+  await using state = await tmpdir()
+  const grants: unknown[] = []
+  const answer = { status: trusted(root) }
+  await using setup = await createAppFixture({
+    state: state.path,
+    fetch: async (url, request) => {
+      if (url.pathname !== "/api/location/trust") return undefined
+      if (request.method === "POST") grants.push(await request.json())
+      return json(answer.status)
+    },
+  })
 
-    await frameWhere(setup, (frame) => frame.includes("Ask anything"))
-    answer.status = clean(root)
-    setup.events.emit({ id: "evt_trust", created: 1, type: "trust.updated", data: { directory: root, trusted: false } })
-    await frameWhere(setup, (frame) => frame.includes(title))
-    setup.mockInput.pressEnter()
+  await frameWhere(setup, (frame) => frame.includes("Ask anything"))
+  answer.status = clean(root)
+  setup.events.emit({ id: "evt_trust", created: 1, type: "trust.updated", data: { directory: root, trusted: false } })
+  await frameWhere(setup, (frame) => frame.includes(title))
+  setup.mockInput.pressEnter()
 
-    await setup.waitFor(() => setup.renderer.isDestroyed)
-    await setup.ended
-    expect(grants).toEqual([])
-  },
-  TUI_STALL_LIMIT,
-)
+  await setup.waitFor(() => setup.renderer.isDestroyed)
+  await setup.ended
+  expect(grants).toEqual([])
+}, TUI_STALL_LIMIT)
 
 // `--prompt` is sent by the route once everything it needs is there, which now includes the folder's trust: sent before,
 // the closed prompt would drop it.
-test(
-  "a --prompt on Home waits for the start folder to be trusted, and is sent once it is",
-  async () => {
-    await using state = await tmpdir()
-    const cwd = process.cwd()
-    const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
-    const bodies: unknown[] = []
-    const store: { granted: boolean; session?: Record<string, unknown> } = { granted: false }
-    await using setup = await createAppFixture({
-      state: state.path,
-      args: { prompt: "HOME_AFTER_TRUST" },
-      config: { animations: false, tabs: { mode: "off" } },
-      fetch: async (url, request) => {
-        if (url.pathname === "/api/location/trust") {
-          if (request.method === "POST") store.granted = true
-          return json(store.granted ? trusted(cwd) : clean(cwd))
+test("a --prompt on Home waits for the start folder to be trusted, and is sent once it is", async () => {
+  await using state = await tmpdir()
+  const cwd = process.cwd()
+  const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
+  const bodies: unknown[] = []
+  const store: { granted: boolean; session?: Record<string, unknown> } = { granted: false }
+  await using setup = await createAppFixture({
+    state: state.path,
+    args: { prompt: "HOME_AFTER_TRUST" },
+    config: { animations: false, tabs: { mode: "off" } },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/location/trust") {
+        if (request.method === "POST") store.granted = true
+        return json(store.granted ? trusted(cwd) : clean(cwd))
+      }
+      if (url.pathname === "/api/location") return json(location)
+      if (url.pathname === "/api/fs/list") return json({ location, data: [] })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
+      if (url.pathname === "/api/session" && request.method === "POST") {
+        store.session = {
+          ...(await request.json()),
+          projectID: "project",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 0, updated: 0 },
         }
-        if (url.pathname === "/api/location") return json(location)
-        if (url.pathname === "/api/fs/list") return json({ location, data: [] })
-        if (url.pathname === "/api/agent")
-          return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
-        if (url.pathname === "/api/model")
-          return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
-        if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
-        if (url.pathname === "/api/session" && request.method === "POST") {
-          store.session = {
-            ...(await request.json()),
-            projectID: "project",
-            cost: 0,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            time: { created: 0, updated: 0 },
-          }
-          return json({ data: store.session })
-        }
-        if (/^\/api\/session\/[^/]+\/prompt$/.test(url.pathname)) {
-          bodies.push(await request.json())
-          return json({ data: {} })
-        }
-        if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
-          return json({ data: [], cursor: {} })
-        if (store.session && /^\/api\/session\/[^/]+$/.test(url.pathname)) return json({ data: store.session })
-        return undefined
-      },
-    })
+        return json({ data: store.session })
+      }
+      if (/^\/api\/session\/[^/]+\/prompt$/.test(url.pathname)) {
+        bodies.push(await request.json())
+        return json({ data: {} })
+      }
+      if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
+        return json({ data: [], cursor: {} })
+      if (store.session && /^\/api\/session\/[^/]+$/.test(url.pathname)) return json({ data: store.session })
+      return undefined
+    },
+  })
 
-    await frameWhere(setup, (frame) => frame.includes(title))
-    await Bun.sleep(300)
-    expect(bodies).toEqual([])
-    setup.mockInput.pressEnter()
+  await frameWhere(setup, (frame) => frame.includes(title))
+  await Bun.sleep(300)
+  expect(bodies).toEqual([])
+  setup.mockInput.pressEnter()
 
-    await within(
-      () => bodies.length > 0,
-      () => "the prompt was not sent",
-    )
-    await Bun.sleep(50)
-    expect(bodies).toHaveLength(1)
-    expect(bodies[0]).toMatchObject({ text: "HOME_AFTER_TRUST" })
-  },
-  TUI_STALL_LIMIT,
-)
+  await within(
+    () => bodies.length > 0,
+    () => "the prompt was not sent",
+  )
+  await Bun.sleep(50)
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0]).toMatchObject({ text: "HOME_AFTER_TRUST" })
+}, TUI_STALL_LIMIT)
 
 // The same holds for a session the terminal UI opens, and for its `--prompt`: they wait for its folder's trust to be read.
-test(
-  "a session's prompt takes no keys, and its --prompt waits, until its folder's trust is read",
-  async () => {
-    await using state = await tmpdir()
-    const cwd = process.cwd()
-    // The terminal UI starts in a folder of its own, and the session works in the server's folder, so that the start
-    // folder's reads are told apart from the session's by folder: two reads made in the same moment can reach the server
-    // in either order.
-    await using start = await tmpdir()
-    process.chdir(start.path)
-    await using _restore = { [Symbol.asyncDispose]: async () => process.chdir(cwd) }
-    const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
-    const session = {
-      id: "ses_waiting",
-      title: "Work that waits",
-      projectID: "project",
-      location: { directory: cwd },
-      agent: "build",
-      model: { providerID: "provider", id: "model" },
-      cost: 0,
-      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      time: { created: 0, updated: 0 },
-    }
-    const bodies: unknown[] = []
-    const release = Promise.withResolvers<void>()
-    await using setup = await createAppFixture({
-      state: state.path,
-      args: { sessionID: session.id, prompt: "SESSION_AFTER_TRUST" },
-      fetch: async (url, request) => {
-        if (url.pathname === "/api/location/trust") {
-          // The start folder's reads let the session be drawn; the session's own reads, and any other, are slow.
-          const folder = url.searchParams.get("location[directory]") ?? ""
-          if (folder !== start.path) await release.promise
-          return json(trusted(folder))
-        }
-        if (url.pathname === "/api/location") return json(location)
-        if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
-        if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
-        if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
-        if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
-        if (url.pathname === "/api/agent")
-          return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
-        if (url.pathname === "/api/model")
-          return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
-        if (url.pathname === `/api/session/${session.id}/prompt`) {
-          bodies.push(await request.json())
-          return json({ data: {} })
-        }
-        return undefined
-      },
-    })
+test("a session's prompt takes no keys, and its --prompt waits, until its folder's trust is read", async () => {
+  await using state = await tmpdir()
+  const cwd = process.cwd()
+  // The terminal UI starts in a folder of its own, and the session works in the server's folder, so that the start
+  // folder's reads are told apart from the session's by folder: two reads made in the same moment can reach the server
+  // in either order.
+  await using start = await tmpdir()
+  process.chdir(start.path)
+  await using _restore = { [Symbol.asyncDispose]: async () => process.chdir(cwd) }
+  const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
+  const session = {
+    id: "ses_waiting",
+    title: "Work that waits",
+    projectID: "project",
+    location: { directory: cwd },
+    agent: "build",
+    model: { providerID: "provider", id: "model" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0 },
+  }
+  const bodies: unknown[] = []
+  const release = Promise.withResolvers<void>()
+  await using setup = await createAppFixture({
+    state: state.path,
+    args: { sessionID: session.id, prompt: "SESSION_AFTER_TRUST" },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/location/trust") {
+        // The start folder's reads let the session be drawn; the session's own reads, and any other, are slow.
+        const folder = url.searchParams.get("location[directory]") ?? ""
+        if (folder !== start.path) await release.promise
+        return json(trusted(folder))
+      }
+      if (url.pathname === "/api/location") return json(location)
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
+      if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
+      if (url.pathname === `/api/session/${session.id}/prompt`) {
+        bodies.push(await request.json())
+        return json({ data: {} })
+      }
+      return undefined
+    },
+  })
 
-    await frameWhere(setup, (frame) => frame.includes("Work that waits"))
-    // The session's prompt takes no keys either while its folder's trust is read.
-    await setup.mockInput.typeText(" early")
-    await Bun.sleep(300)
-    expect(bodies).toEqual([])
-    expect(setup.captureCharFrame()).not.toContain("early")
-    release.resolve()
+  await frameWhere(setup, (frame) => frame.includes("Work that waits"))
+  // The session's prompt takes no keys either while its folder's trust is read.
+  await setup.mockInput.typeText(" early")
+  await Bun.sleep(300)
+  expect(bodies).toEqual([])
+  expect(setup.captureCharFrame()).not.toContain("early")
+  release.resolve()
 
-    await within(
-      () => bodies.length > 0,
-      () => "the prompt was not sent",
-    )
-    await Bun.sleep(50)
-    expect(bodies).toHaveLength(1)
-    expect(bodies[0]).toMatchObject({ text: "SESSION_AFTER_TRUST" })
-  },
-  TUI_STALL_LIMIT,
-)
+  await within(
+    () => bodies.length > 0,
+    () => "the prompt was not sent",
+  )
+  await Bun.sleep(50)
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0]).toMatchObject({ text: "SESSION_AFTER_TRUST" })
+}, TUI_STALL_LIMIT)

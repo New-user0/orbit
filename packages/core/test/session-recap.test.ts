@@ -3,7 +3,7 @@
 // `session.recap.recorded`, projected as a `recap` message, never lowered into a model request, and written at most
 // once per user turn, however many clients ask.
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { beforeEach, expect, setDefaultTimeout } from "bun:test"
+import { beforeEach, expect } from "bun:test"
 import { LLMEvent, LLMRequest, LanguageModel, SystemPart, ToolDefinition } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { AmazonBedrock } from "@orbit/ai/providers"
@@ -57,9 +57,6 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = SessionSchema.ID.make("ses_recap_test")
 const primary = LanguageModel.make({ id: "recap-primary", provider: "test", route: OpenAIChat.route })

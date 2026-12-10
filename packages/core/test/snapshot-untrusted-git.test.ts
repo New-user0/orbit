@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import dgram from "dgram"
 import fs from "fs/promises"
 import path from "path"
@@ -17,9 +17,6 @@ import { traced } from "./fixture/git-trace"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Decided at load, so a host without git-lfs reports its row as skipped and not as a pass.
 const lfsInstalled = (await runProgram(["git", "lfs", "version"])).exitCode === 0

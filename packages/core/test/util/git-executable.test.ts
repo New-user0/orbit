@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import launch from "cross-spawn"
 import fs from "fs/promises"
 import os from "os"
@@ -10,8 +10,6 @@ import { plant } from "../fixture/decoy"
 import { tmpdir } from "../fixture/tmpdir"
 import { removeTree } from "../fixture/remove-tree"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("Git executable", () => {
   test("uses an absolute executable on Windows", () => {

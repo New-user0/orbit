@@ -38,124 +38,112 @@ async function readJson<T>(p: string): Promise<T> {
 }
 
 describe("util.flock", () => {
-  test(
-    "enforces mutual exclusion under process contention",
-    async () => {
-      await using tmp = await tmpdir("flock-test-")
-      const dir = path.join(tmp.path, "locks")
-      const done = path.join(tmp.path, "done.log")
-      const active = path.join(tmp.path, "active")
-      const key = "flock:stress"
-      const n = 16
+  test("enforces mutual exclusion under process contention", async () => {
+    await using tmp = await tmpdir("flock-test-")
+    const dir = path.join(tmp.path, "locks")
+    const done = path.join(tmp.path, "done.log")
+    const active = path.join(tmp.path, "active")
+    const key = "flock:stress"
+    const n = 16
 
-      const out = await Promise.all(
-        Array.from({ length: n }, () =>
-          runLockWorker(worker, {
-            key,
-            dir,
-            done,
-            active,
-            holdMs: 30,
-            staleMs: 1_000,
-            timeoutMs: 15_000,
-          } satisfies Msg),
-        ),
-      )
-
-      // Each worker's exit code with what it wrote, so a worker that fails shows its error (class 14).
-      expect(out.map((x) => ({ code: x.code, stderr: x.stderr.toString() }))).toEqual(
-        Array.from({ length: n }, () => ({ code: 0, stderr: "" })),
-      )
-
-      const lines = (await fs.readFile(done, "utf8"))
-        .split("\n")
-        .map((x) => x.trim())
-        .filter(Boolean)
-      expect(lines.length).toBe(n)
-    },
-    CORE_STALL_LIMIT,
-  )
-
-  test(
-    "times out while waiting when lock is still healthy",
-    async () => {
-      await using tmp = await tmpdir("flock-test-")
-      const dir = path.join(tmp.path, "locks")
-      const key = "flock:timeout"
-      const ready = path.join(tmp.path, "ready")
-      const proc = spawnLockWorker(worker, {
-        key,
-        dir,
-        ready,
-        holdMs: 20_000,
-        staleMs: 10_000,
-        timeoutMs: 30_000,
-      } satisfies Msg)
-
-      try {
-        await waitForFile(ready, 5_000)
-        const seen: string[] = []
-        const err = await Flock.withLock(key, async () => {}, {
-          dir,
-          staleMs: 10_000,
-          timeoutMs: 1_000,
-          onWait: (tick) => {
-            seen.push(tick.key)
-          },
-        }).catch((err) => err)
-
-        expect(err).toBeInstanceOf(Error)
-        if (!(err instanceof Error)) throw err
-        expect(err.message).toContain("Timed out waiting for lock")
-        expect(seen.length).toBeGreaterThan(0)
-        expect(seen.every((x) => x === key)).toBe(true)
-      } finally {
-        await stopLockWorker(proc).catch(() => undefined)
-      }
-    },
-    CORE_STALL_LIMIT,
-  )
-
-  test(
-    "recovers after a crashed lock owner",
-    async () => {
-      await using tmp = await tmpdir("flock-test-")
-      const dir = path.join(tmp.path, "locks")
-      const key = "flock:crash"
-      const ready = path.join(tmp.path, "ready")
-      const proc = spawnLockWorker(worker, {
-        key,
-        dir,
-        ready,
-        holdMs: 20_000,
-        staleMs: 500,
-        timeoutMs: 30_000,
-      } satisfies Msg)
-
-      try {
-        await waitForFile(ready, 5_000)
-        await stopLockWorker(proc)
-
-        let hit = false
-        await Flock.withLock(
+    const out = await Promise.all(
+      Array.from({ length: n }, () =>
+        runLockWorker(worker, {
           key,
-          async () => {
-            hit = true
-          },
-          {
-            dir,
-            staleMs: 500,
-            timeoutMs: 8_000,
-          },
-        )
+          dir,
+          done,
+          active,
+          holdMs: 30,
+          staleMs: 1_000,
+          timeoutMs: 15_000,
+        } satisfies Msg),
+      ),
+    )
 
-        expect(hit).toBe(true)
-      } finally {
-        await stopLockWorker(proc)
-      }
-    },
-    CORE_STALL_LIMIT,
-  )
+    // Each worker's exit code with what it wrote, so a worker that fails shows its error (class 14).
+    expect(out.map((x) => ({ code: x.code, stderr: x.stderr.toString() }))).toEqual(
+      Array.from({ length: n }, () => ({ code: 0, stderr: "" })),
+    )
+
+    const lines = (await fs.readFile(done, "utf8"))
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean)
+    expect(lines.length).toBe(n)
+  }, CORE_STALL_LIMIT)
+
+  test("times out while waiting when lock is still healthy", async () => {
+    await using tmp = await tmpdir("flock-test-")
+    const dir = path.join(tmp.path, "locks")
+    const key = "flock:timeout"
+    const ready = path.join(tmp.path, "ready")
+    const proc = spawnLockWorker(worker, {
+      key,
+      dir,
+      ready,
+      holdMs: 20_000,
+      staleMs: 10_000,
+      timeoutMs: 30_000,
+    } satisfies Msg)
+
+    try {
+      await waitForFile(ready, 5_000)
+      const seen: string[] = []
+      const err = await Flock.withLock(key, async () => {}, {
+        dir,
+        staleMs: 10_000,
+        timeoutMs: 1_000,
+        onWait: (tick) => {
+          seen.push(tick.key)
+        },
+      }).catch((err) => err)
+
+      expect(err).toBeInstanceOf(Error)
+      if (!(err instanceof Error)) throw err
+      expect(err.message).toContain("Timed out waiting for lock")
+      expect(seen.length).toBeGreaterThan(0)
+      expect(seen.every((x) => x === key)).toBe(true)
+    } finally {
+      await stopLockWorker(proc).catch(() => undefined)
+    }
+  }, CORE_STALL_LIMIT)
+
+  test("recovers after a crashed lock owner", async () => {
+    await using tmp = await tmpdir("flock-test-")
+    const dir = path.join(tmp.path, "locks")
+    const key = "flock:crash"
+    const ready = path.join(tmp.path, "ready")
+    const proc = spawnLockWorker(worker, {
+      key,
+      dir,
+      ready,
+      holdMs: 20_000,
+      staleMs: 500,
+      timeoutMs: 30_000,
+    } satisfies Msg)
+
+    try {
+      await waitForFile(ready, 5_000)
+      await stopLockWorker(proc)
+
+      let hit = false
+      await Flock.withLock(
+        key,
+        async () => {
+          hit = true
+        },
+        {
+          dir,
+          staleMs: 500,
+          timeoutMs: 8_000,
+        },
+      )
+
+      expect(hit).toBe(true)
+    } finally {
+      await stopLockWorker(proc)
+    }
+  }, CORE_STALL_LIMIT)
 
   test("breaks stale lock dirs when heartbeat is missing", async () => {
     await using tmp = await tmpdir("flock-test-")

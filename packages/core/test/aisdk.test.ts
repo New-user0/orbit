@@ -26,13 +26,10 @@ import {
 } from "@orbit/ai"
 import { LLMClient, RequestExecutor } from "@orbit/ai/route"
 import { compileRequest } from "@orbit/ai/route/client"
-import { afterEach, expect, jest, setDefaultTimeout } from "bun:test"
+import { afterEach, expect, jest } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A timed-out test never reaches its own cleanup, so restore real timers for the next test.
 afterEach(() => {

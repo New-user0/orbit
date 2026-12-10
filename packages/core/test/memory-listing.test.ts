@@ -5,7 +5,7 @@
 // `MemoryTeam` or `MemoryAgent`, made at its real path and checked again afterwards (class 4). A link to a share is
 // refused before anything resolves, stats or makes it (class 6). Every row that expects nothing has a control in the
 // same test that is made or listed (class 14).
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -40,8 +40,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 const linkType = process.platform === "win32" ? "junction" : "dir"

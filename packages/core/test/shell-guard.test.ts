@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, setDefaultTimeout } from "bun:test"
+import { beforeAll, describe, expect } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -25,8 +25,6 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The guard over a real disk: FileAccess, ProjectTrust and FSUtil are the production services, in a project that is
 // trusted (as the core tests run) and in one that nothing trusts. Bash is analysed with the platform's own path rules, so

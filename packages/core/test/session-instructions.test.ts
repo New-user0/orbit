@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { DateTime, Deferred, Effect, Layer, Logger } from "effect"
@@ -53,9 +53,6 @@ import { permissionLayer } from "./lib/permission"
 import { calls, done, requestText, resultOf, rule, runner } from "./lib/permission-runner"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const readToolNode = makeLocationNode({
   name: "test/read-tool-plugin",

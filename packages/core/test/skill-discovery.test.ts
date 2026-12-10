@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { createServer } from "node:http"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
 import { Effect } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
@@ -10,9 +10,6 @@ import { Global } from "@orbit/util/global"
 import { SkillDiscovery } from "@orbit/core/skill/discovery"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const fixture = Effect.gen(function* () {
   const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir()))

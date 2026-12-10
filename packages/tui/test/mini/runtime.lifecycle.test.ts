@@ -1,12 +1,9 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { createTestRendererTimed } from "../fixture/render"
 import type { CliRenderer } from "@opentui/core"
 import { createRuntimeLifecycle } from "../../src/mini/runtime.lifecycle"
 import type { MiniHost } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const noop = () => () => {}
 

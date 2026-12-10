@@ -6,15 +6,13 @@ import { LMStudioPlugin } from "@orbit/core/plugin/provider/lmstudio"
 import { VLLMPlugin } from "@orbit/core/plugin/provider/vllm"
 import { Provider } from "@orbit/core/provider"
 import { Document, Info } from "@orbit/schema/config"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Clock, Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/unstable/http"
 import { waitingClock } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)

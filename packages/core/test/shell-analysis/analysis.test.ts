@@ -1,10 +1,8 @@
 import path from "node:path"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { argv, bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 describe("dialects", () => {
   const posix = [

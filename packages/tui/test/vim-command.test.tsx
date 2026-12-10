@@ -1,8 +1,5 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createAppFixture, promptReady } from "./fixture/app"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // A cli.json that /vim writes to, as the host would: the draft is changed in place and the result comes back.
 function host(initial: { prompt?: { vim?: boolean } }) {

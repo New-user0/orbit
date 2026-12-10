@@ -1,9 +1,6 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Vim } from "../../src/component/prompt/vim-state"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // An in-memory editor over a plain string. `|` in a fixture marks the cursor, before the character it precedes.
 // A fixture may mark prompt parts with `[[` and `]]` (removed from the text).

@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { LLMEvent } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
@@ -9,9 +9,6 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { SessionMessage } from "@orbit/core/session/message"
 import { createLLMEventPublisher } from "@orbit/core/session/runner/publish-llm-event"
 import { Event } from "@orbit/schema/event"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A tool-error event names its failure with a code from `Tool.ErrorCode`: a call to a tool the
 // registry does not hold is `tool.unknown`, and any other failure falls back to `tool.execution`.

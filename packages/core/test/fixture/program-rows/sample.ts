@@ -14,6 +14,12 @@ test("starts a program itself", () => void Bun.spawn([process.execPath, "--versi
 
 test("starts one through child_process", () => void spawn(process.execPath, ["--version"]), CORE_STALL_LIMIT)
 
+test(
+  "leaves some of its rows the default",
+  () => void started(),
+  process.platform === "win32" ? undefined : CORE_STALL_LIMIT,
+)
+
 setDefaultTimeout(CORE_STALL_LIMIT)
 
 test("starts one through a function of a test module", () => void started())

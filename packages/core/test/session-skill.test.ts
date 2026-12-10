@@ -1,5 +1,5 @@
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Layer, LayerMap } from "effect"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -27,9 +27,6 @@ import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { trustedProject } from "./fixture/project-trust"
 import { defaultPermissionMode } from "./fixture/permission-mode"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
 const info = Skill.Info.make({

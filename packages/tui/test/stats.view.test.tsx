@@ -1,14 +1,11 @@
 import { promptReady } from "./fixture/app"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createTestRendererTimed } from "./fixture/render"
 import { Global } from "@orbit/util/global"
 import { Effect, FileSystem } from "effect"
 import { createEventStream, createFetch, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { takeDraft } from "../src/component/prompt/draft-stash"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 test("stats shows only this year and returns after errors or success", async () => {
   // Other app tests can leave a home draft in the process-wide stash.

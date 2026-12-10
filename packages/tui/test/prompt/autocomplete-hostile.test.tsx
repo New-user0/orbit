@@ -1,9 +1,6 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { createAppFixture, promptReady } from "../fixture/app"
 import { directory, json } from "../fixture/tui-client"
-import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // Skill and command text comes from repository files, so the @ and / pickers draw it through `plain`.
 const hostile = "line\u001b]0;pwned\u0007 one‮\r\ntwo three"

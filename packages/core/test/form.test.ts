@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -6,9 +6,6 @@ import { Bus } from "@orbit/core/bus"
 import { Form } from "@orbit/core/form"
 import { SessionSchema } from "@orbit/core/session/schema"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const forms = AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node]))
 const it = testEffect(forms)

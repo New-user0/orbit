@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { Agent } from "@orbit/core/agent"
 import { Plugin } from "@orbit/core/plugin"
 import { PluginHost } from "@orbit/core/plugin/host"
@@ -13,9 +13,6 @@ import { Cause, Deferred, Effect, Exit, Fiber, Logger, Schema } from "effect"
 import { testEffect } from "../lib/effect"
 import { invalidTraits, invalidValidateProblem, invalidValidates, unreadableFields, withThrowingField } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 

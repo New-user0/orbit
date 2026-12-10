@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Context, Effect, Layer, Option } from "effect"
 import { Node } from "@orbit/util/effect/app-node"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -12,9 +12,6 @@ import { tmpdir } from "../../fixture/tmpdir"
 import { testEffect } from "../../lib/effect"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { processNativeLayer } from "../../fixture/native-watcher"
-import { CORE_STALL_LIMIT } from "../../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 class Value extends Context.Service<Value, { readonly value: string }>()("test/TagValue") {}
 class Result extends Context.Service<Result, { readonly value: string }>()("test/TagResult") {}

@@ -4,7 +4,7 @@
 // module registry of its own (`--isolate`), so the entry is loaded here once.
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { afterAll, describe, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { Effect } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -16,8 +16,6 @@ import { ServiceConfig } from "../src/services/service-config"
 import { selfCommand } from "../src/util/process"
 import { entry, sourceEnv } from "./fixture/source-run"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-in-process-")))
 const A = path.join(home, "start-a")

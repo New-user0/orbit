@@ -1,4 +1,4 @@
-import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -16,8 +16,6 @@ import {
 } from "../src/editor"
 import { tmpdir } from "./fixture/fixture"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const editor = process.env.EDITOR
 const visual = process.env.VISUAL

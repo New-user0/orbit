@@ -1,4 +1,4 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, realpath, symlink } from "node:fs/promises"
 import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
@@ -6,9 +6,6 @@ import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import type { Config } from "../src/config"
 import { shortName } from "../../core/test/fixture/short-name"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The other doors a plugin reaches the TUI by: a package named in cli.json, one the server lists for the TUI, and a
 // folder reached through a link. Each is checked in this process, before the package is prepared or the folder read.

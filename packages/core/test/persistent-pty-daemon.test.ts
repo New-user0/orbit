@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
@@ -9,9 +9,6 @@ import { PersistentPty } from "../src/persistent-pty"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { it } from "./lib/effect"
 import { ignoredXdg } from "../../util/test/fixture/xdg-spellings"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const pong = { type: "pong", instance_id: "test", pid: process.pid, protocol: 7 }
 

@@ -1,10 +1,8 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ORBIT_VERSION } from "../src/version"
 import type { FormFields } from "@orbit/client"
 import { runOrb } from "./fixture/orb"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const consoleForm = [
   { type: "string", key: "server", hidden: true, format: "uri", default: "https://orbit.invalid/console" },
@@ -13,39 +11,35 @@ const consoleForm = [
 describe("auth command", () => {
   // Limit 70 s: four starts of `orb` through the start gate. Over 50 loaded runs (4 cores, busy loops, cold transpiler
   // cache) p50 14.5 s, p95 25.3 s, at most 32.7 s.
-  test(
-    "registers authentication commands",
-    async () => {
-      const [auth, list, login, logout] = await Promise.all([
-        cli(["auth", "--help"]),
-        cli(["auth", "list", "--help"]),
-        cli(["auth", "login", "--help"]),
-        cli(["auth", "logout", "--help"]),
-      ])
+  test("registers authentication commands", async () => {
+    const [auth, list, login, logout] = await Promise.all([
+      cli(["auth", "--help"]),
+      cli(["auth", "list", "--help"]),
+      cli(["auth", "login", "--help"]),
+      cli(["auth", "logout", "--help"]),
+    ])
 
-      expect(auth.exitCode).toBe(0)
-      expect(auth.stdout).toContain("list")
-      expect(auth.stdout).toContain("login")
-      expect(auth.stdout).toContain("logout")
-      expect(auth.stdout).toContain("manage integrations and credentials")
-      expect(auth.stdout).toContain("list integrations and credentials")
-      expect(auth.stdout).toContain("connect an integration")
-      expect(auth.stdout).toContain("log out of a saved account")
-      expect(auth.stdout).toContain("switch the active account for an integration")
-      expect(auth.stdout).not.toMatch(/^  connect\s/m)
-      expect(list.exitCode).toBe(0)
-      expect(list.stdout).toContain("orb auth list [flags]")
-      expect(list.stdout).toContain("--format")
-      expect(login.exitCode).toBe(0)
-      expect(login.stdout).toContain("orb auth login [flags] [<target>]")
-      expect(login.stdout).toContain("Integration ID, name, or well-known provider URL")
-      expect(login.stdout).toContain("--method")
-      expect(login.stdout).toContain("--answer")
-      expect(logout.exitCode).toBe(0)
-      expect(logout.stdout).toContain("orb auth logout [flags] [<target>] [<credential>]")
-    },
-    CLI_STALL_LIMIT,
-  )
+    expect(auth.exitCode).toBe(0)
+    expect(auth.stdout).toContain("list")
+    expect(auth.stdout).toContain("login")
+    expect(auth.stdout).toContain("logout")
+    expect(auth.stdout).toContain("manage integrations and credentials")
+    expect(auth.stdout).toContain("list integrations and credentials")
+    expect(auth.stdout).toContain("connect an integration")
+    expect(auth.stdout).toContain("log out of a saved account")
+    expect(auth.stdout).toContain("switch the active account for an integration")
+    expect(auth.stdout).not.toMatch(/^  connect\s/m)
+    expect(list.exitCode).toBe(0)
+    expect(list.stdout).toContain("orb auth list [flags]")
+    expect(list.stdout).toContain("--format")
+    expect(login.exitCode).toBe(0)
+    expect(login.stdout).toContain("orb auth login [flags] [<target>]")
+    expect(login.stdout).toContain("Integration ID, name, or well-known provider URL")
+    expect(login.stdout).toContain("--method")
+    expect(login.stdout).toContain("--answer")
+    expect(logout.exitCode).toBe(0)
+    expect(logout.stdout).toContain("orb auth logout [flags] [<target>] [<credential>]")
+  }, CLI_STALL_LIMIT)
 
   test("lists stored and environment connections", async () => {
     const requests: string[] = []

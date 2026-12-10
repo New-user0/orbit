@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect } from "effect"
 import { Bus } from "@orbit/core/bus"
@@ -13,9 +13,6 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Integration } from "@orbit/core/integration"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(LayerNode.group([Credential.node, Bus.node, Database.node])))
 

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -10,8 +10,6 @@ import { plant, withCurrentDirectoryOnPath } from "../fixture/decoy"
 import { removeTree } from "../fixture/remove-tree"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
 const fx = testEffect(live)

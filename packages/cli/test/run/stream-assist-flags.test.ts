@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
-import { afterAll, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Effect, Option } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -11,8 +11,6 @@ import { Config } from "../../src/config"
 import { ORBIT_VERSION } from "../../src/version"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
 import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-37, in this process: `--tool-labels` and `--prompt-suggestions` are refused before any server is asked when
 // the run could not print their lines, and otherwise the run starts. `stream-assist.test.ts` runs the same doors as
@@ -147,33 +145,29 @@ afterAll(async () => {
 
 // That the flags' values reach the stream driver is pinned from both doors in `stream-assist.test.ts`, whose runs are
 // child processes; this runs the same command in this process, with no module replaced, up to the run of the session.
-test(
-  "orb run with stream input and both flags, in this process, creates the session and starts its run",
-  async () => {
-    // The run sets the exit code the driver returns; the test runner's own must stay as it was.
-    const exitCode = process.exitCode
-    const code = await Effect.runPromise(
-      provided(
-        headlessInput({
-          ...headless,
-          server: Option.some(server.url.origin),
-          toolLabels: true,
-          promptSuggestions: true,
-        }),
-      ),
-    )
-      .then(() => process.exitCode)
-      .finally(() => {
-        // Bun keeps an exit code that is set to undefined, so an unset one goes back to 0.
-        process.exitCode = exitCode ?? 0
-      })
+test("orb run with stream input and both flags, in this process, creates the session and starts its run", async () => {
+  // The run sets the exit code the driver returns; the test runner's own must stay as it was.
+  const exitCode = process.exitCode
+  const code = await Effect.runPromise(
+    provided(
+      headlessInput({
+        ...headless,
+        server: Option.some(server.url.origin),
+        toolLabels: true,
+        promptSuggestions: true,
+      }),
+    ),
+  )
+    .then(() => process.exitCode)
+    .finally(() => {
+      // Bun keeps an exit code that is set to undefined, so an unset one goes back to 0.
+      process.exitCode = exitCode ?? 0
+    })
 
-    // The run subscribes to the events and then switches the session to the agent it was created with; the fake server
-    // refuses that, so the run ends with a failure.
-    expect(asked).toEqual(
-      expect.arrayContaining(["POST /api/session", "GET /api/event", "POST /api/session/ses_flags/agent"]),
-    )
-    expect(code).toBe(1)
-  },
-  CLI_STALL_LIMIT,
-)
+  // The run subscribes to the events and then switches the session to the agent it was created with; the fake server
+  // refuses that, so the run ends with a failure.
+  expect(asked).toEqual(
+    expect.arrayContaining(["POST /api/session", "GET /api/event", "POST /api/session/ses_flags/agent"]),
+  )
+  expect(code).toBe(1)
+}, CLI_STALL_LIMIT)

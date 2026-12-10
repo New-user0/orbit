@@ -1,13 +1,10 @@
-import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { IdeLock } from "@orbit/util/ide-lock"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The real app, drawn, with an editor window's bridge behind ORBIT_EDITOR_SSE_PORT. Names that the editor sends reach
 // the footer of the prompt and the prompt itself, and a clone can name its files as it likes (class 9).

@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
 import { Plugin } from "@orbit/plugin"
 import type { WorktreeDefinition } from "@orbit/plugin/effect/worktree"
@@ -6,9 +6,6 @@ import { PluginPromise } from "@orbit/core/plugin/promise"
 import { State } from "@orbit/core/state"
 import { it } from "../lib/effect"
 import { host } from "./host"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 it.live("Promise worktree callbacks receive interruption through their AbortSignal", () =>
   Effect.gen(function* () {

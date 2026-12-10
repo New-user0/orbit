@@ -1,13 +1,10 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { DateTime } from "effect"
 import { SessionMessage } from "@orbit/core/session/message"
 import { ReminderText } from "@orbit/core/session/reminder-text"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { TodoReminders } from "@orbit/core/tool/todo-reminders"
 import { History } from "./lib/reminder-history"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const todo = ["TodoWrite", "Read"]
 const tasks = ["TaskCreate", "TaskUpdate", "TaskList", "Read"]

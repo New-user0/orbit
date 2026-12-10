@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -27,8 +27,6 @@ import { permissionLayer } from "./lib/permission"
 import { calls, done, rule, runner, slashed } from "./lib/permission-runner"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const globToolNode = makeLocationNode({
   name: "test/glob-tool-plugin",

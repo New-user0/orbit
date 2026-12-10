@@ -1,7 +1,8 @@
 // A Windows runner's C: disk stops answering for seconds at a time while D:, which holds the tests, Bun and TEMP, stays
 // idle, and a program that starts (its pages are read from C:) waits for it (docs/known-failures.md,
-// server-load-timeouts). Every row of core, cli and tui that can start a program takes its package's limit here, and
-// runner-stall-policy.test.ts finds those rows in the source (fixture/program-rows.ts) and fails one that lacks it.
+// server-load-timeouts). Each package's default limit, the `--timeout` of its test script, is its limit here, and
+// runner-stall-policy.test.ts fails a row that can start a program (found in the source by fixture/program-rows.ts), or
+// any file default, that sets a lower one.
 //
 // The stall is measured from the runner traces (trace.csv, a sample a second) of every red Windows job of check.yml
 // since #223 turned off Defender's scanning and signature updates: runs 48153077435 (tui 2/2), 48170753614 (cli 3/6),

@@ -3,7 +3,7 @@
 // name, and the preview from the stored content, so lowering never reads the disk. A marker that an imported or forked
 // history carries is data: one whose session, name, size or format does not decode is lowered as the stored content
 // (classes 5 and 7), and only a marker renders a wrapper, never text that looks like one (class 9).
-import { describe, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import path from "path"
 import { DateTime, Schema } from "effect"
 import { Model } from "@orbit/core/model"
@@ -12,9 +12,6 @@ import { SessionMessage } from "@orbit/core/session/message"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { Agent } from "@orbit/core/agent"
 import { ToolOutput } from "@orbit/core/tool-output"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const created = DateTime.makeUnsafe(0)
 const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") })

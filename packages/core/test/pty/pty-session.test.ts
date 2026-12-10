@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Layer, Queue } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -14,8 +14,6 @@ import { fakePwsh, withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 type PtyEvent = { type: "created" | "exited" | "deleted"; id: Pty.ID }
 
@@ -243,9 +241,7 @@ describe("pty", () => {
       const attached = yield* attachCollecting(info.id)
 
       yield* pty.write(info.id, "\u0004")
-      expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))).toEqual({
-        exitCode: 0,
-      })
+      expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))).toEqual({ exitCode: 0 })
       yield* waitForEvents(events, info.id, 2)
 
       const result = yield* pty.attach(info.id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.exit)

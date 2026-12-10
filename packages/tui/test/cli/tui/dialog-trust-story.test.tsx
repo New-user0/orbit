@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { Context } from "@orbit/plugin/tui/context"
 import { testRenderTimed } from "../../fixture/render"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { ConfigProvider } from "../../../src/config"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider, useThemes } from "../../../src/context/theme"
@@ -12,9 +12,6 @@ import { ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
-import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 // The trust dialog's story draws the real dialog for a folder that is not trusted, for each kind of root: a project,
 // which a grant is kept for, and a home directory or filesystem root, which are trusted only until Orbit restarts. The

@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout } from "bun:test"
+import { beforeEach, expect } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import { AIError, LLMEvent, LanguageModel, ToolDefinition, TransportError, type LLMRequest } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
@@ -54,9 +54,6 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = SessionSchema.ID.make("ses_side_query_test")
 const primary = LanguageModel.make({ id: "side-primary", provider: "test", route: OpenAIChat.route })

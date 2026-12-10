@@ -2,7 +2,7 @@ import nodeFs from "fs"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer, Logger, Schema, Scope, Stream } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Document, Event, Info, type Entry } from "@orbit/schema/config"
@@ -34,8 +34,6 @@ import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(Layer.empty)
 

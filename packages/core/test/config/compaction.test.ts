@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import { FileLedger } from "@orbit/core/file-ledger"
 import { LanguageModel, LLMClient, LLMEvent } from "@orbit/ai"
@@ -29,9 +29,6 @@ import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { stubSnapshot } from "../lib/tool"
 import { host } from "../plugin/host"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const model = LanguageModel.make({
   id: "test-model",

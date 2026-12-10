@@ -49,11 +49,13 @@ const shard = extra.find((arg) => arg.startsWith("--shard="))
 // A run that picks rows by name asked for those rows, and not for the load of the file that runs alone.
 const picked = extra.some((arg) => arg === "-t" || arg.startsWith("--test-name-pattern"))
 const everyone = named.length === 0 && !picked && (shard === undefined || shard.startsWith("--shard=1/"))
+// The package's default limit (`--timeout` in its test script) holds for the files that run alone too.
+const timeout = extra.flatMap((arg, index) => (arg === "--timeout" ? [arg, extra[index + 1]] : []))
 const main = only ? 0 : await runTests(testArgs(["--only-failures", `--path-ignore-patterns=${serial}/**`, ...extra]), environment)
 const alone =
   only || everyone
     ? await runTests(
-        ["test", "--isolate", "--only-failures", ...(only ? named : [serial])],
+        ["test", "--isolate", "--only-failures", ...timeout, ...(only ? named : [serial])],
         environment,
       )
     : 0

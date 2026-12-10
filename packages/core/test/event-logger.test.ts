@@ -1,4 +1,4 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Logger } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -11,9 +11,6 @@ import { Provider } from "@orbit/schema/provider"
 import { Command } from "@orbit/schema/command"
 import { Config } from "@orbit/schema/config"
 import { McpEvent } from "@orbit/schema/mcp-event"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const UnlistedUpdated = Bus.ephemeral({ type: "test.updated", schema: {} })
 

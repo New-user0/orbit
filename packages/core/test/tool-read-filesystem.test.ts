@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Environment } from "@orbit/core/environment/index"
@@ -16,8 +16,6 @@ import { testEffect } from "./lib/effect"
 import { makePdf } from "./lib/pdf"
 import { frame, gif, jfif, jpeg, png, webpLossless } from "./lib/image-bytes"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem])))
 const fixture = Effect.gen(function* () {

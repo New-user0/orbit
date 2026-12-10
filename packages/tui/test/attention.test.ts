@@ -1,10 +1,7 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { createTestRendererTimed } from "./fixture/render"
 import { createTuiAttention } from "../src/attention"
-import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 type Settings = { bell: boolean; notifications?: boolean; sound?: boolean; backend?: "terminal" | "system" }
 

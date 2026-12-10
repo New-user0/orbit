@@ -1,6 +1,6 @@
 import path from "path"
 import matter from "gray-matter"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ConfigMarkdown } from "@orbit/core/config/markdown"
 import { AgentFile } from "@orbit/core/config/plugin/agent-file"
@@ -13,8 +13,6 @@ import { scriptedMarkdown } from "../fixture/front-matter"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 

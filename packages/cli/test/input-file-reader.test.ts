@@ -1,7 +1,7 @@
 // clients-ux-3 §2.3 in process (class 4, class 7): the reader every CLI file input shares, the `--json-schema` file read
 // and `-f` through `runNonInteractive`. input-file.test.ts pins each refusal through the real `orb -p` child; these rows
 // call the same code in this process, where the test run records which of its lines ran.
-import { afterAll, describe, expect, spyOn, test, setDefaultTimeout } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -9,9 +9,6 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { readOutputSchema } from "../src/run/output-schema"
 import { runNonInteractive } from "../src/run/run"
 import { inputText, readInputFile } from "../src/util/input-file"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-input-reader-")))
 // Text that a refusal must never print.

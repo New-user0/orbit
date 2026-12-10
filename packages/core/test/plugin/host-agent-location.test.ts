@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -11,9 +11,6 @@ import { Effect } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { pluginTestNodes, pluginTestReplacements } from "./fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A plugin's agent and MCP doors read the Location it names through the same check as session.create
 // (host-location.test.ts), and answer for the plugin's own Location when it names none (class 3; FU-M4-376).

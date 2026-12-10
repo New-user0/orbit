@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -28,9 +28,6 @@ import { it } from "./lib/effect"
 import { allowAllPermission } from "./lib/permission"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, expectRegistryAsks, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const sessionID = Session.ID.make("ses_plan_mode_test")
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })

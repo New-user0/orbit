@@ -1,9 +1,6 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { notReadOnly as psNotReadOnly, platform as psPlatform, readOnly as psReadOnly } from "./powershell-cases"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Read-only is an allowlist: a head, a flag or an operand that is not listed is a question for the person. A false
 // verdict is a security bug, so the "no" rows are the ones that matter. Each row is a text and its verdict.

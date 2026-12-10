@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Orbit } from "@orbit/client"
 import fs from "node:fs/promises"
@@ -6,9 +6,6 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // clients-ux-23: `orb run "/context"` and `orb -p "/context"` print the context usage report of the run's session and
 // send nothing to the model. The folder's trust is settled first (`trustRefusal`), and the route asks again for the

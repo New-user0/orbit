@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { afterAll, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { once } from "node:events"
 import { readdir } from "node:fs/promises"
 import path from "node:path"
@@ -40,9 +40,6 @@ import { createDialogApi } from "../../../src/plugin/api"
 import { ToastProvider } from "../../../src/ui/toast"
 import { createSignal, Show } from "solid-js"
 import { diffImageFixture } from "../../fixture/diff-image"
-import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(TUI_STALL_LIMIT)
 
 const temporary = await tmpdir()
 afterAll(() => temporary[Symbol.asyncDispose]())

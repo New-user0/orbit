@@ -89,6 +89,8 @@ type Row = {
   readonly shows: string
   /** Whether a line at Debug holds the marker; a row whose control is a race runs at Info only. */
   readonly debug: boolean | undefined
+  /** False for a row refused before any program starts, which keeps the default limit; the others wait for a start. */
+  readonly starts?: false
   /** Starts the program or command; what it returns (an error or a result) is searched for the marker. */
   readonly run: (
     marker: string,
@@ -235,19 +237,22 @@ const rows: ReadonlyArray<Row> = [
     }),
   ),
   // Refused before anything starts, so nothing logs the arguments even at Debug.
-  processRow("AppProcess.run: input for a piped command", false, "(3 arguments) | ", (marker) =>
-    Effect.gen(function* () {
-      const processes = yield* AppProcess.Service
-      return yield* Effect.flip(
-        processes.run(
-          ChildProcess.make(process.execPath, ["-e", "0", marker]).pipe(
-            ChildProcess.pipeTo(ChildProcess.make(process.execPath, ["-e", "0", marker])),
+  {
+    ...processRow("AppProcess.run: input for a piped command", false, "(3 arguments) | ", (marker) =>
+      Effect.gen(function* () {
+        const processes = yield* AppProcess.Service
+        return yield* Effect.flip(
+          processes.run(
+            ChildProcess.make(process.execPath, ["-e", "0", marker]).pipe(
+              ChildProcess.pipeTo(ChildProcess.make(process.execPath, ["-e", "0", marker])),
+            ),
+            { stdin: "input" },
           ),
-          { stdin: "input" },
-        ),
-      )
-    }),
-  ),
+        )
+      }),
+    ),
+    starts: false,
+  },
   processRow("AppProcess.runStream: a program that exits non-zero", true, "(exit 3)", (marker) =>
     Effect.gen(function* () {
       const processes = yield* AppProcess.Service
@@ -269,15 +274,21 @@ const rows: ReadonlyArray<Row> = [
     }),
   ),
   shellRow("shell: a shell that does not start", {}, undefined, (directory) => unrunnable(directory, "bash")),
-  shellRow(
-    "shell: a sandbox whose tool is missing",
-    { sandbox: { enabled: true } },
-    { platform: "linux", release: "6.1.0", env: {}, interop: false },
-    () => Effect.succeed(process.execPath),
-  ),
-  shellRow("shell: a sandbox the machine cannot give", { sandbox: { enabled: true } }, wsl1, () =>
-    Effect.succeed(process.execPath),
-  ),
+  {
+    ...shellRow(
+      "shell: a sandbox whose tool is missing",
+      { sandbox: { enabled: true } },
+      { platform: "linux", release: "6.1.0", env: {}, interop: false },
+      () => Effect.succeed(process.execPath),
+    ),
+    starts: false,
+  },
+  {
+    ...shellRow("shell: a sandbox the machine cannot give", { sandbox: { enabled: true } }, wsl1, () =>
+      Effect.succeed(process.execPath),
+    ),
+    starts: false,
+  },
   {
     name: "formatter: the line for each file it formats",
     line: "formatting file",
@@ -360,6 +371,7 @@ const rows: ReadonlyArray<Row> = [
     line: "command execution failed",
     shows: "command=probe error=Error",
     debug: true,
+    starts: false,
     run: (marker, directory, capture) =>
       withSandboxHost(wsl1)(
         inLocation(
@@ -422,7 +434,7 @@ describe("command text in the log", () => {
             expect(lines.filter((line) => line.includes(marker))).toEqual([])
             expect(strings(value).filter((text) => text.includes(marker))).toEqual([])
           }),
-        CORE_STALL_LIMIT,
+        row.starts === false ? undefined : CORE_STALL_LIMIT,
       ),
     ),
   )

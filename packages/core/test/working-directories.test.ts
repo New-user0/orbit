@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Fiber, Layer, Logger, References } from "effect"
@@ -51,8 +51,6 @@ import {
   type Reason,
 } from "./lib/session-working-directories"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // permissions-6-p1: the working directories of a session from the config (`additional_directories`), what the
 // `WorkingDirectories` service makes of each entry, and how the folder question decides a place in one. Every row that

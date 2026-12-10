@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout } from "bun:test"
+import { expect } from "bun:test"
 import { SessionRehydration } from "@orbit/core/session/rehydration"
 import path from "path"
 import { App } from "@orbit/core/app"
@@ -69,8 +69,6 @@ import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const requests: LLMRequest[] = []
 const options: Array<StreamOptions | undefined> = []

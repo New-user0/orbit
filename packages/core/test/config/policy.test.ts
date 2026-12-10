@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Document, Event, Info, type Entry, type Scope } from "@orbit/schema/config"
 import { ConfigPolicy } from "@orbit/schema/config/policy"
 import { Permission } from "@orbit/schema/permission"
@@ -15,9 +15,6 @@ import { Session } from "@orbit/core/session"
 import { Effect, Schema } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(PluginTestLayer)
 const decode = Schema.decodeUnknownSync(Info)

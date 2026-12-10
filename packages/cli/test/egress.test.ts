@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
@@ -10,8 +10,6 @@ import { isolatedEnv } from "./fixture/environment"
 import { startSlot, takeStartSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // Orbit must only talk to the model provider it is configured with. Every proxy variable points at a trap that
 // records each connection attempt; only loopback (the configured mock model and the local server) is exempt.

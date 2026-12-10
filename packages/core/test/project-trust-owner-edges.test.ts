@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Context, Effect, Layer } from "effect"
@@ -13,9 +13,6 @@ import { Global } from "@orbit/util/global"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 // docs/upgrading.md, "A file outside the project is trusted by the folder that owns it": the shapes of owner that
 // ProjectTrust.trustedAt refuses outside the test layout (FU-M3-115). Each row is the answer for one file.

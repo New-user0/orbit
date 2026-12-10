@@ -2,7 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Service, type Info } from "@orbit/client/effect/service"
 import { Global } from "@orbit/util/global"
 import { ORBIT_VERSION } from "../src/version"
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import { Effect, FileSystem, Schema } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -11,8 +11,6 @@ import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, sharedTranspilerCache } from "./fixture/environment"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 test("managed service ports are stable per installation channel", () => {
   expect(ServiceConfig.defaultPort("latest")).toBe(0xc0de)

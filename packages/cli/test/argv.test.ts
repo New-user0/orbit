@@ -1,10 +1,8 @@
-import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { classify, type Classified } from "../src/framework/argv"
 import { runOrb } from "./fixture/orb"
 import { PrintBooleanFlags, RootValueFlags, Subcommands } from "../src/commands/commands"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 // The words of the message are exactly the tokens that follow the flags: the parser sees each boolean flag in its inline
 // form, so a word such as yes or run can never be taken for a value or a subcommand.

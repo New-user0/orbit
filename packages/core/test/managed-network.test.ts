@@ -1,8 +1,5 @@
-import { expect, test, setDefaultTimeout } from "bun:test"
+import { expect, test } from "bun:test"
 import path from "path"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 test("each managed network warning is logged once per process, and only when it applies", async () => {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "fixture/managed-network-warnings.ts")], {

@@ -1,9 +1,6 @@
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { ShellScan } from "../../src/shell/scan.js"
 import { runProgram } from "../fixture/run-program"
-import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const executions = [
   ['printf safe; "scan_probe"', "scan_probe"],

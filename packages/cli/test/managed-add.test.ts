@@ -1,12 +1,10 @@
-import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { runOrb } from "./fixture/orb"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-
-setDefaultTimeout(CLI_STALL_LIMIT)
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-managed-add-"))
 const managed = path.join(root, "managed")

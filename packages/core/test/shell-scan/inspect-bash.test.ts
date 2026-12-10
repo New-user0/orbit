@@ -481,37 +481,33 @@ describe("ShellScan.inspect cost", () => {
   // machine interrupts either as often. A busy machine slows some rounds, rarely the fastest of both, so the load of one
   // moment no longer reads as growth (CI run 40144686534 saw 23 with one timing of each); a check that grows faster than
   // linearly is slower in every round, its fastest included.
-  test(
-    "bracket checks grow linearly",
-    async () => {
-      const source = new URL("../../src/shell/scan.ts", import.meta.url).href
-      const child = Bun.spawn({
-        cmd: [
-          process.execPath,
-          "-e",
-          `const { ShellScan } = await import(${JSON.stringify(source)});
+  test("bracket checks grow linearly", async () => {
+    const source = new URL("../../src/shell/scan.ts", import.meta.url).href
+    const child = Bun.spawn({
+      cmd: [
+        process.execPath,
+        "-e",
+        `const { ShellScan } = await import(${JSON.stringify(source)});
          const sizes = [{ count: 8000, runs: 24 }, { count: 64000, runs: 3 }].map((size) => ({ ...size, input: "echo " + "[".repeat(size.count) }));
          sizes.forEach((size) => ShellScan.inspect(size.input));
          const time = (size) => { const start = performance.now(); for (let run = 0; run < size.runs; run++) ShellScan.inspect(size.input); return (performance.now() - start) / size.runs };
          const rounds = Array.from({ length: 9 }, () => sizes.map(time));
          console.log(JSON.stringify(sizes.map((_, size) => Math.min(...rounds.map((round) => round[size])))))`,
-        ],
-        stdout: "pipe",
-        stderr: "ignore",
-        timeout: 15000,
-      })
-      const output = await new Response(child.stdout).text()
-      // A child killed at its deadline prints nothing, which must fail rather than pass the ratio.
-      expect(await child.exited).toBe(0)
-      const [small, large] = JSON.parse(output) as number[]
-      expect(Number.isFinite(small) && small > 0 && Number.isFinite(large)).toBe(true)
-      // The time of one run each. Eight times the input: linear growth gives a ratio near 8 and quadratic growth one near
-      // 64. The sizes are eight apart, not four, so the two stay apart on a fast machine too, where a fixed cost narrows
-      // both.
-      expect(large / small).toBeLessThan(20)
-    },
-    CORE_STALL_LIMIT,
-  )
+      ],
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 15000,
+    })
+    const output = await new Response(child.stdout).text()
+    // A child killed at its deadline prints nothing, which must fail rather than pass the ratio.
+    expect(await child.exited).toBe(0)
+    const [small, large] = JSON.parse(output) as number[]
+    expect(Number.isFinite(small) && small > 0 && Number.isFinite(large)).toBe(true)
+    // The time of one run each. Eight times the input: linear growth gives a ratio near 8 and quadratic growth one near
+    // 64. The sizes are eight apart, not four, so the two stay apart on a fast machine too, where a fixed cost narrows
+    // both.
+    expect(large / small).toBeLessThan(20)
+  }, CORE_STALL_LIMIT)
 })
 
 // \c followed by a backslash: bash pairs \\ as ctrl-backslash and closes the string at the next quote. The first

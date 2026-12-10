@@ -5,7 +5,7 @@
 // after the scratchpad and before the entries of the API (class 12), reads the setting the runner clears by (class 3),
 // and the request's system part and tool list stay as they were across every event that changes only the history.
 import { SessionRehydration } from "@orbit/core/session/rehydration"
-import { describe, expect, test, setDefaultTimeout } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -64,9 +64,6 @@ import { scenario, sessionID, transformTools, type Scenario } from "./lib/runner
 import { seedStep } from "./lib/context-history"
 import { stubSnapshot } from "./lib/tool"
 import { host } from "./plugin/host"
-import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
-
-setDefaultTimeout(CORE_STALL_LIMIT)
 
 const directory = AbsolutePath.make(FSUtil.resolve("/repo"))
 const KEY = "core/tool-results"
