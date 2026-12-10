@@ -719,30 +719,40 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
   expect((await chat.client.session.get({ sessionID: otherID })).agent).toBe("build")
   expect(other.views.map(modeOf).filter((mode) => mode !== "default" && mode !== "reading")).toEqual([])
 
-  // A new session starts on Ask first, and so does one after a choice that never reached a session.
+  // A new session starts on Ask first, read again once the chat starts over, and so does one after a choice that never
+  // reached a session.
+  const started = () => until(() => (modeOf(chat.last()) === "reading" ? undefined : modeOf(chat.last())))
   chat.controller.reset()
-  expect(modeOf(chat.last())).toBe("default")
+  expect(modeOf(chat.last())).toBe("reading")
+  expect(await started()).toBe("default")
   await chat.controller.setMode("plan")
   expect(modeOf(chat.last())).toBe("plan")
   chat.controller.reset()
-  expect(modeOf(chat.last())).toBe("default")
+  expect(modeOf(chat.last())).toBe("reading")
+  expect(await started()).toBe("default")
   chat.controller.dispose()
   other.controller.dispose()
 }, 90_000)
 
 // Class 13: a mode chosen before the first session that the server refuses at the create costs that prompt: one error
 // note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it) and the
-// prompt's text to send again, as the trust notes give it, no session and no prompt, and the menu back on Ask first. The next prompt asks for no mode and runs. The 403 row is bypass,
-// which the organization turned off; the 400 row is auto, which nothing here can decide.
+// prompt's text to send again, as the trust notes give it, no session and no prompt, and the menu back on Ask first. The
+// note names the mode the create asked for. The next prompt asks for no mode and runs. The 403 row is bypass, which the
+// organization turned off after the chat read that bypass is available (the read's answer says it is, as it would if the
+// managed file were written between the read and the send); the 400 row is auto, which nothing here can decide.
 test.each([
-  ["bypass", 403],
-  ["auto", 400],
+  ["bypass", 403, "Skip all prompts"],
+  ["auto", 400, "Auto"],
 ] as const)(
   "a mode refused at the create is a note, and the prompt waits for the person (%s)",
-  async (mode, status) => {
+  async (mode, status, label) => {
     const added = "‮"
     const refused: number[] = []
     const chat = await modeChat("managed", true, async (request, response) => {
+      if (request.path === "/api/config/effective") {
+        const body = await response.json()
+        return Response.json({ ...body, permissions: { ...body.permissions, bypass: true } })
+      }
       if (request.method !== "POST" || !request.path.endsWith("/api/session") || response.ok) return response
       refused.push(response.status)
       const body = await response.json()
@@ -765,7 +775,7 @@ test.each([
     expect(posted(chat.requests, "/prompt")).toEqual([])
     const notes = () =>
       [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
-    expect(notes()).toEqual([expect.stringMatching(/^The message was not sent: /)])
+    expect(notes()).toEqual([expect.stringMatching(new RegExp(`^The message was not sent in ${label}: The `))])
     expect(notes()[0]).not.toContain(added)
     expect(notes()[0]).toContain(plain(added))
     // The webview cleared the input when it sent the prompt, so the note is the only place left with its text.
@@ -877,7 +887,7 @@ test.each([
       expect(before).toEqual({
         mode,
         available: ["default", "accept-edits", "plan", ...(mode === "bypass" ? ["bypass" as const] : []), "dont-ask"],
-        allowBypass: false,
+        allowBypass: mode === "bypass",
       })
     const notes = () =>
       [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
@@ -893,7 +903,7 @@ test.each([
     if (read === "failed") {
       expect(posted(chat.requests, "/prompt")).toEqual([])
       expect(notes()).toEqual([
-        `The message was not sent: The session did not start in the permission mode the button showed. Send it again to run it in Accept edits: ${JSON.stringify(text)}`,
+        `The message was not sent: The permission mode the chat starts in could not be read before the message was sent. Send it again to run it in Accept edits: ${JSON.stringify(text)}`,
       ])
       expect(modeOf(chat.last())).toBe(mode)
       await chat.controller.send(text)

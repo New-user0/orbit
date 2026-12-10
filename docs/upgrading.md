@@ -2866,13 +2866,15 @@ prompts and Don't ask, in that order, with the current one checked. It lists onl
 session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
 leaves the button where it was and adds one note to the chat with the server's reason. Before the chat has a session the
 button shows the mode a new session starts in here: your config's `permission_mode` (or a trusted project's) as the
-service resolves it, else Ask first, and nothing until the service has said. Before the first message the menu of a
-current service offers every mode but Auto, and Skip all prompts only as described below. A mode chosen before the chat
-has a session goes with the request that creates it, and its tooltip says the service has not confirmed it yet; if the
-server refuses it there, that message is not sent, the note says why and repeats the message so you can send it again,
-and the menu goes back to the mode a new session starts in. A mode chosen while that request is on its way is set once
-the session exists. If the new session does not start in the mode the button showed, the message is not sent: one note
-says why and repeats the message, with the mode that sending it again runs it in when the server named one. The one
+service resolves it, else Ask first, and nothing until the service has said, after New chat too. Before the first
+message the menu of a current service offers what the service says a new session here can use: every mode but Auto,
+with Skip all prompts only when the service says it is available here and as described below. A mode chosen before the
+chat has a session goes with the request that creates it, and its tooltip says the service has not confirmed it yet; if
+the server refuses it there, that message is not sent, the note names the mode, says why and repeats the message so you
+can send it again, and the menu goes back to the mode a new session starts in. A mode chosen while that request is on
+its way is set once the session exists. If the new session does not start in the mode the button showed, the message is
+not sent: one note names that mode, or says the mode had not been read when the button showed none, and repeats the
+message, with the mode that sending it again runs it in when the server named one. The one
 exception is Ask first chosen before the session, which every service starts the session in. If your config's
 `permission_mode` could not be used, so the new session started in Ask first, the chat says why once. The button follows
 a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all prompts and Don't ask are drawn
@@ -2891,7 +2893,9 @@ message that waited on such a mode is not sent, and sending it again runs it in 
 workspace trust the button is disabled and says that the server cannot change permission modes.
 
 New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
-the chat starts, and is sent when you choose it. While it is off the chat never asks for that mode, but a session still
+the chat starts where the service says that mode is available, and is sent when you choose it. Where the service says
+it is not (your organization's managed settings, a `permission.mode` policy or a server running as root turned it off),
+the menu does not offer it and the chat does not ask for it, whatever the setting. While it is off the chat never asks for that mode, but a session still
 starts in it, and is offered it, when your config's `permission_mode` names it (unless your organization turned it off);
 a session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
 setting at once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace

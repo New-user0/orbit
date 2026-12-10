@@ -591,11 +591,12 @@ test("a choice made before the first session outlasts a failed read of the mode 
 })
 
 // Class 8, before the first session (forced): a read of the mode the chat starts in waits for the read before it, so a
-// slow earlier answer never replaces a later one on the button. Starting over twice reads the mode twice; the stub
-// server holds the first of those reads, which answers Accept edits, and answers the second with Don't ask. The second
-// is not even asked for while the first is held: the half second the test gives it can only expose a read sent too
-// early, and never fails a correct one. Mutation: send the read outside the mode queue, and the second read goes out
-// while the first is held.
+// slow earlier answer never replaces a later one on the button, and an answer to a read made before starting over again
+// is not shown at all. Starting over twice reads the mode twice; the stub server holds the first of those reads, which
+// answers Accept edits, and answers the second with Don't ask. The second is not even asked for while the first is held:
+// the half second the test gives it can only expose a read sent too early, and never fails a correct one. Mutations: send
+// the read outside the mode queue, and the second read goes out while the first is held; show every answer, and Accept
+// edits is drawn before Don't ask.
 test("a read of the mode the chat starts in that answers late does not replace a later one", async () => {
   const reads = { count: 0 }
   const holding = Promise.withResolvers<void>()
@@ -640,9 +641,9 @@ test("a read of the mode the chat starts in that answers late does not replace a
     while (reads.count < 3 && Date.now() < early) await Bun.sleep(20)
     expect(reads.count).toBe(2)
     release.resolve()
-    while (modes().length < before + 2 && Date.now() < deadline) await Bun.sleep(20)
-    expect(modes().slice(before)).toEqual(["accept-edits", "dont-ask"])
+    while (modes().length < before + 1 && Date.now() < deadline) await Bun.sleep(20)
     expect(reads.count).toBe(3)
+    expect(modes().slice(before)).toEqual(["dont-ask"])
   } finally {
     release.resolve()
     await server.stop(true)
@@ -1516,7 +1517,7 @@ test.each([
       else expect(view).toEqual(older(shown))
       const expectedNote = {
         older: `The message was not sent: This Orbit service does not support permission modes. Send it again to run it in Ask first: "Edit the file"`,
-        unconfirmed: `The message was not sent: The Orbit service did not confirm the permission mode you chose. Send it again to run it all the same: "Edit the file"`,
+        unconfirmed: `The message was not sent: The Orbit service did not confirm Plan, the permission mode you chose. Send it again to run it all the same: "Edit the file"`,
         unchanged: "This Orbit service does not support permission modes, so the mode was not changed.",
         refused: expect.stringMatching(/^The permission mode was not changed: /),
       }
@@ -1558,6 +1559,7 @@ test.each([
       const url = new URL(request.url)
       if (url.pathname === "/api/location/trust")
         return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/config/effective") return startsIn("default")
       if (url.pathname === "/api/session" && request.method === "POST") {
         leaving.resolve()
         await releaseCreate.promise
@@ -1594,6 +1596,9 @@ test.each([
   )
   opened.push(controller)
   try {
+    // The server has said bypass is available here before the person chooses it.
+    const deadline = Date.now() + 5000
+    while (typeof views.at(-1) !== "object" && Date.now() < deadline) await Bun.sleep(5)
     const sending = controller.send("Say hello while the modes change")
     await leaving.promise
     await controller.setMode(first)
@@ -1786,11 +1791,12 @@ test.each([
     false,
     { mode: "accept-edits", available: ring, allowBypass: false },
   ],
+  // A create that names no mode starts in the configured bypass, and the server offers bypass to that session.
   [
     "bypass, with the person's setting off",
     () => startsIn("bypass"),
     false,
-    { mode: "bypass", available: ["default", "accept-edits", "plan", "bypass", "dont-ask"], allowBypass: false },
+    { mode: "bypass", available: ["default", "accept-edits", "plan", "bypass", "dont-ask"], allowBypass: true },
   ],
   [
     "none named, from a server older than the permission modes",
@@ -1884,14 +1890,14 @@ test.each([
     "a mode the button did not show",
     "default",
     "accept-edits",
-    "The session did not start in the permission mode the button showed. Send it again to run it in Accept edits",
+    "The session did not start in Ask first, the permission mode the button showed. Send it again to run it in Accept edits",
   ],
   ["Ask first, when the button showed none", "fails", "default", undefined],
   [
     "another mode, when the button showed none",
     "fails",
     "bypass",
-    "The session did not start in the permission mode the button showed. Send it again to run it in Skip all prompts",
+    "The permission mode the chat starts in could not be read before the message was sent. Send it again to run it in Skip all prompts",
   ],
   [
     "a session whose mode cannot be read",
@@ -2001,6 +2007,246 @@ test("a starting mode that answers after a session opened is not shown", async (
     release.resolve()
     await opening
     expect(views).toEqual(["reading", "reading", { mode: "plan", available: ["default", "plan"], allowBypass: false }])
+  } finally {
+    release.resolve()
+    await server.stop(true)
+  }
+})
+
+// Class 8, the bypass door before the first session (coordinator decision of 10 Dec, after review round 5): the menu
+// offers exactly what the server says is available here. `permissions.bypass` of `config.effective` decides whether bypass
+// can be offered at all; the person's `orbit.allowDangerouslySkipPermissions` only hides it, and the create asks for bypass
+// to be available (`allow_bypass`) only when both say yes. A chat that starts in bypass offers it whatever the setting,
+// since the server starts the session in it. Anything but a true `bypass` is no bypass. Each row answers the reads of the
+// mode a chat starts in in turn (`fail` is a 500, `held` holds the read until the create has gone), flips nothing, takes
+// its steps (`bypass` and `accept-edits` choose from the menu, `read` reads the starting mode again), and checks the menu
+// the steps leave and what the first message's create asks for. The third row is the control.
+// Mutations: offer bypass from the setting alone (the first row, both malformed answers and the rows where the server
+// takes bypass back offer it), send `allow_bypass` from the setting alone (every row with the setting on and no bypass
+// from the server sends it), take a bypass the menu does not offer as the choice (the second row loses Accept edits),
+// leave a bypass choice the server took back (the server offering it again shows it chosen), drop the start's own bypass
+// (the bypass-start rows offer none), report `allowBypass` from the offer alone (Accept edits chosen after a bypass start
+// claims it), read a bypass that is no boolean as bypass (both malformed rows offer it).
+const said = (bypass: unknown, mode?: PermissionMode) =>
+  Response.json({ compatibility: true, permissions: { bypass, always: true, ...(mode && { mode }) } })
+const offered: PermissionMode[] = ["default", "accept-edits", "plan", "bypass", "dont-ask"]
+test.each([
+  [
+    "the server says no, the setting says yes",
+    [() => said(false, "default")],
+    true,
+    ["bypass"],
+    { mode: "default", available: ring, allowBypass: false },
+    [undefined, undefined],
+  ],
+  // Bypass from a menu drawn before the server's answer leaves the last choice standing.
+  [
+    "the server says no, the setting says yes, a choice before",
+    [() => said(false, "default")],
+    true,
+    ["accept-edits", "bypass"],
+    { mode: "accept-edits", available: ring, allowBypass: false, chosen: true },
+    ["accept-edits", undefined],
+  ],
+  [
+    "the server says yes, the setting says no",
+    [() => said(true, "default")],
+    false,
+    ["bypass"],
+    { mode: "default", available: ring, allowBypass: false },
+    [undefined, undefined],
+  ],
+  [
+    "both say yes",
+    [() => said(true, "default")],
+    true,
+    ["bypass"],
+    { mode: "bypass", available: offered, allowBypass: true, chosen: true },
+    ["bypass", true],
+  ],
+  [
+    "the chat starts in bypass, the setting off",
+    [() => said(true, "bypass")],
+    false,
+    [],
+    { mode: "bypass", available: offered, allowBypass: true },
+    [undefined, undefined],
+  ],
+  // The person may go back to the mode the chat starts in, and the session the choice starts is offered no bypass.
+  [
+    "the chat starts in bypass, the setting off, Accept edits chosen",
+    [() => said(true, "bypass")],
+    false,
+    ["accept-edits"],
+    { mode: "accept-edits", available: offered, allowBypass: false, chosen: true },
+    ["accept-edits", undefined],
+  ],
+  [
+    "a bypass that is no boolean",
+    [() => said("yes", "default")],
+    true,
+    ["bypass"],
+    { mode: "default", available: ring, allowBypass: false },
+    [undefined, undefined],
+  ],
+  [
+    "no bypass in the answer",
+    [() => Response.json({ compatibility: true, permissions: { always: true, mode: "default" } })],
+    true,
+    ["bypass"],
+    { mode: "default", available: ring, allowBypass: false },
+    [undefined, undefined],
+  ],
+  [
+    "a failed read",
+    [() => Response.json({ message: "The config could not be read" }, { status: 500 })],
+    true,
+    ["bypass"],
+    "failed",
+    [undefined, undefined],
+  ],
+  [
+    "a server older than the permission modes",
+    [() => said(true)],
+    true,
+    ["bypass"],
+    { mode: "default", available: ["default", "plan"], allowBypass: false, older: true },
+    [undefined, undefined],
+  ],
+  [
+    "the server takes bypass back",
+    [() => said(true, "default"), () => said(false, "default")],
+    true,
+    ["bypass", "read"],
+    { mode: "default", available: ring, allowBypass: false },
+    [undefined, undefined],
+  ],
+  [
+    "the server takes bypass back and offers it again",
+    [() => said(true, "default"), () => said(false, "default"), () => said(true, "default")],
+    true,
+    ["bypass", "read", "read"],
+    { mode: "default", available: offered, allowBypass: true },
+    [undefined, true],
+  ],
+  ["a message sent while the read is on its way", ["held"], true, [], "reading", [undefined, undefined]],
+] as const)("the bypass door before the first session: %s", async (_name, answers, allow, steps, menu, create) => {
+  const created: Array<Record<string, unknown>> = []
+  const sent = Promise.withResolvers<void>()
+  const queue = [...answers]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/config/effective") {
+        const answer = queue.length > 1 ? queue.shift() : queue[0]
+        if (answer !== "held") return answer?.() ?? new Response("not found", { status: 404 })
+        await sent.promise
+        return said(true, "default")
+      }
+      if (url.pathname === "/api/session" && request.method === "POST") {
+        created.push(await request.json())
+        sent.resolve()
+        return Response.json({ data: { id: "ses_new", title: "" } })
+      }
+      if (url.pathname === "/api/session/ses_new/permission-mode")
+        return Response.json({ data: { mode: "default", allow_bypass: false, available: ring } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+    undefined,
+    { allowBypass: () => allow },
+  )
+  opened.push(controller)
+  try {
+    const deadline = Date.now() + 5000
+    while (menu !== "reading" && views.at(-1) === "reading" && Date.now() < deadline) await Bun.sleep(5)
+    for (const step of steps) {
+      if (step === "read") await controller.retryMode()
+      if (step !== "read") await controller.setMode(step)
+    }
+    expect(views.at(-1)).toEqual(menu)
+    await controller.send("Say hello")
+    expect(created).toHaveLength(1)
+    expect([created[0]?.permission_mode, created[0]?.allow_bypass]).toEqual([...create])
+  } finally {
+    sent.resolve()
+    await server.stop(true)
+  }
+})
+
+// Class 8, starting over (coordinator decision of 10 Dec, after review round 5): the button shows the reading state until
+// the read of the mode the new chat starts in answers, and never the last start, and an answer to a read made before
+// starting over is never shown. The first read answers Ask first. In the first row the person starts over at once; in
+// the second, a read made again before starting over (`retryMode`) is still on its way, and it answers Plan after the
+// person started over. The read starting over makes answers Accept edits. Mutations: keep the last start on `reset`
+// (the first row draws Ask first after starting over); show every answer (the second row draws Plan).
+test.each([
+  ["after an answered read", false],
+  ["while an older read is on its way", true],
+] as const)("starting over shows the reading state until the new read answers: %s", async (_name, older) => {
+  const holding = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const reads = { count: 0 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname !== "/api/config/effective") return new Response("not found", { status: 404 })
+      reads.count++
+      if (reads.count === 1) return startsIn("default")
+      if (older && reads.count === 2) {
+        holding.resolve()
+        await release.promise
+        return startsIn("plan")
+      }
+      holding.resolve()
+      await release.promise
+      return startsIn("accept-edits")
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  const modeOf = (view: ModeView | undefined) => (typeof view === "object" ? view.mode : view)
+  try {
+    const deadline = Date.now() + 5000
+    while (views.at(-1) === "reading" && Date.now() < deadline) await Bun.sleep(5)
+    expect(modeOf(views.at(-1))).toBe("default")
+    const retried = older ? controller.retryMode() : undefined
+    if (older) await holding.promise
+    const from = views.length
+    controller.reset()
+    expect(views.slice(from)).toEqual(["reading"])
+    if (!older) await holding.promise
+    release.resolve()
+    await retried
+    while (modeOf(views.at(-1)) !== "accept-edits" && Date.now() < deadline) await Bun.sleep(5)
+    expect(views.slice(from).map(modeOf)).toEqual(["reading", "accept-edits"])
   } finally {
     release.resolve()
     await server.stop(true)
