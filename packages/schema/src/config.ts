@@ -244,6 +244,10 @@ export const Effective = Schema.Struct({
         description:
           "Whether an 'always' reply may save a grant. False when organization-managed settings set managed_permissions_only.",
       }),
+      mode: Schema.optionalKey(Permission.Mode).annotate({
+        description:
+          "The permission mode a session created here without permission_mode starts in: the configured permission_mode (the person's own config or a trusted project's) while it can be used, else default, decided as session creation decides it. Absent from a server that predates it.",
+      }),
     }).annotate({
       description:
         "What the server leaves open about permission prompts. Absent from a server that predates it; clients then cannot confirm bypass and keep asking.",

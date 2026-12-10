@@ -109,12 +109,13 @@ export interface Check {
 }
 
 /**
- * The permission mode the chat shows. A state is the server's for the session's root (before the chat has a session, the
- * mode its create will ask for); `available` is in the order the menu lists it. `older` marks a server older than the
+ * The permission mode the chat shows. A state is the server's for the session's root. Before the chat has a session it is
+ * the mode the server says the chat starts in, or the mode the person chose for the create, marked `chosen` because the
+ * server has not confirmed it yet. `available` is in the order the menu lists it. `older` marks a server older than the
  * permission modes, whose session's agent stands in for them: Plan is the plan agent and Ask first the build agent, as
  * the Build/Plan toggle was, and nothing else is offered. The other views say why there is no state: `reading` while the
- * session's mode is read, `failed` when it could not be read (the button reads it again), and `unsupported` for a server
- * older than workspace trust, which the chat asks nothing that names a session.
+ * mode is read, `failed` when it could not be read (the button reads it again), and `unsupported` for a server older
+ * than workspace trust, which the chat asks nothing that starts the folder's location.
  */
 export type ModeView =
   | {
@@ -122,6 +123,7 @@ export type ModeView =
       readonly available: ReadonlyArray<PermissionMode>
       readonly allowBypass: boolean
       readonly older?: true
+      readonly chosen?: true
     }
   | "reading"
   | "failed"

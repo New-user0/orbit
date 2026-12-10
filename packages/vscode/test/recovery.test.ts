@@ -12,6 +12,11 @@ let count = 0
 
 const opened: Controller[] = []
 
+// The answer to the read of the mode a chat starts in (`config.effective`), as a current server gives it for a folder
+// whose configured permission_mode is `mode`; without one, as a server gives it that predates the permission modes.
+const startsIn = (mode?: PermissionMode) =>
+  Response.json({ compatibility: true, permissions: { bypass: true, always: true, ...(mode && { mode }) } })
+
 // A failed expect must not leave a reconnect loop running.
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -450,11 +455,15 @@ test.each(["GET", "POST", "agent read", "agent switch"] as const)(
   },
 )
 
-// A reload of the config before the chat has a session reads no mode: there is no session to ask about, and the view
-// stays on the mode the create will ask for. The trust read that the same reload makes is the control that it happened.
-test("a reload of the config before the first session asks nothing about the mode", async () => {
+// Class 8, before the first session: a reload of the config reads the mode the chat starts in again, and asks nothing
+// that names a session. The stub server's stream says `config.updated` once; the folder's configured mode has moved on
+// from Ask first to Accept edits by then. Mutation: read nothing on a reload before the first session, and the view
+// stays on Ask first.
+test("a reload of the config before the first session reads the mode the chat starts in again", async () => {
   const trustReads = { count: 0 }
   const asked: string[] = []
+  const starts: PermissionMode[] = ["default", "accept-edits"]
+  const ready = Promise.withResolvers<void>()
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -466,10 +475,12 @@ test("a reload of the config before the first session asks nothing about the mod
         return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
       }
       if (url.pathname.endsWith("/permission-mode")) asked.push(url.pathname)
+      if (url.pathname === "/api/config/effective") return startsIn(starts.length > 1 ? starts.shift() : starts[0])
       if (url.pathname !== "/api/event") return new Response("not found", { status: 404 })
       return new Response(
         new ReadableStream({
-          start(stream) {
+          async start(stream) {
+            await ready.promise
             stream.enqueue(
               new TextEncoder().encode(
                 `data: ${JSON.stringify({ id: "evt_config", type: "config.updated", created: 0, data: {} })}\n\n`,
@@ -491,15 +502,20 @@ test("a reload of the config before the first session asks nothing about the mod
     () => Promise.resolve("later"),
   )
   opened.push(controller)
+  const menu: PermissionMode[] = ["default", "accept-edits", "plan", "dont-ask"]
   try {
     const deadline = Date.now() + 5000
-    while (trustReads.count < 2 && Date.now() < deadline) await Bun.sleep(20)
+    while (typeof views.at(-1) !== "object" && Date.now() < deadline) await Bun.sleep(20)
+    expect(views).toEqual(["reading", { mode: "default", available: menu, allowBypass: false }])
+    ready.resolve()
+    const shown = () => {
+      const view = views.at(-1)
+      return typeof view === "object" ? view.mode : view
+    }
+    while ((trustReads.count < 2 || shown() !== "accept-edits") && Date.now() < deadline) await Bun.sleep(20)
     expect(trustReads.count).toBeGreaterThanOrEqual(2)
-    await Bun.sleep(300)
+    expect(views.at(-1)).toEqual({ mode: "accept-edits", available: menu, allowBypass: false })
     expect(asked).toEqual([])
-    expect(views).toEqual([
-      { mode: "default", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false },
-    ])
   } finally {
     await server.stop(true)
   }
@@ -575,10 +591,13 @@ test("a reload of the config and a reconnect read the mode again", async () => {
 })
 
 // An answer about a session the chat has left says nothing about the chat: the read of the opened session is held until
-// the person starts a new session, and the view stays on the new session's mode.
+// the person starts a new session, and the view stays on the mode the new session starts in, which starting over reads
+// again: the folder's configured mode has moved from Ask first to Accept edits since the chat opened. Mutation: draw the
+// last answer on starting over without reading it again, and the view ends on Ask first.
 test("a mode read for a session the chat has left is not shown", async () => {
   const asked = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
+  const starts: PermissionMode[] = ["default", "accept-edits"]
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -593,6 +612,7 @@ test("a mode read for a session the chat has left is not shown", async () => {
         await release.promise
         return Response.json({ data: { mode: "plan", allow_bypass: false, available: ["default", "plan"] } })
       }
+      if (url.pathname === "/api/config/effective") return startsIn(starts.length > 1 ? starts.shift() : starts[0])
       return new Response("not found", { status: 404 })
     },
   })
@@ -606,14 +626,22 @@ test("a mode read for a session the chat has left is not shown", async () => {
     () => Promise.resolve("later"),
   )
   opened.push(controller)
+  const shown = () => {
+    const view = views.at(-1)
+    return typeof view === "object" ? view.mode : view
+  }
   try {
     const opening = controller.open("ses_old")
     await asked.promise
     controller.reset()
     release.resolve()
     await opening
+    // Starting over reads the mode again, behind the held read of the session it left.
+    const deadline = Date.now() + 5000
+    while (starts.length > 1 && Date.now() < deadline) await Bun.sleep(20)
+    while (shown() !== "accept-edits" && Date.now() < deadline) await Bun.sleep(20)
     expect(views.at(-1)).toEqual({
-      mode: "default",
+      mode: "accept-edits",
       available: ["default", "accept-edits", "plan", "dont-ask"],
       allowBypass: false,
     })
@@ -744,6 +772,7 @@ test.each([
           })
         }
         if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+        if (url.pathname === "/api/config/effective") return startsIn("default")
         return new Response("not found", { status: 404 })
       },
     })
@@ -824,6 +853,7 @@ test.each([
           { status: 400 },
         )
       }
+      if (url.pathname === "/api/config/effective") return startsIn("default")
       return new Response("not found", { status: 404 })
     },
   })
@@ -841,6 +871,9 @@ test.each([
   )
   opened.push(controller)
   try {
+    // The steps begin once the server has said which mode the chat starts in.
+    const deadline = Date.now() + 5000
+    while (typeof views.at(-1) !== "object" && Date.now() < deadline) await Bun.sleep(5)
     for (const step of steps) {
       if (step === "on" || step === "off") setting.allow = step === "on"
       if (step === "bypass") await controller.setMode("bypass")
@@ -1287,6 +1320,7 @@ test.each([
           prompts.push(((await request.json()) as { text: string }).text)
           return Response.json({ data: { id: "msg_new" } })
         }
+        if (url.pathname === "/api/config/effective") return startsIn(kind.startsWith("current") ? "default" : undefined)
         // A route the server does not have: 404 with no body, as a real server answers it.
         return new Response(null, { status: 404 })
       },
@@ -1448,13 +1482,15 @@ test.each([
 // change of that mode does not take: the server refuses it, or does not answer it in time. The message is not sent, and
 // its one note says why and what sending it again runs it in: the mode the server reads afterwards. A late answer is not
 // said to have left the mode unchanged, since giving up on it does not stop the server. The stub server holds the
-// create until the choice is made, then refuses the set with a sentence that has no full stop, or holds it past the
-// chat's limit. Mutations: drop the `late` sentence of `unsent`, and the late row says the server's refusal; drop the
-// full stop `unsent` adds to the server's sentence, and the refused row runs it into the next one.
+// create until the choice is made, then refuses the set with a sentence that has no full stop and carries an ESC and a
+// U+202E (class 9), or holds it past the chat's limit. Mutations: drop the `late` sentence of `unsent`, and the late row
+// says the server's refusal; drop the full stop `unsent` adds to the server's sentence, and the refused row runs it into
+// the next one; drop `plain` from it, and the refused row carries the raw characters.
+const refusal = "Plan is not available here\u001b[31m\u202e"
 test.each([
   [
     "refused",
-    `The message was not sent: The permission mode was not changed: Plan is not available here. Send it again to run it in Ask first: "Edit the file"`,
+    `The message was not sent: The permission mode was not changed: ${plain(refusal)}. Send it again to run it in Ask first: "Edit the file"`,
   ],
   [
     "late",
@@ -1485,7 +1521,7 @@ test.each([
         if (request.method === "POST") {
           posted.push(((await request.json()) as { mode: string }).mode)
           if (answer === "late") await releaseSet.promise
-          if (answer === "refused") return Response.json({ message: "Plan is not available here" }, { status: 409 })
+          if (answer === "refused") return Response.json({ message: refusal }, { status: 409 })
         }
         return Response.json({
           data: { mode: "default", allow_bypass: false, available: ["default", "accept-edits", "plan"] },
@@ -1524,6 +1560,7 @@ test.each([
     expect(posted).toEqual(["plan"])
     expect(prompts).toEqual([])
     expect(notes).toEqual([note])
+    expect(notes.some((text) => /[\u001b\u202e]/.test(text))).toBe(false)
     expect(views.at(-1)).toMatchObject({ mode: "default" })
   } finally {
     releaseCreate.resolve()
@@ -1582,6 +1619,234 @@ test("the retry of a session whose history fails again ends with a log line", as
     ])
     expect(logs.filter((text) => text.startsWith("could not open the session: "))).toHaveLength(1)
   } finally {
+    await server.stop(true)
+  }
+})
+
+// Class 8 and class 7, before the first session: the button shows the mode the server says a chat started here starts in,
+// and claims none until it has said. Current servers name it; one that does not predates the permission modes, and its
+// menu offers Ask first and Plan, as it does for its sessions. An answer that names no known mode, a read that fails and
+// one that does not answer in time are each `failed` with one log line, and the button's retry, with no session, reads
+// it again. Mutations: draw Ask first whatever the server says, and the first two rows draw it; take a mode the chat does
+// not know as no mode, and that row draws the older menu; make the retry do nothing before the first session, and the
+// failed rows keep their error.
+const ring: PermissionMode[] = ["default", "accept-edits", "plan", "dont-ask"]
+test.each([
+  ["accept-edits", () => startsIn("accept-edits"), false, { mode: "accept-edits", available: ring, allowBypass: false }],
+  [
+    "bypass, with the person's setting off",
+    () => startsIn("bypass"),
+    false,
+    { mode: "bypass", available: ["default", "accept-edits", "plan", "bypass", "dont-ask"], allowBypass: false },
+  ],
+  [
+    "none named, from a server older than the permission modes",
+    () => startsIn(),
+    false,
+    { mode: "default", available: ["default", "plan"], allowBypass: false, older: true },
+  ],
+  // Such a server offers no bypass, whatever the person's setting.
+  [
+    "none named, with the person's setting on",
+    () => startsIn(),
+    true,
+    { mode: "default", available: ["default", "plan"], allowBypass: false, older: true },
+  ],
+  [
+    "a mode the chat does not know",
+    () => Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "sideways" } }),
+    false,
+    "failed",
+  ],
+  ["a failed read", () => Response.json({ message: "The config could not be read" }, { status: 500 }), false, "failed"],
+  ["no answer in time", "held", false, "failed"],
+] as const)("before the first session the button shows the mode a chat starts in: %s", async (_name, answer, allow, shown) => {
+  const reads = { count: 0 }
+  const release = Promise.withResolvers<void>()
+  const wait = { read: 10_000, grant: 10_000 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/config/effective") {
+        // Every read after the first answers Plan, which the retry shows.
+        if (reads.count++ > 0) return startsIn("plan")
+        if (answer !== "held") return answer()
+        await release.promise
+        return startsIn("default")
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const logs: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "log") logs.push(update.text)
+      // Only the held read's limit is cut short, once the trust read has answered, so no other request times out.
+      if (update.type === "trust" && answer === "held") wait.read = 200
+    },
+    () => Promise.resolve("later"),
+    wait,
+    { allowBypass: () => allow },
+  )
+  opened.push(controller)
+  try {
+    const deadline = Date.now() + 5000
+    while (views.at(-1) === "reading" && Date.now() < deadline) await Bun.sleep(20)
+    expect(views).toEqual(["reading", shown])
+    expect(logs.filter((text) => text.startsWith("could not read the mode the chat starts in: "))).toHaveLength(
+      shown === "failed" ? 1 : 0,
+    )
+    if (shown !== "failed") return
+    wait.read = 10_000
+    await controller.retryMode()
+    expect(reads.count).toBe(2)
+    expect(views.slice(2)).toEqual(["reading", { mode: "plan", available: ring, allowBypass: false }])
+  } finally {
+    release.resolve()
+    await server.stop(true)
+  }
+})
+
+// Class 8, a first message when nothing was chosen: it runs only in the mode the button showed, as the server confirms it
+// once the session exists, or in Ask first when the button showed none. Otherwise it waits for the person with one note
+// that says so and what sending it again runs it in, and sent again it goes to the session. The stub server answers the
+// read of the mode a chat starts in with the row's mode, or fails it, and starts the session in the row's mode, or fails
+// its read. Mutations: send a first message whatever its mode when nothing was chosen, as before, and the held rows send
+// it; hold Ask first when the button showed none, and the third row sends nothing.
+test.each([
+  ["the mode the button showed", "accept-edits", "accept-edits", undefined],
+  [
+    "a mode the button did not show",
+    "default",
+    "accept-edits",
+    "The session did not start in the permission mode the button showed. Send it again to run it in Accept edits",
+  ],
+  ["Ask first, when the button showed none", "fails", "default", undefined],
+  [
+    "another mode, when the button showed none",
+    "fails",
+    "bypass",
+    "The session did not start in the permission mode the button showed. Send it again to run it in Skip all prompts",
+  ],
+  [
+    "a session whose mode cannot be read",
+    "default",
+    "fails",
+    "The Orbit service did not confirm the permission mode the session started in. Send it again to run it all the same",
+  ],
+] as const)("a first message when nothing was chosen: %s", async (_name, start, session, note) => {
+  const prompts: string[] = []
+  const created: unknown[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/config/effective")
+        return start === "fails" ? Response.json({ message: "No config" }, { status: 500 }) : startsIn(start)
+      if (url.pathname === "/api/session" && request.method === "POST") {
+        created.push(await request.json())
+        return Response.json({ data: { id: "ses_new", title: "" } })
+      }
+      if (url.pathname === "/api/session/ses_new/permission-mode") {
+        if (session === "fails") return Response.json({ message: "The mode could not be read" }, { status: 500 })
+        return Response.json({
+          data: { mode: session, allow_bypass: session === "bypass", available: ["default", "accept-edits", session] },
+        })
+      }
+      if (url.pathname === "/api/session/ses_new/prompt") {
+        prompts.push(((await request.json()) as { text: string }).text)
+        return Response.json({ data: { id: "msg_new" } })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const notes: string[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+      if (update.type === "item" && update.item.type === "note") notes.push(update.item.text)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    const deadline = Date.now() + 5000
+    while (views.at(-1) === "reading" && Date.now() < deadline) await Bun.sleep(20)
+    expect(views.at(-1)).toEqual(start === "fails" ? "failed" : expect.objectContaining({ mode: start }))
+    await controller.send("Edit the file")
+    expect(created).toHaveLength(1)
+    expect(created[0]).not.toHaveProperty("permission_mode")
+    expect(notes).toEqual(note ? [`The message was not sent: ${note}: "Edit the file"`] : [])
+    expect(prompts).toEqual(note ? [] : ["Edit the file"])
+    if (!note) return
+    await controller.send("Edit the file")
+    expect(created).toHaveLength(1)
+    expect(prompts).toEqual(["Edit the file"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// Class 8, a read of the mode a chat starts in that answers once a session is open says nothing about that session: the
+// stub server holds the read until the person has opened a session from history, and the button goes from reading
+// straight to the session's mode. Mutation: draw the chat's own menu whether or not a session is open, and Ask first is
+// drawn between them.
+test("a starting mode that answers after a session opened is not shown", async () => {
+  const asked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/config/effective") {
+        asked.resolve()
+        await release.promise
+        return startsIn("default")
+      }
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/permission-mode")
+        return Response.json({ data: { mode: "plan", allow_bypass: false, available: ["default", "plan"] } })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  try {
+    await asked.promise
+    const opening = controller.open("ses_old")
+    release.resolve()
+    await opening
+    expect(views).toEqual(["reading", "reading", { mode: "plan", available: ["default", "plan"], allowBypass: false }])
+  } finally {
+    release.resolve()
     await server.stop(true)
   }
 })

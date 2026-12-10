@@ -71,6 +71,10 @@ export class Controller {
   private model: Model | undefined
   // The mode chosen before the chat has a session, which its create asks for.
   private chosen: PermissionMode | undefined
+  // Before the chat has a session, the mode a create that asks for none starts in, as the server last said it: `older`
+  // for a server that does not say, which predates the permission modes. Until it has said, `reading`, and `failed` or
+  // `unsupported` when it could not.
+  private start: PermissionMode | "older" | "reading" | "failed" | "unsupported" = "reading"
   // Every read and change of the mode waits for the one before it, so a slow read never shows a mode older than the
   // answer of a change that came after it.
   private modeQueue: Promise<unknown> = Promise.resolve()
@@ -111,6 +115,7 @@ export class Controller {
     void this.listen()
     this.first = this.read()
     this.showPending()
+    void this.readStart()
   }
 
   /** Models available in this folder, for the picker. */
@@ -151,11 +156,15 @@ export class Controller {
 
   /**
    * Reads the session's mode again, from the button's error state. A session whose history did not load is opened again,
-   * which reads both.
+   * which reads both. Before the chat has a session, it reads the mode the chat starts in again.
    */
   async retryMode() {
     const sessionID = this.session
-    if (!sessionID) return
+    if (!sessionID) {
+      this.start = "reading"
+      this.showPending()
+      return this.readStart()
+    }
     if (this.unloaded === sessionID)
       return this.open(sessionID).catch((error: unknown) =>
         this.emit({ type: "log", text: `could not open the session: ${message(error)}` }),
@@ -482,10 +491,11 @@ export class Controller {
     this.showPending()
   }
 
-  /** Start over: the next prompt opens a new session. */
+  /** Start over: the next prompt opens a new session. The button shows the last mode the chat starts in, read again. */
   reset() {
     this.clear()
     this.showPending()
+    void this.readStart()
   }
 
   dispose() {
@@ -626,6 +636,7 @@ export class Controller {
     this.timer = setTimeout(() => {
       void this.read()
       if (this.session) void this.readMode(this.session)
+      else void this.readStart()
     }, 150)
   }
 
@@ -635,6 +646,8 @@ export class Controller {
   // is set once the session exists, and a configured starting mode the server could not use is said once (class 7).
   private async create(text: string) {
     const asked = this.pending()
+    // What the button showed when the message was sent: the mode chosen, else the one the server said the chat starts in.
+    const shown = asked ?? modes.find((mode) => mode === this.start)
     const session = await this.client.session
       .create({
         location: { directory: this.directory },
@@ -667,19 +680,26 @@ export class Controller {
     const changed = await changing
     const view = changed?.view ?? read.view
     if (read.notice !== undefined) this.note(plain(read.notice), "muted")
-    // The prompt runs only in the mode the person chose, as the server confirms it, or in Ask first. Otherwise it waits
-    // for the person, with one note that says why and what sending it again runs it in (classes 7 and 8).
-    const wanted = chosen ?? asked
-    if (wanted === undefined || wanted === "default" || (typeof view === "object" && view.mode === wanted)) {
+    // The prompt runs only in the mode the button showed, as the server confirms it: the mode the person chose, else the
+    // one the server said the chat starts in, else Ask first. A create that asked for Ask first started in it, since
+    // every server starts a create that names it, or the build agent, in Ask first. Otherwise the prompt waits for the
+    // person, with one note that says why and what sending it again runs it in (classes 7 and 8).
+    const wanted = chosen ?? shown ?? "default"
+    if ((typeof view === "object" && view.mode === wanted) || (asked === "default" && chosen === asked)) {
       if (changed?.why !== undefined) this.note(unchanged(changed.why), "error")
       return session.id
     }
     const why = changed?.why ?? (typeof view === "object" && view.older ? "older" : undefined)
     const where = typeof view === "object" ? `in ${modeNames[view.mode].label}` : "all the same"
-    this.note(
-      `The message was not sent: ${why === undefined ? "The Orbit service did not confirm the permission mode you chose." : unsent(why)} Send it again to run it ${where}: ${JSON.stringify(text)}`,
-      "error",
-    )
+    const reason =
+      why !== undefined
+        ? unsent(why)
+        : chosen !== undefined
+          ? "The Orbit service did not confirm the permission mode you chose."
+          : typeof view === "object"
+            ? "The session did not start in the permission mode the button showed."
+            : "The Orbit service did not confirm the permission mode the session started in."
+    this.note(`The message was not sent: ${reason} Send it again to run it ${where}: ${JSON.stringify(text)}`, "error")
     return undefined
   }
 
@@ -786,18 +806,54 @@ export class Controller {
     return shown
   }
 
-  // Before the chat has a session: the mode its create will ask for, among the modes the chat can ask for. Bypass is one
-  // only when the person's own setting allows it.
+  // Before the chat has a session: the mode the person chose, marked as not yet confirmed, else the mode the server says
+  // the chat starts in, among the modes the chat can ask for. Bypass is one when the person's own setting allows it, or
+  // when the chat starts in it. A server that does not say offers Ask first and Plan, as it does once a session exists.
+  // Until the server has said, the button claims no mode (class 8).
   private showPending() {
+    if (this.session) return
+    const chosen = this.pending()
+    const start = this.start
+    if (chosen === undefined && (start === "reading" || start === "failed" || start === "unsupported"))
+      return this.emit({ type: "mode", view: start })
     const allowBypass = this.options.allowBypass()
+    const older = start === "older"
+    const mode = chosen ?? modes.find((known) => known === start) ?? "default"
     this.emit({
       type: "mode",
       view: {
-        mode: this.pending() ?? "default",
-        available: modes.filter((mode) => mode !== "auto" && (mode !== "bypass" || allowBypass)),
-        allowBypass,
+        mode,
+        available: older
+          ? ["default", "plan"]
+          : modes.filter((known) => known !== "auto" && (known !== "bypass" || allowBypass || mode === "bypass")),
+        allowBypass: allowBypass && !older,
+        ...(older && { older: true }),
+        ...(chosen !== undefined && { chosen: true }),
       },
     })
+  }
+
+  // Reads the mode a create that asks for none starts in, as the server resolves the folder's configured permission_mode
+  // after policy and trust, and shows it while the chat has no session. A server that does not name one predates the
+  // permission modes (`older`). A read that fails, answers late or names a mode the chat does not know is `failed`, with
+  // one line in the log, and a server older than workspace trust is asked nothing and is `unsupported` (class 7).
+  private async readStart() {
+    if (!(await this.usable())) {
+      this.start = this.unchecked ? "unsupported" : "failed"
+      return this.showPending()
+    }
+    const read = await this.queueMode(() =>
+      this.client.config.effective({ location: { directory: this.directory } }, this.limit("read")),
+    )
+    const named = "ok" in read ? read.ok.permissions?.mode : undefined
+    const start = "ok" in read && named === undefined ? "older" : modes.find((mode) => mode === named)
+    if (start === undefined)
+      this.emit({
+        type: "log",
+        text: `could not read the mode the chat starts in: ${"error" in read ? message(read.error) : "the answer names no permission mode"}`,
+      })
+    this.start = start ?? "failed"
+    this.showPending()
   }
 
   // The mode the create asks for. Bypass only while the person's own setting allows it: a create that names bypass starts

@@ -723,6 +723,36 @@ test("the chat starts the orb the person configured, connects to the endpoint it
   }
 }, 60_000)
 
+// A stand-in for a current service before the chat's first session: the folder is trusted and configures no starting
+// mode, so the chat draws its own menu, and no other route is known.
+function current() {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({
+          directory: url.searchParams.get("location[directory]"),
+          trusted: true,
+          persistent: true,
+          withheld: [],
+        })
+      if (url.pathname === "/api/config/effective")
+        return Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "default" } })
+      return new Response("Not Found", { status: 404 })
+    },
+  })
+}
+
+// The chat's controller, started as a first prompt starts it, once it has drawn the menu before the first session.
+async function menu() {
+  await (chat() as unknown as { connect(): Promise<unknown> }).connect()
+  const deadline = Date.now() + 10_000
+  while (typeof (chat() as unknown as { mode: ModeView }).mode !== "object" && Date.now() < deadline)
+    await Bun.sleep(10)
+}
+
 // Class 8: only the person's own settings make bypass available to the chat's sessions. A repository's workspace or
 // folder settings that turn `orbit.allowDangerouslySkipPermissions` on are not read; the person's own value is (control).
 test.each([
@@ -731,16 +761,12 @@ test.each([
 ] as const)(
   "only the person's own setting offers bypass (%s)",
   async (name, setting, offered) => {
-    const service = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("Not Found", { status: 404 }),
-    })
+    const service = current()
     await orb(name === "a workspace's" ? "bin-workspace" : "bin-person", service.port)
     program.allow = setting
     chat().controller = undefined
     try {
-      await chat().send("hello")
+      await menu()
       expect((chat() as unknown as { mode: ModeView }).mode).toEqual({
         mode: "default",
         available: ["default", "accept-edits", "plan", ...(offered ? ["bypass" as const] : []), "dont-ask"],
@@ -766,11 +792,7 @@ test.each([
 ] as const)(
   "a change of %s draws the menu before the first session again",
   async (name, key, follows) => {
-    const service = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("Not Found", { status: 404 }),
-    })
+    const service = current()
     await orb(name === "the setting" ? "bin-refresh" : "bin-refresh-other", service.port)
     program.allow = { globalValue: true }
     chat().controller = undefined
@@ -782,7 +804,7 @@ test.each([
       await chat().controller
     }
     try {
-      await chat().send("hello")
+      await menu()
       await chat().receive({ type: "mode", mode: "bypass" })
       expect(shown()).toMatchObject({ mode: "bypass", allowBypass: true })
 
@@ -790,13 +812,19 @@ test.each([
       expect(shown()).toEqual(
         follows
           ? { mode: "default", available: ["default", "accept-edits", "plan", "dont-ask"], allowBypass: false }
-          : { mode: "bypass", available: ["default", "accept-edits", "plan", "bypass", "dont-ask"], allowBypass: true },
+          : {
+              mode: "bypass",
+              available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
+              allowBypass: true,
+              chosen: true,
+            },
       )
       await change(true)
       expect(shown()).toEqual({
         mode: follows ? "default" : "bypass",
         available: ["default", "accept-edits", "plan", "bypass", "dont-ask"],
         allowBypass: true,
+        ...(!follows && { chosen: true }),
       })
     } finally {
       program.allow = undefined

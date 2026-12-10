@@ -640,8 +640,9 @@ function paintMenu() {
   )
 }
 
-// The button shows the mode the server confirmed. A mode that runs or refuses without asking is drawn as a warning, so a
-// person sees it is on. Without a mode the button says why and claims none: it is disabled while the mode is read and on a
+// The button shows the mode the server confirmed, or before the first session the mode the person chose for it, whose
+// tooltip says it is not confirmed yet. A mode that runs or refuses without asking is drawn as a warning, so a person sees
+// it is on. Without a mode the button says why and claims none: it is disabled while the mode is read and on a
 // server that cannot say, and in its error state a click reads the mode again.
 function paintModeButton() {
   const view = state.mode
@@ -651,18 +652,16 @@ function paintModeButton() {
     modeButton.textContent = `${modeNames[view.mode].label} ▾`
     modeButton.title = view.older
       ? `${modeNames[view.mode].tooltip}. This Orbit service is older than the permission modes, so it offers Ask first and Plan only.`
-      : modeNames[view.mode].tooltip
+      : view.chosen
+        ? `${modeNames[view.mode].tooltip}. Chosen for the chat's first message; the Orbit service confirms it when the chat starts.`
+        : modeNames[view.mode].tooltip
     modeButton.className = view.mode === "bypass" || view.mode === "dont-ask" ? "pick danger" : "pick"
     return
   }
   const shown = {
     waiting: ["Mode ▾", "", "pick"],
-    reading: ["Reading mode…", "Reading this session's permission mode", "pick"],
-    failed: [
-      "Mode not read ↻",
-      "Could not read this session's permission mode. Click to read it again.",
-      "pick failed",
-    ],
+    reading: ["Reading mode…", "Reading the permission mode", "pick"],
+    failed: ["Mode not read ↻", "Could not read the permission mode. Click to read it again.", "pick failed"],
     unsupported: ["Mode", "This server cannot change permission modes", "pick"],
   }[view ?? "waiting"]
   modeButton.textContent = shown[0]

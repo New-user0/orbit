@@ -189,15 +189,8 @@ test.each<[string, Shown, ReadonlyArray<Shown>]>([
 // keeps the warning style of the mode drawn before. Mutations: open the menu in every state, and the failed row opens it
 // and posts nothing; leave the button enabled while reading, and the first row fails.
 test.each([
-  ["reading", "Reading mode…", "Reading this session's permission mode", true, false, undefined],
-  [
-    "failed",
-    "Mode not read ↻",
-    "Could not read this session's permission mode. Click to read it again.",
-    false,
-    true,
-    { type: "modeRetry" },
-  ],
+  ["reading", "Reading mode…", "Reading the permission mode", true, false, undefined],
+  ["failed", "Mode not read ↻", "Could not read the permission mode. Click to read it again.", false, true, { type: "modeRetry" }],
   ["unsupported", "Mode", "This server cannot change permission modes", true, false, undefined],
 ] as const)("without a state the button claims no mode: %s", (kind, text, title, disabled, failed, retry) => {
   deliver({ type: "mode", view: view("bypass", ring) })
@@ -231,6 +224,30 @@ test("an older server's menu offers Ask first and Plan only", () => {
   expect(shown.disabled).toBe(false)
   click(shown)
   expect(entries().map(label)).toEqual(["default", "plan"])
+  posted.length = 0
+  click(entries().find((node) => label(node) === "default")!)
+  expect(posted).toEqual([{ type: "mode", mode: "default" }])
+})
+
+// Class 8, before the first session: a mode the person chose for the chat's first message is drawn as that mode, in its
+// style, and its tooltip says the server has not confirmed it yet; the same mode as the server says the chat starts in
+// claims no such thing. The menu still checks it and still asks the extension on a choice. Mutation: drop the `chosen`
+// branch of the tooltip, and the first row reads as confirmed.
+test.each([
+  [
+    "chosen",
+    true,
+    "Runs every tool without asking. Chosen for the chat's first message; the Orbit service confirms it when the chat starts.",
+  ],
+  ["the starting mode", false, "Runs every tool without asking"],
+] as const)("before the first session the button says whether its mode is confirmed (%s)", (_, chosen, title) => {
+  deliver({ type: "mode", view: { mode: "bypass", available: [...ring], allowBypass: true, ...(chosen && { chosen }) } })
+  const shown = button()
+  expect(shown.textContent.startsWith(labels.bypass[0])).toBe(true)
+  expect(shown.title).toBe(title)
+  expect(has(shown, "danger")).toBe(true)
+  click(shown)
+  expect(entries().filter((node) => has(node, "checked")).map(label)).toEqual(["bypass"])
   posted.length = 0
   click(entries().find((node) => label(node) === "default")!)
   expect(posted).toEqual([{ type: "mode", mode: "default" }])

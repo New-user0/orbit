@@ -386,6 +386,9 @@ function stub(routes: {
       if (url.pathname === "/api/session/ses_old" && request.method === "GET")
         return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
       if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      // The mode a chat starts in, as a current server answers it for a folder that configures none.
+      if (url.pathname === "/api/config/effective")
+        return Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "default" } })
       // The event stream stays open and says nothing.
       if (url.pathname === "/api/event")
         return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })

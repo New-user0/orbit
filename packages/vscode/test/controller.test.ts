@@ -717,7 +717,7 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
 
   expect((await chat.running.client.session.permissionMode.get({ sessionID: otherID })).mode).toBe("default")
   expect((await chat.client.session.get({ sessionID: otherID })).agent).toBe("build")
-  expect(other.views.map(modeOf).filter((mode) => mode !== "default")).toEqual([])
+  expect(other.views.map(modeOf).filter((mode) => mode !== "default" && mode !== "reading")).toEqual([])
 
   // A new session starts on Ask first, and so does one after a choice that never reached a session.
   chat.controller.reset()
@@ -826,6 +826,87 @@ test.each([
     chat.controller.dispose()
   },
   60_000,
+)
+
+// Class 8, before the first session (coordinator decision of 10 Dec, after review round 4): the button shows the mode the
+// create will start in, as the server resolves the folder's configured permission_mode, and the first message runs in
+// that mode. Each row is a trusted folder whose orbit.json names a mode, and nothing is chosen; the person's bypass
+// setting is off. The message asks to write beside the project, the question each mode decides differently here:
+// accept-edits and Ask first ask it (the card names the mode it was asked in), bypass writes without asking, and
+// don't-ask refuses it without a card. The last row's read of the starting mode fails: the button says so and claims no
+// mode, and the message is held with one note, since the session started in a mode the button did not show; sent again,
+// it runs in that mode. Mutations: draw Ask first before the session whatever the server says, and the accept-edits,
+// bypass and don't-ask rows draw it; send a message whose mode was not shown, and the failed row sends it at once.
+test.each([
+  ["accept-edits", "accept-edits", "ok", "asked"],
+  ["bypass", "bypass", "ok", "written"],
+  ["dont-ask", "dont-ask", "ok", "refused"],
+  ["none", undefined, "ok", "asked"],
+  ["a failed read", "accept-edits", "failed", "asked"],
+] as const)(
+  "before the first session the button shows the mode the chat starts in, and the message runs in it (%s)",
+  async (name, configured, read, outcome) => {
+    const running = await started("mode")
+    const folder = path.join(root, "mode", `start-${name.replaceAll(" ", "-")}`)
+    await fs.mkdir(folder, { recursive: true })
+    const init = Bun.spawn(["git", "init", "--quiet", folder], { stdout: "ignore", stderr: "ignore" })
+    if ((await init.exited) !== 0) throw new Error("git init failed")
+    await Bun.write(path.join(folder, "orbit.json"), JSON.stringify(configured ? { permission_mode: configured } : {}))
+    await running.client.location.trust.get({ location: { directory: folder } })
+    const chat = await modeChat(
+      "mode",
+      false,
+      async (request, response) =>
+        read === "failed" && request.path === "/api/config/effective"
+          ? Response.json({ message: "The config could not be read" }, { status: 500 })
+          : response,
+      folder,
+    )
+    const mode = configured ?? "default"
+    const before = await until(() => {
+      const view = chat.last()
+      return view === undefined || view === "reading" ? undefined : view
+    })
+    if (read === "failed") expect(before).toBe("failed")
+    else
+      expect(before).toEqual({
+        mode,
+        available: ["default", "accept-edits", "plan", ...(mode === "bypass" ? ["bypass" as const] : []), "dont-ask"],
+        allowBypass: false,
+      })
+    const notes = () =>
+      [...chat.items.values()].flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : []))
+    const file = path.join(outside, `start-${name.replaceAll(" ", "-")}.txt`)
+    const text = `Create OUT:${path.basename(file)}`
+    const first = chat.mark()
+    await chat.controller.send(text)
+    const created = posted(chat.requests, "/api/session")
+    expect(created).toHaveLength(1)
+    expect(JSON.parse(created[0]?.body ?? "{}")).not.toHaveProperty("permission_mode")
+    // With the setting off the chat asked for nothing, and the server offers bypass only to the session it started in it.
+    expect(await chat.state()).toMatchObject({ mode, allow_bypass: mode === "bypass" })
+    if (read === "failed") {
+      expect(posted(chat.requests, "/prompt")).toEqual([])
+      expect(notes()).toEqual([
+        `The message was not sent: The session did not start in the permission mode the button showed. Send it again to run it in Accept edits: ${JSON.stringify(text)}`,
+      ])
+      expect(modeOf(chat.last())).toBe(mode)
+      await chat.controller.send(text)
+    }
+    if (read === "ok") expect(notes()).toEqual([])
+    expect(posted(chat.requests, "/prompt")).toHaveLength(1)
+    if (outcome === "asked") {
+      const card = await until(() => chat.permissions()[0])
+      expect(card).toMatchObject({ status: "pending", ...(mode !== "default" && { mode }) })
+      await chat.controller.reply(card?.id ?? "", "reject")
+    }
+    await chat.settled(first)
+    expect(await exists(file)).toBe(outcome === "written")
+    if (outcome !== "asked") expect(chat.permissions()).toEqual([])
+    expect(modeOf(chat.last())).toBe(mode)
+    chat.controller.dispose()
+  },
+  90_000,
 )
 
 // T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
