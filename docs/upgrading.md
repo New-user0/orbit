@@ -511,7 +511,10 @@ managed `agents.<name>.permissions` gives an agent now apply to that agent too; 
   The terminal interface keeps asking for permission and shows a notice when auto-accept was requested. A server that
   cannot say whether bypass is allowed gets the same treatment: the mode is ignored, with a notice. (An earlier build
   stopped these commands with an error; the rows of `test/managed-bypass.test.ts` pin the new behaviour.)
-- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches.
+- `GET /api/config/effective` also reports `permissions: { bypass, always }`, so clients can read these switches, and
+  `permissions.mode`: the mode a session created there without `permission_mode` starts in, which is the configured
+  `permission_mode` while it can be used, else default, decided as creation decides it. It is absent from a server that
+  predates it (`packages/server/test/config.test.ts`, "reports the mode a session created without one starts in").
 
 The server also refuses bypass itself while `disable_bypass_permissions` is set: a session cannot be created in it or
 switched to it over the API (403 `PermissionModeForbiddenError`, reason `managed`), and a session already in bypass
@@ -2855,6 +2858,56 @@ only that line, which gets an error line.
 to these flags, a schema file over 1 MiB, and programs that match the old error text.
 
 **What to do:** Pass a regular file on a local drive; copy a file from a share first.
+
+### The VS Code chat chooses a permission mode, and Build/Plan is gone
+
+The Build/Plan button beside the model picker is now a menu of permission modes: Ask first, Accept edits, Plan, Skip all
+prompts and Don't ask, in that order, with the current one checked. It lists only the modes the server offers the
+session. Choosing one asks the server, and the button changes only when the server answers: a mode the server refuses
+leaves the button where it was and adds one note to the chat with the server's reason. Before the chat has a session the
+button shows the mode a new session starts in here: your config's `permission_mode` (or a trusted project's) as the
+service resolves it, else Ask first, and nothing until the service has said, after New chat too. Before the first
+message the menu of a current service offers what the service says a new session here can use: every mode but Auto,
+with Skip all prompts only when the service says it is available here and as described below. A mode chosen before the
+chat has a session goes with the request that creates it, and its tooltip says the service has not confirmed it yet; if
+the server refuses it there, that message is not sent, the note names the mode, says why and repeats the message so you
+can send it again, and the menu goes back to the mode a new session starts in. A mode chosen while that request is on
+its way is set once the session exists. If the new session does not start in the mode the button showed, the message is
+not sent: one note names that mode, or says the mode had not been read when the button showed none, and repeats the
+message, with the mode that sending it again runs it in when the server named one. The one
+exception is Ask first chosen before the session, which every service starts the session in. If your config's
+`permission_mode` could not be used, so the new session started in Ask first, the chat says why once. The button follows
+a change of mode made anywhere, such as in the terminal UI or by entering plan. Skip all prompts and Don't ask are drawn
+in the error colour while they are on. A session opened from history shows "Reading mode…" until the server names its
+mode. If that read, a later read or the session's history fails, the button says the mode was not read, and clicking it
+reads the mode again, and loads the history again when that is what failed. A mode change the server does not answer in
+time is one note saying so, and the button shows the mode the server reports afterwards. A permission card asked in a
+mode other than Ask first names that mode on a muted line ("Asked in Plan"). Plan is a mode now: choosing it switches
+the session to the plan agent, and leaving it switches back to build.
+
+Against an Orbit service older than the permission modes, which does not say which mode a new session starts in, the
+menu offers Ask first and Plan, before the first message and once the session exists, as the Build/Plan button did:
+Plan switches the session to the plan agent and Ask first to build, whether you choose it before the first message or
+later. Any other mode is one note saying the service does not support permission modes, and nothing changes; a first
+message that waited on such a mode is not sent, and sending it again runs it in Ask first. Against a service older than
+workspace trust the button is disabled and says that the server cannot change permission modes.
+
+New setting `orbit.allowDangerouslySkipPermissions` (default `false`) makes Skip all prompts available to the sessions
+the chat starts where the service says that mode is available, and is sent when you choose it. Where the service says
+it is not (your organization's managed settings, a `permission.mode` policy or a server running as root turned it off),
+the menu does not offer it and the chat does not ask for it, whatever the setting. The chat asks for it only once it has
+read the mode a new session starts in, so a message sent while the button still reads "Reading mode…" starts a session
+that is never offered Skip all prompts, even with the setting on. While the setting is off the chat never asks for that
+mode to be available, and chooses it only when your config's `permission_mode` starts the chat in it, including when
+you choose it back from the menu after choosing another mode; such a session starts in it, and is offered it (unless
+your organization turned it off). A session started while the setting was on keeps it. Before the chat has a session the menu follows a change of the
+setting at once, and turning it off drops a Skip all prompts you had chosen. Only your user settings count; a workspace
+cannot set it. Your organization's managed settings can still turn the mode off.
+
+**Affects:** VS Code users.
+
+**What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
+your user settings only if you want to be able to run sessions without any permission prompt.
 
 ## Permissions
 

@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
 import { Config } from "@orbit/schema/config"
+import { Permission } from "@orbit/schema/permission"
 import { Effect, Schedule, Schema } from "effect"
 import { withEnv } from "../../core/test/fixture/env"
 import { tmpdir, tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -257,6 +258,7 @@ function assign(values: Record<string, string | undefined>) {
 const effective = (
   files: { user?: unknown; project?: unknown; local?: unknown; managed?: unknown; managedUnreadable?: boolean } = {},
   env: Record<string, string | undefined> = {},
+  trust?: { readonly implicit: boolean },
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -282,7 +284,7 @@ const effective = (
       if (files.managedUnreadable)
         yield* Effect.promise(() => fs.mkdir(path.join(managedDirectory, "managed-settings.json")))
       yield* environment({ ORBIT_TEST_HOME: home, ORBIT_DISABLE_COMPAT: undefined, ...env })
-      const server = yield* startServer(global, { managed: managedDirectory })
+      const server = yield* startServer(global, { managed: managedDirectory, ...(trust && { trust }) })
       const url = new URL("/api/config/effective", server.base)
       url.searchParams.set("location[directory]", project)
       const response = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
@@ -328,21 +330,19 @@ it.live("reports compatibility as off when the server's environment disables it"
 
 it.live("reports what managed settings leave open about permission prompts", () =>
   Effect.gen(function* () {
-    expect((yield* effective()).permissions).toEqual({ bypass: true, always: true })
-    expect((yield* effective({ managed: { managed: {} } })).permissions).toEqual({ bypass: true, always: true })
+    const open = { bypass: true, always: true, mode: "default" as const }
+    expect((yield* effective()).permissions).toEqual(open)
+    expect((yield* effective({ managed: { managed: {} } })).permissions).toEqual(open)
     expect((yield* effective({ managed: { managed: { disable_bypass_permissions: true } } })).permissions).toEqual({
+      ...open,
       bypass: false,
-      always: true,
     })
     expect((yield* effective({ managed: { managed: { managed_permissions_only: true } } })).permissions).toEqual({
-      bypass: true,
+      ...open,
       always: false,
     })
     // A project's own file cannot lift or set either one.
-    expect((yield* effective({ project: { managed: { disable_bypass_permissions: true } } })).permissions).toEqual({
-      bypass: true,
-      always: true,
-    })
+    expect((yield* effective({ project: { managed: { disable_bypass_permissions: true } } })).permissions).toEqual(open)
   }),
 )
 
@@ -378,7 +378,52 @@ it.live("reports bypass as unavailable whenever creating a session in bypass wou
     for (const row of rows)
       expect({ name: row.name, permissions: (yield* effective(row.files)).permissions }).toEqual({
         name: row.name,
-        permissions: { bypass: row.bypass, always: true },
+        permissions: { bypass: row.bypass, always: true, mode: "default" as const },
+      })
+  }),
+)
+
+// clients-ux-21 (class 8): `permissions.mode` is the mode a session created here without one starts in, so a client can
+// show it before its first session: the configured permission_mode of the highest scope that sets one, while it can be
+// used, else default. The person's own config and a trusted project's set it; an untrusted project's is withheld. A
+// configured mode that cannot be used (bypass turned off by the organization, auto, which nothing runs in M6) reads as
+// default, as creation starts it. Mutations: report the configured mode without asking `availability`, and the
+// managed and auto rows read their configured mode; read the first document that sets one, and the local row reads the
+// project's.
+it.live("reports the mode a session created without one starts in", () =>
+  Effect.gen(function* () {
+    const rows: ReadonlyArray<{
+      readonly name: string
+      readonly files: Parameters<typeof effective>[0]
+      readonly trust?: { readonly implicit: boolean }
+      readonly mode: Permission.Mode
+    }> = [
+      { name: "nothing configured", files: {}, mode: "default" },
+      { name: "a project's accept-edits", files: { project: { permission_mode: "accept-edits" } }, mode: "accept-edits" },
+      { name: "the person's dont-ask", files: { user: { permission_mode: "dont-ask" } }, mode: "dont-ask" },
+      {
+        name: "a local plan over the project's bypass",
+        files: { project: { permission_mode: "bypass" }, local: { permission_mode: "plan" } },
+        mode: "plan",
+      },
+      { name: "a project's bypass", files: { project: { permission_mode: "bypass" } }, mode: "bypass" },
+      {
+        name: "a project's bypass the organization turned off",
+        files: { project: { permission_mode: "bypass" }, managed: { managed: { disable_bypass_permissions: true } } },
+        mode: "default",
+      },
+      { name: "the person's auto", files: { user: { permission_mode: "auto" } }, mode: "default" },
+      {
+        name: "an untrusted project's accept-edits",
+        files: { project: { permission_mode: "accept-edits" } },
+        trust: { implicit: false },
+        mode: "default",
+      },
+    ]
+    for (const row of rows)
+      expect({ name: row.name, mode: (yield* effective(row.files, {}, row.trust)).permissions?.mode }).toEqual({
+        name: row.name,
+        mode: row.mode,
       })
   }),
 )

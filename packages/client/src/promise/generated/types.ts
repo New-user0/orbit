@@ -644,14 +644,6 @@ export type ConfigWorktree = { directory: string }
 
 export type ConfigModelCapabilities = { tools?: boolean; input?: Array<string>; output?: Array<string> }
 
-export type ConfigEffective = {
-  compatibility: boolean
-  permissions?: { bypass: boolean; always: boolean }
-  plugins?: { allow?: Array<string>; block?: Array<string>; organization?: string }
-  hooks?: { disabled: boolean; managed_only: boolean }
-  mcp?: { managed_only: boolean }
-}
-
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
 
 export type TrustWithheld = { path: string; kinds: Array<TrustKind> }
@@ -2169,6 +2161,14 @@ export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 export type WorktreeList = Array<WorktreeDirectory>
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
+
+export type ConfigEffective = {
+  compatibility: boolean
+  permissions?: { bypass: boolean; always: boolean; mode?: PermissionMode }
+  plugins?: { allow?: Array<string>; block?: Array<string>; organization?: string }
+  hooks?: { disabled: boolean; managed_only: boolean }
+  mcp?: { managed_only: boolean }
+}
 
 export type TrustStatus = {
   directory: string
