@@ -33,6 +33,8 @@ function server(effective: () => Promise<unknown>) {
     event: {
       async *subscribe(options: { signal: AbortSignal }) {
         options.signal.addEventListener("abort", () => wake())
+        // The stream opens as the server's does.
+        yield { type: "server.connected", data: {} }
         while (!options.signal.aborted) {
           const next = events.shift()
           if (next) yield next
@@ -198,3 +200,131 @@ for (const row of yamlRows) {
     expect(replies[0]?.message).toContain("not available on this server")
   })
 }
+
+/**
+ * clients-ux-19-p2: a server whose event stream goes live late. The stream hears only what is published once it is live,
+ * as the server's own does (it subscribes, then sends `server.connected`). It goes live when `connect` resolves: at once
+ * when the node's prompt has published its ask, or after `fallback` ms for a runner that waits for the stream before it
+ * opens a session. The ask stays in the pending list (`permission.request.list`) until it is answered, and the session
+ * ends once it is. `order` records when the stream was opened, went live and was listed, and when the session was
+ * created and asked.
+ */
+function lateStream(fallback: number) {
+  const order: string[] = []
+  const replies: Reply[] = []
+  const pending: Array<{ readonly id: string; readonly sessionID: string }> = []
+  const live = new Set<(event: unknown) => void>()
+  const connect = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const client = {
+    config: { effective: async () => ({ permissions: { bypass: true } }) },
+    event: {
+      async *subscribe(options: { signal: AbortSignal }) {
+        order.push("subscribe")
+        const timer = setTimeout(() => connect.resolve(), fallback)
+        await connect.promise
+        clearTimeout(timer)
+        const queue: unknown[] = []
+        let wake = () => {}
+        const deliver = (event: unknown) => {
+          queue.push(event)
+          wake()
+        }
+        live.add(deliver)
+        options.signal.addEventListener("abort", () => wake())
+        order.push("connected")
+        yield { type: "server.connected", data: {} }
+        try {
+          while (!options.signal.aborted) {
+            const next = queue.shift()
+            if (next) yield next
+            else await new Promise<void>((resolve) => (wake = resolve))
+          }
+        } finally {
+          live.delete(deliver)
+        }
+      },
+    },
+    permission: {
+      request: {
+        async list() {
+          order.push("list")
+          return { data: [...pending] }
+        },
+      },
+      async reply(input: Reply) {
+        replies.push(input)
+        const index = pending.findIndex((item) => item.id === input.requestID)
+        if (index >= 0) pending.splice(index, 1)
+        answered.resolve()
+      },
+    },
+    session: {
+      async create() {
+        order.push("create")
+        return { id: "ses_run" }
+      },
+      async get() {
+        return {}
+      },
+      async prompt() {
+        // The agent's one action asks at once, before the prompt call returns, and only a live stream hears it.
+        const ask = { id: "per_1", sessionID: "ses_run" }
+        pending.push(ask)
+        order.push("asked")
+        live.forEach((deliver) => deliver({ type: "permission.asked", data: ask }))
+        connect.resolve()
+      },
+      wait: () => answered.promise,
+      async interrupt() {},
+    },
+    shell: { list: async () => ({ data: [] }) },
+    message: {
+      async list() {
+        return { data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "done" }], tokens: {} }] }
+      },
+    },
+  } as unknown as OrbitClient
+  return { client, order, replies, release: () => (connect.resolve(), answered.resolve()) }
+}
+
+// clients-ux-19-p2, P2-T2 (§5.0 row 24, §2a.4, class 7), forced timing: the risky moment is an ask published before the
+// run's event stream is live, which a runner that opens the node's session at once meets every time here, since the
+// stream goes live only after the ask. The runner hears every ask of its sessions all the same: it waits for the
+// stream's first `server.connected` before it creates a node session, lists the pending asks once it is connected, and
+// rejects the ask with the unattended feedback, never with `once`. A run that misses the ask waits for its answer
+// forever, so the run has a 10 s deadline, after which the test releases it and fails. Mutation: create the session
+// before the stream is connected (and read no pending list), and the deadline fails.
+test("an ask published before the subscription is live is still answered", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const server = lateStream(1_000)
+  const deadline = Promise.withResolvers<"late">()
+  const timer = setTimeout(() => deadline.resolve("late"), 10_000)
+  const running = run({
+    client: server.client,
+    directory,
+    trusted: true,
+    file: path.join(directory, "workflow.ts"),
+    workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
+  })
+
+  const outcome = await Promise.race([running.then((result) => result.status), deadline.promise])
+  clearTimeout(timer)
+  if (outcome === "late") {
+    server.release()
+    await running
+  }
+
+  expect(outcome).toBe("succeeded")
+  expect(server.replies).toEqual([
+    {
+      sessionID: "ses_run",
+      requestID: "per_1",
+      decision: "reject",
+      message: expect.stringContaining("runs unattended"),
+    },
+  ])
+  // No node session is opened before the stream is live (§2.8, step 1 of §2a.4).
+  expect(server.order.indexOf("connected")).toBeGreaterThanOrEqual(0)
+  expect(server.order.indexOf("connected")).toBeLessThan(server.order.indexOf("create"))
+}, 30_000)

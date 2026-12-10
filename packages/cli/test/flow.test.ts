@@ -3,7 +3,11 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { Effect } from "effect"
+import { TestLLM } from "../../ai/src/testing"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { type Feed, modeFiles, modeOf, scriptedModel, startModeServer } from "../../server/test/fixture/mode-http"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -1064,3 +1068,257 @@ test("orb flow run titles the sessions it opens without the characters that act 
   database.close()
   expect(titles).toEqual([`titled${shown} · a${shown}`])
 }, 180_000)
+
+// clients-ux-19-p2 (§2.8, §2a.4, §5.0 rows 22, 23 and 26): `orb flow run` against a real server with a scripted model,
+// through a port-0 address in front of it that records each request the command sends and how it was answered, so a row
+// can say how a node's session was created and that no reply approved an ask. The person's config loads the posture
+// plugin, so the build agent asks before an edit as the reference's default does, and default can be told from bypass
+// (Orbit's own build agent allows edits). The repository has one commit, as a run's git needs, and every node runs in it
+// (`worktree: false`), so a node's edit lands in the repository itself.
+const posture = path.join(import.meta.dir, "..", "..", "server", "test", "fixture", "posture-plugin")
+
+async function modeFlow(input: { readonly managed?: Record<string, unknown> } = {}) {
+  const tmp = await tmpdir("orbit-flow-mode-")
+  const repo = await modeFiles(tmp.path, { user: { plugins: [{ package: posture }] }, managed: input.managed })
+  await Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], {
+    cwd: repo,
+    stdout: "ignore",
+    stderr: "ignore",
+  }).exited
+  const steps: TestLLM.Response[] = []
+  const llm = await scriptedModel()
+  let done = 0
+  await Effect.runPromise(
+    llm.serve((request) =>
+      request.tools.length === 0
+        ? TestLLM.text("Title", "text-title")
+        : (steps.shift() ?? TestLLM.text("Done.", `text-done-${++done}`)),
+    ),
+  )
+  const server = await startModeServer(tmp.path, { llm })
+  const seen: Array<{
+    readonly method: string
+    readonly path: string
+    readonly body?: Record<string, unknown>
+    status?: number
+    answer?: { readonly data?: Record<string, unknown> }
+  }> = []
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    // The event stream stays open with nothing to send for longer than Bun's default idle limit.
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      const text = request.method === "GET" || request.method === "HEAD" ? undefined : await request.text()
+      const entry: (typeof seen)[number] = {
+        method: request.method,
+        path: url.pathname,
+        body: text?.trimStart().startsWith("{") ? JSON.parse(text) : undefined,
+      }
+      seen.push(entry)
+      const response = await server.fetch(
+        new Request(url, { method: request.method, headers: request.headers, body: text }),
+      )
+      entry.status = response.status
+      if (response.headers.get("content-type")?.includes("application/json"))
+        entry.answer = await response
+          .clone()
+          .json()
+          .catch(() => undefined)
+      return response
+    },
+  })
+  return {
+    repo,
+    server,
+    steps,
+    /** Runs `orb flow run --server <address> <args>` in the repository to its end. */
+    flow: (args: string[]) =>
+      startSlot(async () => {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "run",
+            "src/index.ts",
+            "flow",
+            "run",
+            "--server",
+            `http://127.0.0.1:${proxy.port}`,
+            ...args,
+          ],
+          {
+            cwd: path.join(import.meta.dir, ".."),
+            env: isolatedEnv(tmp.path, {
+              USERPROFILE: tmp.path,
+              ORBIT_DEV_DIRECTORY: repo,
+              ORBIT_CONFIG: undefined,
+              ORBIT_CONFIG_CONTENT: undefined,
+            }),
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        )
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])
+        return { code, stdout, stderr }
+      }),
+    /** The workflow file `lines` in the repository. */
+    workflow: async (lines: string[]) => {
+      const file = path.join(repo, "modes.yaml")
+      await Bun.write(file, lines.join("\n") + "\n")
+      return file
+    },
+    /** Every session create the command sent, with the mode it asked for and how it was answered. */
+    creates: () =>
+      seen
+        .filter((request) => request.method === "POST" && request.path === "/api/session")
+        .map((request) => ({
+          mode: request.body?.permission_mode,
+          allowBypass: request.body?.allow_bypass,
+          status: request.status,
+          id: request.answer?.data?.id as string | undefined,
+        })),
+    /** Every permission reply the command sent: the server-side reply counter. */
+    replies: () =>
+      seen.filter((request) => request.method === "POST" && /\/permission\/[^/]+\/reply$/.test(request.path)),
+    write: (name: string) =>
+      TestLLM.tool(`call-${name}`, "Write", { file_path: path.join(repo, name), content: "written\n" }),
+    file: (name: string) => Bun.file(path.join(repo, name)).exists(),
+    async [Symbol.asyncDispose]() {
+      proxy.stop(true)
+      await server.close()
+      await tmp[Symbol.asyncDispose]()
+    },
+  }
+}
+
+const asks = (feed: Feed, sessionID: string) =>
+  feed.events.filter((event) => event.type === "permission.asked" && event.data.sessionID === sessionID)
+
+// The one node, as an agent node or as the lead of a team, with `permissions: auto` when `auto` is set.
+const modeNodes = {
+  agent: (auto: boolean) => [
+    "name: modes",
+    "nodes:",
+    "  - id: work",
+    "    prompt: write the marker",
+    "    worktree: false",
+    ...(auto ? ["    permissions: auto"] : []),
+  ],
+  team: (auto: boolean) => [
+    "name: modes",
+    "nodes:",
+    "  - id: crew",
+    "    type: team",
+    "    goal: write the marker",
+    "    worktree: false",
+    "    maxRounds: 1",
+    "    members:",
+    ...(auto ? ["      lead: { role: lead, permissions: auto }"] : ["      lead: { role: lead }"]),
+  ],
+}
+
+// P2-T1 (§5.0 row 22, class 12): an `auto` node's session, as an agent node, the lead of a team, or a node that takes the
+// run's default from `--auto`, is created in bypass with `allow_bypass`, so its edit runs with no ask and the runner sends
+// no reply at all: the reply counter reads 0. Mutation: restore the runner's `once` reply and create the session without
+// the mode, and the create, ask and counter rows fail. The lead of a team ends the team by saying it is done, after its
+// edit.
+const autoRows = [
+  { name: "an auto agent node with --auto", args: ["--auto"], lines: modeNodes.agent(true), then: [] },
+  {
+    name: "the lead of a team that is auto, with --auto",
+    args: ["--auto"],
+    lines: modeNodes.team(true),
+    then: [TestLLM.text("<done>finished</done>", "text-lead-done")],
+  },
+  { name: "a node that takes auto from --auto", args: ["--auto"], lines: modeNodes.agent(false), then: [] },
+]
+for (const row of autoRows)
+  test(`P2-T1 orb flow run: ${row.name} runs in bypass and the runner sends no once reply`, async () => {
+    await using t = await modeFlow()
+    const feed = await t.server.feed()
+    t.steps.push(t.write("marker.txt"), ...row.then)
+    const file = await t.workflow(row.lines)
+
+    const done = await t.flow([...row.args, file])
+
+    expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+    const made = t.creates().filter((create) => create.status === 200)
+    expect(made).toEqual([expect.objectContaining({ mode: "bypass", allowBypass: true })])
+    const sessionID = made[0]!.id!
+    expect(await t.file("marker.txt")).toBe(true)
+    expect(asks(feed, sessionID)).toEqual([])
+    expect(t.replies()).toEqual([])
+    expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "bypass" })
+    await feed.close()
+  }, 180_000)
+
+// P2-T1 control (§5.0 row 23): a `reject` node, without `--auto`, asks before the edit, and the runner rejects the ask
+// with the unattended feedback; the file is not written and the session is not in bypass.
+test("P2-T1 control: orb flow run rejects the ask of a reject node, and its edit does not run", async () => {
+  await using t = await modeFlow()
+  const feed = await t.server.feed()
+  t.steps.push(t.write("marker.txt"))
+  const file = await t.workflow(modeNodes.agent(false))
+
+  const done = await t.flow([file])
+
+  expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+  const made = t.creates().filter((create) => create.status === 200)
+  expect(made).toHaveLength(1)
+  expect(made[0]?.mode).not.toBe("bypass")
+  const sessionID = made[0]!.id!
+  expect(asks(feed, sessionID).length).toBeGreaterThan(0)
+  expect(t.replies().map((reply) => reply.body)).toEqual([
+    expect.objectContaining({ decision: "reject", message: expect.stringContaining("runs unattended") }),
+  ])
+  expect(await t.file("marker.txt")).toBe(false)
+  expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "default" })
+  await feed.close()
+}, 180_000)
+
+// P2-T4 (§5.0 row 26, §2a.4 step 4): managed settings that turn bypass off refuse the `auto` node's bypass create with
+// 403. The runner creates the node's session again in default, the ask is published, and the runner rejects it with the
+// managed feedback, which names policy and not the unattended run; the file is not written. Control: without the managed
+// switch the same node writes the file with no ask. Mutation: stop the run on the 403, or reject with the unattended
+// feedback, and the managed row fails.
+for (const managed of [true, false])
+  test(`P2-T4 orb flow run: an auto node ${managed ? "under managed settings that turn bypass off rejects with the managed feedback" : "without the managed switch writes the file"}`, async () => {
+    await using t = await modeFlow(managed ? { managed: { disable_bypass_permissions: true } } : {})
+    const feed = await t.server.feed()
+    t.steps.push(t.write("marker.txt"))
+    const file = await t.workflow(modeNodes.agent(true))
+
+    const done = await t.flow(["--auto", file])
+
+    expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+    const made = t.creates().filter((create) => create.status === 200)
+    expect(made).toHaveLength(1)
+    const sessionID = made[0]!.id!
+    if (!managed) {
+      expect(made[0]).toMatchObject({ mode: "bypass", allowBypass: true })
+      expect(await t.file("marker.txt")).toBe(true)
+      expect(t.replies()).toEqual([])
+      await feed.close()
+      return
+    }
+    expect(t.creates()).toEqual([
+      expect.objectContaining({ mode: "bypass", allowBypass: true, status: 403 }),
+      expect.objectContaining({ status: 200 }),
+    ])
+    expect(made[0]?.mode).not.toBe("bypass")
+    expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "default" })
+    expect(asks(feed, sessionID).length).toBeGreaterThan(0)
+    const replies = t.replies().map((reply) => reply.body)
+    expect(replies.length).toBeGreaterThan(0)
+    expect(replies.every((reply) => reply?.decision === "reject")).toBe(true)
+    expect(replies.map((reply) => String(reply?.message))).toEqual(replies.map(() => expect.stringMatching(/policy/)))
+    expect(replies.some((reply) => String(reply?.message).includes("runs unattended"))).toBe(false)
+    expect(await t.file("marker.txt")).toBe(false)
+    await feed.close()
+  }, 180_000)
