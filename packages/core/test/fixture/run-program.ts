@@ -1,4 +1,4 @@
-import { CORE_STALL_LIMIT } from "./runner-stall"
+import { CORE_STALL_LIMIT } from "./runner-stall.js"
 // Runs a program the way a test used to with Bun.spawnSync, but asynchronously and under a deadline.
 //
 // A synchronous spawn holds its test worker until it returns, and bun's per-test timeout is a timer that cannot fire
