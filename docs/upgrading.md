@@ -4135,19 +4135,33 @@ node whose permissions resolve to `reject` (its own, or the run's without `--aut
 
 When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. Flow and
-eval no longer ask `config.effective` first, so they no longer print the managed notice for `--auto`. Any other refusal
-of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's reason.
+eval no longer ask `config.effective` before the run. The managed notice is printed by the run instead, once, the first
+time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
+and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
+other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
+server's reason.
 
 A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
-stream stops before that, the run fails with one line that says so.
+stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
+rejects what was asked in between, where before those asks were never answered. A resumed team run now also rejects
+what the killed run left waiting on a subagent of a member's session, where before it read only the member session's
+own asks, and the member's next turn could wait forever.
+
+A YAML workflow whose `permissions` is not exactly `reject` or `auto` now fails with one line that names the node and
+the value, before anything runs: at load for a value without a template, which the trust check of `orb flow run` and
+`orb flow resume` reports too, and before the first node for a template that names only the run's input. A template that
+names a node is checked when that node starts, and no node starts after it. Before, any such value was taken as a
+rejection whose feedback said nothing, and an empty one left the node's asks unanswered. `permissions:` with no value
+now fails the same way, where it took the run's default.
 
 The `--auto` help text of these commands now names the bypass mode.
 
-**Affects:** workflows and eval suites that use `permissions: auto` or `--auto`, and organizations whose managed
-settings turn bypass off.
+**Affects:** workflows and eval suites that use `permissions: auto` or `--auto`, workflows whose `permissions` is
+empty or not a policy, and organizations whose managed settings turn bypass off.
 
 **What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
-change the rule to `allow` for what the workflow needs. Otherwise nothing.
+change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
+take the run's default. Otherwise nothing.
 
 ## Plugins and SDK
 

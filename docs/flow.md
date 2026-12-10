@@ -254,9 +254,23 @@ the node skips permission prompts. Rules you configured as `deny` stay denied ei
 never runs in bypass.
 
 When the server's settings or its organization's policy turn bypass off, an `auto` node's session starts in the mode it
-would have had without `auto`, and each request it makes is rejected with feedback that names that policy. Any other
-refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's
-reason.
+would have had without `auto`, and each request it makes is rejected with feedback that names that policy. The first
+time that happens in a run, the run prints one line on stderr that says so. Any other refusal of bypass, such as a
+server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's reason.
+
+`permissions` is exactly `"reject"` or `"auto"`. Any other value (another word, another case, an empty string, a
+number, a list, or `permissions:` with nothing after it) fails with one line that names the node and the value, as soon
+as the value is known. A value without a template fails the load of the file, so nothing runs, and the trust check of a
+folder that is not trusted fails with the same line. A template that names only the run's input, such as
+`{{input.mode}}`, is filled in and checked before the first node starts. A template that names a node, such as
+`{{plan.text}}`, is checked when its node starts: that node opens no session, the run fails, and no node starts after
+it.
+
+The run hears the requests of its nodes' sessions, and of the subagents they start, on the server's event stream. It
+starts no node before that stream is live. When the stream ends during the run, the run opens it again and rejects
+whatever was asked in between. A resumed run that continues a team member's session first rejects what the killed run
+left waiting on that session or on one of its subagents, so the member's next turn does not wait for an answer
+forever.
 
 A node's own `permissions` wins over `--auto`. A node that is set to `auto` gets done, without asking, whatever only
 the questions nobody wrote would have stopped. So a workflow file that you did not write could choose bypass for you,
