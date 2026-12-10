@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
-import { SessionEffort } from "@orbit/core/session/effort"
+import { SessionEffort } from "../../core/src/session/effort"
 import { Effect } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
