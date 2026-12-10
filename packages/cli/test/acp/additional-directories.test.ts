@@ -147,26 +147,38 @@ describe("acp additional directories over the wire", () => {
 
   // The client half of the refusal (the server refuses the same names, permissions-6-p2). Row 28: outside Windows a
   // backslash is part of a name, and the placed allow reads it as a separator, so `/x/a\b` would allow `/x/a/b`.
-  // Mutation: drop the backslash from the client check (the session is created with `/x/a\b`).
+  // Mutation: drop the backslash from the client check (the session is created with `/x/a\b`). The message names the
+  // reason and the name as `plain` writes it (class 9: the editor shows it, and a name can hold an escape sequence that
+  // would act on a terminal). Mutations: drop the reason from the message, or `plain` from the name (the row with an
+  // escape sequence then carries ESC).
   test.each([
-    ["shared/lib", "relative"],
-    ["", "relative"],
-    ["/shared/*", "wildcard"],
-    ["/shared/lib?", "wildcard"],
-    ...(process.platform === "win32" ? [] : [["/x/a\\b", "wildcard"] as const]),
-  ])("rejects %p before creating a session", async (directory, reason) => {
+    ["shared/lib", "relative", "shared/lib"],
+    ["", "relative", ""],
+    ["/shared/*", "wildcard", "/shared/*"],
+    ["/shared/lib?", "wildcard", "/shared/lib?"],
+    ["/shared/*\u001b]0;owned\u0007", "wildcard", "/shared/*\\x1b]0;owned\\x07"],
+    ...(process.platform === "win32"
+      ? [["\\\\orbit-acp-message.invalid\\share", "share", "\\\\orbit-acp-message.invalid\\share"] as const]
+      : [["/x/a\\b", "wildcard", "/x/a\\b"] as const]),
+  ])("rejects %p before creating a session", async (directory, reason, shown) => {
     await using acp = await startWire()
     await acp.initialize()
 
-    expect(
-      await rpcError(
-        acp.request("session/new", {
-          cwd: "/workspace",
-          additionalDirectories: [sharedLib, directory],
-          mcpServers: [],
-        }),
-      ),
-    ).toMatchObject({ code: -32602, data: { additionalDirectory: directory, reason } })
+    const said = {
+      relative: "must be an absolute path",
+      wildcard: 'cannot hold "*", "?" or, outside Windows, "\\"',
+      share: "cannot be a network share or device path, or lead to one",
+    }[reason]
+    const refused = await rpcError(
+      acp.request("session/new", {
+        cwd: "/workspace",
+        additionalDirectories: [sharedLib, directory],
+        mcpServers: [],
+      }),
+    )
+    expect(refused).toMatchObject({ code: -32602, data: { additionalDirectory: directory, reason } })
+    expect(refused.message).toContain(`additional directory ${said}: ${shown}`)
+    expect(refused.message).not.toContain("\u001b")
     expect(acp.server.sessions.size).toBe(0)
     expect(creates(acp)).toEqual([])
   })
