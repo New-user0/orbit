@@ -1,4 +1,4 @@
-import type { OrbitClient } from "@orbit/client"
+import { isPermissionModeForbiddenError, type OrbitClient } from "@orbit/client"
 import { waitForBackground } from "./background.js"
 import type { ErrorClass, Usage } from "./workflow.js"
 
@@ -21,10 +21,15 @@ export async function attempt(
     readonly model?: string
     readonly agent?: string
     readonly timeout?: number
-    /** Continue this session instead of starting one; its model and agent stay as they are. */
+    /** Continue this session instead of starting one; its model, agent and permission mode stay as they are. */
     readonly session?: string
-    /** Called once the session exists, before any action can ask for permission. */
-    readonly started: (session: string) => void
+    /** Start the session in the bypass permission mode, with bypass available to it. */
+    readonly bypass?: boolean
+    /**
+     * Called once the session exists, before any action can ask for permission. `managed` says that policy refused the
+     * bypass mode, so the session was started without it.
+     */
+    readonly started: (session: string, managed: boolean) => void
   },
 ): Promise<Attempt> {
   if (input.model && !input.session) {
@@ -47,15 +52,8 @@ export async function attempt(
       }
     }
   }
-  const session = input.session
-    ? { id: input.session }
-    : await client.session.create({
-        title: input.title,
-        location: { directory: input.directory },
-        ...(input.model ? { model: modelRef(input.model) } : {}),
-        ...(input.agent ? { agent: input.agent } : {}),
-      })
-  input.started(session.id)
+  const session = input.session ? { id: input.session, managed: false } : await open(client, input)
+  input.started(session.id, session.managed)
   // Newest first, so a long session's latest reply is always in the page; on a continued session, only messages
   // that were not there before this prompt count toward its reply and usage.
   const recent = () => client.message.list({ sessionID: session.id, limit: 200, order: "desc" })
@@ -114,6 +112,37 @@ export async function attempt(
             },
           }),
   }
+}
+
+// A new session for the attempt. Only a refusal of bypass because the server's settings or its organization's policy
+// turn it off (403 `managed`) starts the session again, in the mode it would have had without the request, and says
+// so. Every other refusal fails the attempt with the server's reason.
+async function open(
+  client: OrbitClient,
+  input: {
+    readonly directory: string
+    readonly title: string
+    readonly model?: string
+    readonly agent?: string
+    readonly bypass?: boolean
+  },
+) {
+  const create = (bypass: boolean) =>
+    client.session.create({
+      title: input.title,
+      location: { directory: input.directory },
+      ...(input.model ? { model: modelRef(input.model) } : {}),
+      ...(input.agent ? { agent: input.agent } : {}),
+      ...(bypass ? { permission_mode: "bypass" as const, allow_bypass: true } : {}),
+    })
+  if (!input.bypass) return { id: (await create(false)).id, managed: false }
+  return create(true).then(
+    (session) => ({ id: session.id, managed: false }),
+    async (error: unknown) => {
+      if (!isPermissionModeForbiddenError(error) || error.reason !== "managed") throw error
+      return { id: (await create(false)).id, managed: true }
+    },
+  )
 }
 
 // `session.wait` resolves once no execution is active, and it says nothing about a prompt that no execution has taken

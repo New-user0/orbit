@@ -50,10 +50,23 @@ export interface AgentOptions {
   readonly retry?: Retry
   /** `fail` (default) fails the run; `continue` returns a failed result and lets the workflow decide. */
   readonly onError?: "fail" | "continue"
-  /** `reject` (default) refuses actions that need approval, with feedback; `auto` approves them once. */
+  /**
+   * `reject` (default) refuses actions that need approval, with feedback; `auto` starts the agent's session in the bypass
+   * permission mode, and what is still asked there is refused as well.
+   */
   readonly permissions?: "reject" | "auto"
   /** Milliseconds before an attempt is interrupted and counted as a timeout. */
   readonly timeout?: number
+}
+
+/**
+ * The one line that says why `value` is not a `permissions` policy, named for the node or team member `name`, or nothing
+ * when it is one. The load of a YAML file, the start of its run and the start of each node ask the same question, each as
+ * soon as the value is known, so a value is taken or refused the same way wherever it was written (class 7).
+ */
+export function policyProblem(name: string, value: unknown) {
+  if (value === "reject" || value === "auto") return undefined
+  return `${name}: permissions must be "reject" or "auto", not ${JSON.stringify(value)}`
 }
 
 /** Limits on a whole run. Checked before each agent attempt; going over pauses the run at the `budget` gate. */

@@ -13,7 +13,7 @@ import { hasPersistentPtyConnectTicketURL } from "@orbit/protocol/groups/persist
 import { isPairingConnectURL } from "@orbit/protocol/groups/server"
 import { Global } from "@orbit/util/global"
 import { ProgramLookup } from "@orbit/util/program-lookup"
-import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Scope } from "effect"
+import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Schedule, Scope } from "effect"
 import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
@@ -67,7 +67,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   const port = Option.fromNullishOr(options.port)
   const shutdown = yield* Latch.make()
   const status = yield* Status.make()
-  const bound = yield* listen({ hostname, port })
+  const bound = yield* listen({ hostname, port }, bind)
   const urls = () => {
     const address = bound.server.address()
     if (address === null || typeof address === "string") return []
@@ -159,14 +159,32 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   return yield* Effect.raceFirst(boot, shutdown.await.pipe(Effect.andThen(Effect.interrupt)))
 })
 
-function listen(options: { readonly hostname: string; readonly port: Option.Option<number> }) {
-  if (Option.isSome(options.port)) return bind(options.hostname, options.port.value)
-  const next = (port: number): ReturnType<typeof bind> =>
-    bind(options.hostname, port).pipe(
-      Effect.catch((error) => (port < 65_535 && addressInUse(error) ? next(port + 1) : Effect.fail(error))),
-    )
-  return next(4096)
+/**
+ * Binds with `open`: the port the caller names, or with none the first free one from 4096. Port 0 lets the system pick
+ * one, yet a Windows runner refused its own pick as in use once (CI run 48515042403, Windows cli 5/6: "Failed to start
+ * server. Is port 0 in use?", which Bun reports as EADDRINUSE without the system's own error), and a private server that
+ * fails there fails the command that started it. So port 0 is asked for again on that refusal, a bounded number of
+ * times, and on no other.
+ */
+export function listen<A, E, R>(
+  options: { readonly hostname: string; readonly port: Option.Option<number> },
+  open: (hostname: string, port: number) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  if (Option.isNone(options.port)) {
+    const next = (port: number): Effect.Effect<A, E, R> =>
+      open(options.hostname, port).pipe(
+        Effect.catch((error) => (port < 65_535 && addressInUse(error) ? next(port + 1) : Effect.fail(error))),
+      )
+    return next(4096)
+  }
+  if (options.port.value !== 0) return open(options.hostname, options.port.value)
+  return open(options.hostname, 0).pipe(
+    Effect.retry({ while: addressInUse, times: ANY_PORT_RETRIES, schedule: Schedule.spaced("200 millis") }),
+  )
 }
+
+// How many times port 0 is asked for again after the system refused its pick: up to 2 s in all.
+const ANY_PORT_RETRIES = 10
 
 function bind(hostname: string, port: number) {
   return Effect.gen(function* () {

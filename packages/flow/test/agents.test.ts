@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { evaluate } from "../src/eval"
 import { Git } from "../src/git"
-import { loadWorkflow, suiteAgents, workflowAgents } from "../src/load"
+import { loadWorkflow, suiteAgents, workflowAgents, workflowApprovals } from "../src/load"
 import { run } from "../src/runner"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -27,6 +27,8 @@ afterAll(() => removeTree(root))
 function recording(edit?: (directory: string) => Promise<unknown>) {
   const sent: string[] = []
   const titles: string[] = []
+  // The permission fields of every create, with the title of its session (clients-ux-19-p2).
+  const modes: Array<{ readonly title: string; readonly mode?: unknown; readonly allowBypass?: unknown }> = []
   const directories = new Map<string, string>()
   const prompts = new Map<string, string>()
   let sessions = 0
@@ -38,14 +40,16 @@ function recording(edit?: (directory: string) => Promise<unknown>) {
     return "ok"
   }
   const client = {
-    config: { effective: async () => ({ permissions: { bypass: true } }) },
     session: {
       create: async (input: {
         readonly agent?: string
         readonly title: string
         readonly location: { readonly directory: string }
+        readonly permission_mode?: unknown
+        readonly allow_bypass?: unknown
       }) => {
         titles.push(input.title)
+        modes.push({ title: input.title, mode: input.permission_mode, allowBypass: input.allow_bypass })
         if (input.agent !== undefined) sent.push(input.agent)
         const id = `ses_${++sessions}`
         directories.set(id, input.location.directory)
@@ -74,10 +78,23 @@ function recording(edit?: (directory: string) => Promise<unknown>) {
       }),
     },
     model: { list: async () => ({ data: [{ providerID: "ollama", id: "a" }] }) },
-    event: { subscribe: async function* () {} },
+    // The stream opens as the server's does, with `server.connected`, and stays open until the run stops listening.
+    event: {
+      subscribe: async function* (options?: { readonly signal?: AbortSignal }) {
+        yield { type: "server.connected", data: {} }
+        const signal = options?.signal
+        if (signal && !signal.aborted)
+          await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))
+      },
+    },
+    permission: { reply: async () => {} },
   } as unknown as OrbitClient
-  return { client, sent, titles }
+  return { client, sent, titles, modes }
 }
+
+// The node a session belongs to, from the title the runner gives it: `<workflow> · <node>`, where an attempt of a verify
+// node ends in `#<iteration>` and a team member's turn in `#<turn>`. A judge keeps `.judge`, so it is never its node.
+const nodeOf = (title: string) => title.slice(title.indexOf(" · ") + 3).replace(/#\d+$/, "")
 
 test("every agent that a run of a workflow sends to the server is one that workflowAgents listed", async () => {
   const file = path.join(root, "workflow.yaml")
@@ -224,4 +241,93 @@ test("the commit that records the work of an agent and of a team has the control
   expect(subjects).toContain(`orbit ${result.id}: work${shown}`)
   expect(subjects).toContain(`orbit ${result.id}: crew${shown}`)
   expect(subjects.filter((subject) => /\p{C}/u.test(subject))).toEqual([])
+})
+
+// clients-ux-19-p2, P2-T3 (§5.0 row 25, class 2): the runner creates a node's session in the bypass permission mode only
+// for a node that `workflowApprovals` lists, the list the command's trust gate reads before the file is loaded. A node
+// the lister does not name (no `permissions`, a judge, a member without `auto`) is never created in bypass, and every
+// node it does name is, with `allow_bypass`, so the comparison cannot pass by creating nothing in bypass. Mutation: give
+// every node session bypass, or none, and the row fails.
+test("a node the lister does not name is never created in bypass, and every node it names is", async () => {
+  const file = path.join(root, "bypass.yaml")
+  await Bun.write(
+    file,
+    [
+      "name: bypass",
+      "nodes:",
+      "  - id: open",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: auto",
+      "  - id: closed",
+      "    prompt: say ok",
+      "    worktree: false",
+      "  - id: checked",
+      "    type: verify",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: auto",
+      "    checks: []",
+      "    judge: true",
+      "  - id: crew",
+      "    type: team",
+      "    needs: [open, closed, checked]",
+      "    goal: say ok",
+      "    worktree: false",
+      "    members:",
+      "      lead: { role: lead, permissions: auto }",
+      "      coder: { role: code }",
+      "",
+    ].join("\n"),
+  )
+  const { client, modes } = recording()
+
+  const result = await run({ client, trusted: true, workflow: await loadWorkflow(file), file, directory: root })
+  const listed = (await workflowApprovals(file)).map((item) => item.id)
+
+  expect(result).toMatchObject({ status: "succeeded" })
+  expect(listed.toSorted()).toEqual(["checked", "crew/lead", "open"])
+  const bypass = modes.filter((item) => item.mode === "bypass")
+  expect([...new Set(bypass.map((item) => nodeOf(item.title)))].toSorted()).toEqual(listed.toSorted())
+  expect(bypass.map((item) => item.allowBypass)).toEqual(bypass.map(() => true))
+  // The nodes the lister does not name, the judge of `checked` among them, still ran, each in a session of its own.
+  expect(
+    modes
+      .filter((item) => item.mode !== "bypass")
+      .map((item) => nodeOf(item.title))
+      .toSorted(),
+  ).toEqual(["checked#1.judge", "closed", "crew/coder"])
+}, 20_000)
+
+// The same for an eval (class 12, the `orb eval --auto` door): the command hands the run `permissions: auto`, and each
+// task runs as a verify node of it, so each task's session is created in bypass, while its judge, which always rejects,
+// is not. Mutation: leave the run's default out of the create, and the task rows fail.
+test("an eval run with permissions auto creates its task sessions in bypass and its judges not", async () => {
+  const file = path.join(root, "bypass-suite.json")
+  const suite = {
+    name: "bypass",
+    models: ["ollama/a"],
+    tasks: [
+      { id: "judged", prompt: "say ok", checks: [], judge: true },
+      { id: "plain", prompt: "say ok", checks: [] },
+    ],
+  }
+  await Bun.write(file, JSON.stringify(suite))
+  const { client, modes } = recording()
+
+  const result = await evaluate({ client, trusted: true, suite, file, directory: root, permissions: "auto" })
+
+  expect(result.scores?.map((score) => [score.task, score.passed])).toEqual([
+    ["judged", true],
+    ["plain", true],
+  ])
+  const byNode = modes.map((item) => ({ node: nodeOf(item.title), mode: item.mode, allowBypass: item.allowBypass }))
+  expect(
+    byNode
+      .filter((item) => item.mode === "bypass")
+      .map((item) => item.node)
+      .toSorted(),
+  ).toEqual(["ollama/a.judged", "ollama/a.plain"])
+  expect(byNode.filter((item) => item.mode === "bypass").every((item) => item.allowBypass === true)).toBe(true)
+  expect(byNode.filter((item) => item.mode !== "bypass").map((item) => item.node)).toEqual(["ollama/a.judged#1.judge"])
 })

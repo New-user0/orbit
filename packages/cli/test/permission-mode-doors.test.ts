@@ -79,7 +79,7 @@ const bypass = (started: { readonly base: string; readonly headers: Record<strin
 describe("every door that sets a mode refuses an unavailable one", () => {
   // Door: config `permission_mode`, through session creation over HTTP (permissions-5b step 2, degrade). Mutation per row:
   // drop its condition from availability, and the session starts in the configured mode. Each row also reads
-  // `config.effective`, which the client doors (`orb`, `run`, `loop`, flow, eval, the TUI ring) ask before they answer
+  // `config.effective`, which the interface (`orb`) and the TUI ring ask before they answer
   // asks themselves: it reports bypass as usable exactly when the same server would create a session in it. Mutation:
   // report only managed `disable_bypass_permissions` there, and the user-statement row reads true.
   const configured: ReadonlyArray<{
@@ -138,7 +138,7 @@ describe("every door that sets a mode refuses an unavailable one", () => {
       }).pipe(Effect.scoped),
     )
 
-  // What the interface (`orb`), flow and eval print for a refused --auto, --yolo or --dangerously-skip-permissions (class
+  // What the interface (`orb`) prints for a refused --auto, --yolo or --dangerously-skip-permissions (class
   // 13), asked of a real server as `bypassDecision` asks it. `orb -p`, `run`, `loop` and Mini ask the server for the mode
   // itself and print its own reason (the CLI row below). The server answers only yes or no, and its no covers the root
   // guard and a `permission.mode` statement of any scope as well as the managed keys, so the notice blames no single cause
