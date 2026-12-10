@@ -281,11 +281,18 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     "in a compiled build Bun folds process.platform and process.arch of the target and embeds the library, so the require returns a path inside the binary and the search that ends in the folder's node_modules is not reached; dlopen opens that path, or BUN_PTY_LIB",
     [
       "node_modules/bun-pty/src/terminal.ts",
-      'require(`../rust-pty/target/release/${process.platform === "win32" ? "rust_pty.dll" : process.platform === "darwin" ? (p',
+      'require(`../rust-pty/target/release/${process.platform === "win32" ? (process.arch === "arm64" ? "rust_pty_arm64.dll" : ',
     ],
     [
       "node_modules/bun-pty/src/terminal.ts",
       "dlopen(libPath, { bun_pty_spawn: { args: [FFIType.cstring, FFIType.cstring, FFIType.cstring, FFIType.i32, FFIType.i32], ",
+    ],
+  ),
+  ...held(
+    "bun-pty's musl copy of the library: a compiled build for Linux folds process.arch and embeds it, so the require returns a path inside the binary, which is opened only where /proc/self/maps names ld-musl; a build for another target drops the branch, which process.platform guards",
+    [
+      "node_modules/bun-pty/src/terminal.ts",
+      'require(`../rust-pty/target/release/${process.arch === "arm64" ? "librust_pty_arm64_musl.so" : "librust_pty_musl.so"}`)',
     ],
   ),
   // Modules that the replacements above take the place of, so the bundle does not hold their lookups.
