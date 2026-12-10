@@ -107,6 +107,17 @@ describe("GitLayout.locate, where git makes the layout", () => {
       "a back-link in upper case",
       async (found) => (process.platform === "win32" ? rewrite(path.join(found.entry, "gitdir"), (text) => text.toUpperCase()) : undefined),
     ],
+    // Git reads the entry's `commondir` (`../..`) against the entry's real path, so it climbs from the repository's
+    // `worktrees` folder, not from the link. Mutation: read the entry's pointers against the path the `gitdir:` spells
+    // (`base = target` in `linked`); the climb then ends beside the link, and the worktree is not verified.
+    [
+      "a pointer that names the entry through a link to the repository's worktrees folder",
+      async (found) => {
+        const link = path.join(found.root, "entries")
+        await fs.symlink(path.dirname(found.entry), link, process.platform === "win32" ? "junction" : "dir")
+        await fs.writeFile(path.join(found.linked, ".git"), `gitdir: ${path.join(link, path.basename(found.entry))}\n`)
+      },
+    ],
   ]
   const rewrite = async (file: string, change: (text: string) => string) =>
     fs.writeFile(file, change(await Bun.file(file).text()))
@@ -302,8 +313,19 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
     )
 
   // A name that is a share or a device is not looked at: opening it connects to a host that the clone chose. The recorder
-  // sees every path that the file system is asked about.
+  // sees every path that the file system is asked about. On Windows the spelling alone refuses it, so it is not read as a
+  // local path either (`hosted`). Outside Windows a backslash is part of a name (the round 6 review's case), so a spelling
+  // with backslashes names a folder of that name below the folder, which is a local path and reaches no host, and only a
+  // path outside the folder counts; the spelling with slashes is refused there too. Mutation: dropping the share check
+  // of the reader's `place` reads `//evil.test/share/x` as `/evil.test/share/x` off Windows, and the other spellings as
+  // folders below the base on Windows.
   const shares = ["\\\\evil.test\\share\\x", "//evil.test/share/x", "\\\\?\\UNC\\evil.test\\share\\x", "\\\\.\\pipe\\x"]
+  const hosted = (folder: string, target: string, touched: readonly string[]) =>
+    touched.filter(
+      (file) =>
+        file.includes("evil.test") &&
+        (process.platform === "win32" || !target.includes("\\") || !file.startsWith(`${folder}${path.sep}`)),
+    )
   for (const target of shares)
     it.live(
       `never touches a share that a .git file names (${target})`,
@@ -319,6 +341,7 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toMatchObject({ verified: false, canonical: found.crafted })
           expect(sharesTouched(recorder.touched)).toEqual([])
+          expect(hosted(found.crafted, target, recorder.touched)).toEqual([])
         }),
       SLOW,
     )
@@ -345,9 +368,218 @@ describe("GitLayout.locate, where a clone makes the layout", () => {
 
           expect(layout).toBeUndefined()
           expect(sharesTouched(recorder.touched)).toEqual([])
+          expect(hosted(found.crafted, target, recorder.touched)).toEqual([])
         }),
       SLOW,
     )
+})
+
+// sweep-m6-b-git-trust (class 3, 4; the 10 Dec decision): a pointer is read by `GitPointer.place`, which takes no rooted
+// path with no drive (a real path without its drive letter), from any folder, and no relative path from a folder that
+// git starts in on another drive than its real path (a `subst` drive). `locate` then verifies nothing from the text: a
+// linked worktree whose `gitdir:`, entry `commondir` or entry `gitdir` is spelled so is not one its repository lists, and
+// a `.git` directory whose `commondir` is spelled so is no repository. Each relative row's control reads the same files
+// through the folder's real path, where the text names one place and the worktree is verified. Mutations: accept a
+// rooted path with no drive in `GitPointer.place` fails the rooted rows from the real path; drop `crossed` from
+// `locate` (`reader(fs, false)`) fails the relative rows from the `subst` drive.
+const onWindows = describe.skipIf(process.platform !== "win32")
+onWindows("GitLayout.locate, a rooted pointer, or a relative one on a subst drive", () => {
+  // `proj` holds `inner`, a repository, and is reached as `spelled` on a `subst` drive whose root is the row's folder.
+  const made = Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    yield* repository(path.join(root, "proj", "inner"))
+    const drive = yield* substituted(root)
+    const inner = yield* real(path.join(root, "proj", "inner", ".git"))
+    return { spelled: `${drive}proj`, work: yield* real(path.join(root, "proj")), inner }
+  })
+
+  // `inner`'s linked worktree entry `w`, which names `work`'s `.git` back unless `gitdir` says otherwise, and `work`'s
+  // `.git` file naming it with `pointer`.
+  const listed = async (
+    folders: Folders,
+    texts: { readonly pointer?: string; readonly commondir?: string; readonly gitdir?: string },
+  ) => {
+    const entry = path.join(folders.inner, "worktrees", "w")
+    await fs.mkdir(entry, { recursive: true })
+    await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+    await fs.writeFile(path.join(entry, "commondir"), `${texts.commondir ?? "../.."}\n`)
+    await fs.writeFile(path.join(entry, "gitdir"), `${texts.gitdir ?? path.join(folders.work, ".git")}\n`)
+    await fs.writeFile(path.join(folders.work, ".git"), `gitdir: ${texts.pointer ?? entry}\n`)
+  }
+
+  // Each row: its name, the files, and whether the folder named by its real path is a verified linked worktree.
+  const rows: readonly (readonly [string, (folders: Folders) => Promise<void>, boolean])[] = [
+    [
+      "a .git file whose gitdir: is the entry without its drive",
+      (folders) => listed(folders, { pointer: bare(path.join(folders.inner, "worktrees", "w")) }),
+      false,
+    ],
+    [
+      "an entry whose commondir is the repository without its drive",
+      (folders) => listed(folders, { commondir: bare(folders.inner) }),
+      false,
+    ],
+    [
+      "an entry whose gitdir names the folder's .git without its drive",
+      (folders) => listed(folders, { gitdir: bare(path.join(folders.work, ".git")) }),
+      false,
+    ],
+    [
+      "a .git file whose gitdir: is relative",
+      (folders) => listed(folders, { pointer: "inner/.git/worktrees/w" }),
+      true,
+    ],
+    // `git worktree add` writes the entry's `commondir` as `../..`, which is relative.
+    ["an entry as git writes it, whose commondir is relative", (folders) => listed(folders, {}), true],
+  ]
+  for (const [name, fill, verified] of rows)
+    it.live(
+      `verifies no linked worktree from the subst drive for ${name}; from its real path: ${verified}`,
+      () =>
+        Effect.gen(function* () {
+          const folders = yield* made
+          yield* Effect.promise(() => fill(folders))
+
+          expect(yield* locate(folders.spelled)).toMatchObject({ worktree: folders.work, verified: false })
+          expect(yield* locate(folders.work)).toMatchObject(
+            verified
+              ? { worktree: folders.work, verified: true, canonical: path.dirname(folders.inner) }
+              : { worktree: folders.work, verified: false },
+          )
+        }),
+      SLOW,
+    )
+
+  it.live("finds no repository for a .git directory whose commondir is the repository without its drive", () =>
+    Effect.gen(function* () {
+      const folders = yield* made
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(folders.work, ".git"))
+        await fs.writeFile(path.join(folders.work, ".git", "HEAD"), "ref: refs/heads/main\n")
+        await fs.writeFile(path.join(folders.work, ".git", "commondir"), `${bare(folders.inner)}\n`)
+      })
+
+      expect(yield* locate(folders.spelled)).toBeUndefined()
+      expect(yield* locate(folders.work)).toBeUndefined()
+    }),
+    SLOW,
+  )
+
+  // The walk of `GitAccess.precheck` (`GitLayout.nearest`) reads a `commondir` too, to tell whether git passes over a
+  // `.git` directory. From a folder on a `subst` drive a relative one names no place Orbit can tell, so the walk stops at
+  // the folder and `leads` refuses it; from the real path the same text names a folder with no `objects`, which git
+  // passes over for the repository above. Flow's walk is held to the same row (`git-walk.test.ts`). Mutation: drop
+  // `crossed` from `nearest` (`reader(fs, false)`); the walk from the `subst` drive then goes on to the repository above.
+  it.live(
+    "stops the walk at a .git directory whose commondir is relative, from the subst drive; goes on from its real path",
+    () =>
+      Effect.gen(function* () {
+        const files = yield* FSUtil.Service
+        const root = (yield* tmpdirScoped()).path
+        const sub = path.join(root, "proj", "sub")
+        yield* repository(path.join(root, "proj"))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(sub, "shared", "refs"), { recursive: true })
+          await fs.mkdir(path.join(sub, ".git"))
+          await fs.writeFile(path.join(sub, ".git", "HEAD"), "ref: refs/heads/main\n")
+          await fs.writeFile(path.join(sub, ".git", "commondir"), "../shared\n")
+        })
+        const drive = yield* substituted(root)
+        const spelled = `${drive}proj\\sub`
+        const work = yield* real(sub)
+        const proj = yield* real(path.join(root, "proj"))
+
+        const moved = yield* GitLayout.nearest(files, spelled, `${drive}proj`)
+
+        expect(moved).toMatchObject({ worktree: work, verified: false })
+        expect(yield* GitLayout.leads(files, moved!, spelled)).toBeUndefined()
+        expect(yield* GitLayout.nearest(files, work, proj)).toMatchObject({ worktree: proj, verified: true })
+      }),
+    SLOW,
+  )
+})
+
+interface Folders {
+  readonly spelled: string
+  readonly work: string
+  readonly inner: string
+}
+
+// A real path without its drive letter, as a rooted path with no drive, in forward slashes.
+const bare = (file: string) => file.slice(2).replaceAll("\\", "/")
+
+// A drive letter that `subst` maps onto `folder` for the rest of the test, the first from Z down that `subst` takes, so
+// that two tests that run at once never share one. subst.exe is started by its full path (class 10).
+const subst = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "subst.exe")
+const substituted = (folder: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      for (const letter of "ZYXWVUTSRQPONMLKJIHGFED")
+        if ((await runProgram([subst, `${letter}:`, folder], { deadline: 30_000 })).exitCode === 0)
+          return `${letter}:\\`
+      throw new Error(`no drive letter is free to map ${folder}`)
+    }),
+    (drive) => Effect.promise(() => runProgram([subst, drive.slice(0, 2), "/d"], { deadline: 30_000 })),
+  )
+
+// sweep-m6-b-git-trust (classes 3, 4, 6): the walk of `GitAccess.precheck` stops at a `.git` link that leads nowhere, as
+// git stops to look at it, so the repository above never answers for the folder. A link that `locate` cannot read is
+// still named. Mutation: dropping the link step of `GitLayout.nearest` makes the walk answer with the repository above.
+describe("GitLayout.nearest", () => {
+  it.live("stops at a .git link that leads nowhere, which leads to no place, and finds the repository above without it", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const root = (yield* tmpdirScoped()).path
+      const sub = path.join(root, "repo", "sub")
+      yield* repository(path.join(root, "repo"))
+      yield* Effect.promise(async () => {
+        await fs.mkdir(sub, { recursive: true })
+        await fs.symlink(path.join(root, "missing"), path.join(sub, ".git"), process.platform === "win32" ? "junction" : "dir")
+      })
+      const top = yield* real(path.join(root, "repo"))
+
+      const dangling = yield* GitLayout.nearest(files, sub, top)
+
+      expect(dangling).toMatchObject({ worktree: yield* real(sub), verified: false })
+      expect(yield* GitLayout.leads(files, dangling!)).toBeUndefined()
+
+      yield* Effect.promise(() => fs.rm(path.join(sub, ".git")))
+      expect(yield* GitLayout.nearest(files, sub, top)).toMatchObject({ worktree: top, verified: true })
+    }),
+  )
+
+  // Mutation: walking past `top` finds the repository above the folder a decision covers.
+  it.live("looks no higher than top, as the ceiling keeps git", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const root = (yield* tmpdirScoped()).path
+      const deeper = path.join(root, "repo", "sub", "deeper")
+      yield* repository(path.join(root, "repo"))
+      yield* Effect.promise(() => fs.mkdir(deeper, { recursive: true }))
+
+      expect(yield* GitLayout.nearest(files, deeper, path.join(root, "repo", "sub"))).toBeUndefined()
+      expect(yield* GitLayout.nearest(files, deeper, path.join(root, "repo"))).toMatchObject({
+        worktree: yield* real(path.join(root, "repo")),
+        verified: true,
+      })
+    }),
+  )
+
+  // A `top` that is the filesystem root has no folder above it to stop before, so the walk ends at the root itself. The
+  // temporary folder has no `.git` above it on the machines the tests run on.
+  // Mutation: dropping the stop at the root walks the root for good (each step reads the disk, so the event loop runs),
+  // and the test's own timeout ends it.
+  it.live("walks up to the filesystem root and stops there when top is the root", () =>
+    Effect.gen(function* () {
+      const files = yield* FSUtil.Service
+      const deeper = path.join((yield* tmpdirScoped()).path, "sub", "deeper")
+      yield* Effect.promise(() => fs.mkdir(deeper, { recursive: true }))
+
+      const found = yield* GitLayout.nearest(files, deeper, path.parse(deeper).root)
+
+      expect(found).toBeUndefined()
+    }),
+  )
 })
 
 describe("GitLayout.remote", () => {
@@ -488,4 +720,122 @@ console.log("done", texts.length)`
     clearTimeout(deadline)
     expect(out.trim()).toBe(`done ${hostile.length}`)
   }, 30_000)
+})
+
+// sweep-m6-b-git-trust (class 3, 4; the 9 and 10 Dec decisions): every place where git reads a path from a file reads it
+// with `GitPointer.place`, which takes a closed list of shapes. The table puts each spelling it does not take at each such
+// place, naming a git directory inside the folder, so that only the spelling refuses it: the walk of `GitAccess.precheck`
+// (`nearest`, then `leads`) finds no place git may read, and a linked worktree is not verified. Each surface's control
+// names the same git directory by its absolute path. The route and command rows (`git-pointer-precheck.test.ts`,
+// flow's `git-pointer.test.ts`) drive the `gitdir:` surface through `GET /api/vcs/status` and `orb flow run`.
+// Mutation: read any one surface's text with `path.resolve(base, named)` instead of `files.place`; its rows then name the
+// git directory.
+describe("every surface reads its pointer with GitPointer.place", () => {
+  const sep = path.sep
+  const spellings: readonly (readonly [string, (target: string) => string, boolean?])[] = [
+    ["a \\\\?\\ path", (target) => `\\\\?\\${target}`],
+    ["a trailing space", (target) => `${target} `],
+    ["a trailing dot", (target) => `${target}.`],
+    ["a . part", (target) => `${path.dirname(target)}${sep}.${sep}${path.basename(target)}`],
+    ["a .. part after a name", (target) => `${path.dirname(target)}${sep}x${sep}..${sep}${path.basename(target)}`],
+    ["an empty part", (target) => `${path.dirname(target)}${sep}${sep}${path.basename(target)}`],
+    ["empty text", () => ""],
+    ["a space", () => " "],
+    ["a rooted path with no drive", (target) => target.slice(2), true],
+    ["a Git Bash path", (target) => `/${target[0]!.toLowerCase()}${target.slice(2).replaceAll("\\", "/")}`, true],
+    ["a drive with no separator", (target) => `${target.slice(0, 2)}${target.slice(3)}`, true],
+    ["a UNC share", (target) => `\\\\127.0.0.1\\${target[0]}$${target.slice(2)}`, true],
+  ]
+  const here = spellings.filter((row) => !row[2] || process.platform === "win32")
+
+  // A git directory that git takes: a `HEAD` naming a branch, `objects` and `refs`.
+  const gitDirectory = async (directory: string) => {
+    await fs.mkdir(path.join(directory, "objects"), { recursive: true })
+    await fs.mkdir(path.join(directory, "refs"), { recursive: true })
+    await fs.writeFile(path.join(directory, "HEAD"), "ref: refs/heads/main\n")
+  }
+
+  // A linked worktree entry `w` in `inner` for `work`, with its `commondir` and `gitdir` texts.
+  const entered = async (work: string, inner: string, commondir: string, gitdir: string) => {
+    const entry = path.join(inner, "worktrees", "w")
+    await fs.mkdir(entry, { recursive: true })
+    await fs.writeFile(path.join(entry, "HEAD"), "ref: refs/heads/main\n")
+    await fs.writeFile(path.join(entry, "commondir"), `${commondir}\n`)
+    await fs.writeFile(path.join(entry, "gitdir"), `${gitdir}\n`)
+    await fs.writeFile(path.join(work, ".git"), `gitdir: ${entry}\n`)
+  }
+
+  // Each surface: its name, the files it makes in `work` with `text` from a real path, and what the table judges: the
+  // places the walk leads to, or whether the linked worktree is verified.
+  type Fill = (work: string, inner: string, text: (target: string) => string) => Promise<void>
+  const surfaces: readonly (readonly [string, Fill, "places" | "verified"])[] = [
+    [
+      "the gitdir: of a .git file",
+      (work, inner, text) => fs.writeFile(path.join(work, ".git"), `gitdir: ${text(inner)}\n`),
+      "places",
+    ],
+    [
+      "the commondir of a .git directory",
+      async (work, inner, text) => {
+        await gitDirectory(path.join(work, ".git"))
+        await fs.writeFile(path.join(work, ".git", "commondir"), `${text(inner)}\n`)
+      },
+      "places",
+    ],
+    [
+      "the commondir of the git directory a gitdir: reaches",
+      async (work, inner, text) => {
+        await fs.mkdir(path.join(work, "gd"))
+        await fs.writeFile(path.join(work, "gd", "HEAD"), "ref: refs/heads/main\n")
+        await fs.writeFile(path.join(work, "gd", "commondir"), `${text(inner)}\n`)
+        await fs.writeFile(path.join(work, ".git"), "gitdir: gd\n")
+      },
+      "places",
+    ],
+    [
+      "the commondir of a linked worktree entry",
+      (work, inner, text) => entered(work, inner, text(inner), path.join(work, ".git")),
+      "places",
+    ],
+    [
+      "the gitdir of a linked worktree entry",
+      (work, inner, text) => entered(work, inner, "../..", text(path.join(work, ".git"))),
+      "verified",
+    ],
+  ]
+
+  // What the precheck's walk finds for `work`: the layout, and the places it leads to.
+  const judged = (fill: (work: string, inner: string) => Promise<void>) =>
+    Effect.gen(function* () {
+      const work = yield* real((yield* tmpdirScoped()).path)
+      const inner = path.join(work, "inner", ".git")
+      yield* Effect.promise(async () => {
+        await gitDirectory(inner)
+        await fill(work, inner)
+      })
+      const files = yield* FSUtil.Service
+      const layout = yield* GitLayout.nearest(files, work, work)
+      const places = layout === undefined ? undefined : yield* GitLayout.leads(files, layout, work)
+      return { inner, layout, places: places?.map(String) }
+    })
+
+  for (const [surface, fill, judge] of surfaces) {
+    it.live(`${surface}, named by its absolute path (the control): leads to it`, () =>
+      Effect.gen(function* () {
+        const found = yield* judged((work, inner) => fill(work, inner, (target) => target))
+
+        if (judge === "verified") expect(found.layout?.verified).toBe(true)
+        if (judge === "places") expect(found.places).toContain(found.inner)
+      }),
+    )
+    for (const [spelling, text] of here)
+      it.live(`${surface}, written as ${spelling}: leads nowhere`, () =>
+        Effect.gen(function* () {
+          const found = yield* judged((work, inner) => fill(work, inner, text))
+
+          if (judge === "verified") expect(found.layout?.verified).toBe(false)
+          if (judge === "places") expect(found.places).toBeUndefined()
+        }),
+      )
+  }
 })

@@ -83,11 +83,11 @@ export interface Interface {
     readonly discover: (input: AbsolutePath) => Effect.Effect<Repository | undefined>
     /**
      * The repository that a git started in `directory` works in, as git itself finds it, looking no further up than
-     * `top`: its work tree, its git directory and its common directory, each as a real path. None when git finds no
-     * repository or no work tree there. It runs `rev-parse`, which reads the config it finds but starts no program that
-     * a config names (`GitAccess`).
+     * `top`: its work tree, its git directory and its common directory, each as a real path. `none` when git finds no
+     * repository or no work tree there, and `failed` when git could not be started, which says nothing about the folder.
+     * It runs `rev-parse`, which reads the config it finds but starts no program that a config names (`GitAccess`).
      */
-    readonly used: (directory: AbsolutePath, top: AbsolutePath) => Effect.Effect<Repository | undefined>
+    readonly used: (directory: AbsolutePath, top: AbsolutePath) => Effect.Effect<Used>
     readonly clone: (input: {
       remote: string
       directory: AbsolutePath
@@ -206,6 +206,12 @@ export interface Interface {
   }
 }
 
+/** What git answered when asked which repository it uses (`repo.used`). */
+export type Used =
+  | { readonly type: "found"; readonly repository: Repository }
+  | { readonly type: "none" }
+  | { readonly type: "failed" }
+
 export class Service extends Context.Service<Service, Interface>()("@orbit/Git") {}
 
 const layer = Layer.effect(
@@ -231,16 +237,22 @@ const layer = Layer.effect(
       })
     })
 
-    const used = Effect.fn("Git.repo.used")(function* (directory: AbsolutePath, top: AbsolutePath) {
-      const result = yield* run(
+    const used = Effect.fn("Git.repo.used")(function* (
+      directory: AbsolutePath,
+      top: AbsolutePath,
+    ): Effect.fn.Return<Used> {
+      // A start that failed (a spawn refused under load, no git on PATH) is told apart from git's own answer, because a
+      // caller keeps an answer and must not keep that.
+      const result = yield* execute(
         directory,
         proc,
         ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
         top,
-      )
+      ).pipe(Effect.orElseSucceed(() => undefined))
+      if (result === undefined) return { type: "failed" }
       // One path a line, in the order asked. A path with a line break in it gives more lines, and is not taken apart.
       const lines = result.text.replace(/\n$/, "").split("\n")
-      if (result.exitCode !== 0 || lines.length !== 3) return undefined
+      if (result.exitCode !== 0 || lines.length !== 3) return { type: "none" }
       const real = yield* Effect.forEach(lines, (line) =>
         fs.realPath(FSUtil.windowsPath(process.platform === "win32" ? line.replace(/\r$/, "") : line)).pipe(
           Effect.map((found) => AbsolutePath.make(FSUtil.normalizePath(found))),
@@ -248,8 +260,8 @@ const layer = Layer.effect(
         ),
       )
       const [worktree, gitDirectory, commonDirectory] = real
-      if (!worktree || !gitDirectory || !commonDirectory) return undefined
-      return new Repository({ worktree, gitDirectory, commonDirectory })
+      if (!worktree || !gitDirectory || !commonDirectory) return { type: "none" }
+      return { type: "found", repository: new Repository({ worktree, gitDirectory, commonDirectory }) }
     })
 
     const remote = Effect.fn("Git.remote.get")(function* (repository: Repository, name = "origin") {
