@@ -219,6 +219,7 @@ test.each([
   ["that fails the read", () => new Response("broken", { status: 500 }), "unknown"],
   ["that answers no state", () => Response.json({ data: { mode: "default" } }), "unknown"],
   ["that answers nothing", () => Response.json({ data: null }), "unknown"],
+  ["that answers without data", () => Response.json({}), "unknown"],
   [
     "that leaves out the modes on offer",
     () => Response.json({ data: { mode: "default", allow_bypass: false, unavailable: [] } }),
@@ -340,8 +341,10 @@ test("a server older than workspace trust is asked nothing about the mode", asyn
   try {
     await controller.open("ses_old")
     expect(views.at(-1)).toBe("unknown")
+    // The choice is answered with the view the server allows, once.
+    const before = views.length
     await controller.setMode("plan")
-    expect(views.at(-1)).toBe("unknown")
+    expect(views.slice(before)).toEqual(["unknown"])
     expect(asked).toEqual([])
     expect(notes).toEqual([])
     expect(logs.filter((text) => text.includes("permission mode"))).toEqual([])

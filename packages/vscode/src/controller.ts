@@ -135,15 +135,10 @@ export class Controller {
     if (!(await this.usable())) return this.readMode()
     const allowBypass = mode === "bypass" && this.options.allowBypass()
     const answer = await this.queueMode(() =>
-      this.client.session.permissionMode
-        .set(
-          { sessionID, mode, ...(allowBypass && { allow_bypass: true }) },
-          { signal: AbortSignal.timeout(this.wait.grant) },
-        )
-        .then(
-          (state) => ({ state }),
-          (error: unknown) => ({ error }),
-        ),
+      this.client.session.permissionMode.set(
+        { sessionID, mode, ...(allowBypass && { allow_bypass: true }) },
+        { signal: AbortSignal.timeout(this.wait.grant) },
+      ),
     )
     if ("state" in answer) return this.showMode(sessionID, modeView(answer.state))
     this.note(`The permission mode was not changed: ${plain(message(answer.error))}`, "error")
@@ -638,23 +633,26 @@ export class Controller {
     if (!sessionID) return
     if (!(await this.usable())) return this.showMode(sessionID, "unknown")
     const read = await this.queueMode(() =>
-      this.client.session.permissionMode.get({ sessionID }, { signal: AbortSignal.timeout(this.wait.read) }).then(
-        (state) => ({
-          view: modeView(state),
-          notice: noticeOf(state),
-          reason: "the answer is not a permission mode state",
-        }),
-        (error: unknown) => ({ view: "unknown" as const, notice: undefined, reason: message(error) }),
-      ),
+      this.client.session.permissionMode.get({ sessionID }, { signal: AbortSignal.timeout(this.wait.read) }),
     )
-    if (read.view === "unknown") this.emit({ type: "log", text: `could not read the permission mode: ${read.reason}` })
-    this.showMode(sessionID, read.view)
-    return read.notice
+    if ("error" in read) {
+      this.emit({ type: "log", text: `could not read the permission mode: ${message(read.error)}` })
+      return this.showMode(sessionID, "unknown")
+    }
+    const view = modeView(read.state)
+    if (view === "unknown")
+      this.emit({ type: "log", text: "could not read the permission mode: the answer is not a permission mode state" })
+    this.showMode(sessionID, view)
+    return noticeOf(read.state)
   }
 
-  private queueMode<T>(task: () => Promise<T>) {
-    const next = this.modeQueue.then(task)
-    this.modeQueue = next.catch(() => undefined)
+  // Runs a mode request after the one before it, and answers with its state or its error, so the queue never rejects.
+  private queueMode<T>(request: () => Promise<T>) {
+    const next = this.modeQueue.then(request).then(
+      (state) => ({ state }),
+      (error: unknown) => ({ error }),
+    )
+    this.modeQueue = next
     return next
   }
 
@@ -1010,8 +1008,8 @@ function modeView(state: unknown): ModeView {
 
 // The state's notice, when it is one: a configured starting mode that the server could not use.
 function noticeOf(state: unknown) {
-  if (typeof state !== "object" || state === null || !("notice" in state)) return undefined
-  return typeof state.notice === "string" ? state.notice : undefined
+  const notice = typeof state === "object" && state !== null ? (state as Record<string, unknown>).notice : undefined
+  return typeof notice === "string" ? notice : undefined
 }
 
 // A server older than workspace trust has no trust route, and answers 404.

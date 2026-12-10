@@ -808,6 +808,37 @@ test.each([
   60_000,
 )
 
+// Class 7: the setting changes while orb is still starting, and the start then fails. The chat's own catch reports the
+// failure; the setting's listener leaves no unhandled rejection behind it. Control: with a started controller the same
+// change refreshes its menu.
+// Mutation: drop the listener's rejection handler, and the failed row records the start's error as unhandled.
+test.each([
+  ["a start that fails", false],
+  ["a started chat", true],
+] as const)("a change of the setting while orb starts (%s) leaves no unhandled rejection", async (_, started) => {
+  const previous = chat().controller
+  const start = Promise.withResolvers<{ refresh(): void }>()
+  const refreshed: string[] = []
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => void unhandled.push(reason)
+  process.on("unhandledRejection", record)
+  // The chat's own `connect` handles its start's failure.
+  start.promise.catch(() => undefined)
+  chat().controller = start.promise
+  try {
+    for (const listener of configured)
+      listener({ affectsConfiguration: (changed) => changed === "orbit.allowDangerouslySkipPermissions" })
+    if (started) start.resolve({ refresh: () => void refreshed.push("refresh") })
+    if (!started) start.reject(new Error("orb not found"))
+    await Bun.sleep(50)
+    expect(unhandled).toEqual([])
+    expect(refreshed).toEqual(started ? ["refresh"] : [])
+  } finally {
+    process.off("unhandledRejection", record)
+    chat().controller = previous
+  }
+})
+
 // A compiled `orb`, so Windows can start it too: it prints a version, and the endpoint of the service on `port` as
 // `orb service start --json` does. The person's `orbit.executable` names it.
 async function orb(name: string, port: number | undefined) {
