@@ -3,7 +3,7 @@
 // update, fork and `PUT /api/session/:sessionID/directories` routes, and whether a read in a folder asks is what the
 // real session runner decides (classes 4, 5, 8 and 12). The in-process rows of additional-directories.test.ts pin what
 // the agent sends; these pin what the server makes of it.
-import type { NewSessionResponse, PromptResponse } from "@agentclientprotocol/sdk"
+import type { PromptResponse } from "@agentclientprotocol/sdk"
 import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import { existsSync } from "node:fs"
@@ -12,10 +12,9 @@ import os from "node:os"
 import path from "node:path"
 import { canMapDrive, mapDrive } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
-import { isolatedEnv } from "../fixture/environment"
 import { runOrb } from "../fixture/orb"
-import { takeStartSlot } from "../fixture/start-gate"
-import { createAcpFixture, expectOk, initialize } from "./subprocess"
+import { type Acp, acpEnv, limits, row, startAcp } from "./acp-row"
+import { createAcpFixture } from "./subprocess"
 
 // The first completion reads the file outside cwd; the follow-up completion ends the turn.
 function readingModel(file: () => string) {
@@ -56,107 +55,6 @@ function toolCall(file: string, id = "call_read") {
 }
 
 type Fixture = Awaited<ReturnType<typeof createAcpFixture>>
-
-type Answer = {
-  readonly result?: unknown
-  readonly error?: { readonly code: number; readonly message?: string; readonly data?: unknown }
-}
-
-// What `createAcpFixture` gives its children, so `orb session import` and `export` use the same database and config.
-const env = (fixture: Fixture) => ({
-  USERPROFILE: fixture.root,
-  ORBIT_CONFIG: undefined,
-  ORBIT_CONFIG_CONTENT: undefined,
-  ORBIT_DISABLE_AUTOUPDATE: "true",
-  ORBIT_MODELS_PATH: path.join(fixture.root, "models.json"),
-})
-
-/**
- * An `orb acp` child over the fixture's folders that, as an editor would, answers every `session/request_permission`
- * with "reject" and records it. The fixture's own children leave such a request unanswered, so a turn that asks never
- * ends there.
- */
-async function startAcp(fixture: Fixture) {
-  const release = await takeStartSlot()
-  const child = Bun.spawn([process.execPath, "run", "src/index.ts", "acp"], {
-    cwd: path.join(import.meta.dir, "../.."),
-    env: isolatedEnv(fixture.root, env(fixture)),
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const stderr = new Response(child.stderr).text()
-  const asked: Array<{ readonly toolCall: { readonly title?: string } }> = []
-  const pending = new Map<number, (message: Answer) => void>()
-  const write = async (message: unknown) => {
-    child.stdin.write(`${JSON.stringify(message)}\n`)
-    await child.stdin.flush()
-  }
-  const reader = (async () => {
-    const decoder = new TextDecoder()
-    const state = { buffered: "" }
-    for await (const chunk of child.stdout) {
-      state.buffered += decoder.decode(chunk, { stream: true })
-      while (state.buffered.includes("\n")) {
-        const line = state.buffered.slice(0, state.buffered.indexOf("\n")).trim()
-        state.buffered = state.buffered.slice(state.buffered.indexOf("\n") + 1)
-        if (!line) continue
-        const message = JSON.parse(line)
-        if (message.method === "session/request_permission") {
-          asked.push(message.params)
-          await write({
-            jsonrpc: "2.0",
-            id: message.id,
-            result: { outcome: { outcome: "selected", optionId: "reject" } },
-          })
-          continue
-        }
-        if (message.method && message.id !== undefined) {
-          await write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "not supported" } })
-          continue
-        }
-        if (message.method === undefined && message.id !== undefined) pending.get(message.id)?.(message)
-      }
-    }
-  })()
-  const next = { id: 1 }
-  const send = (method: string, params: unknown) =>
-    new Promise<Answer>((resolve, reject) => {
-      const id = next.id++
-      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${method}`)), 60_000)
-      pending.set(id, (message) => {
-        clearTimeout(timer)
-        resolve(message)
-      })
-      void write({ jsonrpc: "2.0", id, method, params })
-    })
-  const request = async <T = { readonly sessionId: string }>(method: string, params: unknown) => {
-    const answer = await send(method, params)
-    if (answer.error) throw new Error(`${method} failed: ${JSON.stringify(answer.error)}`)
-    return answer.result as T
-  }
-  await request("initialize", {
-    protocolVersion: 1,
-    clientCapabilities: {},
-    clientInfo: { name: "test", version: "0" },
-  }).finally(release)
-  return {
-    send,
-    request,
-    /** The folder questions asked so far: an approval whose title names the external directory. */
-    folderQuestions: () => asked.filter((item) => String(item.toolCall.title).includes("external directory")).length,
-    async close() {
-      child.stdin.end()
-      const exited = await Promise.race([child.exited, Bun.sleep(5_000).then(() => undefined)])
-      if (exited === undefined) child.kill("SIGKILL")
-      await child.exited
-      await reader.catch(() => {})
-      return stderr
-    },
-  }
-}
-
-type Acp = Awaited<ReturnType<typeof startAcp>>
 
 type Listed = {
   readonly sessions: ReadonlyArray<{ readonly sessionId: string; readonly additionalDirectories?: readonly string[] }>
@@ -224,7 +122,7 @@ async function importLegacy(fixture: Fixture, names: readonly string[]) {
   )
   const imported = await runOrb(["session", "import", file, "--directory", fixture.home, "--standalone"], {
     home: fixture.root,
-    env: env(fixture),
+    env: acpEnv(fixture.root),
   })
   expect({ code: imported.exitCode, stdout: imported.stdout }).toMatchObject({
     code: 0,
@@ -234,7 +132,10 @@ async function importLegacy(fixture: Fixture, names: readonly string[]) {
 
 /** The session's info as `orb session export` gives it. */
 async function exported(fixture: Fixture, id: string) {
-  const result = await runOrb(["session", "export", id, "--standalone"], { home: fixture.root, env: env(fixture) })
+  const result = await runOrb(["session", "export", id, "--standalone"], {
+    home: fixture.root,
+    env: acpEnv(fixture.root),
+  })
   expect(result.exitCode).toBe(0)
   return JSON.parse(result.stdout).info as { readonly metadata?: unknown; readonly permissions?: readonly unknown[] }
 }
@@ -290,42 +191,32 @@ const temporary = await fs.realpath(os.tmpdir())
 const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
 const hasMappedDrive = windows && existsSync(`${driveShare}${temporary.slice(2)}`) && (await canMapDrive(driveShare))
 
-// A row that starts `orb acp` once takes the approval rows' measured limit, 120 s (approval-harness.ts,
-// APPROVAL_ROW_LIMIT), whose rows start one child each. The imported row starts `orb session import` and `export` too:
-// two plain starts took at most 35.1 s over 50 loaded runs (session-import-refusal.test.ts), and the slowest loaded ACP
-// row 54.89 s, so twice their sum, rounded up to 5 s, is 180 s. Idle on Windows the rows take 3.4 s and 7.4 s.
-const ROW_LIMIT = 120_000
-const IMPORT_ROW_LIMIT = 180_000
-
+// Every row runs through `row` (acp-row.ts), which takes its limit from what the row starts, measured under load, and
+// stops the row's children at that limit. On the Windows CI runner the rows took 3 s to 11 s (run 48533352974).
 describe("acp additional directories subprocess", () => {
-  test("tools read files in an additional directory without an external directory ask", async () => {
-    const target = { file: "" }
-    await using fixture = await createAcpFixture({ respond: readingModel(() => target.file) })
-    // Keep the unresolved tmpdir spelling, which differs from the real path on macOS.
-    const shared = path.join(fixture.root, "shared")
-    target.file = path.join(shared, "notes.txt")
-    await fs.mkdir(shared)
-    await Bun.write(target.file, "shared root content\n")
-    const acp = fixture.spawn()
-    await initialize(acp)
-    const session = expectOk(
-      await acp.request<NewSessionResponse>("session/new", {
-        cwd: fixture.home,
-        additionalDirectories: [shared],
-        mcpServers: [],
-      }),
-    )
-
-    const result = expectOk(
-      await acp.request<PromptResponse>("session/prompt", {
-        sessionId: session.sessionId,
-        prompt: [{ type: "text", text: "read the shared notes" }],
-      }),
-    )
-
-    expect(result.stopReason).toBe("end_turn")
-    expect(JSON.stringify(fixture.llm.requests.at(-1))).toContain("shared root content")
-  }, 60_000)
+  // C9b: a read in a folder that `session/new` names runs with no folder question, and its text reaches the model.
+  test(
+    "tools read files in an additional directory without an external directory ask",
+    ...row(limits.acp, async (signal) => {
+      const target = { file: "" }
+      await using fixture = await createAcpFixture({ respond: readingModel(() => target.file) })
+      // Keep the unresolved tmpdir spelling, which differs from the real path on macOS.
+      const shared = path.join(fixture.root, "shared")
+      await fs.mkdir(shared)
+      await Bun.write(path.join(shared, "notes.txt"), "shared root content\n")
+      const acp = await startAcp({ root: fixture.root, signal })
+      try {
+        const session = await acp.request("session/new", {
+          cwd: fixture.home,
+          additionalDirectories: [shared],
+          mcpServers: [],
+        })
+        expect(await readIn(fixture, acp, target, session.sessionId, path.join(shared, "notes.txt"))).toEqual(allowed)
+      } finally {
+        await acp.close()
+      }
+    }),
+  )
 
   // §5.0 row 25 through the real routes. `session/new` creates with the list; `session/resume` replaces it through the
   // PUT (the old folder asks again, the new one does not); `session/fork` makes a fork through the server's fork, which
@@ -335,11 +226,11 @@ describe("acp additional directories subprocess", () => {
   // ask).
   test(
     "new, resume and fork set the session's own directories on the real server, and a fork has only the request list",
-    async () => {
+    ...row(limits.acp, async (signal) => {
       const target = { file: "" }
       await using fixture = await createAcpFixture({ respond: promptReadingModel(() => target.file) })
       const made = await folders(fixture)
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       try {
         const created = await acp.request("session/new", {
           cwd: fixture.home,
@@ -375,8 +266,7 @@ describe("acp additional directories subprocess", () => {
       } finally {
         await acp.close()
       }
-    },
-    ROW_LIMIT,
+    }),
   )
 
   // §5.0 rows 26 and 27 through the real routes (coordinator note of 3 Dec; classes 5 and 8). A session file is as
@@ -387,13 +277,13 @@ describe("acp additional directories subprocess", () => {
   // does not ask); skip the legacy update (the exported metadata keeps the key).
   test(
     "an imported session's legacy key is never listed, a load with the echoed list allows nothing, and the key goes",
-    async () => {
+    ...row(limits.import, async (signal) => {
       const target = { file: "" }
       await using fixture = await createAcpFixture({ respond: promptReadingModel(() => target.file) })
       const made = await folders(fixture)
       await importLegacy(fixture, [made.a])
 
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       try {
         const listed = (await acp.request<Listed>("session/list", { cwd: fixture.home })).sessions
         const echoed = listed.find((item) => item.sessionId === sessionID)
@@ -412,8 +302,7 @@ describe("acp additional directories subprocess", () => {
       }
 
       expect((await exported(fixture, sessionID)).metadata).toEqual({ host: "tui" })
-    },
-    IMPORT_ROW_LIMIT,
+    }),
   )
 
   // §5.0 row 27, the legacy cleanup (classes 4, 5 and 7). The key an imported session file carries names whatever the
@@ -425,11 +314,11 @@ describe("acp additional directories subprocess", () => {
   // to a pipe, which resolves to itself).
   test.each(legacyNames)(
     "an imported key naming %s is dropped by a fork and a load, which open nothing and grant nothing",
-    async (_label, make) => {
+    ...row(limits.import, async (signal, _label: string, make: (root: string) => Promise<string>) => {
       await using fixture = await createAcpFixture()
       await importLegacy(fixture, [await make(fixture.root)])
       const opened = pipe.connections
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       const forked = await (async () => {
         try {
           const forked = await acp.request("session/fork", {
@@ -453,8 +342,7 @@ describe("acp additional directories subprocess", () => {
         })
       }
       expect(pipe.connections - opened).toBe(0)
-    },
-    IMPORT_ROW_LIMIT,
+    }),
   )
 
   // Spec §4.5 (class 13). Every door that takes additional directories refuses a folder that is not there as the
@@ -464,10 +352,10 @@ describe("acp additional directories subprocess", () => {
   // answers -32603 "Internal error").
   test(
     "a missing additional directory is refused as invalid params by new, load, resume and fork, and nothing changes",
-    async () => {
+    ...row(limits.acp, async (signal) => {
       await using fixture = await createAcpFixture()
       const gone = path.join(fixture.root, "gone")
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       try {
         const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
         const count = async () => (await acp.request<Listed>("session/list", { cwd: fixture.home })).sessions.length
@@ -492,8 +380,7 @@ describe("acp additional directories subprocess", () => {
       } finally {
         await acp.close()
       }
-    },
-    ROW_LIMIT,
+    }),
   )
 
   // The coordinator decision of 10 Dec after review round 4 (classes 3, 7 and 13), through the real server: a fork whose
@@ -505,12 +392,12 @@ describe("acp additional directories subprocess", () => {
   // `ACPService.forkSession` (the fork stays in the list).
   test.skipIf(!hasMappedDrive)(
     "a fork of a folder on a mapped network drive is refused and leaves no fork, and its local name forks",
-    async () => {
+    ...row(limits.acp, async (signal) => {
       await using fixture = await createAcpFixture()
       const made = await folders(fixture)
       const mapped = await mapDrive(driveShare)
       expect(mapped).toBeDefined()
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       try {
         const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
         // A session with no message cannot be forked.
@@ -544,8 +431,7 @@ describe("acp additional directories subprocess", () => {
         await acp.close()
         await mapped?.unmap()
       }
-    },
-    ROW_LIMIT,
+    }),
   )
 
   // §5.0 row 28 through the real server (class 4). Outside Windows a backslash is part of a folder's name, and an allow
@@ -554,14 +440,14 @@ describe("acp additional directories subprocess", () => {
   // answers and the read does not ask). On Windows a backslash is the separator, so the row does not apply.
   test.skipIf(process.platform === "win32")(
     "a resume that names a folder with a backslash is refused, and the folder it would open is not granted",
-    async () => {
+    ...row(limits.acp, async (signal) => {
       const target = { file: "" }
       await using fixture = await createAcpFixture({ respond: promptReadingModel(() => target.file) })
       const nested = path.join(fixture.root, "a", "b")
       await fs.mkdir(nested, { recursive: true })
       await fs.mkdir(path.join(fixture.root, "a\\b"))
       await Bun.write(path.join(nested, "notes.txt"), "notes of a/b\n")
-      const acp = await startAcp(fixture)
+      const acp = await startAcp({ root: fixture.root, signal })
       try {
         const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
         const resumed = await acp.send("session/resume", {
@@ -577,7 +463,6 @@ describe("acp additional directories subprocess", () => {
       } finally {
         await acp.close()
       }
-    },
-    ROW_LIMIT,
+    }),
   )
 })

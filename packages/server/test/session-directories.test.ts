@@ -450,11 +450,15 @@ test("create refuses directories beside parentID, a bad entry with nothing creat
   }
 })
 
-// §5.0 row 24 and §2a.4 step 6: the reference settles a pending question again after any change of what is allowed; no
-// unit owns that for a change of directories yet (spec History, 4 Dec), so until one does a question pending when the PUT
-// lands stays pending, and answering it still works. Mutation: none in this unit; the row pins the frozen behaviour so a
-// change to it is deliberate.
-test("a question pending when PUT directories lands stays pending until it is answered", async () => {
+// §5.0 row 24 and §2a.4 step 6, through the route: the reference decides a pending question again after any change of
+// what is allowed, and a directories set does so in Orbit too (permissions-6-p2 owns the re-check, m6-ownership.md, 4
+// Dec; core T23 pins its control, a set of an unrelated folder). A question pending when a PUT adds its folder is
+// answered once, as allowed, without anyone replying: it leaves the pending list, a reply after that finds nothing, and
+// the read runs. The re-check runs after the PUT has answered, so the row waits for it (20 s, as T23 does); reading the
+// list at once is what let an earlier version of this row pass while it said the question stays. Mutation: none in this
+// unit's code; with the re-check gone (permissions-6-p2's `session.directories.updated` handling in permission.ts) the
+// question never leaves the list.
+test("a question pending when PUT directories adds its folder is answered as allowed, and the read runs", async () => {
   await withServer(async (server, folders) => {
     const sessionID = await createSession(server)
     const file = path.join(folders.working, "a.txt")
@@ -462,17 +466,22 @@ test("a question pending when PUT directories lands stays pending until it is an
     expect((await server.request("POST", `/api/session/${sessionID}/prompt`, { text: `Read ${file}` })).status).toBe(
       200,
     )
-    const deadline = Date.now() + 20_000
-    while ((await pending(server, sessionID)).length === 0 && Date.now() < deadline) await Bun.sleep(10)
+    const asked = Date.now() + 20_000
+    while ((await pending(server, sessionID)).length === 0 && Date.now() < asked) await Bun.sleep(10)
     const [question] = await pending(server, sessionID)
     expect([question?.action, question?.resources]).toEqual([...folderQuestion(folders.working)])
 
     expect((await put(server, sessionID, [folders.working])).status).toBe(204)
-    expect((await pending(server, sessionID)).map((request) => request.id)).toEqual([question?.id])
+    const settled = Date.now() + 20_000
+    while ((await pending(server, sessionID)).length > 0 && Date.now() < settled) await Bun.sleep(10)
+    expect(await pending(server, sessionID)).toEqual([])
 
-    await server.request("POST", `/api/session/${sessionID}/permission/${String(question?.id)}/reply`, {
-      decision: "once",
+    const late = await server.request("POST", `/api/session/${sessionID}/permission/${String(question?.id)}/reply`, {
+      decision: "reject",
     })
+    expect(late.status).toBe(404)
     expect((await server.request("POST", `/api/experimental/session/${sessionID}/wait`)).status).toBe(204)
+    // The read ran: the file's text reached the model in the request after the tool call.
+    expect(JSON.stringify((await Effect.runPromise(server.llm.requests())).at(-1))).toContain("a.txt in ")
   })
 })

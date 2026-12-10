@@ -2934,8 +2934,8 @@ a network share or device path or a local name whose links lead to one, or whose
 Windows, `\`, refuses the whole list with a 400 `InvalidRequestError` whose `field` is `directories` and whose message
 names the entry; nothing is written and nothing opens the entry. `POST /api/session` takes the same `directories` and writes them with the
 session, so its first prompt already works in them; a create with `parentID` and `directories` is a 400, and a bad
-entry creates nothing. A question about a folder that is waiting when the list changes stays waiting until it is
-answered.
+entry creates nothing. A folder question that is waiting when a `PUT` adds its folder is answered once, as allowed, and
+the tool runs; a reply sent to it after that finds nothing (404).
 
 **Affects:** SDK and HTTP callers.
 
@@ -4127,7 +4127,8 @@ and after the session moves; a fork and an imported session start with none. A s
 the one before, when one entry is not a folder that is there, names a network share or device path, holds `*` or `?`
 (outside Windows also `\`) as written or where it leads, or holds a null byte or is relative to another drive. Setting
 the list the session already has, in any spelling of its folders, records nothing. The model is told the folders in an
-update to its history, so the start of the prompt does not change. No client sets the list in this release.
+update to its history, so the start of the prompt does not change. `PUT /api/session/:sessionID/directories`, the SDK
+and ACP set the list.
 
 **Affects:** code built on `@orbit/core`, and clients that read sessions or their events: a session has a new optional
 `directories` field and a new event. The database gains a `directories` column when this build first opens it.
