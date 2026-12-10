@@ -523,7 +523,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
               Flag.atLeast(0),
             ),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+              Flag.withDescription("Run agents that take the run's default in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(
@@ -547,7 +547,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
             ...TrustParams,
             run: Argument.string("run").pipe(Argument.withDescription("Run ID")),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+              Flag.withDescription("Run agents that take the run's default in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(
@@ -681,7 +681,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
           Flag.optional,
         ),
         auto: Flag.boolean("auto").pipe(
-          Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+          Flag.withDescription("Run the tasks' agents in the bypass permission mode"),
           Flag.withDefault(false),
         ),
         format: Flag.choice("format", ["table", "json"]).pipe(Flag.withDefault("table")),

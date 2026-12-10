@@ -65,13 +65,13 @@ export async function suiteCommands(file: string) {
 }
 
 /**
- * The nodes of the YAML workflow in `file` whose agents have every action they ask permission for approved, once, where a
- * run rejects them unless it is told otherwise: an agent or verify node that sets `permissions` to `auto`, and each member
- * of a team that does, named `team/member`, with the value as written. That takes the answer to the user's own `ask`
- * rules out of the user's hands, as `--auto` does when the user passes it, so a file that brings it needs the same care
- * as a command. A value that is a template counts as well: `{{node.text}}` is filled in when the node starts, and the
- * reply of an agent can say `auto`. These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner
- * approves for `auto` and nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
+ * The nodes of the YAML workflow in `file` whose agents run in the bypass permission mode, which lets through what a run
+ * otherwise rejects: an agent or verify node that sets `permissions` to `auto`, and each member of a team that does, named
+ * `team/member`, with the value as written. That decides for the user what the user would otherwise be asked, as `--auto`
+ * does when the user passes it, so a file that brings it needs the same care as a command. A value that is a
+ * template counts as well: `{{node.text}}` is filled in when the node starts, and the reply of an agent can say `auto`.
+ * These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner asks for bypass for `auto` and
+ * nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
  * as that does, and for the same reason only a YAML file is read: what a module passes on is known only once it runs.
  */
 export async function workflowApprovals(file: string) {

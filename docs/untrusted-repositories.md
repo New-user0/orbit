@@ -2277,9 +2277,9 @@ what it carries with a structural reader that uses the runner's own validator, g
 runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
-`permissions: auto` approves everything its agents ask, and the `agent` of a node picks whichever of the user's agents
-has the widest rules, because an agent's own rules decide over Orbit's built-in ones and over the question no rule
-wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
+`permissions: auto` runs its agents in the bypass permission mode, which lets through what they would be asked about,
+and the `agent` of a node picks whichever of the user's agents has the widest rules, because an agent's own rules decide
+over Orbit's built-in ones and over the question no rule wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
 `workflow.yaml` could therefore act as the user.
 
 **In M1:** modules, commands, approvals and agent choice were closed one at a time, in four commits over six hours, for
