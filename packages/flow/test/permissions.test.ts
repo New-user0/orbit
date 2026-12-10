@@ -176,39 +176,50 @@ test("leaves a reject node as it was: no mode at create, and the unattended feed
   ])
 })
 
-// A team member whose bypass create policy refused keeps that on its later turns, which continue its session: each of
-// its asks gets the policy feedback. Mutation: give a continued turn the member's own `auto` again, and the second reply
-// fails.
-test("a team member that policy kept out of bypass keeps the policy feedback on its later turns", async () => {
-  const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const t = server({ refusal: refusal("PermissionModeForbiddenError", "managed") })
-  await run({
-    client: t.client,
-    directory,
-    trusted: true,
-    file: path.join(directory, "workflow.ts"),
-    workflow: {
-      name: "permissions",
-      run: (ctx) =>
-        ctx.team("crew", {
-          goal: "go",
-          worktree: false,
-          maxRounds: 2,
-          onError: "continue",
-          members: { lead: { role: "lead", permissions: "auto" } },
-        }),
-    },
-  })
+// A team member keeps on its later turns, which continue its session, what its first turn's create found: in bypass,
+// each of its asks gets the bypass feedback; kept out of bypass by policy, each gets the policy feedback. Mutations: give
+// a continued turn the member's own `auto` again, and the policy row's second reply fails; count a continued session as
+// kept out by policy, and the bypass row's second reply fails.
+const teamRows = [
+  { name: "in bypass", creates: [{ mode: "bypass", allowBypass: true }], feedback: /nobody is here/ },
+  {
+    name: "kept out of bypass by policy",
+    refusal: refusal("PermissionModeForbiddenError", "managed"),
+    creates: [
+      { mode: "bypass", allowBypass: true },
+      { mode: undefined, allowBypass: undefined },
+    ],
+    feedback: /organization's policy/,
+  },
+]
+for (const row of teamRows)
+  test(`a team member ${row.name} keeps its feedback on its later turns`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server({ refusal: row.refusal })
+    await run({
+      client: t.client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: {
+        name: "permissions",
+        run: (ctx) =>
+          ctx.team("crew", {
+            goal: "go",
+            worktree: false,
+            maxRounds: 2,
+            onError: "continue",
+            members: { lead: { role: "lead", permissions: "auto" } },
+          }),
+      },
+    })
 
-  expect(t.creates).toEqual([
-    { mode: "bypass", allowBypass: true },
-    { mode: undefined, allowBypass: undefined },
-  ])
-  expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
-    ["per_1", "reject", expect.stringMatching(/organization's policy/)],
-    ["per_2", "reject", expect.stringMatching(/organization's policy/)],
-  ])
-})
+    expect(t.creates).toEqual(row.creates)
+    expect(t.replies.map((reply) => [reply.requestID, reply.decision, reply.message])).toEqual([
+      ["per_1", "reject", expect.stringMatching(row.feedback)],
+      ["per_2", "reject", expect.stringMatching(row.feedback)],
+    ])
+  })
 
 // The run hears its nodes' asks only on a live stream, so a stream that stops before its first `server.connected`
 // fails the run with one line that says so, before any node session is opened (class 7). Mutation: start the workflow
