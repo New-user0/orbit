@@ -1,5 +1,6 @@
 import { setDefaultTimeout, test } from "bun:test"
-import { spawn } from "node:child_process"
+import { execFile } from "node:child_process"
+import { spawn } from "@lydell/node-pty"
 import crossSpawn from "cross-spawn"
 import { AppProcess } from "@orbit/util/process"
 import { CORE_STALL_LIMIT } from "../runner-stall"
@@ -13,7 +14,7 @@ test("starts nothing", () => quiet())
 
 test("starts a program itself", () => void Bun.spawn([process.execPath, "--version"]), 5_000)
 
-test("starts one through child_process", () => void spawn(process.execPath, ["--version"]), CORE_STALL_LIMIT)
+test("starts one through child_process", () => void execFile(process.execPath, ["--version"]), CORE_STALL_LIMIT)
 
 test(
   "leaves some of its rows the default",
@@ -46,3 +47,5 @@ const timed = (name: string, limit: number) => test(name, () => void started(), 
 timed("a row of a function that passes its limit through", CORE_STALL_LIMIT)
 
 if (process.env.ORBIT_SAMPLE_NEVER) setDefaultTimeout(CORE_STALL_LIMIT)
+
+test("starts one through @lydell/node-pty", () => void spawn(process.execPath, ["--version"], {}))

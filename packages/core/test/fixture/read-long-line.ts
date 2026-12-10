@@ -9,6 +9,8 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Effect } from "effect"
 import { ChildProcessSpawner } from "effect/unstable/process"
 
+// The imports have loaded: what follows is the read the test times (fixture/after-ready.ts).
+console.log("ready")
 const [file, offset, limit] = process.argv.slice(2)
 const layer = LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem]))
 const started = performance.now()

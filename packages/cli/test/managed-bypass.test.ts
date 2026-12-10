@@ -46,8 +46,13 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-// `done`, when given, stops the command as soon as what it has printed satisfies it: the terminal UI never ends by itself.
-async function orb(args: string[], managed: string, done?: (output: string) => boolean) {
+// `watch`, when given, sees what the command has printed after each piece of it and can stop the command: the terminal UI
+// never ends by itself.
+async function orb(
+  args: string[],
+  managed: string,
+  watch?: (printed: { stdout: string; stderr: string }, stop: () => void) => void,
+) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
     env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: project, ORBIT_MANAGED_DIR: managed }),
@@ -61,7 +66,7 @@ async function orb(args: string[], managed: string, done?: (output: string) => b
     const decoder = new TextDecoder()
     for await (const chunk of stream) {
       printed[into] += decoder.decode(chunk, { stream: true })
-      if (done?.(printed.stdout + printed.stderr)) child.kill()
+      watch?.(printed, () => child.kill())
     }
   }
   const [code] = await Promise.all([child.exited, read(child.stdout, "stdout"), read(child.stderr, "stderr")])
@@ -108,9 +113,18 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.stderr)).toBe(0)
   }, 90_000)
 
-  // The interface never ends by itself, so the row stops it once the notice is drawn; what it printed by then is read.
+  // The notice is printed before the interface starts, and the interface never ends by itself, so the row stops it 5 s
+  // after it has switched to its own screen and drawn the home screen: a second notice printed in that time, as the
+  // interface settles, is read too.
   test("the root command goes on to the terminal UI instead of being refused", async () => {
-    const result = await orb(["--standalone", "--auto"], closed, (output) => occurrences(output) > 0)
+    const drawn = (stdout: string) => stdout.includes("\u001b[?1049h") && stdout.includes("Ask anything")
+    const seen = { drawn: false }
+    const result = await orb(["--standalone", "--auto"], closed, (printed, stop) => {
+      if (seen.drawn || !drawn(printed.stdout)) return
+      seen.drawn = true
+      setTimeout(stop, 5_000)
+    })
+    expect(drawn(result.stdout)).toBe(true)
     expect(occurrences(result.output)).toBe(1)
   }, 90_000)
 

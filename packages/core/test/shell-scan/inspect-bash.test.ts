@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ShellScan } from "../../src/shell/scan"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+import { afterReady } from "../fixture/after-ready"
 
 function scanned(input: string) {
   const result = ShellScan.inspect(input)
@@ -454,17 +455,16 @@ describe("ShellScan.inspect cost", () => {
     "%s finish under a deadline",
     async (_name, expression) => {
       const source = new URL("../../src/shell/scan.ts", import.meta.url).href
-      const child = Bun.spawn({
-        cmd: [
+      // The inspection has its 8 s once the child has loaded the scanner; the start has the stall wait.
+      const child = await afterReady(
+        [
           process.execPath,
           "-e",
-          `const { ShellScan } = await import(${JSON.stringify(source)}); ShellScan.inspect(${expression})`,
+          `const { ShellScan } = await import(${JSON.stringify(source)}); console.log("ready"); ShellScan.inspect(${expression})`,
         ],
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: CORE_STALL_LIMIT - 10_000,
-      })
-      expect(await child.exited).toBe(0)
+        { start: CORE_STALL_LIMIT - 20_000, timed: 8_000 },
+      )
+      expect({ code: child.code, killed: child.killed }).toEqual({ code: 0, killed: undefined })
     },
     CORE_STALL_LIMIT,
   )

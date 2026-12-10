@@ -674,7 +674,8 @@ async function stopManagedService(service: Awaited<ReturnType<typeof startManage
   await fs.rm(service.root, { recursive: true, force: true })
 }
 
-function waitForExit(process: Bun.Subprocess, timeout = 10_000) {
+// The owner's exit does disk work on the runner's C: disk, which a stall holds (core/test/fixture/runner-stall.ts).
+function waitForExit(process: Bun.Subprocess, timeout = CLI_STALL_LIMIT - 10_000) {
   return Promise.race([process.exited.then(() => true), Bun.sleep(timeout).then(() => false)])
 }
 

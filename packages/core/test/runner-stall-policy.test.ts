@@ -180,6 +180,7 @@ test("the scan finds a program however a row starts it, and the limit it has", (
     { title: "starts one through cross-spawn", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
     // A function other than core/test/lib/effect.ts's that passes its limit through is not followed to its callers.
     { title: "name", limit: NaN, orDefault: undefined, starts: true },
+    { title: "starts one through @lydell/node-pty", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
   ])
   expect(fileDefaults([sample])).toEqual([
     { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: true },

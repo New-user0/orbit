@@ -3673,7 +3673,7 @@ describe("ShellTool timeouts", () => {
     () =>
       inFolder(undefined, ({ registry, notifications }) =>
         Effect.gen(function* () {
-          const settled = yield* executeTool(registry, call({ command: briefThenDone(50), timeout: 20_000 }))
+          const settled = yield* executeTool(registry, call({ command: briefThenDone(50), timeout: CORE_STALL_LIMIT - 10_000 }))
           expect(settled.metadata).toMatchObject({ status: "completed", exit: 0 })
           expect(text(settled)).toBe("done")
           yield* Effect.promise(() => Bun.sleep(500))
@@ -3724,7 +3724,7 @@ describe("ShellTool timeouts", () => {
         Effect.gen(function* () {
           const jobs = yield* Job.Service
           const scope = yield* Scope.Scope
-          const waiting = yield* executeTool(registry, call({ command: releaseLoop(release), timeout: 20_000 })).pipe(
+          const waiting = yield* executeTool(registry, call({ command: releaseLoop(release), timeout: CORE_STALL_LIMIT - 10_000 })).pipe(
             Effect.forkIn(scope, { startImmediately: true }),
           )
           const moveWhenReady = (remaining = 3000): Effect.Effect<void, Error> =>
