@@ -48,7 +48,7 @@ export const forgeries: ReadonlyArray<readonly [string, (found: Found) => Promis
       await fs.writeFile(path.join(found.crafted, "gd", "HEAD"), "ref: refs/heads/main\n")
       await fs.writeFile(path.join(found.crafted, "gd", "commondir"), path.join(found.victim, ".git"))
       await fs.writeFile(path.join(found.crafted, "gd", "gitdir"), path.join(found.crafted, ".git"))
-      await fs.writeFile(path.join(found.crafted, ".git"), "gitdir: ./gd\n")
+      await fs.writeFile(path.join(found.crafted, ".git"), "gitdir: gd\n")
     },
   ],
   [

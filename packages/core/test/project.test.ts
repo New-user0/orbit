@@ -337,7 +337,7 @@ describe("Project.resolve", () => {
         await fs.mkdir(path.join(crafted, "gd"), { recursive: true })
         await fs.writeFile(path.join(crafted, "gd", "HEAD"), "ref: refs/heads/main\n")
         await fs.writeFile(path.join(crafted, "gd", "commondir"), path.join(victim, ".git"))
-        await fs.writeFile(path.join(crafted, ".git"), "gitdir: ./gd\n")
+        await fs.writeFile(path.join(crafted, ".git"), "gitdir: gd\n")
       })
       const project = yield* Project.Service
 
