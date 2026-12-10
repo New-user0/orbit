@@ -6,22 +6,23 @@ import { Git } from "./git.js"
 import { plain } from "./plain.js"
 import { Store, type NodeState } from "./store.js"
 import { introduction, parse, update } from "./team.js"
-import type {
-  AgentOptions,
-  AgentResult,
-  Budget,
-  CheckOptions,
-  CheckResult,
-  Context,
-  ErrorClass,
-  GateDecision,
-  MergeResult,
-  TeamMessage,
-  TeamOptions,
-  TeamResult,
-  VerifyOptions,
-  VerifyResult,
-  Workflow,
+import {
+  policyProblem,
+  type AgentOptions,
+  type AgentResult,
+  type Budget,
+  type CheckOptions,
+  type CheckResult,
+  type Context,
+  type ErrorClass,
+  type GateDecision,
+  type MergeResult,
+  type TeamMessage,
+  type TeamOptions,
+  type TeamResult,
+  type VerifyOptions,
+  type VerifyResult,
+  type Workflow,
 } from "./workflow.js"
 
 export interface RunOptions {
@@ -93,8 +94,8 @@ const BUDGET_GATE = "budget"
 
 // What the agent is told when its ask is rejected, by the node's policy. `reject` is a node that runs unattended.
 // `managed` is an `auto` node whose bypass create the server refused because its settings or its organization's policy
-// turn bypass off, so the node runs in the mode it would have had without the request. `auto` is a node that runs in bypass and still met an ask, one
-// that bypass keeps (class 13).
+// turn bypass off, so the node runs in the mode it would have had without the request. `auto` is a node that runs in
+// bypass and still met an ask, one that bypass keeps (class 13).
 const FEEDBACK = {
   reject:
     "This workflow runs unattended and does not approve actions that need permission. Continue without this action, or explain what you would need.",
@@ -102,6 +103,10 @@ const FEEDBACK = {
     "Skipping permission prompts is turned off on this server by its settings or its organization's policy, so this node runs without skipping permission prompts and this request was rejected.",
   auto: "This action needs permission even though this node skips permission prompts, and nobody is here to give it, so this request was rejected. Continue without this action, or explain what you would need.",
 }
+
+// What the person running the workflow is told, once a run, when the first node is kept out of bypass that way (class 13).
+const MANAGED_NOTICE =
+  "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 
 export async function run(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {})
@@ -193,11 +198,33 @@ export async function run(options: RunOptions): Promise<RunResult> {
     return done
   }
   const used = new Set<string>()
-  const policies = new Map<string, Policy>()
+  // Set once the `permissions` of a node turns out not to be a policy when the node starts: the run ends with that line,
+  // and no node, turn or iteration starts after it, so none opens a session (class 7).
+  let halted: Error | undefined
+  const begin = (node: string) => {
+    if (halted) throw halted
+    claim(used, node)
+  }
+  // The policy of a node that sets `value`, or the run's when it sets none. A `null` is a value, as it is for the load of
+  // a YAML file, and not the run's default.
+  const nodePolicy = (node: string, value: unknown) => {
+    const policy = value === undefined ? (options.permissions ?? "reject") : value
+    const problem = policyProblem(node, policy)
+    if (problem === undefined) return policy as "reject" | "auto"
+    halted = new Error(problem)
+    throw halted
+  }
   const listener = new AbortController()
   // The run hears an ask only once its event stream is live, so the workflow, and with it every node session, starts
   // only after the stream's first `server.connected` (class 7).
-  const connected = options.client && !source ? answerPermissions(options.client, policies, listener.signal) : undefined
+  const answers = options.client && !source ? answerPermissions(options.client, listener.signal, log) : undefined
+  // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run.
+  let warned = false
+  const adopt = (session: string, policy: Policy, managed: boolean, directory: string) => {
+    if (managed && !warned) log(MANAGED_NOTICE)
+    warned ||= managed
+    answers?.adopt(session, managed ? "managed" : policy, directory)
+  }
   log(`${source ? `replaying ${source.id} as` : previous ? "resuming" : "started"} ${id}`)
   const changed = repository && !source ? await Git.dirty(repository) : []
   if (changed.length > 0)
@@ -206,7 +233,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     )
 
   const gate = async (node: string, message: string, claimed = true): Promise<GateDecision> => {
-    if (claimed) claim(used, node)
+    if (claimed) begin(node)
     const done = recorded.get(node)
     if (source && !done) throw new Error(`Replay diverged: ${node} is not in the recording of ${source.id}`)
     if (done?.status === "succeeded") {
@@ -258,9 +285,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
     requested: AgentOptions,
     within: { readonly worktree?: string; readonly directory?: string } = {},
   ): Promise<AgentResult> => {
-    claim(used, node)
+    begin(node)
     const agentOptions = { ...requested, model: requested.model ?? defaultModel }
-    const permissions = nodePolicy(node, agentOptions.permissions ?? options.permissions ?? "reject")
+    const permissions = nodePolicy(node, requested.permissions)
     const worktree = within.directory === undefined && (agentOptions.worktree ?? repository !== undefined)
     if (worktree && !source && (!repository || !base))
       throw new Error(
@@ -322,7 +349,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
           bypass: permissions === "auto",
           started: (session, managed) => {
             sessions.push(session)
-            policies.set(session, managed ? "managed" : permissions)
+            adopt(session, permissions, managed, directory)
           },
         }).catch(
           (error: unknown): Attempt => ({
@@ -387,7 +414,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   const check = async (node: string, checkOptions: CheckOptions): Promise<CheckResult> => {
-    claim(used, node)
+    begin(node)
     if (source) return fromRecording(node).result as unknown as CheckResult
     store.append(id, node, "node.started", { command: checkOptions.command })
     // On a resume `in` can be a result reused from the run store, a file a clone ships, so its worktree is a folder the
@@ -408,11 +435,16 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   const verify = async (node: string, verifyOptions: VerifyOptions): Promise<VerifyResult> => {
-    claim(used, node)
+    begin(node)
     const maxIterations = Math.max(1, verifyOptions.maxIterations ?? 3)
     const judge = verifyOptions.judge === true ? {} : verifyOptions.judge || undefined
     const commands = (verifyOptions.checks ?? []).map((item) => (typeof item === "string" ? { command: item } : item))
-    const author = { ...verifyOptions, onError: "continue" as const }
+    // Checked here, so a value that is not a policy names the node rather than its first iteration.
+    const author = {
+      ...verifyOptions,
+      permissions: nodePolicy(node, verifyOptions.permissions),
+      onError: "continue" as const,
+    }
     store.append(id, node, "node.started", {})
     const usage = { cost: 0, input: 0, output: 0 }
     const add = (result: AgentResult) => {
@@ -513,7 +545,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       readonly timeout?: number
     },
   ): Promise<Attempt & { readonly reused?: boolean }> => {
-    claim(used, node)
+    begin(node)
     const key = hash({ ...input, permissions: undefined })
     if (source) return fromRecording(node, key).result as unknown as Attempt
     const done = recorded.get(node)
@@ -522,16 +554,14 @@ export async function run(options: RunOptions): Promise<RunResult> {
       log(`= ${node} (recorded)`)
       // The member's next turn continues this session (in a trusted folder only), which keeps the policy its first turn
       // found, so a resumed run takes it from the store instead of from the member's options (class 13). A run that was
-      // killed can have left an ask of that session pending, which this run's stream never hears, so the run reads the
-      // session's pending asks and rejects each by that policy before the session is prompted again (§2a.4 step 2,
-      // class 7).
+      // killed can have left an ask of that session or of one of its subagents pending, which this run's stream never
+      // hears, so the run rejects each by that policy before the session is prompted again (§2a.4 step 2, class 7).
       const kept = done.result?.policy
-      if (options.trusted && typeof done.result?.session === "string") {
-        const session = done.result.session
-        const policy = isPolicy(kept) ? kept : (policies.get(session) ?? input.permissions)
-        policies.set(session, policy)
-        if (options.client) await rejectPending(options.client, session, policy, log)
-      }
+      if (options.trusted && typeof done.result?.session === "string")
+        await answers?.resume(
+          done.result.session,
+          isPolicy(kept) ? kept : (answers.policy(done.result.session) ?? input.permissions),
+        )
       return { ...(done.result as unknown as Attempt), reused: true }
     }
     store.append(id, node, "node.started", { key })
@@ -549,7 +579,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       bypass: input.permissions === "auto",
       // A member's later turns continue its session, which keeps the policy its first turn found.
       started: (session, managed) =>
-        policies.set(session, managed ? "managed" : (policies.get(session) ?? input.permissions)),
+        adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory),
     }).catch(
       (error: unknown): Attempt => ({
         session: input.session ?? "",
@@ -571,25 +601,19 @@ export async function run(options: RunOptions): Promise<RunResult> {
       log(`✗ ${node}: ${result.error.message}`)
       return result
     }
-    store.append(id, node, "node.succeeded", { key, result: { ...result, policy: policies.get(result.session) } })
+    store.append(id, node, "node.succeeded", { key, result: { ...result, policy: answers?.policy(result.session) } })
     log(`✓ ${node}`)
     return result
   }
 
   const team = async (node: string, teamOptions: TeamOptions): Promise<TeamResult> => {
-    claim(used, node)
+    begin(node)
     const names = Object.keys(teamOptions.members)
     const lead = teamOptions.lead ?? names[0]
     if (!lead || !teamOptions.members[lead])
       throw new Error(`${node}: the team needs members, and its lead must be one`)
     const permissions = new Map(
-      names.map(
-        (name) =>
-          [
-            name,
-            nodePolicy(`${node}/${name}`, teamOptions.members[name].permissions ?? options.permissions ?? "reject"),
-          ] as const,
-      ),
+      names.map((name) => [name, nodePolicy(`${node}/${name}`, teamOptions.members[name].permissions)] as const),
     )
     const worktree = teamOptions.worktree ?? repository !== undefined
     if (worktree && !source && (!repository || !base))
@@ -731,7 +755,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   const merge = async (node: string, results: ReadonlyArray<AgentResult>): Promise<MergeResult> => {
-    claim(used, node)
+    begin(node)
     if (source) {
       const replayed = fromRecording(node)
       if (replayed.status === "failed") throw new Error(`${node}: ${String(replayed.error?.message ?? "failed")}`)
@@ -804,7 +828,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   try {
-    const refused = await connected
+    const refused = await answers?.connected
     if (refused) throw refused
     const output = await options.workflow.run(ctx)
     store.status(id, "succeeded", { output: output ?? null })
@@ -918,22 +942,25 @@ async function pool<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency: numb
 
 type Policy = keyof typeof FEEDBACK
 
-// A node's `permissions` can be a template, filled when the node starts, and a workflow can set it to anything, so a
-// value that is not one of the two fails the run with one line before the node opens a session. Kept, it would give the
-// node's asks no feedback, or no answer at all (class 7).
-function nodePolicy(node: string, value: unknown) {
-  if (value === "reject" || value === "auto") return value
-  throw new Error(`${node}: permissions must be "reject" or "auto", not ${JSON.stringify(value)}`)
-}
-
 // A policy read from the run store, a file the repository ships, is one of the runner's own or nothing (class 5).
 const isPolicy = (value: unknown): value is Policy => typeof value === "string" && Object.hasOwn(FEEDBACK, value)
 
-// The run rejects every permission request of its own sessions and their subagents, with the feedback of the node's
-// policy: it approves none, since an `auto` node runs in bypass and an ask that reaches it is one that bypass keeps.
-// Answers once the stream is live (its first event, `server.connected`) with nothing, or with the error that ended it
-// before that.
-function answerPermissions(client: OrbitClient, policies: Map<string, Policy>, signal: AbortSignal) {
+// How long the run waits before it opens its event stream again, once the stream ended after it was live.
+const RECONNECT = 500
+
+/**
+ * The run rejects every permission request of its own sessions and their subagents, with the feedback of the node's
+ * policy: it approves none, since an `auto` node runs in bypass and an ask that reaches it is one that bypass keeps. Every
+ * ask the run learns of goes through `hear`, which finds the session of the run that owns it (the asking session, or the
+ * nearest of its parents). The run learns of an ask from its event stream and, for what the stream did not carry, from a
+ * sweep of the asks pending in a folder its sessions run in, which holds those of their subagents as well: at each
+ * `server.connected`, for every such folder, so a stream that ended once it was live and is opened again misses nothing;
+ * and when the run continues a session of an earlier run (class 7). `connected` answers once the stream is first live,
+ * with nothing, or with the error that ended it before that.
+ */
+function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line: string) => void) {
+  const policies = new Map<string, Policy>()
+  const places = new Set<string>()
   const connected = Promise.withResolvers<Error | undefined>()
   const owner = async (session: string, depth = 0): Promise<Policy | undefined> => {
     const known = policies.get(session)
@@ -941,39 +968,72 @@ function answerPermissions(client: OrbitClient, policies: Map<string, Policy>, s
     const info = await client.session.get({ sessionID: session }).catch(() => undefined)
     return info?.parentID ? owner(info.parentID, depth + 1) : undefined
   }
+  const hear = async (session: string, request: string) => {
+    const policy = await owner(session)
+    if (policy) await refuse(client, session, request, policy)
+  }
+  // A read that fails, however it fails (a server or a client without the list), costs only what it would have found,
+  // with one log line.
+  const sweep = async (directory: string) => {
+    const pending = await Promise.try(() => client.permission.request.list({ location: { directory } })).then(
+      (answer) => answer.data,
+      (error: unknown) => {
+        log(`! the pending asks in ${plain(directory)} could not be read: ${errorText(error)}`)
+        return []
+      },
+    )
+    await Promise.all(pending.map((request) => hear(request.sessionID, request.id)))
+  }
+  let live = false
   const listen = async () => {
     for await (const event of client.event.subscribe({ signal })) {
-      if (event.type === "server.connected") connected.resolve(undefined)
-      if (event.type !== "permission.asked") continue
-      const policy = await owner(event.data.sessionID)
-      if (!policy) continue
-      await refuse(client, event.data.sessionID, event.data.id, policy)
+      if (event.type === "server.connected") {
+        live = true
+        connected.resolve(undefined)
+        await Promise.all([...places].map(sweep))
+      }
+      if (event.type === "permission.asked") await hear(event.data.sessionID, event.data.id)
     }
   }
-  // A stream that ends or fails once it was live changes nothing here.
-  void listen()
-    .then(
-      () => "it ended",
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    )
-    .then((reason) =>
-      connected.resolve(
-        new Error(`The server's event stream stopped before it was live (${reason}), so no node could be heard asking`),
-      ),
-    )
-  return connected.promise
+  void (async () => {
+    while (!signal.aborted) {
+      const reason = await listen().then(() => "it ended", errorText)
+      if (!live)
+        return connected.resolve(
+          new Error(
+            `The server's event stream stopped before it was live (${reason}), so no node could be heard asking`,
+          ),
+        )
+      if (!signal.aborted) await Bun.sleep(RECONNECT)
+    }
+  })()
+  return {
+    connected: connected.promise,
+    policy: (session: string) => policies.get(session),
+    /** A session the run opened in `directory`, whose asks get `policy`. */
+    adopt(session: string, policy: Policy, directory: string) {
+      policies.set(session, policy)
+      places.add(directory)
+    },
+    /**
+     * A session of an earlier run that this run continues, whose asks get `policy`. That run can have been killed while
+     * the session or one of its subagents waited on an ask, which this run's stream never carries, so the folder the
+     * session runs in is swept once its policy is set: an ask made before then is found there, and one made after it is
+     * heard on the stream.
+     */
+    async resume(session: string, policy: Policy) {
+      policies.set(session, policy)
+      const info = await Promise.try(() => client.session.get({ sessionID: session })).catch((error: unknown) => {
+        log(`! the pending asks of ${plain(session)} could not be read: ${errorText(error)}`)
+        return undefined
+      })
+      if (info) await sweep(info.location.directory)
+    },
+  }
 }
 
-// The asks a session the run continues made before the run's stream was live. A read that fails, however it fails (a
-// server or a client without the list), costs only those asks, with one log line.
-async function rejectPending(client: OrbitClient, session: string, policy: Policy, log: (line: string) => void) {
-  const pending = await Promise.try(() => client.permission.list({ sessionID: session })).catch((error: unknown) => {
-    log(
-      `! the pending asks of ${plain(session)} could not be read: ${error instanceof Error ? error.message : String(error)}`,
-    )
-    return []
-  })
-  await Promise.all(pending.map((request) => refuse(client, session, request.id, policy)))
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 // An answer that fails (the ask was already answered, or its session ended) changes nothing here.
