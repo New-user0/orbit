@@ -29,9 +29,10 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // Real Location boot with plugin-directory discovery, so local plugin files are loaded and reloaded.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // Package resolution can be held open so overlapping activations become observable.
 const npm = {

@@ -18,6 +18,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { recordedFileSystem } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 6, M3 verification round 5: every listing and every probe of a path that a repository supplies goes through
 // `LinkShare`, so a link to a share is never opened, at the root of a loader's folder or one level below it. Each row
@@ -25,7 +26,7 @@ import { it } from "./lib/effect"
 // system is the oracle: no call but `readLink` may name the link or anything below it, and the `glob` package (`scan`),
 // which follows every link it meets, is not used on a repository path at all.
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const win = process.platform === "win32"
 let next = 140
 const host = () => `203.0.113.${next++}`

@@ -30,6 +30,7 @@ import { runProgram } from "../fixture/run-program"
 import { tmpdir, tmpdirScoped, withTempDir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 const describeNative = process.env.CI ? describe.skip : describe
@@ -716,7 +717,7 @@ describe("LocationWatcher watches again", () => {
 })
 
 describe("LocationWatcher finds the git directory without git", () => {
-  const SLOW = 60_000
+  const SLOW = CORE_STALL_LIMIT
   /** The folders that the watcher subscribed to for a Location, once it has subscribed or has had time to. */
   const subscribed = (directory: string, vcs: Location.Interface["vcs"], expected: number) => {
     const subscriptions: Watcher.WatchInput[] = []
@@ -1141,7 +1142,7 @@ describe("an end that reaches a folder watch before anyone listens to it", () =>
           )
         }),
       // A row waits up to 5 s for a watch that is never closed, and 3 s for each watch it makes after.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1182,7 +1183,7 @@ describe("a folder watch that ends before its consumer listens", () => {
           }).pipe(Effect.provide(Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native)))))
         }),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 

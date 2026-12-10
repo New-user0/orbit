@@ -8,6 +8,7 @@ import { descendants, linuxState, pollInterval, runTests, stop } from "../../../
 import { plant } from "./fixture/decoy"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The parts of tools/test that test-runner-deadline.test.ts and ci-shards.test.ts reach only through a child process or
 // not at all: the watchdog called in this process, the deadline a file's measured time extends, the arguments of a serial
@@ -92,7 +93,7 @@ describe("runTests", () => {
       expect(() => process.kill(started.pid, 0)).toThrow()
       expect(await heartbeats()).toBe(before)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -122,7 +123,7 @@ describe("runTests", () => {
       const other = Number(await Bun.file(pidFile).text())
       expect(() => process.kill(other, 0)).toThrow()
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -160,7 +161,7 @@ describe("runTests", () => {
       const pids = await Promise.all([middleFile, deepFile].map(async (file) => Number(await Bun.file(file).text())))
       pids.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow())
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -196,7 +197,7 @@ describe("runTests", () => {
       expect(found[0]).toBeGreaterThanOrEqual(1_200)
       expect(found[0]).toBeLessThan(3_500)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -214,7 +215,7 @@ describe("runTests", () => {
       expect(code).toBe(0)
       expect(out.lines).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -229,7 +230,7 @@ describe("runTests", () => {
       expect(await runTests(args(dir.path), { ...quiet(), ORBIT_TEST_FILE_DEADLINE_MS: undefined }, dir.path, out.output)).toBe(0)
       expect(out.lines).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -247,7 +248,7 @@ describe("runTests", () => {
       expect(await runTests(standIn(dir.path, ["start"]), env, dir.path, inFile.output)).toBe(1)
       expect(stuckLines(inFile.lines)).toEqual([expect.stringMatching(/^Test file stuck: test\/a\.test\.ts has run for/)])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -279,7 +280,7 @@ describe("runTests", () => {
       expect(stdout + stderr).toContain("crash.test.ts")
       expect(stdout + stderr).not.toContain("Test file stuck")
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -312,7 +313,7 @@ describe("runTests", () => {
       expect(run.map((entry) => path.basename(entry.folder).replace(/-[^-]+$/, "-"))).toEqual(Object.values(names))
       for (const entry of run) expect(await fs.stat(entry.folder).catch(() => undefined)).toBeUndefined()
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -326,7 +327,7 @@ describe("runTests", () => {
       await suite(dir.path, { "fails.test.ts": `import { expect, test } from "bun:test"\ntest("x", () => expect(1).toBe(1))\n` })
       expect(await runTests(args(dir.path), quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "5000" }), dir.path, captured().output)).toBe(0)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -357,7 +358,7 @@ describe("runTests", () => {
       expect(await drive("true", "")).not.toContain("::error")
       expect(await drive(undefined, "true")).toContain("::error title=Test file stuck::test/a.test.ts")
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // The rows above call runTests in this process, so what they let through lands in the CI job's log, where a failing
@@ -461,7 +462,7 @@ describe("tools/test/run.ts on a stuck file", () => {
       expect(stdout).not.toContain("Test file stuck")
       expect(await fs.readdir(outer)).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -529,7 +530,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     // The ps source asks ps, which runs below this process while it lists and is gone afterwards; /proc read in this
     // process finds only processes that are still there.
     expect(descendants(process.pid, "ps").some((pid) => !running(pid))).toBe(true)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   // Without a named source Linux reads /proc: a listing that starts no ps names no process that is gone once it returns.
   test.skipIf(process.platform !== "linux")("reads /proc on Linux unless a source is named", () => {
@@ -551,7 +552,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     await stop(started.child, probe)
     expect(looks.other).toBeGreaterThan(3)
     expect(running(started.other)).toBe(false)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   test("returns at its bound when a process it listed never goes", async () => {
     await using dir = await tmpdir()
@@ -560,7 +561,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     await stop(started.child, (pid) => pid === started.other || running(pid), 400)
     expect(Date.now() - begun).toBeGreaterThanOrEqual(400)
     expect(Date.now() - begun).toBeLessThan(5_000)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // On Linux and macOS `bun test` runs in its own process group, so a terminal's Ctrl-C and CI's SIGTERM reach only the
@@ -597,7 +598,7 @@ describe.skipIf(process.platform === "win32")("tools/test/run.ts on a signal", (
         expect(await until(10_000, () => (running(worker) ? undefined : true))).toBe(true)
         expect(Date.now() - signalled).toBeLessThan(10_000)
       },
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -768,7 +769,7 @@ describe("tools/test/timings.ts", () => {
       ])
       expect(await folderRan()).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 

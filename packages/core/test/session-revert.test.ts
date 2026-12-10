@@ -26,6 +26,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -144,7 +145,7 @@ describe("Session.revert files", () => {
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // clients-ux-5: the embedded host calls core's `revert.files`, not the HTTP route, so the code-only rewind is pinned
@@ -257,7 +258,7 @@ describe("Session.revert files", () => {
         expect(moved).toMatchObject({ _tag: "Session.RewindError", reason: "no-checkpoint" })
         expect(yield* Effect.promise(() => Bun.file(written).text())).toBe("again\n")
       }),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A revert compares the file-tool edits with a capture of the files taken first. When that capture fails (here the
@@ -345,7 +346,7 @@ describe("Session.revert files", () => {
           written: "one\n",
         })
       }),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -383,7 +384,7 @@ describe("Session.revert conversation only over a staged revert", () => {
         expect(yield* text(file)).toBe("two\n")
         expect((yield* session.get(created.id)).revert).toBeUndefined()
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -431,7 +432,7 @@ describe("Session.revert names from another folder", () => {
         })
         expect(yield* files()).toEqual({ shell: "shell edit\n", written: undefined, first: "tool edit\n" })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -475,7 +476,7 @@ describe("Session.revert names from another folder", () => {
           }),
         ).toEqual({ shell: "shell edit\n", written: undefined, checkout: "tool edit\n" })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -530,7 +531,7 @@ describe("Session.revert names from another folder", () => {
           }),
         ).toEqual({ shell: "shell edit\n", tool: "tool edit\n", tree: "tool edit\n" })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Before Write named its file in its result, a recorded Write carried only the path it was given. That path, in each
@@ -582,7 +583,7 @@ describe("Session.revert names from another folder", () => {
           other: "other two\n",
         })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A staged revert takes its paths from the steps' stored lists, which an imported session fills as its file says
@@ -617,7 +618,7 @@ describe("Session.revert names from another folder", () => {
           }),
         ).toEqual({ ignored: "kept\n", written: undefined })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -885,7 +886,7 @@ describe("Session.revert across a folder switch", () => {
           yield* session.revert.files({ sessionID: history.sessionID, messageID: history.control.messageID })
           expect(yield* history.files()).toEqual(history.control.files)
         }),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // A move commits a staged undo, as a prompt does: the undo's tree and paths belong to the folder the session leaves,
@@ -922,7 +923,7 @@ describe("Session.revert across a folder switch", () => {
           second: yield* text(path.join(second, "a.txt")),
         }).toEqual({ revert: undefined, prompts: 0, first: undefined, second: "second\n" })
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 

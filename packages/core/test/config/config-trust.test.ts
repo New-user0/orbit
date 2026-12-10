@@ -33,6 +33,7 @@ import { shortPath } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -250,7 +251,7 @@ describe("Config under workspace trust", () => {
         expect(Config.latest(yield* config.entries(), "websearch")).toBe(false)
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("applies none of the env of an untrusted project, local and foreign settings file, and all of it once trusted", () =>
@@ -288,7 +289,7 @@ describe("Config under workspace trust", () => {
         })
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("reads no system_prompt_file of an untrusted project and local file, and never reads a repository's prompt keys", () =>
@@ -322,7 +323,7 @@ describe("Config under workspace trust", () => {
         expect(PromptConfigPlugin.promptKeys(after)).toEqual({ replacement: undefined, append: undefined })
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("keeps the person's own language and output style over an untrusted project's, and applies the project's once trusted", () =>
@@ -350,7 +351,7 @@ describe("Config under workspace trust", () => {
         expect(Config.latest(after, "output_style")).toBe("explanatory")
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // The person's own settings for another product sit in their home, which is never trusted for good: they are the
@@ -381,7 +382,7 @@ describe("Config under workspace trust", () => {
         expect(named(yield* config.entries(), path.join(folders.repo, "orbit.json"))?.info.shell).toBe("project-shell")
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("reports through ProjectTrust that an untrusted folder holds nothing it read, and grants and revokes for the project", () =>
@@ -416,7 +417,7 @@ describe("Config under workspace trust", () => {
         expect(named(yield* config.entries(), own)).toBeUndefined()
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // A revoke can come from somewhere other than this Location: another Location of the project, or the trust store
@@ -440,7 +441,7 @@ describe("Config under workspace trust", () => {
         expect(named(yield* config.entries(), own)).toBeUndefined()
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("stamps nothing while the folder is trusted", () =>
@@ -511,7 +512,7 @@ describe("Config under workspace trust", () => {
         }).pipe(Effect.provide(loader(folders))),
       )
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("does not reach for a network share that a file of an untrusted folder names", () =>
@@ -556,7 +557,7 @@ describe("Config under workspace trust", () => {
           expect(after.map((entry) => [entry.scope, entry.trusted])).toEqual([["project", undefined]])
         }).pipe(Effect.provide(loader(folders)))
       }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   it.live("covers a linked worktree with the decision for its main checkout", () =>
@@ -581,7 +582,7 @@ describe("Config under workspace trust", () => {
         expect(named(yield* config.entries(), own)?.trusted).toBeUndefined()
       }).pipe(Effect.provide(loader(folders, { canonical: main })))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("refuses the files of an untrusted project that has no config of its own", () =>
@@ -626,7 +627,7 @@ describe("Config under workspace trust", () => {
         expect(yield* project.allows(mine)).toBe(true)
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("refuses the files of an untrusted project even when it keeps the user's own folders", () =>
@@ -644,7 +645,7 @@ describe("Config under workspace trust", () => {
         expect(yield* project.allows(ownedByRepo)).toBe(false)
       }).pipe(Effect.provide(loader(inHome)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1103,7 +1104,7 @@ describe("attribution and the system prompt keys under workspace trust", () => {
           expect(row.read(yield* config.entries())).toEqual(row.trusted)
         }).pipe(Effect.provide(loader(folders, { content: row.flag === undefined ? undefined : JSON.stringify(row.flag) })))
       }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1146,7 +1147,7 @@ describe("additional_directories under workspace trust", () => {
         expect(listed(yield* config.entries())).toEqual({ project: ["~"], local: ["~/local"], dot: ["~/dot"] })
       }).pipe(Effect.provide(loader(folders)))
     }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("classifies additional_directories as a permission for a document it sanitizes", () =>

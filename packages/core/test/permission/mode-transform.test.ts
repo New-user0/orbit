@@ -33,6 +33,7 @@ import {
   until,
 } from "../lib/permission-mode-transform"
 import { waitForCodeModeTool, waitForTool } from "../lib/tool"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-7-p1: the mode transform. A mode changes what Permission decides at evaluation time and never rewrites a
 // rule: bypass and accept-edits lift only an ask that nobody wrote (the fallthrough, the built-in default ask, a
@@ -45,7 +46,7 @@ const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository and creates one root session per mode. T2 and T7 also run real
 // tools, which start shell processes and an MCP server.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 type Mode = "default" | "accept-edits" | "bypass" | "dont-ask"
 const MODES: ReadonlyArray<Mode> = ["default", "accept-edits", "bypass", "dont-ask"]

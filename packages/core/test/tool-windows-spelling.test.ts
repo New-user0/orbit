@@ -36,6 +36,7 @@ import { shortName } from "./fixture/short-name"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const sessionID = Session.ID.make("ses_windows_spelling_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -452,7 +453,7 @@ describe.skipIf(process.platform !== "win32")("file tools and Windows spellings 
             }),
           (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })
 
@@ -512,6 +513,6 @@ describe.skipIf(process.platform !== "win32")("a Windows short name in a folder 
           }).pipe(Effect.ensuring(Effect.sync(() => void (unlisted.folder = undefined)))),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })

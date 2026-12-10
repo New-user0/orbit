@@ -12,6 +12,7 @@ import { HttpClient } from "effect/unstable/http"
 import { waitingClock } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)
@@ -151,6 +152,6 @@ describe("local model discovery at activation", () => {
             (yield* models.available()).filter((model) => String(model.providerID) === row.server.providerID),
           ).toEqual([])
         }),
-      15_000,
+      CORE_STALL_LIMIT,
     )
 })

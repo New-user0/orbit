@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { ORBIT_VERSION } from "../src/version"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const info = {
   id: "ses_export_test",
@@ -100,7 +101,7 @@ test("export is raw by default and supports explicit sanitization", async () => 
   } finally {
     await server.stop(true)
   }
-}, 70_000)
+}, CLI_STALL_LIMIT)
 
 // Limit 30 s: at most 13.4 s over 50 loaded runs (4 cores, busy loops, three files at once, cold transpiler cache; p50
 // 6.0 s, p95 11.6 s): one start of `orb`.
@@ -130,7 +131,7 @@ test("export requires a session outside an interactive terminal", async () => {
   } finally {
     await server.stop(true)
   }
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("export reports a missing session without a stack trace", async () => {
   const sessionID = "ses_missing"

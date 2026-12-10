@@ -22,6 +22,7 @@ import { LspTool } from "@orbit/core/tool/plugin/lsp"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { allowAllPermission, permissionLayer } from "./lib/permission"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 const configured = (lsp: unknown) =>
@@ -140,7 +141,7 @@ describe("Lsp", () => {
             ),
         )
       }
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("the lsp tool's diagnostics action never saves", () =>

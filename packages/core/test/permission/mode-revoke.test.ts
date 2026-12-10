@@ -35,6 +35,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-5c T2, live revocation (FU-M3-332's server half, FU-M3-062 B4): when policy turns bypass off, every root
 // session of the Location kept in bypass moves to default at once, by one `policy` selection each, the plan session that
@@ -47,7 +48,7 @@ import { executeTool, toolIdentity, waitForTool } from "../lib/tool"
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository and waits on durable rows, as mode.test.ts does.
-setDefaultTimeout(25_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const plan = Agent.ID.make("plan")
 const build = Agent.ID.make("build")

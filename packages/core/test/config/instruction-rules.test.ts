@@ -13,6 +13,7 @@ import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { calls, done, requestText, runner } from "../lib/permission-runner"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 
@@ -75,7 +76,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -159,7 +160,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -191,7 +192,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -230,7 +231,7 @@ describe("ConfigInstructionFile.rulePatterns", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -405,7 +406,7 @@ describe("ConfigInstructionRules.scan", () => {
       const listed = yield* scan(tmp.path)
       expect(listed).toHaveLength(ConfigInstructionRules.MAX_FILES)
       expect(listed[0]).toBe("0000.md")
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // A repository chooses how many folders it holds, empty ones too, and each one costs a walk of its path and the gate's

@@ -39,6 +39,7 @@ import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 const linkType = process.platform === "win32" ? "junction" : "dir"
@@ -667,7 +668,7 @@ describe("MemoryListing.ensure", () => {
           expect(yield* isDirectory(control.path)).toBe(true)
         }),
       // Room for the 15 s bound above to be the check that fails when a share is resolved.
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // The memory folder is decided when the Location starts; a link to a share that appears on its way afterwards is asked
@@ -701,7 +702,7 @@ describe("MemoryListing.ensure", () => {
           expect(out.listing.folders.map((item) => [item.type, item.exists])).toEqual([["memory", false]])
           expect(out.reason).toBe("refused")
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // A project file that is a link to a share is listed as there and never resolved, and a listed file that a link to a
@@ -754,7 +755,7 @@ describe("MemoryListing.ensure", () => {
           expect(touching(later.calls, listed.file).filter((call) => !call.startsWith("readLink "))).toEqual([])
           expect(listed.reason).toBe("refused")
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // A folder that cannot be made (a permission, a read-only volume) is a write failure, which the server answers with 503,
