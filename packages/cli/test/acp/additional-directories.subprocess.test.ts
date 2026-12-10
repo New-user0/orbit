@@ -10,7 +10,7 @@ import { existsSync } from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { canMapDrive, mapDrive } from "../../../core/test/fixture/mapped-drive"
+import { mapDrive } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { runOrb } from "../fixture/orb"
 import { type Acp, acpEnv, limits, row, startAcp } from "./acp-row"
@@ -100,9 +100,9 @@ const sessionID = "ses_0123456789abAcpImportedDir"
 
 /**
  * Imports, with `orb session import`, a session file whose metadata holds the key an older ACP named its folders with,
- * set to `names`. The import keeps the file's metadata and no rules.
+ * set to `names`. The import keeps the file's metadata and no rules. It ends at the row's abort (`signal`).
  */
-async function importLegacy(fixture: Fixture, names: readonly string[]) {
+async function importLegacy(fixture: Fixture, names: readonly string[], signal: AbortSignal) {
   const file = path.join(fixture.root, "imported.json")
   await Bun.write(
     file,
@@ -123,6 +123,7 @@ async function importLegacy(fixture: Fixture, names: readonly string[]) {
   const imported = await runOrb(["session", "import", file, "--directory", fixture.home, "--standalone"], {
     home: fixture.root,
     env: acpEnv(fixture.root),
+    signal,
   })
   expect({ code: imported.exitCode, stdout: imported.stdout }).toMatchObject({
     code: 0,
@@ -130,11 +131,12 @@ async function importLegacy(fixture: Fixture, names: readonly string[]) {
   })
 }
 
-/** The session's info as `orb session export` gives it. */
-async function exported(fixture: Fixture, id: string) {
+/** The session's info as `orb session export` gives it. It ends at the row's abort (`signal`). */
+async function exported(fixture: Fixture, id: string, signal: AbortSignal) {
   const result = await runOrb(["session", "export", id, "--standalone"], {
     home: fixture.root,
     env: acpEnv(fixture.root),
+    signal,
   })
   expect(result.exitCode).toBe(0)
   return JSON.parse(result.stdout).info as { readonly metadata?: unknown; readonly permissions?: readonly unknown[] }
@@ -184,12 +186,13 @@ const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<str
     : []),
 ]
 
-// The admin share of the drive the fixtures' temporary folders are on, for a mapped network drive that names it:
-// reachable only where the Server service runs and the account may open it, and decided at load so a row that cannot
-// run is a skip.
+// A network drive mapped to the admin share of the drive the fixtures' temporary folders are on: possible only where the
+// Server service runs and the account may open it. It is mapped at load, so a row that cannot run is a skip, and
+// unmapped after the file, so no row waits on `net use` (up to 30 s each) before or after its limit.
 const temporary = await fs.realpath(os.tmpdir())
 const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
-const hasMappedDrive = windows && existsSync(`${driveShare}${temporary.slice(2)}`) && (await canMapDrive(driveShare))
+const mapped = windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
+afterAll(() => mapped?.unmap(), 35_000)
 
 // Every row runs through `row` (acp-row.ts), which takes its limit from what the row starts, measured under load, and
 // stops the row's children at that limit. On the Windows CI runner the rows took 3 s to 11 s (run 48533352974).
@@ -281,7 +284,7 @@ describe("acp additional directories subprocess", () => {
       const target = { file: "" }
       await using fixture = await createAcpFixture({ respond: promptReadingModel(() => target.file) })
       const made = await folders(fixture)
-      await importLegacy(fixture, [made.a])
+      await importLegacy(fixture, [made.a], signal)
 
       const acp = await startAcp({ root: fixture.root, signal })
       try {
@@ -301,7 +304,7 @@ describe("acp additional directories subprocess", () => {
         await acp.close()
       }
 
-      expect((await exported(fixture, sessionID)).metadata).toEqual({ host: "tui" })
+      expect((await exported(fixture, sessionID, signal)).metadata).toEqual({ host: "tui" })
     }),
   )
 
@@ -316,7 +319,7 @@ describe("acp additional directories subprocess", () => {
     "an imported key naming %s is dropped by a fork and a load, which open nothing and grant nothing",
     ...row(limits.import, async (signal, _label: string, make: (root: string) => Promise<string>) => {
       await using fixture = await createAcpFixture()
-      await importLegacy(fixture, [await make(fixture.root)])
+      await importLegacy(fixture, [await make(fixture.root)], signal)
       const opened = pipe.connections
       const acp = await startAcp({ root: fixture.root, signal })
       const forked = await (async () => {
@@ -334,7 +337,7 @@ describe("acp additional directories subprocess", () => {
       })()
 
       for (const id of [sessionID, forked.sessionId]) {
-        const info = await exported(fixture, id)
+        const info = await exported(fixture, id, signal)
         expect({ id, metadata: info.metadata, permissions: info.permissions ?? [] }).toEqual({
           id,
           metadata: { host: "tui" },
@@ -390,13 +393,11 @@ describe("acp additional directories subprocess", () => {
   // refuses the fork's PUT and the agent removes the fork, so the row still passes (checked on Windows with a mapped
   // drive). Mutation: drop the real-path step of `ACPDirectories.parse` and the removal of the fork in
   // `ACPService.forkSession` (the fork stays in the list).
-  test.skipIf(!hasMappedDrive)(
+  test.skipIf(!mapped)(
     "a fork of a folder on a mapped network drive is refused and leaves no fork, and its local name forks",
     ...row(limits.acp, async (signal) => {
       await using fixture = await createAcpFixture()
       const made = await folders(fixture)
-      const mapped = await mapDrive(driveShare)
-      expect(mapped).toBeDefined()
       const acp = await startAcp({ root: fixture.root, signal })
       try {
         const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
@@ -429,7 +430,6 @@ describe("acp additional directories subprocess", () => {
         ).toEqual({ [created.sessionId]: undefined, [forked.sessionId]: [made.a] })
       } finally {
         await acp.close()
-        await mapped?.unmap()
       }
     }),
   )
