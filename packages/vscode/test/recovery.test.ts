@@ -2369,7 +2369,7 @@ test.each([
 test.each([
   ["without a description", undefined, []],
   ["with a description", "Asked again with more room.", ["Asked again with more room."]],
-])("an escalation that replaces a continuation, %s, is drawn alike live and on open", async (_name, description, notes) => {
+])("an escalation that replaces a continuation, %s, is drawn alike live and on open", async (_, description, notes) => {
   const escalation = { notice: "output-escalation", replaces: "msg_2" }
   const live = chat()
   live.send("session.step.started")

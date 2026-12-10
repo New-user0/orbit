@@ -1312,7 +1312,9 @@ test("a dropped stream never says finished", async () => {
   // The notices the extension's chat would show for these updates: it gives the tracker each busy update's `read`.
   const tracker = createNoticeTracker()
   const notices = (updates: ReadonlyArray<Update>) =>
-    updates.flatMap((update) => (update.type === "busy" ? [tracker.busy(update.busy, update.read)] : [])).filter(Boolean)
+    updates
+      .flatMap((update) => (update.type === "busy" ? [tracker.busy(update.busy, update.read)] : []))
+      .filter(Boolean)
   expect(notices(chat.updates)).toEqual([])
 
   // The run ends after the reconnect: one busy false, and one notice.

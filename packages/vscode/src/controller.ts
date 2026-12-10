@@ -251,7 +251,9 @@ export class Controller {
     )
     // The last text drawn while nothing else has followed it, with its message and whether that message's step failed,
     // and the text that a continued stream's reply carries on.
-    let last: { readonly message: string; readonly id: string; readonly text: string; readonly failed: boolean } | undefined
+    let last:
+      | { readonly message: string; readonly id: string; readonly text: string; readonly failed: boolean }
+      | undefined
     let carried: { readonly id: string; readonly text: string } | undefined
     for (const message of messages) {
       // The runner continues a cut-off stream, whose step failed, after a notice without metadata, and the reply carries
@@ -1238,7 +1240,9 @@ export class Controller {
 // stopped at the output limit. Only that notice replaces anything, as the model's history and the terminal UI read it; a
 // `replaces` in other metadata is its sender's own, since the synthetic route and plugins take any metadata.
 function replacedBy(metadata: Readonly<Record<string, unknown>> | undefined) {
-  return metadata?.notice === "output-escalation" && typeof metadata.replaces === "string" ? metadata.replaces : undefined
+  return metadata?.notice === "output-escalation" && typeof metadata.replaces === "string"
+    ? metadata.replaces
+    : undefined
 }
 
 // What the runner says about its own loop (today the restart notice; a model fallback, a stop hook or a plan exit appear as those features land). The text comes from the runner
