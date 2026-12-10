@@ -184,8 +184,12 @@ export function matches(
 /**
  * One list of rules made ready to match: the function it returns says whether the native path rule at `index` matches
  * `subject` once the `!` rules after it in the list take back what they take (`matches`). The list's `!` rules are read
- * only once one of its rules has matched, and each is tested at most once per subject however many rules before it match,
- * so they add to the cost of a check instead of multiplying it (class 7).
+ * only once one of its rules has matched, each is tested at most once per subject however many rules before it match,
+ * and a rule that matches finds the first of them after it by halving, so they add to the cost of a check instead of
+ * multiplying it (class 7). Each step it takes is counted in `Gitignore.work` (`Gitignore.spend`): one a rule asked
+ * about, one a rule read for the `!` rules, each character of a key it builds, each level of a subject it reads, each
+ * halving, three a character of the key when it places a subject below an anchor, and a character of a document's name
+ * for each folder above it when it works out that document's folder.
  */
 export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   const made: { takers?: ReadonlyMap<string, ReadonlyArray<Taker>> } = {}
@@ -197,15 +201,21 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     if (own.anchor !== "origin") return own.anchor === "drive" ? `drive\0${own.drive}` : own.anchor
     if (folders === undefined) return "origin"
     const document = `${rule.origin?.source}\0${rule.origin?.scope}\0${rule.origin?.document}`
+    Gitignore.spend(document.length)
     const known = roots.get(document)
     if (known !== undefined) return known
+    // Working out the folder walks the document's name once for each folder above it.
+    Gitignore.spend(document.length * document.split(/[\\/]/).length)
     const root = `origin\0${rootOf(rule.origin, folders)}`
     roots.set(document, root)
     return root
   }
   const below = (anchor: string, subject: string) => {
     const key = `${anchor}\0${subject}`
+    Gitignore.spend(key.length)
     if (places.has(key)) return places.get(key)
+    // Resolving the subject, writing it from the anchor's folder and reading the result.
+    Gitignore.spend(3 * key.length)
     const inside = relative(anchor, subject, folders)?.replaceAll("?", QUESTION)
     const place = inside !== undefined && ignore.isPathValid(inside) ? inside : undefined
     places.set(key, place)
@@ -220,6 +230,7 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     return Gitignore.literal(own.literal, known)
   }
   return (index: number, subject: string) => {
+    Gitignore.spend(1)
     const rule = rules[index]!
     // A `!` rule matches nothing itself, so it is compiled only once a rule before it matches.
     if (rule.resource.startsWith("!")) return false
@@ -231,21 +242,28 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     const place = below(anchor, subject)
     if (place === undefined) return false
     const hits = hitsOf(own, place)
+    Gitignore.spend(hits.length)
     if (!hits.includes(true)) return false
     made.takers ??= takersOf(rules, anchorOf)
     const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchor}`
     const takers = made.takers.get(group) ?? []
     const key = `${group}\0${place}`
+    Gitignore.spend(group.length + key.length)
     const state = taken.get(key) ?? { from: takers.length, after: [] }
     taken.set(key, state)
     const levels = takenFrom(
       takers,
       state,
-      (own) => (own.over === undefined ? hitsOf(own, place) : place.split("/").map(() => true)),
-      takers.findIndex((taker) => taker.index > index),
+      (own) => {
+        if (own.over === undefined) return hitsOf(own, place)
+        Gitignore.spend(place.length)
+        return place.split("/").map(() => true)
+      },
+      after(takers, index),
     )
     // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the
     // library leaves a path ignored once a folder above it is.
+    Gitignore.spend(hits.length)
     return hits.some((hit, level) => hit && levels?.[level] !== true)
   }
 }
@@ -264,18 +282,33 @@ interface Taken {
   readonly after: Array<ReadonlyArray<boolean>>
 }
 
+// Where the first of a group's `!` rules after the rule at `index` stands among them, their count for none. They are in
+// list order, so it is found by halving, a step each (class 7): a scan from the first of them would make a list whose `!`
+// rules each take back the rule before them cost the square of its length.
+function after(takers: ReadonlyArray<Taker>, index: number) {
+  let low = 0
+  let high = takers.length
+  while (low < high) {
+    Gitignore.spend(1)
+    const middle = (low + high) >>> 1
+    if (takers[middle]!.index > index) high = middle
+    else low = middle + 1
+  }
+  return low
+}
+
 // What the group's `!` rules from `first` on take back, each tested once (`hitsOf` gives the levels a rule takes) however
-// often this is asked; nothing for none.
+// often this is asked; nothing for none (`first` past the last of them).
 function takenFrom(
   takers: ReadonlyArray<Taker>,
   state: Taken,
   hitsOf: (own: Compiled) => ReadonlyArray<boolean>,
   first: number,
 ) {
-  if (first === -1) return undefined
   while (state.from > first) {
     state.from--
     const hits = hitsOf(takers[state.from]!.own)
+    Gitignore.spend(hits.length)
     const rest = state.after[state.from + 1]
     state.after[state.from] = rest === undefined ? hits : hits.map((hit, level) => hit || rest[level] === true)
   }
@@ -285,6 +318,7 @@ function takenFrom(
 // The native `!` path rules of a list, in its order, by the effect, action and anchor whose matches they take back: the
 // rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for and a `//c/` one by its drive.
 function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permission.Rule, own: Compiled) => string) {
+  Gitignore.spend(rules.length)
   const found = rules.flatMap((rule, index) => {
     if (rule.origin?.syntax !== "native") return []
     const taker = compile(rule)
@@ -292,6 +326,7 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permis
     // Over the budget, a `!` deny or ask takes nothing back (`over`).
     if (taker.over !== undefined && rule.effect !== "allow") return []
     const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchorOf(rule, taker)}`
+    Gitignore.spend(group.length)
     return [{ index, own: taker, group }]
   })
   return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>

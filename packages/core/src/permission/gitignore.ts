@@ -1289,11 +1289,18 @@ function transfer(node: Node, kind: Kind): Transfer {
  * How many steps checks have taken since the process started: every pass of every loop a check runs, each character
  * looked up in a kept state or worked out (each place of the list read, each way followed from a place, each live loop
  * tested against each place, each place hashed and compared when a state is kept), each code unit of the subject
- * scanned and marked, and each code unit a literal folds and compares (`fold`, `literal`). Nothing a check does is left
- * out, so a bound on it bounds the check. `test/permission/rules-deadline.test.ts` bounds it per character of the subject
- * and per rule of a list (class 7).
+ * scanned and marked, each code unit a literal folds and compares (`fold`, `literal`), and the steps `PathRules.list`
+ * takes around them (`spend`). Nothing a check of a native path rule does is left out, so a bound on it bounds the check;
+ * the loop of `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard,
+ * are not a native path rule's and are not counted. `test/permission/rules-deadline.test.ts` bounds it per character of
+ * the subject and per rule of a list (class 7).
  */
 export const work = () => room.work
+
+/** Counts `steps` in `work`: the steps `PathRules.list` takes around the engine for a check (class 7). */
+export function spend(steps: number) {
+  room.work += steps
+}
 
 /**
  * `text` with each code unit written as the first code unit that folds as it does (`folded`), so two texts are equal

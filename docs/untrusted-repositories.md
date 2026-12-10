@@ -1588,7 +1588,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
   `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
   terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
-  export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
   `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
   padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
   and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
@@ -1740,7 +1740,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   (`PromptSuggestionProvider` in `src/context/prompt-suggestion.tsx`, classes 1, 3 and 12), and only with
   `prompt.suggestions` on in the person's own `cli.json` (class 8).
   Mini asks for its own session, never for a subagent's (`createRuntimeLifecycle`), and checks no folder itself: `orb
-  mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
+mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
   server, whose `UntrustedFolderError` refuses the ask before any model call, so the stricter answer wins (class 3). The
   server stays the authority for both clients, and a refusal, a failure or an answer of another shape draws nothing and
   writes one log line (`createPromptSuggestions` in `src/prompt-suggestion.ts`, class 7). Both clients ask only after a
@@ -2309,9 +2309,9 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/cli/test/acp/trust-first.test.ts` 'every door that takes additional directories refuses one that is not
   trusted, and grants a trusted one'); a resumed flow or eval run uses a worktree that its run store names only when its
   real path is below the repository's own `.orbit/worktrees` (`Git.owns`; proof: `packages/flow/test/
-  runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
+runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
   project's folder the server resolved, from where the folder really is (`Git.holder` with a bound, used by every `orb
-  flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
+flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
   folder trust was decided for, and walks up from where the folder really is'); and the terminal UI's runs dialog reads
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
@@ -2922,34 +2922,39 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   of one number, a pattern that needs more characters or `/` than the path has is not run, and the states a pattern
   meets are kept with it (at most 128 a pattern, at most 16 new ones a check, and at most `Gitignore.HELD` units for
   every pattern together). What each character of the expression reads is worked out when the pattern is compiled, by
-  class of code unit, so a check never asks the engine. `Gitignore.work` counts every step a check takes: each
-  character scanned and looked up, each place read, each way followed, each live loop tested against each place, each
-  state hashed and compared, and each code unit a literal folds and compares. The bound is that count: at most `K`
-  (256) a character of the path for each rule of the list, which does not depend on how loaded the machine is. A
-  search over patterns at the caps found at most about 100. A saved path rule (`PathRules.exact`) is a literal, `=` and
-  the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a trailing `/` for a folder and what is in it),
-  compared with the path code unit by code unit with case folded as the engine folds it, so no character of a name
-  makes it match another place and it costs a step a character. A legacy rule (`Wildcard.match`) places each part
-  between two `*`s at its first fit. A list's `!` path rules are read only once one of its rules matches, and each is
-  tested once per subject (`PathRules.list`, which `PermissionMatch.last` uses). Each row that times a check runs it in
-  a Worker or a child process with a deadline set at least twice the worst time measured under load, rounded up to
-  5 s, which stops only a check that has lost its bound.
-  Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted: the exact count of one check, which changes
-  when any step is left out; 1,000 rules of each shape at the caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`,
-  `*a`, `?`, a long name, mixed parts, the costliest found, names outside ASCII and literals) checked through
-  `PermissionMatch.last` against 200- and 4,096-character paths, each within `K`; the same lists past the caps
-  (`**/*a` and `**/a*` 60 and 200 times, `**/a/` forty times, top-level choices) reported by lint and counting nothing
-  past the deny before them; ten shapes of character classes, at the caps within `K` and past them counting nothing,
-  each in a process of its own from nothing kept with the heap growing by no more than 20 MB; 50 seeded lists of 1,000
-  rules that mix every syntax feature and characters from the whole range (Latin-1, CJK, astral pairs and lone halves,
-  a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each check within `K` from nothing kept and the heap
-  growing by no more than 20 MB; and the work per character of each long shape the engine runs. Timed: the
-  backtracking shapes; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path;
-  patterns of 128 KB written and compiled. Also `packages/core/test/permission/rules-units.test.ts` (the caps by one
-  character and one wildcard; each kind of set, and the folding, against the engine over every code unit; what a rule
-  over the budget does), `packages/core/test/permission/rules-lint.test.ts` (the wildcards counted as the library reads
-  them; a literal that names no place), `packages/core/test/permission/rules.test.ts` (test 8: `exact` of a name
-  with each special character and whitespace at its start, middle and end, and 1,000 generated names with 20
+  class of code unit, so a check never asks the engine. `Gitignore.work` counts every step a check of a native path rule
+  takes: each character scanned and looked up, each place read, each way followed, each live loop tested against each
+  place, each state hashed and compared, each code unit a literal folds and compares, and what `PathRules.list` does
+  around them (each rule asked about or read for its list's `!` rules, each character of a key it builds, each level of
+  a subject it reads, each halving, placing a subject below an anchor and working out a document's folder). The loop of
+  `PermissionMatch.last` that visits each rule once and compares its action, and a legacy rule's wildcard, are not
+  counted. The bound is that count: at most `K` (256) a character of the path for each rule of the list, which does not
+  depend on how loaded the machine is. A search over patterns at the caps found at most about 100. A saved path rule
+  (`PathRules.exact`) is a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a
+  trailing `/` for a folder and what is in it), compared with the path code unit by code unit with case folded as the
+  engine folds it, so no character of a name makes it match another place and it costs a step a character. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A list's `!` path rules
+  are read only once one of its rules matches, each is tested once per subject, and a rule that matches finds the first
+  of them after it by halving (`PathRules.list`, which `PermissionMatch.last` uses), so they add to the cost of a check
+  instead of multiplying it. Each row that times a check runs it in a Worker or a child process with a deadline set at
+  least twice the worst time measured under load, rounded up to 5 s, which stops only a check that has lost its bound.
+  Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted: the exact count of one check, and of one check
+  of a list through `PermissionMatch.last`, each of which changes when any step is left out; 20,000 and 160,000 rules
+  each taken back by the `!` rule after it, within `K` and timed in a child process; 1,000 rules of each shape at the
+  caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a`, `?`, a long name, mixed parts, the costliest found, names
+  outside ASCII and literals) checked through `PermissionMatch.last` against 200- and 4,096-character paths, each within
+  `K`; the same lists past the caps (`**/*a` and `**/a*` 60 and 200 times, `**/a/` forty times, top-level choices)
+  reported by lint and counting two steps a rule past the deny before them; ten shapes of character classes, at the caps
+  within `K` and past them two steps a rule, each in a process of its own from nothing kept with the heap growing by no
+  more than 20 MB; 50 seeded lists of 1,000 rules that mix every syntax feature and characters from the whole range
+  (Latin-1, CJK, astral pairs and lone halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each check
+  within `K` from nothing kept and the heap growing by no more than 20 MB; and the work per character of each long shape
+  the engine runs. Timed: the backtracking shapes; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts
+  against a 400-character path; patterns of 128 KB written and compiled. Also
+  `packages/core/test/permission/rules-units.test.ts` (the caps by one character and one wildcard; each kind of set, and
+  the folding, against the engine over every code unit; what a rule over the budget does),
+  `packages/core/test/permission/rules-lint.test.ts` (the wildcards counted as the library reads them; a literal that
+  names no place), `packages/core/test/permission/rules.test.ts` (test 8: `exact`
+  of a name with each special character and whitespace at its start, middle and end, and 1,000 generated names with 20
   neighbours each), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result,
   against the library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular
   expression it replaced).
@@ -3025,7 +3030,7 @@ runs" is a permission.
   session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
   `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
   holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
-  /api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
+/api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
   the mode it requests, or, when it requests none, the configured starting `permission_mode` in the person's own config
   or a trusted project's. A configured bypass gives nothing to a create that requests another mode or says
   `allow_bypass: false`. An import starts as a create that requests no mode and never reads the file's own
@@ -3294,8 +3299,8 @@ runs" is a permission.
   - the VS Code chat's card, and the title of its review or preview tab, which can answer while the card is hidden
     (`packages/vscode/test/approval-link.test.ts`, `webview-trust.test.ts`, `diff-review.test.ts`). A tab of the terminal
     UI's bridge has no warning in its title: the compact prompt beside it has it.
-  stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
-  `edit-link.test.ts`).
+    stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
+    `edit-link.test.ts`).
 - A name in those approvals cannot pass for a warning (class 9). `plainPath` (`packages/util/src/plain.ts`) writes out
   what `plain` does and every blank but one space between two words: runs of spaces, a space at either end, other
   spaces, U+2028 and U+2029, fillers and blank Braille (`packages/util/test/plain-path.test.ts`). It is the sink for the
@@ -4413,7 +4418,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   `trust.ts` and `program.ts`, which are tested. That includes the refetch of the model list when the trust check starts
   to answer after a restart of an old service. No task yet.
 - **Resuming a run in a folder that is not trusted** (M4 round 6, register row FU-M4-r6-resume-store). `orb flow
-  resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
+resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
   that a clone ships decides where a resumed run's reviewer and checks work and which sessions its team continues
   (`packages/cli/test/trust.test.ts`, the rows for a run store that the clone ships). Letting them run there again needs a
   narrower check: accept a stored worktree only when it is the folder `Git.worktree` makes for that repository, run and
@@ -4516,7 +4521,7 @@ The program-wide register of every follow-up, these gaps included, with each one
   code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
   running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
   source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
-  "Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+"Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
   `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
   function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
   only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and

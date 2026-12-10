@@ -3,6 +3,7 @@ import path from "path"
 import { Gitignore } from "@orbit/core/permission/gitignore"
 import { PermissionMatch } from "@orbit/core/permission/match"
 import { PathRules } from "@orbit/core/permission/rules"
+import type { Permission } from "@orbit/schema/permission"
 
 // permissions-3a-p1 (§4.0 P11, §5 test 10, forced timing, class 7): a pathological native path rule stays bounded.
 // `compile` and `matches` run synchronously, so the test runner's own timeout cannot fire on a loop in them: they run in a
@@ -123,6 +124,10 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
 // depend on the machine's load, so it holds on a loaded runner; the deadlines below only stop a check that has lost it.
 const K = 256
 
+// What a list of 1,000 rules over the caps counts past the deny of `*` before them: two steps a rule, the one it is asked
+// about and the one read for the list's `!` rules once the deny matches (`PathRules.list`); no automaton runs for them.
+const OVER_STEPS = 2 * 1_000
+
 // Each list is linted first, as the loader does, which compiles each pattern once and keeps it with its rule; the checks
 // then compile nothing. Each list starts with a deny of `*`, which every subject meets, so each check reads all 1,000
 // rules before it finds `*`. The deadlines are measured limits, each at least twice the worst time measured under load,
@@ -166,9 +171,10 @@ describe("Gitignore: writing and compiling are linear in the pattern", () => {
 // of 10 Dec after review round 9): at the caps, runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a` and `?`, a long
 // name after a `*`, a literal name, mixed parts, the costliest pattern a search found, names outside ASCII and literals;
 // over the caps, the reviewer's `**/*a` and `**/a*` 60 and 200 times, `**/a/` forty times, top-level choices and
-// repeated groups of choices. Mutation: no caps in `build`; lint then reports only the 2,000 rules of choices, and the
-// lists past the caps run (the `**/*a` 200 times list took 61 s a check at 1,000 characters in review round 9). That
-// the count covers every step is the exact count row's, below.
+// repeated groups of choices. A list past the caps counts what the deny of `*` alone counts and two steps a rule more
+// (`OVER_STEPS`). Mutation: no caps in `build`; lint then reports only the 2,000 rules of choices, and the lists past the
+// caps run (the `**/*a` 200 times list took 61 s a check at 1,000 characters in review round 9). That the count covers
+// every step is the exact count rows', below.
 describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (class 7)", () => {
   const capped = [
     "a run of **/",
@@ -234,7 +240,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
           length,
           found: "*",
           bounded: true,
-          ...(over.includes(family) ? { extra: 0 } : {}),
+          ...(over.includes(family) ? { extra: OVER_STEPS } : {}),
         })),
       ),
     )
@@ -397,7 +403,8 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // ranges, against names of Greek and Cyrillic letters of both cases. Each shape runs twice, one child at a time. At the
 // caps each rule holds as many classes as 256 characters and 8 wildcards take, and each check counts no more than `K`.
 // Over them each rule holds the classes the reviews found (160 of a CJK range, 190 ranges, 88 runs, …), so lint reports
-// each and no check runs it: the check counts no more than the deny of `*` alone (`extra` 0). In both, each check takes no
+// each and no check runs it: the check counts what the deny of `*` alone counts and two steps a rule more (`extra` is
+// `OVER_STEPS`). In both, each check takes no
 // more than `SANE` and the heap grows by no more than 20 MB over the six. Mutation: no caps in `build` (the rows over
 // the caps then run every rule, and `extra` is millions).
 const CLASS_CHILD = 30_000
@@ -444,7 +451,7 @@ describe("permissions-3a: 1,000 rules of character classes, each check from noth
     return { shape, mode, ...(JSON.parse(out.trim().split("\n").at(-1)!) as Shape) }
   }
 
-  test("each check from nothing kept counts no more than K at the caps and nothing past the deny of * over them, and the heap grows by no more than 20 MB", async () => {
+  test("each check from nothing kept counts no more than K at the caps and two steps a rule past the deny of * over them, and the heap grows by no more than 20 MB", async () => {
     const results: Array<Shape & { readonly shape: string; readonly mode: "cap" | "over" }> = []
     for (const shape of shapes) for (const mode of ["cap", "over"] as const) results.push(await child(shape, mode))
     // For the PR: each shape's checks, its work, and how far its heap grew.
@@ -484,7 +491,7 @@ describe("permissions-3a: 1,000 rules of character classes, each check from noth
             found: "*",
             length: 200,
             work: true,
-            ...(mode === "over" ? { extra: 0 } : {}),
+            ...(mode === "over" ? { extra: OVER_STEPS } : {}),
             sane: true,
           })),
           heap: true,
@@ -834,8 +841,9 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`
   // after a deny of `*`, checked against the session folder and 190 characters of `a` and `b`, through
   // `PermissionMatch.last`. Each pattern is over the budget, so no automaton runs for them and the check reads only what
-  // the deny of `*` alone reads; that deny still decides. Mutation: `bounded` always true in `Gitignore.compile`; the
-  // check then reads about 39 million places more (and takes seconds).
+  // the deny of `*` alone reads, and two steps for each of them: the one it is asked about, and the one read for the
+  // list's `!` rules once the deny of `*` matches (`PathRules.list`). That deny still decides. Mutation: `bounded` always
+  // true in `Gitignore.compile`; the check then reads about 39 million places more (and takes seconds).
   test("1,000 rules of top-level choices are read with no work of the automaton", () => {
     const folders = {
       directory: path.resolve("/orbit-work/repo"),
@@ -862,6 +870,94 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       return { found: found?.resource, effect: found?.effect, work: Gitignore.work() - before }
     }
     const alone = counted([deny("*")])
-    expect(counted(rules)).toEqual({ found: "*", effect: "deny", work: alone.work })
+    expect(counted(rules)).toEqual({ found: "*", effect: "deny", work: alone.work + 2 * 1_000 })
   })
+})
+
+// The deadline of a check of the lists in `takers-deadline.ts`, a measured limit (see its row).
+const TAKERS = 10_000
+// Only stops a child that has lost its bound; the row fails on `TAKERS` first.
+const TAKERS_CHILD = 90_000
+
+// The steps `PathRules.list` takes around the engine (class 7; review round 10). The counter counts every step a check of
+// a native path rule takes (`Gitignore.work`), including those of the list: one for each rule it is asked about, one for
+// each rule read for the `!` rules, each character of a key it builds (the anchor and the subject, a document, a group,
+// a group and its place), each level of a subject it reads (twice for a rule that matches, once for each `!` rule tested)
+// and each halving of the search for the first `!` rule after a match. The rows use literals and a `!` allow over the
+// caps, whose counts are the same on every run however much the engine keeps, so the count is exact. Mutations, each
+// changing a count: drop any one `Gitignore.spend` of `PathRules.list`, `after`, `takenFrom` or `takersOf`; find the
+// first `!` rule with `findIndex` again (no halving counted).
+describe("PathRules.list: the steps of a check around the engine (class 7)", () => {
+  const windows = process.platform === "win32"
+  const root = path.parse(process.cwd()).root
+  const folders = { directory: path.join(root, "s"), config: path.join(root, "cfg"), home: path.join(root, "home") }
+  const subject = path.join(folders.directory, "x")
+  const rule = (
+    resource: string,
+    effect: Permission.Effect,
+    origin: Omit<Permission.Origin, "syntax"> = { source: "session" },
+  ): Permission.Rule => ({ action: "Read", resource, effect, origin: { ...origin, syntax: "native" } })
+  const counted = (rules: ReadonlyArray<Permission.Rule>) => {
+    rules.forEach((each) => PathRules.lint(each))
+    const before = Gitignore.work()
+    const found = PermissionMatch.last("Read", [subject], rules, folders)
+    return { found: found?.resource ?? null, work: Gitignore.work() - before }
+  }
+
+  test("the counter counts every step of a list", () => {
+    const literal = PathRules.exact(subject)
+    // A deny taken back by the `!` literal after it, beside a `!` rule of the person's own document, which stands for
+    // another folder and so is only read; and an allow taken back by a `!` allow over the caps, which takes every level.
+    const user = { source: "config" as const, scope: "user", document: path.join(folders.config, "orbit.json") }
+    expect({
+      deny: counted([rule(literal, "deny"), rule(`!${literal}`, "deny"), rule("!/y", "deny", user)]),
+      allow: counted([
+        rule(literal, "allow"),
+        rule(`!${windows ? `//${literal[2]}/` : "//"}${"a".repeat(300)}`, "allow"),
+      ]),
+    }).toEqual({ deny: { found: null, work: windows ? 282 : 243 }, allow: { found: null, work: windows ? 139 : 110 } })
+  })
+
+  // Coordinator decision of 9 Dec (after review round 2): a list's `!` rules must not multiply the cost of a check. In
+  // `takers-deadline.ts`, a child process, each rule of a list matches and the `!` rule after it takes it back, so the
+  // check walks every rule: 20,000 of each, then 160,000 of each. Each check counts no more than `K` per character of
+  // the subject and per rule, and takes no more than `TAKERS`, a measured limit: the worst of 12 checks of the larger list
+  // measured with four at once beside four busy loops was 1,270 ms (about 880 ms idle) on Windows, and `TAKERS` is
+  // rounded up past twice that for runners slower than that machine. Mutation: find the first `!` rule after a match by
+  // a scan (`takers.findIndex((taker) => taker.index > index)`, round 9): the larger list then takes 25.5 s.
+  test("a list whose every rule is taken back by the ! rule after it costs no more than K and TAKERS", async () => {
+    const proc = Bun.spawn([process.execPath, path.join(import.meta.dir, "..", "fixture", "takers-deadline.ts")], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const timer = setTimeout(() => proc.kill(), TAKERS_CHILD)
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    clearTimeout(timer)
+    if (code !== 0)
+      throw new Error(`the child ended with ${code} (killed after ${TAKERS_CHILD} ms): ${err.slice(0, 500)}`)
+    const rows = JSON.parse(out.trim().split("\n").at(-1)!) as ReadonlyArray<{
+      readonly name: string
+      readonly rules: number
+      readonly found: string | null
+      readonly ms: number
+      readonly work: number
+    }>
+    console.log(`the lists of ! rules that take back the rule before them: ${JSON.stringify(rows)}`)
+    expect(
+      rows.map((row) => ({
+        name: row.name,
+        rules: row.rules,
+        found: row.found,
+        work: row.work <= K,
+        ms: row.ms <= TAKERS,
+      })),
+    ).toEqual([
+      { name: "20,000 pairs", rules: 40_000, found: null, work: true, ms: true },
+      { name: "160,000 pairs", rules: 320_000, found: null, work: true, ms: true },
+    ])
+  }, 120_000)
 })
