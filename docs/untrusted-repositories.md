@@ -1652,8 +1652,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   the stat that tells a folder from a file would follow them and connect (class 4). Its real path is then asked the
   same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
   drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
-  line and never handed to a server that would skip it with a warning only in its log (class 3, class 7). A folder
-  that is not there is skipped, and a file is skipped with one line. Proof: `packages/cli/test/trust-doors.test.ts`
+  line before any server starts (class 3, class 7). A folder that is not there is skipped, and a file is skipped with
+  one line. Known gap: the private server is not asked. An entry its `WorkingDirectories` refuses for a reason these
+  checks do not share (a folder removed or replaced after the CLI looked) is skipped with a warning in that server's log
+  only, and the run asks for every read in it; failing the launch with the server's reason needs the server to report
+  or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
   (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
   folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
   link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
@@ -1671,8 +1674,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   refused without being looked up (class 4, class 6). ACP refuses such a name, one whose real path the same rule
   refuses (a folder on a mapped network drive, or outside Windows a link to a folder whose name holds `*`, which the
   server's `WorkingDirectories` refuses too; class 3), one that is not there (a dangling link too) and one that is not a
-  folder as invalid params naming it, in that order and before it asks the server anything about the folder, so no
-  session is created or forked for a list the server would refuse; it then asks the server about each folder's trust. A list already stored on a session is never
+  folder as invalid params naming it, in that order and before it asks the server anything about the folder; it then
+  asks the server about each folder's trust. The server's answer to the list still decides (class 3): `session/new`
+  sends the list with the create, which the server refuses whole, and a `session/fork` whose `PUT` the server refuses,
+  or fails, removes the fork before the refusal goes back typed (class 13), so no fork stays behind without an ID the
+  editor knows; a removal that fails costs one log line and the editor still gets the refusal (class 7). A list already stored on a session is never
   looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
   session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
   metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
@@ -1680,8 +1686,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
   device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
   before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
-  network drive before the server is asked" and "… refuses a link to a folder whose name holds * before the server is
-  asked"), `packages/cli/test/acp/trust-first.test.ts`
+  network drive before the server is asked", "… refuses a link to a folder whose name holds * before the server is
+  asked", "a fork whose PUT the server refuses the list is removed, and the editor gets the answer", the same row for a
+  `PUT` that fails, and "a fork whose removal fails after its PUT is refused logs one line and answers the refusal"),
+  `packages/cli/test/acp/additional-directories.subprocess.test.ts` ("a fork of a folder on a mapped network drive is
+  refused and leaves no fork, and its local name forks", on the real server), `packages/cli/test/acp/trust-first.test.ts`
   and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
   refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
   that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).

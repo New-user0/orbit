@@ -273,6 +273,80 @@ describe("acp additional directories over the wire", () => {
     })
   })
 
+  // The coordinator decision of 10 Dec after review round 4 (classes 3, 7 and 13): the server's answer to a fork's list is
+  // the one that counts. The agent's own checks pass this local folder, and the server refuses the PUT anyway (as it
+  // does for any check the agent lacks, a folder removed since, or a list it cannot set): the editor gets the server's
+  // refusal typed, or the failure, and the fork the server made is removed, so no fork without an ID the editor knows
+  // stays behind; the source is untouched. Mutation: drop the removal (`ses_1` stays in the store, no DELETE is sent).
+  const refusedList = Response.json(
+    {
+      _tag: "InvalidRequestError",
+      field: "directories",
+      message: `${sharedLib} cannot be a working directory: a network share or device path`,
+    },
+    { status: 400 },
+  )
+  test.each([
+    [
+      "refuses the list",
+      () => refusedList.clone(),
+      {
+        code: -32602,
+        message: expect.stringContaining(`${sharedLib} cannot be a working directory`),
+        data: { field: "directories" },
+      },
+    ],
+    ["fails to set it", () => new Response("unavailable", { status: 500 }), { code: -32603 }],
+  ] as const)(
+    "a fork whose PUT the server %s is removed, and the editor gets the answer",
+    async (_label, answer, error) => {
+      await using acp = await startWire({
+        fetch: (request) => (request.method === "PUT" && request.path.endsWith("/directories") ? answer() : undefined),
+      })
+      acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+      await acp.initialize()
+
+      const refused = await rpcError(
+        acp.request("session/fork", { cwd: "/workspace", sessionId: "ses_saved", additionalDirectories: [sharedLib] }),
+      )
+
+      expect(refused).toMatchObject(error)
+      const forkedID = directorySets(acp)[0]?.path.split("/")[3]
+      expect(forkedID).toMatch(/^ses_/)
+      expect(forkedID).not.toBe("ses_saved")
+      expect(
+        acp.server.requests.filter((request) => request.method === "DELETE").map((request) => request.path),
+      ).toEqual([`/api/session/${forkedID}`])
+      expect([...acp.server.sessions.keys()]).toEqual(["ses_saved"])
+      expect(acp.server.sessions.get("ses_saved")?.directories ?? []).toEqual([])
+    },
+  )
+
+  // A removal that fails too costs one log line naming the fork, and the editor still gets the server's refusal of the
+  // list, not the removal's failure (class 7). Mutation: let the removal's failure through (`Effect.orDie` in place of
+  // the log: the editor gets -32603 Internal error).
+  test("a fork whose removal fails after its PUT is refused logs one line and answers the refusal", async () => {
+    await using acp = await startWire({
+      fetch: (request) => {
+        if (request.method === "PUT" && request.path.endsWith("/directories")) return refusedList.clone()
+        if (request.method === "DELETE") return new Response("unavailable", { status: 500 })
+        return undefined
+      },
+    })
+    acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+    await acp.initialize()
+
+    const refused = await rpcError(
+      acp.request("session/fork", { cwd: "/workspace", sessionId: "ses_saved", additionalDirectories: [sharedLib] }),
+    )
+
+    expect(refused).toMatchObject({ code: -32602, data: { field: "directories" } })
+    const forkedID = directorySets(acp)[0]?.path.split("/")[3]
+    expect(acp.logs.map((log) => log.message)).toEqual([
+      ["ACP could not remove a fork whose directories were not set", forkedID],
+    ])
+  })
+
   // Row 27 (coordinator note of 3 Dec; classes 5 and 8): a session file is as untrusted as a clone, and an import keeps
   // its metadata, so a key naming folders must neither be listed nor, echoed back by a client on load, allow anything.
   // Mutation: read the legacy key in `session/list` (the import's folder is listed and the echoed load grants it).
@@ -395,11 +469,11 @@ describe("acp additional directories over the wire", () => {
   )
 
   // Round 4 (classes 3, 7 and 13): the server's `WorkingDirectories` refuses where a folder really leads, so each door
-  // asks that too, after the links are read and before the server is asked anything. Otherwise `session/fork` forks
-  // the session and only then has its PUT refused, leaving the fork in the store. On Windows a folder on a mapped network
-  // drive has the share as its real path (`share`); elsewhere a link can lead to a folder whose name holds `*`
-  // (`wildcard`). The name as written is the one the error carries, and no session is created or forked. Mutation: drop
-  // the real-path refusal from `ACPDirectories.parse` (each door sends the folder; the fork is made before its PUT).
+  // asks that too, after the links are read and before the server is asked anything, so the refusal comes without a
+  // trust question, a create or a fork (a fork whose PUT the server refuses is removed, as the rows above pin). On
+  // Windows a folder on a mapped network drive has the share as its real path (`share`); elsewhere a link can lead to a
+  // folder whose name holds `*` (`wildcard`). The name as written is the one the error carries, and no session is
+  // created or forked. Mutation: drop the real-path refusal from `ACPDirectories.parse` (each door sends the folder).
   const led = async (method: (typeof methods)[number], directory: string, reason: "share" | "wildcard") => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_saved", makeSession("ses_saved"))

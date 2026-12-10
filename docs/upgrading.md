@@ -2912,7 +2912,10 @@ folder on a mapped network drive (`share`) or, outside Windows, a link to a fold
 A directory that is not there (a link that points nowhere too), or that is
 a file, refuses them with invalid params (`-32602`, `data.field` `directories`) whose message names it, as the server's
 create and `PUT /api/session/:sessionID/directories` refuse it, before the server is asked about it. Nothing is
-created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`).
+created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`). The server
+still decides the list: when it refuses a `session/fork`'s directories, or setting them fails, the fork it made is
+removed and the editor gets the server's refusal (`-32602`, `data.field` `directories`) or the failure; such a fork
+used to stay behind without an ID the editor knew.
 
 **Affects:** ACP clients that send `additionalDirectories`, and sessions an older Orbit gave them to.
 

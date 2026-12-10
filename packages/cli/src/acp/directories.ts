@@ -27,7 +27,8 @@ const decodeStored = Schema.decodeUnknownOption(Schema.Array(Schema.String))
  *    share; elsewhere a link to a folder whose name holds a wildcard) is refused with that reason, as the server's
  *    `WorkingDirectories` refuses where a folder leads (class 3). One that is not there (a dangling link too) or is not
  *    a folder is invalid params with `field: "directories"`, as the server's create and `PUT …/directories` refuse it.
- *    Either way the server is not asked about it, so no session is created or forked for a request it would refuse.
+ *    Either way the server is not asked about it. The server's answer to the list still decides: a create carries the
+ *    list, and `ACPService.forkSession` removes a fork whose list the server refuses or fails to set.
  *
  * Then repeats and roots that resolve to `cwd` are dropped, keeping the spelling tools will see. The ACP SDK has already
  * dropped entries that are not strings and replaced a value that is not an array with `[]`.

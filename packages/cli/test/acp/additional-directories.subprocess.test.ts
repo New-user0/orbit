@@ -6,8 +6,11 @@
 import type { NewSessionResponse, PromptResponse } from "@agentclientprotocol/sdk"
 import { afterAll, describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import { existsSync } from "node:fs"
 import net from "node:net"
+import os from "node:os"
 import path from "node:path"
+import { canMapDrive, mapDrive } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { isolatedEnv } from "../fixture/environment"
 import { runOrb } from "../fixture/orb"
@@ -280,6 +283,13 @@ const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<str
     : []),
 ]
 
+// The admin share of the drive the fixtures' temporary folders are on, for a mapped network drive that names it:
+// reachable only where the Server service runs and the account may open it, and decided at load so a row that cannot
+// run is a skip.
+const temporary = await fs.realpath(os.tmpdir())
+const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
+const hasMappedDrive = windows && existsSync(`${driveShare}${temporary.slice(2)}`) && (await canMapDrive(driveShare))
+
 // A row that starts `orb acp` once takes the approval rows' measured limit, 120 s (approval-harness.ts,
 // APPROVAL_ROW_LIMIT), whose rows start one child each. The imported row starts `orb session import` and `export` too:
 // two plain starts took at most 35.1 s over 50 loaded runs (session-import-refusal.test.ts), and the slowest loaded ACP
@@ -481,6 +491,58 @@ describe("acp additional directories subprocess", () => {
         expect(await count()).toBe(before)
       } finally {
         await acp.close()
+      }
+    },
+    ROW_LIMIT,
+  )
+
+  // The coordinator decision of 10 Dec after review round 4 (classes 3, 7 and 13), through the real server: a fork whose
+  // additional directory is a folder on a mapped network drive, whose real path is the share the server's
+  // `WorkingDirectories` refuses, is refused typed and no fork remains; the control, the same folder by its local name,
+  // forks with it. The agent's real-path step refuses the folder before the fork; with that step dropped the real server
+  // refuses the fork's PUT and the agent removes the fork, so the row still passes (checked on Windows with a mapped
+  // drive). Mutation: drop the real-path step of `ACPDirectories.parse` and the removal of the fork in
+  // `ACPService.forkSession` (the fork stays in the list).
+  test.skipIf(!hasMappedDrive)(
+    "a fork of a folder on a mapped network drive is refused and leaves no fork, and its local name forks",
+    async () => {
+      await using fixture = await createAcpFixture()
+      const made = await folders(fixture)
+      const mapped = await mapDrive(driveShare)
+      expect(mapped).toBeDefined()
+      const acp = await startAcp(fixture)
+      try {
+        const created = await acp.request("session/new", { cwd: fixture.home, mcpServers: [] })
+        // A session with no message cannot be forked.
+        await acp.request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "hi" }] })
+        const listed = async () => (await acp.request<Listed>("session/list", { cwd: fixture.home })).sessions
+        const onDrive = `${mapped!.drive}${(await fs.realpath(made.a)).slice(2)}`
+        expect(existsSync(onDrive)).toBe(true)
+
+        const refusedFork = await acp.send("session/fork", {
+          cwd: fixture.home,
+          sessionId: created.sessionId,
+          additionalDirectories: [onDrive],
+          mcpServers: [],
+        })
+        // The agent refuses it first, by its real path; the server's refusal of the PUT is the same answer when the
+        // agent lets it through. Either names the folder.
+        expect(refusedFork.error?.code).toBe(-32602)
+        expect(JSON.stringify(refusedFork.error)).toContain(JSON.stringify(onDrive).slice(1, -1))
+        expect((await listed()).map((item) => item.sessionId)).toEqual([created.sessionId])
+
+        const forked = await acp.request("session/fork", {
+          cwd: fixture.home,
+          sessionId: created.sessionId,
+          additionalDirectories: [made.a],
+          mcpServers: [],
+        })
+        expect(
+          Object.fromEntries((await listed()).map((item) => [item.sessionId, item.additionalDirectories])),
+        ).toEqual({ [created.sessionId]: undefined, [forked.sessionId]: [made.a] })
+      } finally {
+        await acp.close()
+        await mapped?.unmap()
       }
     },
     ROW_LIMIT,

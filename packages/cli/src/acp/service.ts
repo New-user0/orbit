@@ -344,8 +344,19 @@ export function make(input: {
       const directories = yield* additional(params.cwd, params.additionalDirectories)
       const forked = yield* ACPPromise.promise(() => input.client.session.fork({ sessionID: params.sessionId }))
       // A fork starts with no working directories of its own; it copies the source's rules, so an older ACP's grants are
-      // taken off it before the request list is set.
-      yield* ACPDirectories.activate(input.client, forked, directories)
+      // taken off it before the request list is set. The server's answer to the list is the one that counts (class 3):
+      // when it refuses the list, or setting it fails, the fork is removed before the error goes back typed (class 13),
+      // so no fork the editor never got an ID for stays behind. A removal that fails costs one log line and leaves the
+      // editor the error of the list (class 7).
+      yield* ACPDirectories.activate(input.client, forked, directories).pipe(
+        Effect.onError(() =>
+          ACPPromise.promise(() => input.client.session.remove({ sessionID: forked.id })).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("ACP could not remove a fork whose directories were not set", forked.id, cause),
+            ),
+          ),
+        ),
+      )
       const attached = yield* input.sessions.attach(forked, forked.location.directory, params.mcpServers ?? [])
       return yield* currentOptions(attached).pipe(
         Effect.map((configOptions) => ({ sessionId: attached.id, configOptions })),
