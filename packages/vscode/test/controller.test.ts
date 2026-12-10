@@ -834,6 +834,7 @@ test.each([
     await chat.controller.open(created.id)
     expect(modeOf(await until(() => chat.last()))).toBe("default")
     const before = chat.requests.length
+    const shown = chat.views.length
 
     await chat.controller.setMode(mode)
 
@@ -855,7 +856,13 @@ test.each([
     expect(notes).toHaveLength(1)
     expect(notes[0]).not.toContain(added)
     expect(notes[0]).toContain(plain(added))
-    expect(chat.views.map(modeOf).filter((value) => value !== "default")).toEqual([])
+    // The refused mode is never drawn once the opened session's mode is known.
+    expect(
+      chat.views
+        .slice(shown)
+        .map(modeOf)
+        .filter((value) => value !== "default"),
+    ).toEqual([])
     expect((await chat.running.client.session.permissionMode.get({ sessionID: created.id })).mode).toBe("default")
     chat.controller.dispose()
   },
