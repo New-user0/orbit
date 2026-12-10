@@ -129,10 +129,11 @@ export async function suiteAgents(file: string) {
 
 /**
  * What the YAML workflow in `file` chooses for the models its nodes run on, or for how much they spend: the `model` of an
- * agent or verify node and of each team member, the `retry.fallbackModels` and `retry.maxAttempts` of an agent or verify
- * node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify node and
- * `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person passed (see
- * `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run, so a file
+ * agent or verify node and of each team member, the `retry.fallbackModels`, `retry.maxAttempts` and `retry.retryOn` of an
+ * agent or verify node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify
+ * node and `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person
+ * passed (see `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run
+ * (`retry.retryOn` decides which failures spend another attempt), so a file
  * from an untrusted folder that sets any of them picks what the person's money is spent on. A template counts as well,
  * because it is filled in when the node starts. A value that is empty, or a list with nothing in it, chooses nothing. Asked
  * before `loadWorkflow` like `workflowCommands`, which it reads and validates as that does, and for the same reason only a
@@ -176,7 +177,7 @@ export async function suiteModels(file: string) {
   ]
 }
 
-const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts"] as const
+const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts", "retry.retryOn"] as const
 
 // The fields of `source`, named by path, that hold a value. A source that is not an object holds none, as the runner reads
 // nothing off it.
