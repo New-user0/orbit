@@ -34,6 +34,9 @@ type HeadlessInput = {
   readonly settings: ReadonlyArray<string>
   readonly mcpConfig: ReadonlyArray<string>
   readonly agents: Option.Option<string>
+  readonly addDir: ReadonlyArray<string>
+  readonly appendSystemPrompt: Option.Option<string>
+  readonly appendSystemPromptFile: Option.Option<string>
   readonly message: ReadonlyArray<string>
   readonly continue: boolean
   readonly session: Option.Option<string>
@@ -117,12 +120,16 @@ export function headlessInput(input: HeadlessInput) {
     const attempts = output?.attempts
     // The private server inherits this process's environment, which is how --bare reaches it.
     if (input.bare) Object.assign(process.env, bareEnvironment)
-    // --settings, --mcp-config and --agents reach the private server through ORBIT_CONFIG_CONTENT_FILE, set here for the
-    // same reason.
+    // --settings, --mcp-config, --agents, --add-dir and the appended text reach the private server through
+    // ORBIT_CONFIG_CONTENT_FILE, set here for the same reason. An appended file is read here, before the trust answer,
+    // and only reaches a model after it.
     const applied = yield* ConfigOverlay.applyNamed({
       settings: input.settings,
       mcpConfig: input.mcpConfig,
       agents: Option.getOrUndefined(input.agents),
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
       server: Option.getOrUndefined(input.server),
     }).pipe(Effect.catch((error) => Effect.succeed(error)))
     // Like every refusal before a session exists, in the format that was asked for.

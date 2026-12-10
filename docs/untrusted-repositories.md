@@ -1633,6 +1633,35 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   pipe or to an admin share run on Windows with file links, and "an untrusted clone's linked inputs reach no provider",
   which needs file links, with its untrusted `--json-schema` rows for a link to a pipe and to a share on Windows) and
   `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
+  `--append-system-prompt-file` is read by the same reader with the overlay's 4 MiB limit, before the server starts and
+  so before the trust answer; its text reaches a model only after that answer, as part of the private server's config,
+  and a file that is not there is named by the full path it was looked for at, never by what a file holds (class 4,
+  class 7). Proof: the `--append-system-prompt-file` column of "CLI file inputs refuse anything but a regular file
+  without blocking" and the `prompt.txt` link of "an untrusted clone's linked inputs reach no provider" in
+  `packages/cli/test/input-file.test.ts`.
+- The flags of a run that add a working folder or system prompt text, `--add-dir` and `--append-system-prompt(-file)`
+  (`packages/cli/src/config-overlay.ts`), are the person's own and travel in the overlay below as flag-scope
+  `additional_directories` and `append_system_prompt`, so they end with the run's private server and write nothing to
+  the session. They add no trust: `orb -p`, `orb run` and the terminal UI started with them still stop at (or ask
+  about) a folder that is not trusted before any model is asked (class 12). An `--add-dir` value is read from the folder
+  the person typed it in (`~` from the home folder) and refused as a usage error before any server starts when it is a
+  share or device spelling, or holds `*`, `?` or, outside Windows, `\`, as typed or as read, because the server places
+  an allow for each folder that would read those as wildcards or a separator (class 4); a folder that is not there is
+  skipped, and a file is skipped with one line. Proof: `packages/cli/test/trust-doors.test.ts` (the `--add-dir` and
+  `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted folder before anything
+  runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` and
+  `packages/cli/test/append-system-prompt.test.ts`.
+- A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
+  `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
+  first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
+  entry that is not a folder that is there or whose name holds `*`, `?` or, outside Windows, `\` (400, field
+  `directories`); a create writes the list with the session, so a bad entry creates nothing (class 4, class 7,
+  class 12). ACP checks the same names on its side, asks the server about each folder's trust, and never reads the
+  `orbit.acp.additionalDirectories` metadata key that older builds wrote, which an imported session file can carry: the
+  key and the rules it names are only taken away (class 5, class 8). Proof:
+  `packages/server/test/session-directories.test.ts`, `packages/cli/test/acp/additional-directories.test.ts`,
+  `packages/cli/test/acp/trust-first.test.ts` and `packages/sdk/test/promise.test.ts` ("session directories round-trip
+  through the client").
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file

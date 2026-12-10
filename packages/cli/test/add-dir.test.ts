@@ -38,7 +38,7 @@ afterAll(() => removeTree(home))
 /**
  * Runs `orb -p --standalone --output-format json <args>` in the project folder against a scripted model of its own,
  * whose first step reads the shared file and whose next one ends the run. Returns what it printed, how many requests reached the model,
- * and whether the shared file's text reached it in a tool answer.
+ * and whether this run's read of the shared file reached it in a tool answer.
  */
 async function run(args: string[], standalone = true) {
   const model = scriptedModel([{ tool: { name: "Read", input: { file_path: sharedFile } } }, "done"])
@@ -58,7 +58,11 @@ async function run(args: string[], standalone = true) {
         240_000,
       ),
     )
-    const read = JSON.stringify(model.steps.map((step) => step.body)).includes(CONTENT)
+    // Whether this run read the file: its last request holds the text more often than its first. A resumed session's
+    // history already carries what an earlier run of it read, so the text being anywhere in the requests is not enough.
+    const count = (body: unknown) => JSON.stringify(body).split(CONTENT).length - 1
+    const steps = model.steps
+    const read = steps.length > 0 && count(steps.at(-1)?.body) > count(steps[0]?.body)
     return { ...result, requests: model.requests.length, read }
   } finally {
     await model.stop()

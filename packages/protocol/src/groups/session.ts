@@ -77,6 +77,9 @@ const SessionsQueryFields = {
   parentID: ParentIDFilter.pipe(Schema.optional),
 }
 
+// A session's own working directories as a request names them; the server reads and checks each one.
+const SessionDirectories = Schema.Array(Schema.String)
+
 const SessionsDirectoryQuery = Schema.Struct({
   ...SessionsQueryFields,
   directory: AbsolutePath,
@@ -246,6 +249,10 @@ export const makeSessionGroup = <
             description:
               "true makes the bypass permission mode available to the session without starting in it; starting in bypass, or in a configured permission_mode of bypass, makes it available too. Each gives it only while the server's environment and policy allow bypass. false withholds it: a configured bypass starts the session in default, and starting in bypass is refused (400, kind bypass_in_use).",
           }),
+          directories: SessionDirectories.pipe(Schema.optional).annotate({
+            description:
+              "The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the create before anything is written (400, field directories).",
+          }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
         error: [
@@ -263,6 +270,23 @@ export const makeSessionGroup = <
             "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). Starting in bypass with allow_bypass false is refused before availability is decided (400, kind bypass_in_use). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
         }),
       ),
+    )
+    .add(
+      HttpApiEndpoint.put("session.directories.set", "/api/session/:sessionID/directories", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ directories: SessionDirectories }),
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, InvalidRequestError, UntrustedFolderError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.directories.set",
+            summary: "Set session directories",
+            description:
+              "Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). An entry that is not a folder that is there, or whose name holds *, ? or, outside Windows, a backslash, refuses the whole list and writes nothing (400, field directories). An empty list removes them all.",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.permissionMode.get", "/api/session/:sessionID/permission-mode", {

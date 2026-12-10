@@ -132,7 +132,8 @@ test("both append flags are a usage error", async () => {
 test("a missing file names the path it resolved", async () => {
   const result = await run(["--append-system-prompt-file", path.join("notes", "missing.txt"), "hi"])
   expect(result.code).toBe(1)
-  expect(result.stdout + result.stderr).toContain(path.join(project, "notes", "missing.txt"))
+  // The run prints its result object, whose JSON doubles each backslash of a Windows path, so the error is read from it.
+  expect((JSON.parse(result.stdout) as { error: string }).error).toContain(path.join(project, "notes", "missing.txt"))
   expect(result.requests).toBe(0)
 }, 300_000)
 

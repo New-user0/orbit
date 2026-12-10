@@ -350,6 +350,50 @@ test("an agent's rules in a flag add to the inherited rules of the same agent, a
   expect(merged.agents.other.permissions).toEqual([allow])
 })
 
+// clients-ux-3-p2: the --add-dir folders add to the working directories of an inherited ORBIT_CONFIG_CONTENT, as each
+// scope's list adds to the others, and the appended text replaces an inherited one, as the highest scope that sets it
+// decides. Mutation: let the flag's list replace the inherited one (the inherited folder is gone).
+test("--add-dir folders add to the inherited working directories, and the appended text replaces the inherited text", async () => {
+  const inherited = path.join(root, "inherited-folder")
+  const added = path.join(root, "added-folder")
+  await Promise.all([fs.mkdir(inherited, { recursive: true }), fs.mkdir(added, { recursive: true })])
+
+  const merged = await built({
+    inherited: JSON.stringify({ additional_directories: [inherited], append_system_prompt: "INHERITED" }),
+    addDir: [added],
+    appendSystemPrompt: "FLAG",
+  })
+
+  expect(merged.additional_directories).toEqual([inherited, added])
+  expect(merged.append_system_prompt).toBe("FLAG")
+})
+
+// clients-ux-3-p2: the appended file is read with the overlay's limit, so one byte over it is refused, naming the flag,
+// and a file of exactly the limit is read. Mutation: read it with a larger limit (the larger file is taken).
+test("an appended file over the overlay's limit is refused, and one at the limit is read", async () => {
+  await Bun.write(path.join(root, "append-over.txt"), Buffer.alloc(ConfigOverlay.MAX_BYTES + 1, "a"))
+  await Bun.write(path.join(root, "append-at.txt"), Buffer.alloc(ConfigOverlay.MAX_BYTES, "b"))
+  expect(await refused({ appendSystemPromptFile: "append-over.txt" })).toBe(
+    `--append-system-prompt-file: append-over.txt is ${ConfigOverlay.MAX_BYTES + 1} bytes, more than the ${ConfigOverlay.MAX_BYTES} bytes it may have`,
+  )
+  const read = await ConfigOverlay.build({ cwd: root, appendSystemPromptFile: "append-at.txt" }).then(
+    (document) => document?.content?.length ?? 0,
+    (error: Error) => error.message,
+  )
+  // The text alone is the limit, so the document around it is over the limit and refused as a whole.
+  expect(read).toContain("the most one run takes is")
+})
+
+// clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it
+// starts no private server; an empty --append-system-prompt-file is read and adds nothing. Mutation: count the empty
+// text as given (a document is built).
+test("empty appended text is ignored", async () => {
+  await Bun.write(path.join(root, "empty-append.txt"), "")
+  expect(ConfigOverlay.given({ appendSystemPrompt: "" })).toEqual([])
+  expect(await ConfigOverlay.build({ cwd: root, appendSystemPrompt: "" })).toBeUndefined()
+  expect(await built({ appendSystemPromptFile: "empty-append.txt" })).toBeUndefined()
+})
+
 test("a value that starts with a comment is inline JSONC, and a value that does not start with { is a file", async () => {
   const inline = await built({
     agents: '// the helper\n{"helper": {"system": "from a comment"}}',

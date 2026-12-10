@@ -77,6 +77,11 @@ export interface Interface {
     directories: readonly string[],
   ) => Effect.Effect<void, InvalidError | NotFoundError>
   /**
+   * The list `set` would write for `directories`, checked as `set` checks it, for a session that does not exist yet:
+   * `Session.create` writes it with the session, so no moment passes in which the session runs without it.
+   */
+  readonly check: (directories: readonly string[]) => Effect.Effect<readonly AbsolutePath[], InvalidError>
+  /**
    * The instruction that names the working directories to the model. A change reaches the model as an update in its
    * history, so the start of the prompt stays as it was.
    */
@@ -203,6 +208,17 @@ const layer = Layer.effect(
       )
     })
 
+    // The entries `set` writes: each entry's spelling is checked before that entry reads the disk, and the first
+    // refusal ends the call. Entries that add nothing, and repeats of a real folder, are left out.
+    const checked = Effect.fnUntraced(function* (directories: readonly string[]) {
+      const found = (yield* Effect.forEach(directories, (entry) =>
+        inspect(entry, "session").pipe(
+          Effect.catchTag("WorkingDirectories.Refusal", (refusal) => Effect.fail(refusal.error)),
+        ),
+      )).filter((item) => item !== undefined)
+      return found.filter((item, index) => found.findIndex((other) => same(other.real, item.real)) === index)
+    })
+
     const set = Effect.fn("WorkingDirectories.set")(function* (
       sessionID: SessionSchema.ID,
       directories: readonly string[],
@@ -210,13 +226,7 @@ const layer = Layer.effect(
       // A session whose chain does not end (`SessionRoot.of`) has no top-level session to write to.
       const root = yield* rootOf(sessionID)
       if (root === undefined) return yield* new NotFoundError({ sessionID })
-      // Each entry's spelling is checked before that entry reads the disk, and the first refusal ends the call.
-      const found = (yield* Effect.forEach(directories, (entry) =>
-        inspect(entry, "session").pipe(
-          Effect.catchTag("WorkingDirectories.Refusal", (refusal) => Effect.fail(refusal.error)),
-        ),
-      )).filter((item) => item !== undefined)
-      const next = found.filter((item, index) => found.findIndex((other) => same(other.real, item.real)) === index)
+      const next = yield* checked(directories)
       // The list the session has, compared by where each folder really is, so another spelling of it writes nothing.
       const before = yield* Effect.forEach(root.directories ?? [], (folder) =>
         trust.leads(folder).pipe(Effect.map(FSUtil.normalizePath)),
@@ -246,7 +256,11 @@ const layer = Layer.effect(
         },
       })
 
-    return Service.of({ current, contains, set, source })
+    const check = Effect.fn("WorkingDirectories.check")(function* (directories: readonly string[]) {
+      return (yield* checked(directories)).map((item) => item.folder)
+    })
+
+    return Service.of({ current, contains, set, check, source })
   }),
 )
 
