@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import type { OrbitClient, PermissionRule, SessionInfo, SessionMetadata } from "@orbit/client/promise"
@@ -22,9 +22,12 @@ const decodeStored = Schema.decodeUnknownOption(Schema.Array(Schema.String))
  *    not absolute is invalid params naming it and why.
  * 2. On Windows, its links, read one part at a time and never followed (`LinkShare.ofSync`): a name whose links lead to
  *    a share or a device, or do not end, is refused as a share.
- * 3. Whether it is there, by a stat that can now follow only local links: one that is not there (a dangling link too)
- *    or is not a folder is invalid params with `field: "directories"`, as the server's create and `PUT …/directories`
- *    refuse it, and the server is not asked about it.
+ * 3. Where it really leads and whether it is there, by a real path and a stat that can now follow only local links. A
+ *    real path that `FolderName.refusal` refuses (on Windows a folder on a mapped network drive, whose real path is the
+ *    share; elsewhere a link to a folder whose name holds a wildcard) is refused with that reason, as the server's
+ *    `WorkingDirectories` refuses where a folder leads (class 3). One that is not there (a dangling link too) or is not
+ *    a folder is invalid params with `field: "directories"`, as the server's create and `PUT …/directories` refuse it.
+ *    Either way the server is not asked about it, so no session is created or forked for a request it would refuse.
  *
  * Then repeats and roots that resolve to `cwd` are dropped, keeping the spelling tools will see. The ACP SDK has already
  * dropped entries that are not strings and replaced a value that is not an array with `[]`.
@@ -50,12 +53,19 @@ export const parse = Effect.fnUntraced(function* (cwd: string, directories: read
     return yield* new ACPError.InvalidAdditionalDirectoryError({ directory: linked.directory, reason: "share" })
   const found = yield* Effect.forEach(named, (item) =>
     Effect.promise(() =>
-      stat(item.folder).then(
-        (info) => ({ ...item, info }),
-        () => ({ ...item, info: undefined }),
-      ),
+      realpath(item.folder)
+        .then(async (real) => ({ ...item, real, info: await stat(real) }))
+        .catch(() => ({ ...item, real: undefined, info: undefined })),
     ),
   )
+  const led = found
+    .map((item) => ({
+      directory: item.directory,
+      reason: item.real === undefined ? undefined : FolderName.refusal(item.real),
+    }))
+    .find((item) => item.reason !== undefined)
+  if (led?.reason !== undefined)
+    return yield* new ACPError.InvalidAdditionalDirectoryError({ directory: led.directory, reason: led.reason })
   const absent = found.find((item) => item.info?.isDirectory() !== true)
   if (absent !== undefined)
     return yield* new ACPError.InvalidRequestError({

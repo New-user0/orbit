@@ -10,10 +10,12 @@
 // which in a run without stream input is every ask: the oracle (no flag) rejects one `external_directory` ask for the
 // folder.
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { canLinkFile } from "../../core/test/fixture/symlink"
 import { scriptedModel } from "./fixture/scripted-model"
@@ -47,6 +49,11 @@ const windowsLinks = windows && canLinkFile
 
 // The shared folder through the admin share of its drive: a stat of it goes through SMB to this machine.
 const sharedShare = `\\\\localhost\\${shared.slice(0, 1)}$\\${shared.slice(3)}`
+
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
+// where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
+const driveShare = `\\\\localhost\\${home.slice(0, 1)}$`
+const hasMappedDrive = windows && existsSync(`${driveShare}${home.slice(2)}`) && (await canMapDrive(driveShare))
 
 // A named pipe that records each connection, so the pipe row can say that nothing opened it.
 const pipeName = `\\\\.\\pipe\\orbit-add-dir-${process.pid}-${Date.now()}`
@@ -221,6 +228,46 @@ test.skipIf(!windowsLinks).each([
     expect(result.stdout + result.stderr).toContain(`--add-dir: ${value} is a network share or device path`)
     expect(result.requests).toBe(0)
     expect(connections.length - opened).toBe(0)
+  },
+  300_000,
+)
+
+// Round 4 (classes 3 and 7): the private server refuses where a folder really leads, and skips it with a line only in
+// its own log, so the run would start and ask for every read in it. The CLI asks that too, after the links and before
+// any server starts: on Windows a folder on a mapped network drive has the share as its real path; elsewhere a link can
+// lead to a folder whose name holds `*`. Each is a usage error naming the value: exit 1, no model request. The control
+// is the first row, which reads the same shared folder by its local path. Mutation: drop the `FolderName.refusal` of
+// the real path in `addDirectories` (the run starts and the read is asked for and rejected).
+test.skipIf(!hasMappedDrive)(
+  "a folder on a mapped network drive is a usage error before any server starts",
+  async () => {
+    const mapped = await mapDrive(driveShare)
+    expect(mapped).toBeDefined()
+    try {
+      const value = `${mapped!.drive}${shared.slice(2)}`
+      const result = await run(["--add-dir", value, "read the shared notes"])
+      expect(result.code).toBe(1)
+      expect(JSON.parse(result.stdout).error).toBe(
+        `--add-dir: ${value} leads to a network share or device path; give a local folder`,
+      )
+      expect(result.requests).toBe(0)
+    } finally {
+      await mapped!.unmap()
+    }
+  },
+  300_000,
+)
+
+test.skipIf(windows)(
+  "a link to a folder whose name holds * is a usage error before any server starts",
+  async () => {
+    const starred = path.join(home, "outside", "a*b")
+    await fs.mkdir(starred, { recursive: true })
+    await fs.symlink(starred, path.join(project, "star-link"), "dir")
+    const result = await run(["--add-dir", "star-link", "read the shared notes"])
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).error).toStartWith("--add-dir: star-link leads to a folder whose name holds")
+    expect(result.requests).toBe(0)
   },
   300_000,
 )

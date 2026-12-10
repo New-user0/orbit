@@ -471,7 +471,9 @@ function addDirFolders(values: ReadonlyArray<string>, cwd: string) {
   const read = values.map((value) => ({ value, folder: FSUtil.resolveNamed(cwd, value, Global.Path.home) }))
   const error = read.map((item) => addDirError(item.value, item.folder)).find((item) => item !== undefined)
   if (error !== undefined) return { error }
-  return { folders: read.flatMap((item) => (item.folder === undefined ? [] : [item.folder])) }
+  return {
+    folders: read.flatMap((item) => (item.folder === undefined ? [] : [{ value: item.value, folder: item.folder }])),
+  }
 }
 
 function addDirError(value: string, folder: string | undefined) {
@@ -485,16 +487,30 @@ function addDirError(value: string, folder: string | undefined) {
 
 /**
  * The --add-dir folders that are there. One that is not is skipped with no line; a file is skipped with one line that
- * names the folder holding it, which is likely the one meant.
+ * names the folder holding it, which is likely the one meant. Where each really leads is asked too, as the server's
+ * `WorkingDirectories` asks it (classes 3 and 7): a folder on a mapped network drive leads to the share, and outside
+ * Windows a link can lead to a folder whose name holds a wildcard. The server would skip such a folder with a line only
+ * in its own log and the run would ask for every read in it, so the value is refused here in one line. The links on
+ * the way were read and found local (`addDirError`), so the real path follows only local links.
  */
-async function addDirectories(folders: ReadonlyArray<string>) {
+async function addDirectories(folders: ReadonlyArray<{ readonly value: string; readonly folder: string }>) {
   const found = await Promise.all(
-    folders.map(async (folder) => {
-      const stat = await fs.stat(folder).catch(() => undefined)
-      if (stat === undefined) return undefined
-      if (stat.isDirectory()) return folder
+    folders.map(async (item) => {
+      const target = await fs
+        .realpath(item.folder)
+        .then(async (real) => ({ real, stat: await fs.stat(real) }))
+        .catch(() => undefined)
+      if (target === undefined) return undefined
+      const led = FolderName.refusal(target.real)
+      if (led === "share")
+        throw new Error(`--add-dir: ${shown(item.value)} leads to a network share or device path; give a local folder`)
+      if (led === "wildcard")
+        throw new Error(
+          `--add-dir: ${shown(item.value)} leads to a folder whose name holds "*", "?" or, outside Windows, "\\", which a folder named here cannot`,
+        )
+      if (target.stat.isDirectory()) return item.folder
       process.stderr.write(
-        `--add-dir: ${plain(folder)} is a file, not a folder, so it is skipped; its folder is ${plain(path.dirname(folder))}\n`,
+        `--add-dir: ${plain(item.folder)} is a file, not a folder, so it is skipped; its folder is ${plain(path.dirname(item.folder))}\n`,
       )
       return undefined
     }),

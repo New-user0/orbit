@@ -6,10 +6,12 @@
 // session's directories only. Each row drives the ACP agent over the wire against a server that answers as the real
 // routes do.
 import { afterAll, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import type { PermissionRule } from "@orbit/client/promise"
 import { countedPipe, folderSpellings } from "../../../core/test/fixture/folder-spellings"
+import { canMapDrive, mapDrive } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { tmpdir } from "../fixture/tmpdir"
 import { makeSession, rpcError, startWire, type Wire } from "./wire-fixture"
@@ -42,6 +44,12 @@ await fs.mkdir(path.join(root, "spellings"))
 const spellings = await folderSpellings(path.join(root, "spellings"), pipe)
 
 const methods = ["session/new", "session/load", "session/resume", "session/fork"] as const
+
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
+// where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
+const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
+const hasMappedDrive =
+  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
 
 /** The door `method` with `additionalDirectories`, on a new session or on `ses_saved`. */
 const call = (acp: Wire, method: (typeof methods)[number], additionalDirectories: readonly string[]) =>
@@ -383,6 +391,50 @@ describe("acp additional directories over the wire", () => {
       )
       expect(acp.server.requests.slice(asked).filter(serverWork)).toEqual([])
       expect((pipe?.connections ?? 0) - connections).toBe(0)
+    },
+  )
+
+  // Round 4 (classes 3, 7 and 13): the server's `WorkingDirectories` refuses where a folder really leads, so each door
+  // asks that too, after the links are read and before the server is asked anything. Otherwise `session/fork` forks
+  // the session and only then has its PUT refused, leaving the fork in the store. On Windows a folder on a mapped network
+  // drive has the share as its real path (`share`); elsewhere a link can lead to a folder whose name holds `*`
+  // (`wildcard`). The name as written is the one the error carries, and no session is created or forked. Mutation: drop
+  // the real-path refusal from `ACPDirectories.parse` (each door sends the folder; the fork is made before its PUT).
+  const led = async (method: (typeof methods)[number], directory: string, reason: "share" | "wildcard") => {
+    await using acp = await startWire()
+    acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+    await acp.initialize()
+    const asked = acp.server.requests.length
+
+    const refused = await rpcError(call(acp, method, [spellings.local, directory]))
+
+    expect(refused).toMatchObject({ code: -32602, data: { additionalDirectory: directory, reason } })
+    expect(acp.server.requests.slice(asked).filter(serverWork)).toEqual([])
+    expect([...acp.server.sessions.keys()]).toEqual(["ses_saved"])
+  }
+
+  test.skipIf(!hasMappedDrive)(
+    "every door refuses a folder on a mapped network drive before the server is asked",
+    async () => {
+      const mapped = await mapDrive(driveShare)
+      expect(mapped).toBeDefined()
+      try {
+        const directory = `${mapped!.drive}${sharedLib.slice(2)}`
+        for (const method of methods) await led(method, directory, "share")
+      } finally {
+        await mapped!.unmap()
+      }
+    },
+  )
+
+  test.skipIf(process.platform === "win32").each(methods)(
+    "%s refuses a link to a folder whose name holds * before the server is asked",
+    async (method) => {
+      const starred = path.join(root, "led-a*b")
+      await fs.mkdir(starred, { recursive: true })
+      const link = path.join(root, `led-link-${method.replace("/", "-")}`)
+      await fs.symlink(starred, link, "dir")
+      await led(method, link, "wildcard")
     },
   )
 

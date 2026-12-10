@@ -1649,12 +1649,17 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   an allow for each folder that would read those as wildcards or a separator (class 4). The value is read before the
   trust answer, so on Windows a local name whose links lead to a share or a device (a clone's folder link to a host it
   names, or to a named pipe) is refused the same way: its links are read with `LinkShare.ofSync`, part by part, before
-  the stat that tells a folder from a file would follow them and connect (class 4). A folder that is not there is
-  skipped, and a file is skipped with one line. Proof: `packages/cli/test/trust-doors.test.ts` (the `--add-dir` and
-  `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted folder before anything
-  runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder link to … is a usage error
-  before any server starts, and nothing is opened", with a local link as the control) and
-  `packages/cli/test/append-system-prompt.test.ts`.
+  the stat that tells a folder from a file would follow them and connect (class 4). Its real path is then asked the
+  same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
+  drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
+  line and never handed to a server that would skip it with a warning only in its log (class 3, class 7). A folder
+  that is not there is skipped, and a file is skipped with one line. Proof: `packages/cli/test/trust-doors.test.ts`
+  (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
+  folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
+  link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
+  folder on a mapped network drive is a usage error before any server starts" and "a link to a folder whose name holds
+  * is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
+  one line") and `packages/cli/test/append-system-prompt.test.ts`.
 - A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
   `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
   first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
@@ -1663,16 +1668,20 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   entry creates nothing (class 4, class 7, class 12). Every door that names a working folder (`--add-dir`, ACP and these
   routes) asks one spelling rule, `FolderName` (`packages/util/src/folder-name.ts`), before anything reads the disk, and
   then reads a name's links one part at a time without following them, so a share, a device or a local link to one is
-  refused without being looked up (class 4, class 6). ACP refuses such a name, one that is not there (a dangling link
-  too) and one that is not a folder as invalid params naming it, in that order and before it asks the server anything
-  about the folder; it then asks the server about each folder's trust. A list already stored on a session is never
+  refused without being looked up (class 4, class 6). ACP refuses such a name, one whose real path the same rule
+  refuses (a folder on a mapped network drive, or outside Windows a link to a folder whose name holds `*`, which the
+  server's `WorkingDirectories` refuses too; class 3), one that is not there (a dangling link too) and one that is not a
+  folder as invalid params naming it, in that order and before it asks the server anything about the folder, so no
+  session is created or forked for a list the server would refuse; it then asks the server about each folder's trust. A list already stored on a session is never
   looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
   session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
   metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
   only taken away (class 5, class 8). Proof: `packages/server/test/session-directories.test.ts` ("PUT and create refuse
   every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
   device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
-  before anything looks it up" for `session/new`, `load`, `resume` and `fork`), `packages/cli/test/acp/trust-first.test.ts`
+  before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
+  network drive before the server is asked" and "… refuses a link to a folder whose name holds * before the server is
+  asked"), `packages/cli/test/acp/trust-first.test.ts`
   and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
   refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
   that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).

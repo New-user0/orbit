@@ -1,4 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import { randomUUID } from "node:crypto"
@@ -10,6 +11,7 @@ import { Effect } from "effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
+import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-overlay-")))
@@ -507,6 +509,55 @@ test("--add-dir skips a missing folder silently and a file with one line naming 
   expect(merged.additional_directories).toEqual([folder])
   expect(written).toEqual([`--add-dir: ${file} is a file, not a folder, so it is skipped; its folder is ${root}\n`])
 })
+
+// clients-ux-3-p2 round 4 (classes 3 and 7), in this process: add-dir.test.ts pins these through the real `orb` child.
+// The server's `WorkingDirectories` refuses where a folder really leads, so this door asks it too and never hands the
+// server a folder it would skip with a line only in its own log. On Windows a folder on a mapped network drive has the
+// share as its real path; elsewhere a link can lead to a folder whose name holds `*`. Each is a one-line usage error
+// naming the value as typed; the control, the same folder by its own local path, is written. Mutation: drop the
+// `FolderName.refusal` of the real path in `addDirectories` (both rows build, writing the folder).
+const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
+const hasMappedDrive =
+  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
+const ledRows: ReadonlyArray<
+  readonly [string, boolean, string, (folder: string) => Promise<{ value: string; done?: () => Promise<unknown> }>]
+> = [
+  [
+    "a folder on a mapped network drive",
+    hasMappedDrive,
+    "leads to a network share or device path; give a local folder",
+    async (folder) => {
+      const mapped = await mapDrive(driveShare)
+      expect(mapped).toBeDefined()
+      return { value: `${mapped!.drive}${folder.slice(2)}`, done: mapped!.unmap }
+    },
+  ],
+  [
+    "a link to a folder whose name holds *",
+    process.platform !== "win32",
+    'leads to a folder whose name holds "*", "?" or, outside Windows, "\\", which a folder named here cannot',
+    async (folder) => {
+      const starred = path.join(root, "led-a*b")
+      await fs.mkdir(starred, { recursive: true })
+      const link = `${folder}-link`
+      await fs.symlink(starred, link, "dir")
+      return { value: link }
+    },
+  ],
+]
+ledRows.forEach(([name, available, message, spell], index) =>
+  test.skipIf(!available)(`--add-dir ${name} is refused in one line`, async () => {
+    const folder = path.join(root, `led-${index}`)
+    await fs.mkdir(folder, { recursive: true })
+    const spelled = await spell(folder)
+    try {
+      expect(await refused({ addDir: [spelled.value] })).toBe(`--add-dir: ${spelled.value} ${message}`)
+    } finally {
+      await spelled.done?.()
+    }
+    expect((await built({ addDir: [folder] })).additional_directories).toEqual([folder])
+  }),
+)
 
 // clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it
 // starts no private server; an empty --append-system-prompt-file is read and adds nothing. Mutation: count the empty

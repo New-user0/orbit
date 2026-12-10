@@ -2864,7 +2864,9 @@ the words after the flags are the message, so one flag takes one folder. A relat
 is read from the folder you typed the command in. A folder that is not there is skipped without a word; a file is
 skipped with one line on standard error that names the folder holding it. A network share or device path, or a name
 holding `*`, `?` or, outside Windows, `\`, is a usage error: the run prints one line naming `--add-dir` and exits 1
-before any server starts. The folders are config of a private server started for the run, like `--settings`, so the
+before any server starts. So is a folder that leads to one, such as a folder on a mapped network drive or, outside
+Windows, a link to a folder whose name holds `*`: the run's server would skip it, and every read in it would ask.
+The folders are config of a private server started for the run, like `--settings`, so the
 flag cannot be combined with `--server`, and a later run, or the same session resumed without the flag, has none of
 them. Nothing is written to the session. A folder that is not trusted still stops the run, as before.
 
@@ -2905,7 +2907,9 @@ separator), or a local name whose links lead to one, now refuses `session/new`, 
 `session/fork` with invalid params (`-32602`) whose `data` names it as `additionalDirectory`, with `reason` `share`,
 before anything opens it; it used to fail them with an internal error (`-32603`), or, for an admin share, to be looked
 up over the network. The same `data` carries `reason` `relative` for a name that is not absolute and `wildcard` for
-one holding `*`, `?` or, outside Windows, `\`. A directory that is not there (a link that points nowhere too), or that is
+one holding `*`, `?` or, outside Windows, `\`, and the same reasons for a directory that really leads to such a place: a
+folder on a mapped network drive (`share`) or, outside Windows, a link to a folder whose name holds `*` (`wildcard`).
+A directory that is not there (a link that points nowhere too), or that is
 a file, refuses them with invalid params (`-32602`, `data.field` `directories`) whose message names it, as the server's
 create and `PUT /api/session/:sessionID/directories` refuse it, before the server is asked about it. Nothing is
 created, forked or set. A directory that is not there used to fail them with an internal error (`-32603`).
