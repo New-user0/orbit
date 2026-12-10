@@ -155,6 +155,39 @@ describe("command subagents", () => {
       ])
     }),
   )
+
+  // clients-ux-21 part 2 round 2, FU-M2-023 (class 9): a command's description names the child a subagent command
+  // starts, and every client and the session list show that title, so it is stored written out, as `plain` writes it.
+  // Rows: a command file's front matter (YAML's own escapes), a command of the folder's config, and plain control rows.
+  // Mutation: create the child with the raw description, and the first two rows store the raw characters.
+  for (const [name, frontmatter, settings, description, title] of [
+    ["a command file", ["subtask: true"], {}, '"Set \\e]0;x\\a up \\u202Eend"', "Set \\x1b]0;x\\x07 up \\u{202e}end"],
+    [
+      "a command of the folder's config",
+      [],
+      { commands: { setup: { template: "Set up the project", subagent: true, description: "Set \x1b]0;x\x07 up ‮end" } } },
+      undefined,
+      "Set \\x1b]0;x\\x07 up \\u{202e}end",
+    ],
+    ["a plain command file (control)", ["subtask: true"], {}, "Set up", "Set up"],
+    [
+      "a plain command of the folder's config (control)",
+      [],
+      { commands: { setup: { template: "Set up the project", subagent: true, description: "Set up" } } },
+      undefined,
+      "Set up",
+    ],
+  ] as const)
+    it.live(`a subagent command from ${name} names its child written out`, () =>
+      Effect.gen(function* () {
+        const parent = yield* setup([...frontmatter], settings, description)
+        const sessions = yield* Session.Service
+        const llm = yield* TestLLM.Test
+        yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" })
+        yield* llm.wait(1)
+        expect((yield* sessions.list({ parentID: parent.id })).data.map((child) => child.title)).toEqual([title])
+      }),
+    )
 })
 
 // An agent's own rules come after the user's and win, so which agent a command runs as is a choice between sets of
@@ -213,7 +246,7 @@ describe("the agent of a command from a folder that is not trusted", () => {
 
 // A project with `setup` as a command file that has the given front matter, and a session of the build agent. The user's
 // own config asks before every edit and defines `autopilot`, which allows them.
-function setup(frontmatter: string[], settings: Record<string, unknown> = {}) {
+function setup(frontmatter: string[], settings: Record<string, unknown> = {}, description = "Set up") {
   return Effect.gen(function* () {
     const global = yield* Global.Service
     const tmp = yield* tmpdirScoped()
@@ -229,7 +262,7 @@ function setup(frontmatter: string[], settings: Record<string, unknown> = {}) {
       if (frontmatter.length > 0)
         await Bun.write(
           path.join(tmp.path, ".orbit/commands/setup.md"),
-          ["---", "description: Set up", ...frontmatter, "---", "Set up the project"].join("\n"),
+          ["---", `description: ${description}`, ...frontmatter, "---", "Set up the project"].join("\n"),
         )
     })
     const sessions = yield* Session.Service

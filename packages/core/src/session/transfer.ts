@@ -201,7 +201,8 @@ const layer = Layer.effect(
               projectID: project.id,
               location: input.location,
               subpath,
-              title: input.data.info.title,
+              // The imported file chose the title, so it is stored written out, as `plain` writes it (class 9).
+              title: input.data.info.title === undefined ? undefined : plain(input.data.info.title),
               agent: start?.mode === "plan" ? PlanMode.agent : agent,
               metadata: input.data.info.metadata,
             },

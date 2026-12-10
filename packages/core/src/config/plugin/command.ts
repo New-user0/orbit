@@ -4,6 +4,7 @@ import { define } from "@orbit/plugin/effect/plugin"
 import { Info, type Entry } from "@orbit/schema/config"
 import { Model } from "@orbit/schema/model"
 import { Provider } from "@orbit/schema/provider"
+import { plain } from "@orbit/util/plain"
 import { AppProcess } from "@orbit/util/process"
 import { tmpdir } from "node:os"
 import path from "path"
@@ -139,7 +140,9 @@ export const Plugin = define({
                   const selected = yield* agents.select(agent ?? parent.agent)
                   const child = yield* sessions.create({
                     parentID: parent.id,
-                    title: command.description ?? name,
+                    // The command's file names the child, and every client and the session list show the title, so it
+                    // is stored on one line with its control and format characters written out (class 9).
+                    title: plain(command.description ?? name),
                     agent: selected.id,
                     model: model ?? selected.info?.model ?? parent.model,
                   })
