@@ -81,14 +81,27 @@ test("a reconnect read shows no notice, and the end of the run shows one", () =>
   expect(shown).toEqual(["Orbit finished"])
 })
 
-// A dropped stream is one line in the output channel, and nothing in the chat. Mutation: drop the line, and the log is
-// empty.
-test("a dropped stream is a line in the log", () => {
+// FU-M3-086: a dropped stream is one line in the output channel, and the chat is told, also a chat that loads while the
+// stream is still down, until the stream connects again. Mutations: log only, and the webview is told nothing; leave the
+// state out of a webview that loads, and the reloaded chat does not say the connection is lost.
+test("a dropped stream is a line in the log and a state in the chat", async () => {
   logged.length = 0
   posted.length = 0
   chat().apply({ type: "connection", state: "lost" })
   expect(logged).toEqual(["lost the connection to the server; reconnecting"])
-  expect(posted).toEqual([])
+  expect(posted).toEqual([{ type: "connection", state: "lost" }])
+
+  posted.length = 0
+  await chat().receive({ type: "ready" })
+  expect(posted.filter((message) => message.type === "connection")).toEqual([{ type: "connection", state: "lost" }])
+
+  logged.length = 0
+  posted.length = 0
+  chat().apply({ type: "connection", state: "open" })
+  expect(logged).toEqual([])
+  expect(posted).toEqual([{ type: "connection", state: "open" }])
+  await chat().receive({ type: "ready" })
+  expect(posted.filter((message) => message.type === "connection")).toEqual([{ type: "connection", state: "open" }])
 })
 
 // FU-M2-024: a removed item is taken out of the webview, and a webview that loads again is not given it. Mutation: keep

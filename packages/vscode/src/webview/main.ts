@@ -31,6 +31,8 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 
 const state = {
   busy: false,
+  // Whether the extension's event stream is connected. A run shown as busy while it is not may have ended meanwhile.
+  connection: "open" as "open" | "lost",
   // The permission mode as the extension last reported it; nothing is shown until it has.
   mode: undefined as ModeView | undefined,
   models: [] as ReadonlyArray<Model>,
@@ -55,6 +57,7 @@ const column = element("div", "column")
 scroll.append(column)
 const empty = element("div", "empty")
 const busy = element("div", "busy")
+const lost = element("div", "busy", "Lost the connection to Orbit. Reconnecting…")
 column.append(empty)
 
 const menu = element("div", "menu")
@@ -159,6 +162,9 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
       return paint()
     case "busy":
       state.busy = message.busy
+      return paint()
+    case "connection":
+      state.connection = message.state
       return paint()
     case "status":
       state.status = message.text
@@ -521,6 +527,8 @@ function paint() {
     busy.replaceChildren(element("span", "spin", SPIN[state.tick % 4]), element("span", undefined, "Working…"))
     column.append(busy)
   } else busy.remove()
+  if (state.connection === "lost") column.append(lost)
+  else lost.remove()
   input.placeholder = !thread
     ? "Ask Orbit to read, change or run anything…"
     : state.busy

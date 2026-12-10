@@ -38,8 +38,11 @@ export type Update =
    * about a run having ended, since that end may have fallen in the gap.
    */
   | { readonly type: "busy"; readonly busy: boolean; readonly read?: boolean }
-  /** The event stream dropped. The chat connects again by itself; a run that was busy stays busy. */
-  | { readonly type: "connection"; readonly state: "lost" }
+  /**
+   * The event stream dropped (`lost`), or connected again after it had dropped (`open`). The chat connects again by
+   * itself; a run that was busy stays busy.
+   */
+  | { readonly type: "connection"; readonly state: "lost" | "open" }
   | { readonly type: "title"; readonly title: string }
   | { readonly type: "plan"; readonly todos: ReadonlyArray<Todo> }
   | { readonly type: "form"; readonly form: FormRequest }
@@ -996,7 +999,10 @@ export class Controller {
       if (event.type === "trust.updated" || event.type === "config.updated" || event.type === "server.connected") {
         this.schedule()
         // Read once the stream is open again, so that an end of the run after the read arrives as its event.
-        if (event.type === "server.connected" && this.stream === "lost") void this.reread()
+        if (event.type === "server.connected" && this.stream === "lost") {
+          this.emit({ type: "connection", state: "open" })
+          void this.reread()
+        }
         if (event.type === "server.connected") this.stream = "open"
         continue
       }

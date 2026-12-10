@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
-// clients-ux-21 part 4 (FU-M2-024): the webview takes away an item the extension removes. As in `webview-mode.test.ts`,
-// the webview gets the few document calls it makes; here each node also knows its parent, so taking a node out of the
-// conversation is seen.
+// clients-ux-21 part 4: the webview takes away an item the extension removes (FU-M2-024), and says when the connection is
+// lost (FU-M3-086). As in `webview-mode.test.ts`, the webview gets the few document calls it makes; here each node also
+// knows its parent, so taking a node out of the conversation is seen.
 class Node {
   children: Node[] = []
   parent: Node | undefined
@@ -130,4 +130,18 @@ test("a removed item is taken out of the conversation", () => {
   // An item with the same ID drawn later is drawn again, as a new item.
   deliver({ type: "item", item: { type: "text", id: "text:msg_1:0", text: "Drawn again" } })
   expect(drawn("Drawn again")).toBe(true)
+})
+
+// FU-M3-086: the chat says the connection to Orbit is lost while the extension's event stream is down, also after the
+// chat starts over, and stops saying it when the stream connects again. Mutations: leave the line out of the paint, and
+// the chat says nothing; keep it once the stream is open, and it stays.
+test("a lost connection is shown in the chat until it is open again", () => {
+  const line = "Lost the connection to Orbit. Reconnecting…"
+  expect(drawn(line)).toBe(false)
+  deliver({ type: "connection", state: "lost" })
+  expect(drawn(line)).toBe(true)
+  deliver({ type: "reset" })
+  expect(drawn(line)).toBe(true)
+  deliver({ type: "connection", state: "open" })
+  expect(drawn(line)).toBe(false)
 })

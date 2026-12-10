@@ -180,6 +180,8 @@ export type ToView =
   /** Takes away an item drawn earlier: an attempt that a later one replaced. */
   | { readonly type: "remove"; readonly id: string }
   | { readonly type: "busy"; readonly busy: boolean }
+  /** The event stream dropped (`lost`) or connected again after it had dropped (`open`). */
+  | { readonly type: "connection"; readonly state: "lost" | "open" }
   | { readonly type: "reset" }
   | { readonly type: "models"; readonly models: ReadonlyArray<Model>; readonly selected?: string }
   | { readonly type: "status"; readonly text: string }

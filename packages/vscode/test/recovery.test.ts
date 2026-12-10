@@ -2647,8 +2647,10 @@ test.each([
 })
 
 // A read that fails says nothing about the run: one log line, and busy stays as it was (class 7). Control: a read that
-// answers is applied, marked as a read. Mutations: take a failed read as idle, and the chat says the run stopped; take
-// any answer as running, and an idle session is busy.
+// answers is applied, marked as a read. Whatever the read answers, the chat is told the connection was lost when the
+// stream dropped, and open again when it connected again. Mutations: take a failed read as idle, and the chat says the
+// run stopped; take any answer as running, and an idle session is busy; say nothing when the stream connects again, and
+// the chat stays lost.
 test.each([
   ["fails", () => new Response("down", { status: 500 }), []],
   ["answers", running, [{ type: "busy", busy: true, read: true }]],
@@ -2660,7 +2662,10 @@ test.each([
     chat.updates.some((update) => update.type === "busy" || (update.type === "log" && update.text.includes("running"))),
   )
   expect(chat.asked).toHaveLength(1)
-  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([{ type: "connection", state: "lost" }])
+  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
   expect(chat.busy()).toEqual([...shown])
   const logs = chat.updates.filter((update) => update.type === "log" && update.text.includes("running"))
   expect(logs).toHaveLength(name === "fails" ? 1 : 0)
@@ -2673,7 +2678,10 @@ test("a reconnect without a session reads nothing", async () => {
   chat.drop()
   await chat.reconnected()
   await Bun.sleep(200)
-  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([{ type: "connection", state: "lost" }])
+  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
   expect(chat.asked).toEqual([])
   expect(chat.busy()).toEqual([])
 })
