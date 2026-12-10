@@ -2914,15 +2914,20 @@ your user settings only if you want to be able to run sessions without any permi
 A title that the title model or a plugin's `session.title` hook writes is now stored on one line, with control and
 format characters written out as text (`\x1b`, `\u{202e}`), the way `plain` writes them. So is a title the model gives
 the `session_rename` tool, and the title of a child session that an Agent call or a workflow agent starts, which is
-its description. Before, each was stored as it came, so an escape sequence or a right-to-left override reached every
-client and the session list. Titles stored earlier are not changed.
+its description. So is a title that a file or a plugin chooses: the title of a child session that a subagent command
+starts, which is the command's description, the title of an imported session, and the title a plugin gives a session
+it creates or renames. Before, each was stored as it came, so an escape sequence or a right-to-left override reached
+every client and the session list. Titles stored earlier are not changed.
 
 The VS Code chat writes the same characters out where it draws text that it did not write: a session's title (in the
 tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the line that says
 what a tool did (its command, file, pattern, URL or other argument, and an MCP tool's name), the diff a clicked-open
 tool shows, a workflow's description and its agents' names, phases and models, the agent map, the to-do list, and the
 notes for a refused prompt, a refused trust grant and a failed run. Text keeps its line breaks, including a CRLF that
-arrives split across two pieces of a stream. A VS Code notification that names
+arrives split across two pieces of a stream. A form it asks with VS Code's own pickers and input boxes (the question
+tool's questions, a plan to approve, an MCP server's request for input) writes out its title, its questions, its
+choices and their descriptions; a plan long enough to open beside the chat keeps its lines. The answer it sends back
+is unchanged. A VS Code notification that names
 text from the server or the run store (the trust notices, and the Runs view's decision and failure notices) also puts a
 backslash before every `[`, `]`, `(`, `)` and backtick, so it can no longer show a link or a command link. Ask,
 Explain and Fix write the file's name and a diagnostic's message and source out in the prompt.
