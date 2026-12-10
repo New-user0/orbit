@@ -574,8 +574,9 @@ test("a local workflow, a local suite and a local run store are still read (cont
 // clients-ux-52 T9 (FU-M4-326, class 3), through the real commands. In a folder `sub` of a trusted repository whose own
 // `.git` is one that git passes over, git uses the repository above, so `orb flow run` writes the run store there; the
 // readers, `orb flow ls` and `orb flow show`, find it from the files with the same rules (`GitLayout`) and the project's
-// folder the server names, and read the run back. Mutation: the store lookup taking the nearest `.git` that has a `HEAD`
-// file again: the readers then open `sub/.orbit`, which has no run.
+// folder the server names, and read the run back. Mutations: the store lookup taking the nearest `.git` that has a `HEAD`
+// file again, and `takes` reading a `HEAD` that is a folder as a file: the readers then open `sub/.orbit`, which has no
+// run.
 const passedOver: ReadonlyArray<readonly [string, (git: string) => Promise<void>]> = [
   [
     "a HEAD that starts with a byte order mark",
@@ -594,12 +595,34 @@ const passedOver: ReadonlyArray<readonly [string, (git: string) => Promise<void>
     },
   ],
   [
+    "a HEAD that is a folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await fs.mkdir(path.join(git, "HEAD"), { recursive: true })
+    },
+  ],
+  [
     "no objects folder",
     async (git) => {
       await fs.mkdir(path.join(git, "refs"), { recursive: true })
       await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
     },
   ],
+  // A folder that cannot be searched stops git only outside Windows, and not for root, who may search any folder.
+  ...(process.platform === "win32" || process.getuid?.() === 0
+    ? []
+    : [
+        [
+          "an objects folder that cannot be searched",
+          async (git: string) => {
+            await fs.mkdir(path.join(git, "objects"), { recursive: true })
+            await fs.mkdir(path.join(git, "refs"), { recursive: true })
+            await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+            await fs.chmod(path.join(git, "objects"), 0o000)
+          },
+        ] as const,
+      ]),
 ]
 
 test.each(passedOver)(
@@ -613,29 +636,71 @@ test.each(passedOver)(
     const committed = await runProgram(["git", "-C", repository, ...commit, "--allow-empty", "--quiet", "-m", "init"])
     expect(committed.exitCode).toBe(0)
     await make(path.join(sub, ".git"))
-    await Bun.write(path.join(sub, "w.yaml"), "name: passed-over\nnodes: []\n")
+    try {
+      await Bun.write(path.join(sub, "w.yaml"), "name: passed-over\nnodes: []\n")
 
-    const succeeded = (result: { code: number; stderr: string }) => ({
-      shape,
-      code: result.code,
-      stderr: result.code === 0 ? "" : result.stderr,
-    })
-    const ran = await orb(sub, ["flow", "run", "--standalone", "--trust", "w.yaml"])
-    expect(succeeded(ran)).toEqual({ shape, code: 0, stderr: "" })
-    const listed = await orb(sub, ["flow", "ls", "--standalone", "--trust", "--format", "json"])
-    expect(succeeded(listed)).toEqual({ shape, code: 0, stderr: "" })
-    const runs: Array<{ id: string; workflow: string; status: string }> = JSON.parse(listed.stdout)
-    const written = runs.find((run) => run.workflow === "passed-over")
-    expect({ shape, status: written?.status }).toEqual({ shape, status: "succeeded" })
-    const shown = await orb(sub, ["flow", "show", written?.id ?? "", "--standalone", "--trust", "--format", "json"])
-    expect(succeeded(shown)).toEqual({ shape, code: 0, stderr: "" })
-    expect(JSON.parse(shown.stdout)).toMatchObject({ run: { id: written?.id, status: "succeeded" } })
-    // The store is the repository's, where git works; `sub` has none of its own.
-    expect({ shape, own: await Bun.file(path.join(sub, ".orbit", "runs.db")).exists() }).toEqual({ shape, own: false })
-    expect({ shape, above: await Bun.file(path.join(repository, ".orbit", "runs.db")).exists() }).toEqual({
-      shape,
-      above: true,
-    })
+      const succeeded = (result: { code: number; stderr: string }) => ({
+        shape,
+        code: result.code,
+        stderr: result.code === 0 ? "" : result.stderr,
+      })
+      const ran = await orb(sub, ["flow", "run", "--standalone", "--trust", "w.yaml"])
+      expect(succeeded(ran)).toEqual({ shape, code: 0, stderr: "" })
+      const listed = await orb(sub, ["flow", "ls", "--standalone", "--trust", "--format", "json"])
+      expect(succeeded(listed)).toEqual({ shape, code: 0, stderr: "" })
+      const runs: Array<{ id: string; workflow: string; status: string }> = JSON.parse(listed.stdout)
+      const written = runs.find((run) => run.workflow === "passed-over")
+      expect({ shape, status: written?.status }).toEqual({ shape, status: "succeeded" })
+      const shown = await orb(sub, ["flow", "show", written?.id ?? "", "--standalone", "--trust", "--format", "json"])
+      expect(succeeded(shown)).toEqual({ shape, code: 0, stderr: "" })
+      expect(JSON.parse(shown.stdout)).toMatchObject({ run: { id: written?.id, status: "succeeded" } })
+      // The store is the repository's, where git works; `sub` has none of its own.
+      expect({ shape, own: await Bun.file(path.join(sub, ".orbit", "runs.db")).exists() }).toEqual({
+        shape,
+        own: false,
+      })
+      expect({ shape, above: await Bun.file(path.join(repository, ".orbit", "runs.db")).exists() }).toEqual({
+        shape,
+        above: true,
+      })
+    } finally {
+      // The folder that cannot be searched is made searchable again, or the tree could not be removed.
+      await fs.chmod(path.join(sub, ".git", "objects"), 0o755).catch(() => undefined)
+    }
   },
   240_000,
 )
+
+// The control: where `sub`, inside a trusted repository, is a repository of its own, git takes its `.git`, so `orb flow
+// run` started in its folder `work` writes the run store in `sub`, and the readers find that `.git` and read the run back
+// from there, neither from `work` nor from the repository above. The commands start in `work` so that a store kept in the
+// folder a command starts in is told apart from `sub`'s. Mutations: `openStore` opening the store of the folder it starts
+// in (the readers then see no run), and `takes` answering no for every `.git` (the run then keeps its store in `work`).
+test("orb flow ls and show read the run orb flow run wrote, in a folder of a repository of its own (control)", async () => {
+  const repository = path.join(root, "passed-over-control")
+  const sub = path.join(repository, "sub")
+  const work = path.join(sub, "work")
+  await fs.mkdir(work, { recursive: true })
+  const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit"]
+  for (const folder of [repository, sub]) {
+    expect((await runProgram(["git", "init", "--quiet", folder])).exitCode).toBe(0)
+    const committed = await runProgram(["git", "-C", folder, ...commit, "--allow-empty", "--quiet", "-m", "init"])
+    expect(committed.exitCode).toBe(0)
+  }
+  await Bun.write(path.join(work, "w.yaml"), "name: own-repository\nnodes: []\n")
+
+  const ran = await orb(work, ["flow", "run", "--standalone", "--trust", "w.yaml"])
+  expect({ code: ran.code, stderr: ran.code === 0 ? "" : ran.stderr }).toEqual({ code: 0, stderr: "" })
+  const listed = await orb(work, ["flow", "ls", "--standalone", "--trust", "--format", "json"])
+  expect({ code: listed.code, stderr: listed.code === 0 ? "" : listed.stderr }).toEqual({ code: 0, stderr: "" })
+  const runs: Array<{ id: string; workflow: string; status: string }> = JSON.parse(listed.stdout)
+  const written = runs.find((run) => run.workflow === "own-repository")
+  expect(written?.status).toBe("succeeded")
+  const shown = await orb(work, ["flow", "show", written?.id ?? "", "--standalone", "--trust", "--format", "json"])
+  expect({ code: shown.code, stderr: shown.code === 0 ? "" : shown.stderr }).toEqual({ code: 0, stderr: "" })
+  expect(JSON.parse(shown.stdout)).toMatchObject({ run: { id: written?.id, status: "succeeded" } })
+  // The store is `sub`'s own, where git works; neither `work` nor the repository above has one.
+  expect(await Bun.file(path.join(sub, ".orbit", "runs.db")).exists()).toBe(true)
+  expect(await Bun.file(path.join(work, ".orbit", "runs.db")).exists()).toBe(false)
+  expect(await Bun.file(path.join(repository, ".orbit", "runs.db")).exists()).toBe(false)
+}, 240_000)
